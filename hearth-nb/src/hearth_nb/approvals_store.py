@@ -276,6 +276,7 @@ class ApprovalsStore:
         self._conn = conn
         self._lock = lock or threading.RLock()
         with self._lock:
+            conn.create_function("hearth_browser_now", 0, lambda: _browser_now().isoformat(timespec="microseconds"))
             _on_store_open(self._conn)
 
     def _legacy_clear_chat(self, chat_id: str, *, locked: bool = False) -> None:
@@ -391,8 +392,7 @@ class ApprovalsStore:
         if tool == "send_outbound_message":
             extra_body[_SEND_APPROVAL_TTL_KEY] = ttl_seconds
         if private_plan is not None:
-            now = _browser_now()
-            ttl = BROWSER_APPROVAL_TTL
+            now, ttl = _browser_now(), BROWSER_APPROVAL_TTL
             extra_body["plan_hash"] = _plan_hash(private_plan)
         with self._lock, self._conn:
             self._supersede_browser(chat_id)
@@ -400,8 +400,7 @@ class ApprovalsStore:
                 "UPDATE approvals SET status=? WHERE chat_id=? AND status=?",
                 (ApprovalStatus.DENIED.value, str(chat_id), ApprovalStatus.PENDING.value),
             )
-            created = now.isoformat(timespec="microseconds") if private_plan is not None else _iso(now)
-            expiry = now + timedelta(seconds=ttl)
+            created = _iso(now)
             self._conn.execute(
                 "INSERT INTO approvals VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
@@ -411,7 +410,7 @@ class ApprovalsStore:
                     description,
                     impact,
                     created,
-                    expiry.isoformat(timespec="microseconds") if private_plan is not None else _iso(expiry),
+                    (now + timedelta(seconds=ttl)).isoformat(timespec="microseconds" if private_plan is not None else "auto"),
                     str(chat_id),
                     str(user_id),
                     ApprovalStatus.PENDING.value,
@@ -454,13 +453,16 @@ class ApprovalsStore:
             _BROWSER_PLANS.pop(approval_id, None)
         return bool(rows)
 
-    def recent_invalidated_browser_id(self, chat_id: str) -> str | None:
+    def browser_confirmation_id(self, chat_id: str, reply_to: int | None) -> str | None:
+        if reply_to is not None:
+            predicate = "? IN (SELECT value FROM json_each(extra_json, '$.send_confirm_message_ids'))"
+        else:
+            predicate = ("? IS NULL AND status='denied' AND expires_at>hearth_browser_now() "
+                         "AND json_extract(extra_json, '$.confirm_delivered_at') IS NOT NULL")
         with self._lock:
             row = self._conn.execute(
-                "SELECT id FROM approvals WHERE chat_id=? AND status='denied' AND expires_at>? "
-                "AND tool IN (?,?,?) AND json_extract(extra_json, '$.confirm_delivered_at') IS NOT NULL "
-                "ORDER BY rowid DESC LIMIT 1",
-                (str(chat_id), _browser_now().isoformat(timespec="microseconds"), *BROWSER_APPROVAL_TOOLS),
+                f"SELECT id FROM approvals WHERE chat_id=? AND tool IN (?,?,?) AND {predicate} ORDER BY rowid DESC LIMIT 1",
+                (str(chat_id), *BROWSER_APPROVAL_TOOLS, reply_to),
             ).fetchone()
         return str(row[0]) if row else None
 
@@ -665,16 +667,15 @@ class ApprovalsStore:
                 digest = _plan_hash(plan) if plan is not None else None
             except (TypeError, ValueError):
                 digest = None
-            now = _browser_now().isoformat(timespec="microseconds")
+            inbound = type(message_id) is int and message_id > 0
             cur = self._conn.execute(
                 """UPDATE approvals SET status='claimed', outcome_message=?
                    WHERE id=? AND chat_id=? AND user_id=? AND user_id<>'' AND status='pending' AND tool IN (?,?,?)
-                     AND expires_at>? AND json_extract(extra_json, '$.plan_hash')=?
+                     AND expires_at>hearth_browser_now() AND json_extract(extra_json, '$.plan_hash')=?
                      AND json_extract(extra_json, '$.confirm_delivered_at') IS NOT NULL
                      AND json_extract(extra_json, '$.send_confirm_delivered_message_id')>0
-                     AND (? OR ((CASE WHEN ? IS NULL
-                       THEN ? IS NULL OR ?>=json_extract(extra_json, '$.send_confirm_delivered_message_id')
-                       ELSE ? IN (SELECT value FROM json_each(extra_json, '$.send_confirm_message_ids')) END)
+                     AND ? AND (? OR ? IN (SELECT value FROM json_each(extra_json, '$.send_confirm_message_ids'))
+                       OR (? IS NULL AND ?>json_extract(extra_json, '$.send_confirm_delivered_message_id')
                        AND NOT EXISTS (SELECT 1 FROM approvals AS changed
                          WHERE changed.chat_id=approvals.chat_id AND changed.status='denied'
                            AND json_extract(changed.extra_json, '$.invalidated_at') IS NOT NULL
@@ -682,9 +683,16 @@ class ApprovalsStore:
                                 OR json_extract(changed.extra_json, '$.invalidated_at')>
                                    json_extract(approvals.extra_json, '$.confirm_delivered_at')))))""",
                 (BROWSER_NOT_EXECUTED, approval_id, chat_id, user_id, *BROWSER_APPROVAL_TOOLS,
-                 now, digest, bound, reply_to_message_id, message_id, message_id, reply_to_message_id),
+                 digest, inbound, bound, reply_to_message_id, reply_to_message_id, message_id),
             )
             if cur.rowcount == 1:
+                if bound:
+                    # Resolve ambiguity while retaining the old confirmations' reply targets.
+                    self._conn.execute(
+                        "UPDATE approvals SET extra_json=json_remove(extra_json, '$.invalidated_at') "
+                        "WHERE chat_id=? AND status='denied' AND json_extract(extra_json, '$.invalidated_at') IS NOT NULL",
+                        (chat_id,),
+                    )
                 _BROWSER_PLANS.pop(approval_id, None)
                 return BROWSER_NOT_EXECUTED
             row = self.get_by_id(approval_id)
@@ -699,7 +707,7 @@ class ApprovalsStore:
                 return "That browser plan is missing or has changed. Reply no to cancel it, then request it again."
             if not row.extra.get("confirm_delivered_at"):
                 return "That browser confirmation has not been delivered."
-            return f"Review the delivered browser confirmation and reply yes:{approval_id}."
+            return f"Review the delivered browser confirmation and reply yes:{approval_id} through Telegram."
 
     def claim_latest_for_execution(
         self,

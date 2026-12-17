@@ -13,6 +13,7 @@ from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.approval_prompt import approval_summary_for_gated_tool
 from hearth_nb.approvals import ApprovalGate, ImpactTag
+from hearth_nb.browser.actions import _BrowserActionTool
 from hearth_nb.file_organize import (
     APPLY_FILE_ORGANIZE_PLAN_TOOL_NAME,
     BOUND_HASH_PAYLOAD_KEY,
@@ -188,17 +189,17 @@ class ApprovalGatedTool(Tool):
             return _pool.submit(lambda: ctx.run(asyncio.run, coro)).result()
         return loop.run_until_complete(coro)
 
+    def validate_params(self, params: dict[str, Any]) -> list[str]:
+        if isinstance(self._inner, _BrowserActionTool):
+            return self._inner.validate_params(params)
+        return super().validate_params(params)
+
     async def execute(self, **kwargs: Any) -> ToolResult:
-        from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
         from hearth_nb.channels.telegram_progress import notify_telegram_tool_start
-        from hearth_nb.flags import nb_browser_actions_enabled
 
-        if self._inner.name in BROWSER_APPROVAL_TOOLS and nb_browser_actions_enabled():
-            from hearth_nb.browser.actions import _BrowserActionTool
-
-            if isinstance(self._inner, _BrowserActionTool):
-                await notify_telegram_tool_start(self._inner.name)
-                return await self._inner.execute_with_gate(self._gate, self._chat_id, kwargs)
+        if isinstance(self._inner, _BrowserActionTool):
+            await notify_telegram_tool_start(self._inner.name)
+            return await self._inner.execute_with_gate(self._gate, self._chat_id, kwargs)
         kwargs = dict(kwargs)
         self._inject_server_hearth_kwargs(kwargs)
         await notify_telegram_tool_start(self._inner.name)

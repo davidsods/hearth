@@ -1229,8 +1229,10 @@ async def _deliver_turn_body(
     )
     # chat() checks approvals again, even if there is no pending approval here.
     browser_enabled = nb_browser_actions_enabled()
-    browser_reply = browser_enabled and gate.browser_reply_id(chat_id, message.content, gate.get_pending(chat_id))
-    if gate.has_pending(chat_id) or forwarded_approval or browser_reply:
+    pending_before = gate.get_pending(chat_id)
+    message_ids = (meta.get("message_id"), meta.get("reply_to_message_id"))
+    browser_reply = gate.browser_reply_id(chat_id, message.content, pending_before, message_ids[1])
+    if pending_before or forwarded_approval or browser_reply:
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1240,7 +1242,6 @@ async def _deliver_turn_body(
                 source_message_id=None,
             )
         )
-        pending_before = gate.get_pending(chat_id)
         send_pending = (
             pending_before is not None
             and pending_before.action_type == "send_outbound_message"
@@ -1273,7 +1274,7 @@ async def _deliver_turn_body(
                         message.content,
                         user_id=meta.get("user_id") if browser_enabled else approval_user_id,
                         expected_approval_id=pending_before.action_id if pending_before else None,
-                        telegram_message_ids=(meta.get("message_id"), meta.get("reply_to_message_id")),
+                        telegram_message_ids=message_ids,
                         telegram_callback=bool(meta.get("is_callback")),
                     )
         finally:
@@ -1394,7 +1395,7 @@ async def _deliver_turn_body(
             prior_messages=prior_messages,
             user_id=meta.get("user_id") if browser_enabled else approval_user_id,
             prefetch_eligible=telegram_prefetch_eligible(meta),
-            telegram_message_ids=(raw_msg_id, meta.get("reply_to_message_id")) if browser_enabled else None,
+            telegram_message_ids=message_ids if browser_enabled else None,
         )
     except Exception:
         logger.exception("telegram turn failed")

@@ -162,7 +162,7 @@ class _BrowserActionTool(Tool):
     def validate_params(self, params: dict[str, Any]) -> list[str]:
         # The registry can reject arguments before reaching execute.
         classify_action(None, self.kind, params.get("target") if isinstance(params, dict) else None)
-        return super().validate_params(params)
+        return ["Invalid browser action arguments."] if super().validate_params(params) else []
 
     async def execute(self, **kwargs: Any) -> ToolResult:
         return await self.execute_with_gate(None, "", kwargs)
@@ -176,12 +176,10 @@ class _BrowserActionTool(Tool):
         target = args.get("target")
         snapshot = None
         if gate is not None and nb_browser_actions_enabled() and isinstance(target, str) and _TARGET.fullmatch(target):
-            capture = getattr(browser_session(), "action_snapshot", None)
-            if capture is not None:
-                try:
-                    snapshot = await capture(target)
-                except Exception:
-                    pass  # Inspection errors can include page or field contents.
+            try:
+                snapshot = await browser_session().action_snapshot(target)
+            except Exception:
+                pass  # Inspection errors can include page or field contents.
         classification = classify_action(snapshot, self.kind, target)
         try:
             _validate_action_args(self.kind, args)
@@ -192,9 +190,8 @@ class _BrowserActionTool(Tool):
         element = snapshot.find(target) if snapshot is not None else None
         if element is None or gate is None:
             return ToolResult.error(ACTION_REFUSAL)
-        form = element.form
-        value = args.get("value", "")
-        values = {value, *(field_value for _, field_value in form.fields)} if form else {value}
+        form, value = element.form, args.get("value", "")
+        values = {value, *(raw for _, raw in (form.fields if form else ()))}
         values = (values | {" ".join(raw.split()) for raw in values}) - {""}
         placeholder = "" if any(raw in "[redacted]" for raw in values) else "[redacted]"
 
@@ -228,10 +225,11 @@ class _BrowserActionTool(Tool):
                 private_plan={"kind": self.kind, "args": args, "page": page, "element": asdict(element)},
             )
         except Exception:
-            return ToolResult.error(ACTION_REFUSAL)
+            prompt = ACTION_REFUSAL
         if not prompt.startswith("I need your approval"):
-            return ToolResult.error(prompt)
-        return ToolResult(f"APPROVAL_REQUIRED — do not claim the action completed. Tell the user: {prompt}")
+            return ToolResult.error(mask(prompt))
+        result = f"APPROVAL_REQUIRED — do not claim the action completed. Tell the user: {prompt}"
+        return ToolResult(mask("APPROVAL_REQUIRED") if any(raw in result for raw in values) else result)
 
 
 class BrowserClickTool(_BrowserActionTool):

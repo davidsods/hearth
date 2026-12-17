@@ -830,7 +830,6 @@ class TurnTrace:
         red = self.runtime.redactor if self.runtime else Redactor()
         # A completed reply can quote or summarize the mailbox.
         hide_reply = self.browser_fill_private or not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked)
-        user_message = "[redacted browser fill]" if self.browser_fill_private else self.user_message
         return {
             "trace_id": self.trace_id,
             "started_at": self.started_at,
@@ -839,7 +838,7 @@ class TurnTrace:
             "source": self.source,
             "channel": self.channel,
             "chat_ref": self.chat_ref,
-            "user_message": red.text(redact_message_tool_calls(user_message), MAX_MESSAGE_CHARS),
+            "user_message": "[redacted browser fill]" if self.browser_fill_private else red.text(redact_message_tool_calls(self.user_message), MAX_MESSAGE_CHARS),
             "intent": self.intent,
             "tool_profile": self.tool_profile,
             "tools_offered": list(self.tools_offered),

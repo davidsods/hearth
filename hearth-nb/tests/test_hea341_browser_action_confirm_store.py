@@ -9,13 +9,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb import app, approvals_store, tracing, tracing_hook
-from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, bind_approval_user_id
+from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, bind_approval_user_id
 from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED, ApprovalsStore
 from hearth_nb.browser import runtime
 from hearth_nb.browser.actions import (
@@ -31,7 +31,7 @@ from hearth_nb.browser.backend import FakeBrowserBackend, set_browser_backend_fo
 from hearth_nb.channels import telegram
 from hearth_nb.send_turn import media_caption_turn
 from hearth_nb.store.db import resolve_hearth_db_path
-from hearth_nb.tools.registry import wrap_tool
+from hearth_nb.tools.registry import build_tool_registry, wrap_tool
 
 CHAT, USER = "1001", "1002"
 VALUE = "ONLY_IN_MEMORY__hea341__8374"
@@ -95,7 +95,7 @@ def status(gate, pending):
 
 
 def answer(gate, text, *, sender=USER):
-    return gate.handle_user_reply(CHAT, text, user_id=sender)
+    return gate.handle_user_reply(CHAT, text, user_id=sender, telegram_message_ids=(50, None))
 
 
 def channel_for(settings, send):
@@ -188,7 +188,7 @@ def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delive
     backend.action_snapshot = AsyncMock(return_value=snapshot())
     set_browser_backend_for_tests(backend)
     monkeypatch.setattr(tracing_hook.TracingHook, "wants_streaming", lambda self: False)
-    url = "https://form.example/example"
+    url = f"https://form.example/example?ref={VALUE}"
     provider = AsyncMock(side_effect=[
         LLMResponse(
             content=f"I'll look for a place to enter {VALUE}.", finish_reason="tool_calls",
@@ -218,10 +218,27 @@ def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delive
     trace = tracing.get_tracing(settings)
     [turn] = trace.store.recent_turns()
     assert turn["user_message"] == "[redacted browser fill]"
-    assert any(span["kind"] == "model" for span in trace.store.spans_for(turn["trace_id"]))
+    spans = trace.store.spans_for(turn["trace_id"])
+    assert any(span["kind"] == "model" for span in spans)
+    assert any(span["kind"] == "tool" and span["attrs"] == {"tool": "browser_open"} for span in spans)
     for path in (db, trace.db_path):
         for stored in (path, path.with_name(path.name + "-wal")):
             assert VALUE.encode() not in stored.read_bytes(), stored.name
+
+
+def test_registry_validation_and_rendered_result_omit_fill_values(setup):
+    _, _, gate = setup
+    registry = build_tool_registry([BrowserFillTool()], gate=gate, chat_id=CHAT)
+    result = asyncio.run(registry.execute("browser_fill", {"target": "#field", "value": VALUE * 100}))
+    assert result.is_error and "Invalid browser action arguments" in result
+    assert VALUE not in result
+    assert gate.get_pending(CHAT) is None
+
+    value = "need your approval"
+    result = asyncio.run(request_action(gate, value=value))
+    assert "APPROVAL_REQUIRED" in result
+    assert value not in result
+    assert gate.get_pending(CHAT) is not None
 
 
 @pytest.mark.parametrize("tool", [BrowserClickTool(), BrowserSubmitTool()])
@@ -317,6 +334,54 @@ def test_replacement_between_observation_and_reply_requires_bound_yes(setup):
     assert status(gate, replacement) == "pending"
 
 
+@pytest.mark.parametrize(("tool", "flag"), [
+    ("create_event", "HEARTH_NB_CALENDAR_WRITE_ENABLED"),
+    ("run_shortcut", "HEARTH_NB_SHORTCUTS_ENABLED"),
+    ("apple_reminders_add", "HEARTH_NB_APPLE_REMINDERS_ENABLED"),
+])
+@pytest.mark.parametrize("bound", [False, True])
+def test_reply_to_old_browser_confirm_cannot_approve_another_tool(setup, monkeypatch, tool, flag, bound):
+    settings, _, gate = setup
+    monkeypatch.setenv(flag, "1")
+    old = request(gate)
+    receipt(gate, old, 10)
+    run = Mock(return_value="Ran the other action")
+    gate.register_executor(tool, run)
+    gate.request(CHAT, action_type=tool, impact=ImpactTag.OUTBOUND, summary="Other action", user_id=USER)
+    current = gate.get_pending(CHAT)
+    assert current.action_type == tool and status(gate, old) == "denied"
+    receipt(gate, current, 20)
+    channel = SimpleNamespace(send=AsyncMock())
+
+    reply = f"yes:{current.action_id}" if bound else "yes"
+    asyncio.run(telegram_turn(channel, settings, reply, reply_to_message_id=10))
+
+    assert "approval changed" in channel.send.await_args.args[0].content
+    assert status(gate, current) == "pending"
+    run.assert_not_called()
+
+
+def test_targeted_yes_and_bound_yes_resolve_ambiguity(setup):
+    _, _, gate = setup
+    old = request(gate)
+    receipt(gate, old)
+    targeted = request(gate)
+    receipt(gate, targeted, 20)
+    assert f"yes:{targeted.action_id}" in answer(gate, "yes")
+    assert gate.handle_user_reply(
+        CHAT, "yes", user_id=USER, telegram_message_ids=(50, 20),
+    ) == BROWSER_NOT_EXECUTED
+
+    bound = request(gate)
+    receipt(gate, bound, 21)
+    assert f"yes:{bound.action_id}" in answer(gate, "yes")
+    assert answer(gate, f"yes:{bound.action_id}") == BROWSER_NOT_EXECUTED
+
+    fresh = request(gate)
+    receipt(gate, fresh, 22)
+    assert answer(gate, "yes") == BROWSER_NOT_EXECUTED
+
+
 @pytest.mark.parametrize("predecessor", ["replaced", "denied"])
 def test_bound_yes_required_across_predecessor_deadline(setup, monkeypatch, predecessor):
     _, _, gate = setup
@@ -390,6 +455,29 @@ def test_claim_waiting_for_sqlite_writer_expires(setup, monkeypatch):
     assert status(gate, pending) == "expired"
 
 
+def test_claim_checks_expiry_inside_update(setup, monkeypatch):
+    _, _, gate = setup
+    start = datetime(2026, 12, 17, tzinfo=UTC)
+    now = start
+    monkeypatch.setattr(approvals_store, "_browser_now", lambda: now)
+    pending = request(gate)
+    receipt(gate, pending)
+    now += timedelta(seconds=299)
+
+    def cross_deadline(statement):
+        nonlocal now
+        if statement.startswith("UPDATE approvals SET status='claimed'"):
+            now = start + timedelta(seconds=300)
+
+    conn = gate._organize_store._conn
+    conn.set_trace_callback(cross_deadline)
+    try:
+        assert "expired" in answer(gate, f"yes:{pending.action_id}")
+    finally:
+        conn.set_trace_callback(None)
+    assert status(gate, pending) == "expired"
+
+
 @pytest.mark.parametrize(
     ("reply_to", "message_id", "allowed"),
     [(30, 50, False), (0, 50, False), (10, 50, True), (12, 50, True), (None, 9, False), (None, 50, True)],
@@ -458,13 +546,42 @@ def test_direct_chat_without_delivery_and_photo_caption_fail_closed(setup, text)
     ))
     assert not gate.get_pending(CHAT).payload["confirm_delivered_at"]
     receipt(gate, pending)
+    assert "through Telegram" in asyncio.run(app.chat(
+        message, settings=settings, chat_id=CHAT, user_id=USER, approval_gate=gate,
+    ))
 
     async def caption():
         with media_caption_turn():
-            return await app.chat(message, settings=settings, chat_id=CHAT, user_id=USER, approval_gate=gate)
+            return await app.chat(
+                message, settings=settings, chat_id=CHAT, user_id=USER, approval_gate=gate,
+                telegram_message_ids=(50, 10),
+            )
 
     assert "requires a text reply" in asyncio.run(caption())
     assert status(gate, pending) == "pending"
+
+
+@pytest.mark.parametrize(("message_id", "sender", "allowed"), [(10, USER, True), (9, USER, False), (10, None, False)])
+def test_telegram_browser_callback_requires_the_delivered_message_and_sender(
+    setup, monkeypatch, message_id, sender, allowed,
+):
+    settings, _, gate = setup
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
+    pending = request(gate)
+    receipt(gate, pending)
+    channel = channel_for(settings, AsyncMock())
+    channel._allowed = (int(CHAT),)
+    channel.send = AsyncMock()
+    query = SimpleNamespace(
+        data=f"yes:{pending.action_id}", answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
+        message=SimpleNamespace(chat_id=int(CHAT), message_id=message_id),
+    )
+    update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=sender))
+
+    asyncio.run(channel._on_callback_query(update, None))
+
+    assert (channel.send.await_args.args[0].content == BROWSER_NOT_EXECUTED) is allowed
+    assert status(gate, pending) == ("claimed" if allowed else "pending")
 
 
 @pytest.mark.parametrize("problem", ["forwarded", "missing_sender"])

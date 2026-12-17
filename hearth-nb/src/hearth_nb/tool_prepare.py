@@ -47,10 +47,8 @@ def web_research_tool_allowlist(user_text: str) -> frozenset[str]:
     )
 
     stripped = (user_text or "").strip()
-    if nb_browser_actions_enabled():
-        action = re.match(r"(?:browser_)?(fill|click|submit)\b", stripped, re.I)
-        if action:
-            return BROWSER_READ_INTENT_TOOLS | {f"browser_{action[1].lower()}"}
+    if nb_browser_actions_enabled() and (action := re.match(r"(?:browser_)?(fill|click|submit)\b", stripped, re.I)):
+        return BROWSER_READ_INTENT_TOOLS | {f"browser_{action[1].lower()}"}
     if nb_browser_enabled() and user_message_wants_browser_read_turn(stripped):
         return BROWSER_READ_INTENT_TOOLS
     fetch_only = user_message_contains_https_url(stripped)
