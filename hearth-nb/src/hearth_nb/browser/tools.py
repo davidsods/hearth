@@ -38,6 +38,7 @@ from hearth_nb.browser.runtime import (
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({
@@ -307,12 +308,17 @@ def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> tup
 
 
 def browser_tools() -> list[Tool]:
-    return [
+    tools: list[Tool] = [
         BrowserOpenTool(),
         BrowserReadTool(),
         BrowserExtractTool(),
         BrowserFindLinksTool(),
     ]
+    if nb_browser_actions_enabled():
+        from hearth_nb.browser.actions import BrowserClickTool, BrowserFillTool, BrowserSubmitTool
+
+        tools.extend([BrowserClickTool(), BrowserFillTool(), BrowserSubmitTool()])
+    return tools
 
 
 __all__ = ["_BROWSER_TOOL_NAMES", "browser_tools"]

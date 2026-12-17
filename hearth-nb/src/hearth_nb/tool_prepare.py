@@ -52,9 +52,9 @@ def web_research_tool_allowlist(user_text: str) -> frozenset[str]:
 
 
 def _catalog_tool_priority(names: list[str]) -> list[str]:
-    from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG
+    from hearth_nb.tools.catalog import hearth_tool_catalog
 
-    order = {e.name: i for i, e in enumerate(HEARTH_TOOL_CATALOG)}
+    order = {e.name: i for i, e in enumerate(hearth_tool_catalog())}
     return sorted(names, key=lambda n: order.get(n, len(order)))
 
 

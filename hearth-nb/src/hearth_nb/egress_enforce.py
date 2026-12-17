@@ -23,7 +23,6 @@ from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import (
     CHANNEL_EGRESS,
-    USER_EGRESS_TOOLS,
     _ALLOWED_OLLAMA,
     _labels_match_declared,
     _loopback_connect_allowed,
@@ -32,6 +31,7 @@ from hearth_nb.egress_policy import (
     egress_eval_mode_enabled,
     is_model_provider_host,
     peek_egress_caller_for_connect,
+    user_egress_tool_allowed,
 )
 
 _ENFORCE_ENV = "HEARTH_NB_EGRESS_ENFORCE_ENABLED"
@@ -317,7 +317,7 @@ def _tool_enforce_context(
     declared_hosts: Iterable[str] | None,
     local_only: bool,
 ) -> Iterator[None]:
-    if tool not in USER_EGRESS_TOOLS:
+    if not user_egress_tool_allowed(tool):
         raise ValueError(f"bad egress tool {tool!r}")
     effective = frozenset() if local_only else _declared_hosts_for_tool(tool, declared_hosts)
     span = _LiveToolSpan(

@@ -29,6 +29,12 @@ def _trace_tool_name(tool_name: str) -> str:
     return tool_name
 
 
+def _redact_tool_trace_text(tool_name: str, text: str) -> str:
+    if tool_name == "browser_fill":
+        return "[redacted browser fill]"
+    return redact_send_tool_trace_text(tool_name, text)
+
+
 class TracingHook(AgentHook):
     """Record nanobot iterations into the same SQLite span rows as the old daemon."""
 
@@ -228,10 +234,10 @@ class TracingHook(AgentHook):
             duration_ms=duration_ms,
             attrs={
                 "tool": traced,
-                "arguments": redact_send_tool_trace_text(
+                "arguments": _redact_tool_trace_text(
                     traced, red.text(arguments, tracing.MAX_MESSAGE_CHARS)
                 ),
-                "result": redact_send_tool_trace_text(
+                "result": _redact_tool_trace_text(
                     traced, red.text(result, tracing.MAX_MESSAGE_CHARS)
                 ),
                 "source": "code",
@@ -254,8 +260,8 @@ class TracingHook(AgentHook):
         if traced == "send_outbound_message":
             self.mark_send_invoked()
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
-        arg_text = redact_send_tool_trace_text(name, red.text(params, tracing.MAX_MESSAGE_CHARS))
-        result_text = redact_send_tool_trace_text(name, red.text(result, tracing.MAX_MESSAGE_CHARS))
+        arg_text = _redact_tool_trace_text(name, red.text(params, tracing.MAX_MESSAGE_CHARS))
+        result_text = _redact_tool_trace_text(name, red.text(result, tracing.MAX_MESSAGE_CHARS))
         started = time.time()
         self._insert_span(
             name="running tool",
@@ -292,10 +298,11 @@ class TracingHook(AgentHook):
             started_at=started,
             duration_ms=0.0,
             status="error",
-            error=red.text(error, 1000),
+            error=_redact_tool_trace_text(name, red.text(error, 1000))
+            if name == "browser_fill" else red.text(error, 1000),
             attrs={
                 "tool": traced,
-                "arguments": redact_send_tool_trace_text(
+                "arguments": _redact_tool_trace_text(
                     name, red.text(params, tracing.MAX_MESSAGE_CHARS)
                 ),
             },
@@ -346,7 +353,7 @@ class TracingHook(AgentHook):
         if text_len is not None:
             attrs["text_len"] = int(text_len)
         if result:
-            redacted = redact_send_tool_trace_text(
+            redacted = _redact_tool_trace_text(
                 traced, red.text(result, tracing.MAX_MESSAGE_CHARS)
             )
             from hearth_nb.money_admin_privacy import redact_money_admin_tool_trace_text

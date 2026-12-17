@@ -62,6 +62,14 @@ LOCAL_ONLY_EGRESS_TOOLS = frozenset({
     "search_nearby",
 })
 TRACKED_EGRESS_TOOLS = USER_EGRESS_TOOLS | LOCAL_ONLY_EGRESS_TOOLS
+def user_egress_tool_allowed(tool: str) -> bool:
+    return tool in USER_EGRESS_TOOLS
+
+
+def _tracked_egress_tool(tool: str) -> bool:
+    return tool in TRACKED_EGRESS_TOOLS or user_egress_tool_allowed(tool)
+
+
 CHANNEL_EGRESS = frozenset({"telegram"})
 _SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
 _EGRESS_ENV = "HEARTH_EGRESS_LOG"
@@ -202,7 +210,7 @@ def log_tool_phase(
     egress_hosts: Iterable[str] | None = None,
     local_only: bool = False,
 ) -> None:
-    if phase not in {"start", "end"} or tool not in TRACKED_EGRESS_TOOLS:
+    if phase not in {"start", "end"} or not _tracked_egress_tool(tool):
         raise ValueError(f"bad tool phase {phase!r} / {tool!r}")
     if not call_id.strip():
         raise ValueError("call_id required")
@@ -235,7 +243,7 @@ def log_tool_phase(
 
 
 def log_tool_redirect(tool: str, from_host: str, to_host: str) -> None:
-    if tool not in USER_EGRESS_TOOLS:
+    if not user_egress_tool_allowed(tool):
         raise ValueError(f"bad tool redirect {tool!r}")
     call_id = current_tool_call_id()
     if not call_id:
@@ -436,7 +444,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             or not isinstance(tool, str)
             or not isinstance(call_id, str)
             or not isinstance(pid, int)
-            or tool not in TRACKED_EGRESS_TOOLS
+            or not _tracked_egress_tool(tool)
             or ts is None
         ):
             continue
@@ -1037,7 +1045,7 @@ def _classify(
     if isinstance(call_id, str) and call_id.strip():
         span = spans.get(call_id)
         if span is not None and ts is not None and _span_open_at(span, ts):
-            if span.tool in USER_EGRESS_TOOLS:
+            if user_egress_tool_allowed(span.tool):
                 if _loopback_connect_allowed(host, port, labels):
                     return True, "tool-loopback"
                 if _tool_destination_allowed(span, labels, ip_cache):

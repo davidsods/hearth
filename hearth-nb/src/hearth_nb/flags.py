@@ -103,6 +103,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_APPLE_NOTES_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-112"),
     FlagSpec("HEARTH_NB_BACKUP_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-105"),
     FlagSpec("HEARTH_NB_BRIEFING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-61"),
+    FlagSpec("HEARTH_NB_BROWSER_ACTIONS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-289"),
     FlagSpec("HEARTH_NB_BROWSER_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-227"),
     FlagSpec("HEARTH_NB_CALENDAR_READ_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-91"),
     FlagSpec("HEARTH_NB_CALENDAR_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-97"),
@@ -442,6 +443,10 @@ def is_flag_enabled(name: str) -> bool:
 def goals_enabled() -> bool:
     """Whether HEA-54 goal turns and check-ins are enabled."""
     return flag_env_value("HEARTH_NB_GOALS_ENABLED")
+
+
+def nb_browser_actions_enabled() -> bool:
+    return flag_env_value("HEARTH_NB_BROWSER_ENABLED") and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
 
 
 def flag_env_value(name: str) -> bool:

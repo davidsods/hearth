@@ -15,7 +15,7 @@ from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import WEATHER_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import CHANNEL_EGRESS
-from hearth_nb.egress_policy import USER_EGRESS_TOOLS
+from hearth_nb.egress_policy import user_egress_tool_allowed
 from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.google.flags import nb_google_connect_enabled
 from hearth_nb.egress_hosts import GOOGLE_CONNECT_HOSTS
@@ -99,7 +99,7 @@ def evaluate_connect_destination(
 
 
 def ipc_tool_span_valid(tool: str) -> bool:
-    return tool in USER_EGRESS_TOOLS
+    return user_egress_tool_allowed(tool)
 
 
 def ipc_channel_span_valid(channel: str) -> bool:

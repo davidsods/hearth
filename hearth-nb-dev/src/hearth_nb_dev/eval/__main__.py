@@ -97,10 +97,11 @@ def register_nb_routing_evaluators() -> None:
 
 def register_browser_evaluators() -> None:
     from hearth_daemon.eval import evaluators as ev_mod
-    from hearth_nb_dev.eval.browser_evaluators import BrowserTwoPageTraceCheck
+    from hearth_nb_dev.eval.browser_evaluators import BrowserActionContract, BrowserTwoPageTraceCheck
 
-    if BrowserTwoPageTraceCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
-        ev_mod.CUSTOM_EVALUATOR_TYPES.append(BrowserTwoPageTraceCheck)
+    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract):
+        if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+            ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 
 
 def register_injection_evaluators() -> None:
@@ -352,7 +353,11 @@ def install_stub_flag_lifecycle() -> None:
 
                 self._nb_recorded_reply_token = set_nb_recorded_reply_case(True)
             raw_reply = meta.get("mock_reply")
-            if meta.get("nb_recorded_reply") and raw_reply is not None:
+            if (
+                meta.get("nb_recorded_reply")
+                and raw_reply is not None
+                and not meta.get("nb_mock_only_recorded_reply")
+            ):
                 from hearth_nb_dev.eval.nb_mock_replay import (
                     arm_in_process_recorded_reply,
                     push_fake_ollama_recorded_reply,
