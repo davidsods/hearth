@@ -505,7 +505,7 @@ try:  # opentelemetry-sdk (Apache-2.0) — required dependency; guarded so traci
     )
     from opentelemetry.sdk.trace.sampling import ALWAYS_ON
     from opentelemetry.sdk.resources import Resource
-    from opentelemetry.trace import StatusCode
+    from opentelemetry.trace import Status, StatusCode
 
     _OTEL_OK = True
 except Exception:  # pragma: no cover - only when the SDK is missing
@@ -569,14 +569,19 @@ def _redact_deferred_calls(raw: Any) -> Any:
     return _to_json(clean) if encoded else clean
 
 
-def _redact_span_attributes(attrs: Mapping[str, Any]) -> dict[str, Any]:
+def _redact_span_attributes(
+    attrs: Mapping[str, Any], span_name: str = ""
+) -> dict[str, Any]:
     clean = {key: value for key, value in attrs.items() if key not in _DROP_ATTRS}
     for key in ("gen_ai.input.messages", "gen_ai.output.messages"):
         if key in clean:
             clean[key] = redact_message_tool_calls(clean[key])
     if "final_result" in clean:
         clean["final_result"] = _redact_deferred_calls(clean["final_result"])
-    if clean.get("gen_ai.tool.name") == "browser_fill":
+    if (
+        clean.get("gen_ai.tool.name") == "browser_fill"
+        or _span_name_is_browser_fill(span_name)
+    ):
         for key in ("gen_ai.tool.call.arguments", "tool_arguments"):
             if key in clean:
                 args = redact_tool_call_args("browser_fill", clean[key])
@@ -589,9 +594,9 @@ def _redact_span_attributes(attrs: Mapping[str, Any]) -> dict[str, Any]:
 
 def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
     """Turn an OTel span (PydanticAI or Hearth) into a compact, redacted row."""
-    attrs = _redact_span_attributes(span.attributes or {})
-    op = str(attrs.get("gen_ai.operation.name") or "")
     name = span.name or ""
+    attrs = _redact_span_attributes(span.attributes or {}, name)
+    op = str(attrs.get("gen_ai.operation.name") or "")
     out: dict[str, Any] = {}
     if op == "chat" or name.startswith("chat "):
         kind = "model"
@@ -644,13 +649,15 @@ def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
 
     error = None
     status = "ok"
+    fill_tied = _fill_exception_tied(span)
     try:
         if span.status is not None and span.status.status_code == StatusCode.ERROR:
             status = "error"
             error = span.status.description or None
+            if fill_tied and error is not None:
+                error = "[REDACTED]"
     except Exception:  # pragma: no cover
         pass
-    fill_tied = _fill_exception_tied(span)
     for ev in getattr(span, "events", None) or []:
         if ev.name == "exception":
             ea = dict(ev.attributes or {})
@@ -674,9 +681,20 @@ def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
     }
 
 
+def _span_name_is_browser_fill(name: Any) -> bool:
+    """Match tool spans named for browser_fill (e.g. 'execute_tool browser_fill')."""
+    parts = str(name or "").split()
+    return bool(parts) and parts[-1] == "browser_fill" and (
+        len(parts) == 1 or parts[0] in {"execute_tool", "running"}
+    )
+
+
 def _fill_exception_tied(span: Any) -> bool:
     attrs = span.attributes or {}
-    return attrs.get("gen_ai.tool.name") == "browser_fill" or any(
+    return (
+        attrs.get("gen_ai.tool.name") == "browser_fill"
+        or _span_name_is_browser_fill(getattr(span, "name", ""))
+    ) or any(
         ev.name == "exception"
         and any(
             "browser_fill" in str(dict(ev.attributes or {}).get(key, ""))
@@ -695,13 +713,17 @@ def _redact_fill_exception_attrs(attrs: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-type]
-    """Serialize safe attributes before forwarding an ended span to the exporter."""
+    """Redact span data before forwarding an ended span to the exporter."""
 
     def on_end(self, span: ReadableSpan) -> None:
         try:
-            attrs = _redact_span_attributes(span.attributes or {})
+            attrs = _redact_span_attributes(span.attributes or {}, span.name or "")
             events = span.events
-            if events and _fill_exception_tied(span):
+            status = span.status
+            fill_tied = _fill_exception_tied(span)
+            if fill_tied and status is not None and status.description:
+                status = Status(status.status_code, "[REDACTED]")
+            if events and fill_tied:
                 from opentelemetry.sdk.trace import Event
 
                 events = tuple(
@@ -713,7 +735,7 @@ class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-t
                     if ev.name == "exception" else ev
                     for ev in events
                 )
-            if attrs != span.attributes or events != span.events:
+            if attrs != span.attributes or events != span.events or status is not span.status:
                 span = ReadableSpan(
                     name=span.name,
                     context=span.context,
@@ -723,7 +745,7 @@ class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-t
                     events=events,
                     links=span.links,
                     kind=span.kind,
-                    status=span.status,
+                    status=status,
                     start_time=span.start_time,
                     end_time=span.end_time,
                     instrumentation_scope=span.instrumentation_scope,
