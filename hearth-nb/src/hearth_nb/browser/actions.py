@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Any, Literal
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
+
+from hearth_nb.flags import nb_browser_actions_enabled
+
+if TYPE_CHECKING:
+    from hearth_nb.approvals import ApprovalGate
 
 ActionKind = Literal["click", "fill", "submit"]
 ActionClassification = Literal["read", "needs_confirm"]
@@ -160,15 +165,70 @@ class _BrowserActionTool(Tool):
         return super().validate_params(params)
 
     async def execute(self, **kwargs: Any) -> ToolResult:
-        # Live sessions supply no code-checkable snapshot for action classification.
-        classification = classify_action(None, self.kind, kwargs.get("target"))
+        return await self.execute_with_gate(None, "", kwargs)
+
+    async def execute_with_gate(self, gate: ApprovalGate | None, chat_id: str, args: dict) -> ToolResult:
+        from hearth_nb.approvals import ImpactTag, current_approval_user_id
+        from hearth_nb.browser.runtime import browser_session
+        from hearth_nb.documents.sanitize import sanitize_document_text
+        from hearth_nb.secret_redaction import redact_secrets
+
+        target = args.get("target")
+        snapshot = None
+        if gate is not None and nb_browser_actions_enabled() and isinstance(target, str) and _TARGET.fullmatch(target):
+            capture = getattr(browser_session(), "action_snapshot", None)
+            if capture is not None:
+                try:
+                    snapshot = await capture(target)
+                except Exception:
+                    pass  # Inspection errors can include page or field contents.
+        classification = classify_action(snapshot, self.kind, target)
         try:
-            _validate_action_args(self.kind, kwargs)
+            _validate_action_args(self.kind, args)
         except ValueError:
             return ToolResult.error("TOOL_ERROR: Invalid browser action arguments.")
-        if classification == "needs_confirm":
+        if classification != "needs_confirm":
+            return ToolResult.error("TOOL_ERROR: Browser action execution is not available yet. No action was run.")
+        element = snapshot.find(target) if snapshot is not None else None
+        if element is None or gate is None:
             return ToolResult.error(ACTION_REFUSAL)
-        return ToolResult.error("TOOL_ERROR: Browser action execution is not available yet. No action was run.")
+        form = element.form
+        value = args.get("value", "")
+        values = {value, *(field_value for _, field_value in form.fields)} if form else {value}
+
+        def redact(text: str) -> str:
+            for raw in sorted(values - {""}, key=lambda raw: (-len(raw), raw)):
+                text = text.replace(raw, "[redacted]")
+            return redact_secrets(" ".join(sanitize_document_text(text).split()))[:240]
+
+        try:
+            page = snapshot.url
+            action = form.action_url if form else element.navigation_url or page
+            _page_host(page)
+            metadata = {
+                "kind": self.kind, "host": redact(_page_host(action)), "target": redact(target),
+                "page": redact(urlsplit(page)._replace(query="", fragment="").geturl()),
+                "form_action": redact(urlsplit(action)._replace(query="", fragment="").geturl()) if form else None,
+                "method": redact(form.method) if form else None,
+                "fields": [(redact(name), len(raw)) for name, raw in form.fields] if form else [],
+                "field_label": redact(element.label or dict(element.attrs).get("name") or target),
+                "value_length": len(value) if self.kind == "fill" else None,
+            }
+            summary = f"Browser {self.kind} {metadata['target']} on {metadata['page']}"
+            if form:
+                summary += f"\nForm {metadata['method']} {metadata['form_action']}"
+            if self.kind == "fill":
+                summary += f"\n{metadata['field_label']}: <{len(value)} characters>"
+            prompt = gate.request(
+                chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=current_approval_user_id(""),
+                summary=summary, payload=metadata,
+                private_plan={"kind": self.kind, "args": args, "page": page, "element": asdict(element)},
+            )
+        except Exception:
+            return ToolResult.error(ACTION_REFUSAL)
+        if not prompt.startswith("I need your approval"):
+            return ToolResult.error(prompt)
+        return ToolResult(f"APPROVAL_REQUIRED — do not claim the action completed. Tell the user: {prompt}")
 
 
 class BrowserClickTool(_BrowserActionTool):

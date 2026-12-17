@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES as REMINDER_INTENT_TOOLS
@@ -39,12 +40,17 @@ SPREADSHEET_INTENT_TOOLS = frozenset({"query_spreadsheet"})
 def web_research_tool_allowlist(user_text: str) -> frozenset[str]:
     """Tool names for ``TurnIntent.WEB_RESEARCH`` after URL vs search routing."""
     from hearth_nb.browser.flags import nb_browser_enabled
+    from hearth_nb.flags import nb_browser_actions_enabled
     from hearth_nb.turn_policy import (
         user_message_contains_https_url,
         user_message_wants_browser_read_turn,
     )
 
     stripped = (user_text or "").strip()
+    if nb_browser_actions_enabled():
+        action = re.match(r"(?:browser_)?(fill|click|submit)\b", stripped, re.I)
+        if action:
+            return BROWSER_READ_INTENT_TOOLS | {f"browser_{action[1].lower()}"}
     if nb_browser_enabled() and user_message_wants_browser_read_turn(stripped):
         return BROWSER_READ_INTENT_TOOLS
     fetch_only = user_message_contains_https_url(stripped)

@@ -20,6 +20,7 @@ from hearth_nb.approval_prompt import (
     format_gate_approval_prompt,
 )
 from hearth_nb.approvals_store import (
+    BROWSER_APPROVAL_TOOLS,
     CALENDAR_APPROVAL_TOOLS,
     PERSISTED_ONLY_APPROVAL_TOOLS,
     SEND_APPROVAL_TTL_SECONDS,
@@ -29,7 +30,7 @@ from hearth_nb.approvals_store import (
     ClaimKind,
     approval_deadline_elapsed,
 )
-from hearth_nb.flags import flag_env_value
+from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 from hearth_nb.store.migrate import apply_migrations
 
@@ -166,6 +167,8 @@ def approvable_tool_names() -> frozenset[str]:
 
 
 def uses_bound_approval_id(action_type: str) -> bool:
+    if action_type in BROWSER_APPROVAL_TOOLS:
+        return nb_browser_actions_enabled()
     if _organize_binding(action_type) or action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
         return True
     if persisted_approvals_enabled():
@@ -253,7 +256,10 @@ def should_block_undelivered_confirm(
 
 def _side_store_binding(action_type: str) -> bool:
     """Tools that use the shared persisted ApprovalsStore with the global flag off."""
-    return action_type == "send_outbound_message" or _legacy_bound_reply(action_type)
+    return (
+        action_type == "send_outbound_message" or _legacy_bound_reply(action_type)
+        or (action_type in BROWSER_APPROVAL_TOOLS and nb_browser_actions_enabled())
+    )
 
 
 def _approval_prompt_text(
@@ -583,6 +589,8 @@ class ApprovalGate:
         row = self._store.get_pending_for_chat(str(chat_id))
         if row is None or row.status != ApprovalStatus.PENDING.value:
             return None
+        if row.tool in BROWSER_APPROVAL_TOOLS and not nb_browser_actions_enabled():
+            return None
         return self._pending_from_row(row)
 
     def _legacy_get_pending(self, chat_id: str) -> PendingAction | None:
@@ -645,6 +653,8 @@ class ApprovalGate:
             row = store.get_by_id(str(approval_id))
             if row is None or str(row.chat_id) != str(chat_id):
                 continue
+            if row.tool in BROWSER_APPROVAL_TOOLS:
+                return  # The outbound receipt already carries the closing message ID.
             extra = dict(row.extra)
             extra["confirm_message_id"] = mid
             store.update_extra(str(approval_id), extra)
@@ -674,6 +684,12 @@ class ApprovalGate:
         row = self._approval_row_by_id(str(approval_id))
         if row is None:
             return _FORGED_MESSAGE
+        if row.tool in BROWSER_APPROVAL_TOOLS:
+            if user_id in {"", "None"} or telegram_forwarded or message_id not in row.extra.get("send_confirm_message_ids", ()):
+                return _FORGED_MESSAGE
+            return self.handle_user_reply(
+                chat_id, f"{'yes' if approved else 'no'}:{approval_id}", user_id=user_id,
+            ) or _FORGED_MESSAGE
         if str(row.chat_id) != str(chat_id) or str(row.user_id) != uid:
             return _FORGED_MESSAGE
         pending = self._pending_from_row(row)
@@ -798,7 +814,17 @@ class ApprovalGate:
         summary: str,
         payload: dict[str, Any] | None = None,
         user_id: str | None = None,
+        private_plan: dict[str, Any] | None = None,
     ) -> str:
+        if action_type in BROWSER_APPROVAL_TOOLS:
+            store = self._approval_store_for(action_type)
+            if not nb_browser_actions_enabled() or store is None or not user_id or private_plan is None:
+                return "I can't save a browser approval without a verified plan and sender."
+            approval_id = store.insert_pending(
+                tool=action_type, args=payload or {}, description=summary, impact=impact.value,
+                chat_id=chat_id, user_id=user_id, private_plan=private_plan,
+            )
+            return _approval_prompt_text(impact, summary, replaced_summary=None, approval_id=approval_id)
         if _organize_binding(action_type):
             store = self._approval_store_for(action_type)
             if store is None:
@@ -1076,7 +1102,7 @@ class ApprovalGate:
         payload.setdefault("confirm_shown", False)
         payload.setdefault("confirm_delivered_at", "")
         payload.setdefault("confirm_prompt", "")
-        if _organize_binding(row.tool):
+        if _organize_binding(row.tool) or row.tool in BROWSER_APPROVAL_TOOLS:
             payload["confirm_prompt"] = _approval_prompt_text(
                 impact, row.description, replaced_summary=None, approval_id=row.id
             )
@@ -1290,7 +1316,29 @@ class ApprovalGate:
         if expected_approval_id is not None and (
             not expected_approval_id or pending is None or pending.action_id != expected_approval_id
         ):
+            if pending is not None and pending.action_type in BROWSER_APPROVAL_TOOLS:
+                return f"That browser approval changed. Review the current request and reply yes:{pending.action_id}."
             return _APPROVAL_CHANGED_MESSAGE
+        browser_id = self.browser_reply_id(chat_id, text, pending)
+        if browser_id:
+            from hearth_nb.send_turn import in_media_caption_turn
+
+            if not user_id or in_media_caption_turn():
+                return "Browser approval requires a text reply from the requesting sender."
+            store = self._organize_store
+            assert store is not None
+            decision = parse_bound_confirmation(text)
+            if decision is None:
+                return _shortcut_confirm_reply(pending) if pending else _FORGED_MESSAGE
+            approved, bound_id = decision
+            if approved:
+                return store.claim_browser(
+                    browser_id, str(chat_id), str(user_id), bound=bound_id is not None,
+                    message_id=next(filter(None, reversed(telegram_message_ids)), None)
+                    if telegram_message_ids else None,
+                )
+            kind, row = store.claim_for_deny(browser_id, chat_id=chat_id, user_id=user_id)
+            return "Cancelled. No browser action was run." if kind == "ok" and row else _FORGED_MESSAGE
         if (
             telegram_message_ids is not None
             and pending is not None
@@ -1341,6 +1389,22 @@ class ApprovalGate:
                         return _FORGED_MESSAGE
             return self._legacy_handle_user_reply(chat_id, pending, text, user_id=user_id)
         return self._persisted_handle_user_reply(chat_id, pending, text, user_id=user_id)
+
+    def browser_reply_id(self, chat_id: str, text: str, pending: PendingAction | None) -> str | None:
+        store = self._organize_store
+        if store is None or not nb_browser_actions_enabled():
+            return None
+        decision = parse_bound_confirmation(text)
+        if decision and decision[1]:
+            row = store.get_by_id(decision[1])
+            if row and row.tool in BROWSER_APPROVAL_TOOLS:
+                return row.id
+            return None
+        if pending and pending.action_type in BROWSER_APPROVAL_TOOLS:
+            return pending.action_id
+        if pending is None and decision and decision[0]:
+            return store.recent_invalidated_browser_id(chat_id)
+        return None
 
     def _with_persisted_store(self, store: ApprovalsStore, fn: Callable[[], str | None]) -> str | None:
         if self._persisted and self._store is store:

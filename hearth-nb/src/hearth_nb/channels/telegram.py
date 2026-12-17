@@ -52,6 +52,8 @@ from hearth_nb.app import (
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.approvals import ApprovalGate, pending_approval_owner_user_id
+from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
+from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_confirm import (
     LEGACY_CALLBACK_ANSWER,
@@ -570,7 +572,7 @@ class HearthTelegramChannel(TelegramChannel):
                 gate = approval_gate_for(self._settings)
                 reply = gate.handle_approval_callback(
                     chat_id=str(chat_id),
-                    user_id=tapping_user,
+                    user_id=str(getattr(user, "id", "")),
                     approved=approved,
                     approval_id=approval_id,
                     message_id=getattr(message, "message_id", None),
@@ -1226,7 +1228,9 @@ async def _deliver_turn_body(
         meta.get("telegram_forwarded") and confirmation is not None and confirmation[0]
     )
     # chat() checks approvals again, even if there is no pending approval here.
-    if gate.has_pending(chat_id) or forwarded_approval:
+    browser_enabled = nb_browser_actions_enabled()
+    browser_reply = browser_enabled and gate.browser_reply_id(chat_id, message.content, gate.get_pending(chat_id))
+    if gate.has_pending(chat_id) or forwarded_approval or browser_reply:
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1243,7 +1247,7 @@ async def _deliver_turn_body(
         )
         decision: str | None = None
         try:
-            if forwarded_approval:
+            if forwarded_approval or (browser_reply and uncertain_confirmation):
                 if pending_before is not None:
                     decision = _shortcut_confirm_reply(pending_before)
             elif send_pending and pending_before is not None:
@@ -1260,15 +1264,15 @@ async def _deliver_turn_body(
                         acting_user_id=approval_user_id,
                     )
             if decision is None and not forwarded_approval:
-                if pending_before is None:
+                if pending_before is None and not browser_reply:
                     if confirmation is not None and not uncertain_confirmation:
                         decision = _APPROVAL_CHANGED_MESSAGE
                 elif not send_pending or confirmation is not None:
                     decision = gate.handle_user_reply(
                         chat_id,
                         message.content,
-                        user_id=approval_user_id,
-                        expected_approval_id=pending_before.action_id,
+                        user_id=meta.get("user_id") if browser_enabled else approval_user_id,
+                        expected_approval_id=pending_before.action_id if pending_before else None,
                         telegram_message_ids=(meta.get("message_id"), meta.get("reply_to_message_id")),
                         telegram_callback=bool(meta.get("is_callback")),
                     )
@@ -1291,7 +1295,7 @@ async def _deliver_turn_body(
             )
             send_confirm = (
                 pending_for_confirm is not None
-                and pending_for_confirm.action_type == "send_outbound_message"
+                and pending_for_confirm.action_type in BROWSER_APPROVAL_TOOLS | {"send_outbound_message"}
             )
             try:
                 await channel.send(
@@ -1323,7 +1327,7 @@ async def _deliver_turn_body(
                 chat_id,
                 message.content,
                 decision,
-                redact_send_history=send_pending or approval_changed,
+                redact_send_history=send_pending or approval_changed or bool(browser_reply),
             )
             return
         if not send_pending:
@@ -1388,7 +1392,7 @@ async def _deliver_turn_body(
             reply_target_text=reply_target_text,
             integrity_state=integrity_state,
             prior_messages=prior_messages,
-            user_id=approval_user_id,
+            user_id=meta.get("user_id") if browser_enabled else approval_user_id,
             prefetch_eligible=telegram_prefetch_eligible(meta),
         )
     except Exception:
@@ -1411,7 +1415,7 @@ async def _deliver_turn_body(
     )
     send_confirm = (
         pending_for_confirm is not None
-        and pending_for_confirm.action_type == "send_outbound_message"
+        and pending_for_confirm.action_type in BROWSER_APPROVAL_TOOLS | {"send_outbound_message"}
     )
     heard = (meta or {}).get("voice_heard_for_note")
     if isinstance(heard, str) and heard.strip():

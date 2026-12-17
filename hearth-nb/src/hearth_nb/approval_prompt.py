@@ -215,6 +215,10 @@ def merge_model_reply_with_approval_prompt(
     prompt = _canonical_approval_prompt_from_results(tool_results)
     if not prompt:
         return reply
+    from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
+
+    if any(rec.name in BROWSER_APPROVAL_TOOLS and rec.status == "approval_required" for rec in tool_results):
+        return prompt
     body = (reply or "").strip()
     if not body:
         return prompt
@@ -263,6 +267,7 @@ def telegram_outbound_is_literal_approval_confirm(text: str) -> bool:
 def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str) -> str:
     """Telegram safety net: pending confirm from gate args, not model wording."""
     from hearth_nb.shortcut_reply import deliver_pending_shortcut_confirm
+    from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
 
     pending = gate.get_pending(str(chat_id))
     if pending is None:
@@ -270,6 +275,8 @@ def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str)
     if pending.action_type == "run_shortcut":
         return deliver_pending_shortcut_confirm(gate, chat_id, reply)
     stored = str(pending.payload.get("confirm_prompt") or "").strip()
+    if pending.action_type in BROWSER_APPROVAL_TOOLS:
+        return stored
     prompt = stored or format_gate_approval_prompt(pending)
     text = reply or ""
     if prompt and prompt not in text:

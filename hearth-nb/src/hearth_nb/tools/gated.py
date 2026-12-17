@@ -189,8 +189,16 @@ class ApprovalGatedTool(Tool):
         return loop.run_until_complete(coro)
 
     async def execute(self, **kwargs: Any) -> ToolResult:
+        from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
         from hearth_nb.channels.telegram_progress import notify_telegram_tool_start
+        from hearth_nb.flags import nb_browser_actions_enabled
 
+        if self._inner.name in BROWSER_APPROVAL_TOOLS and nb_browser_actions_enabled():
+            from hearth_nb.browser.actions import _BrowserActionTool
+
+            if isinstance(self._inner, _BrowserActionTool):
+                await notify_telegram_tool_start(self._inner.name)
+                return await self._inner.execute_with_gate(self._gate, self._chat_id, kwargs)
         kwargs = dict(kwargs)
         self._inject_server_hearth_kwargs(kwargs)
         await notify_telegram_tool_start(self._inner.name)

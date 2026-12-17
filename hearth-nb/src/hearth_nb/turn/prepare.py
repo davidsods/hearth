@@ -11,6 +11,7 @@ from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.approvals import ApprovalGate
+from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
     ReminderTurnContext,
@@ -72,6 +73,7 @@ async def prepare_turn_context(
             or nb_apple_reminders_enabled()
             or nb_calendar_write_enabled()
             or persisted_approvals_enabled()
+            or nb_browser_actions_enabled()
         ):
             from hearth_nb.channels.telegram_approvals import approval_gate_for
 
@@ -80,13 +82,16 @@ async def prepare_turn_context(
         from hearth_nb.approvals import current_approval_user_id, parse_bound_confirmation
 
         parsed_bound = parse_bound_confirmation(user_text)
-        if parsed_bound is not None and parsed_bound[1] is not None:
-            pending = approval_gate.get_pending(chat_id)
+        bound_id = parsed_bound[1] if parsed_bound else None
+        browser_enabled = nb_browser_actions_enabled()
+        pending = approval_gate.get_pending(chat_id) if bound_id or browser_enabled else None
+        browser_reply = browser_enabled and approval_gate.browser_reply_id(chat_id, user_text, pending)
+        if browser_reply or bound_id:
             redact_send_history = (
                 pending is not None and pending.action_type == "send_outbound_message"
             )
-            if not redact_send_history:
-                bound_row = approval_gate._approval_row_by_id(parsed_bound[1])
+            if not redact_send_history and bound_id and not browser_reply:
+                bound_row = approval_gate._approval_row_by_id(bound_id)
                 redact_send_history = (
                     bound_row is not None
                     and bound_row.chat_id == chat_id
@@ -94,7 +99,7 @@ async def prepare_turn_context(
                 )
             from hearth_nb.send_turn import in_media_caption_turn
 
-            if parsed_bound[0] and redact_send_history and in_media_caption_turn():
+            if parsed_bound and parsed_bound[0] and redact_send_history and in_media_caption_turn():
                 # Captions carry no validated reply target: never approve a send.
                 from hearth_nb.approvals import _FORGED_MESSAGE, _shortcut_confirm_reply
 
@@ -105,7 +110,7 @@ async def prepare_turn_context(
                 bound_reply = approval_gate.handle_user_reply(
                     chat_id,
                     user_text,
-                    user_id=str(user_id or current_approval_user_id(chat_id)),
+                    user_id=user_id,
                 )
             if bound_reply is not None:
                 ctx = TurnContext(
@@ -130,7 +135,7 @@ async def prepare_turn_context(
                     reply_target_text=reply_target_text,
                     user_id=user_id,
                 )
-                return ctx, bound_reply, redact_send_history, None
+                return ctx, bound_reply, redact_send_history or bool(browser_reply), None
     if approval_gate is not None and approval_gate.has_pending(chat_id):
         from hearth_nb.approvals import current_approval_user_id
 
@@ -212,7 +217,7 @@ async def prepare_turn_context(
                 )
                 return ctx, reask, send_approval_turn, None
         pending_reply = approval_gate.handle_user_reply(
-            chat_id, user_text, user_id=approval_user
+            chat_id, user_text, user_id=user_id
         )
         if pending_reply is not None:
             ctx = TurnContext(

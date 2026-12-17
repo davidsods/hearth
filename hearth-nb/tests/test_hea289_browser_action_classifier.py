@@ -231,6 +231,7 @@ def test_action_refuses_with_matching_delivered_pending_approval(enable_actions,
     )
     assert store.mark_confirm_delivered_if_pending(
         approval_id, chat_id="chat", user_id="sender", delivered_at=datetime.now(UTC).isoformat(),
+        message_ids=[1],
     )
     pending = store.get_by_id(approval_id)
     assert pending is not None and pending.status == ApprovalStatus.PENDING

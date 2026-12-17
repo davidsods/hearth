@@ -788,8 +788,10 @@ async def chat(
 
     settings, config = bootstrap_hearth_nb(settings)
     from hearth_nb.approvals import bind_approval_user_id
+    from hearth_nb.flags import nb_browser_actions_enabled
 
-    bind_approval_user_id(str(user_id if user_id is not None else chat_id))
+    fallback_user = "" if nb_browser_actions_enabled() else chat_id
+    bind_approval_user_id(str(user_id if user_id is not None else fallback_user))
     if (
         model_user_text is None
         and inbound_document_view is None
