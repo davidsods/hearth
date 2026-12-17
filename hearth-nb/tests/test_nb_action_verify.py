@@ -28,6 +28,10 @@ from hearth_nb.browser.content import (
     wrap_browser_page_for_tool,
 )
 from hearth_nb.browser.evidence import PageObservation, visible_char_count
+from hearth_nb.browser.flags import browser_disabled_message
+from hearth_nb.browser.runtime import begin_browser_turn, close_browser_turn_session, set_browser_session
+from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL
+from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.secret_redaction import redact_secrets
@@ -288,17 +292,101 @@ def test_url_less_browser_failure_corrects_fabricated_title(
     ) == MSG_WEB
 
 
+_BROWSER_LINKS_PROMPT = f"Open {_BROWSER_URL} in your browser and tell me what links are on it."
+_NO_LINKS_REPLY = "There are no links on this page."
+
+
+def _finalize_browser_links_reply(
+    monkeypatch: pytest.MonkeyPatch, backend: FakeBrowserBackend, reply: str
+) -> str:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    observations: list[PageObservation] = []
+
+    async def run_tools() -> list[ToolResultRecord]:
+        begin_browser_turn(_BROWSER_LINKS_PROMPT, page_observations=observations)
+        set_browser_session(backend)
+        try:
+            opened = await BrowserOpenTool().execute(url=_BROWSER_URL)
+            links = await BrowserFindLinksTool().execute()
+            return [
+                classify_tool_result("browser_open", str(opened)),
+                classify_tool_result("browser_find_links", str(links)),
+            ]
+        finally:
+            await close_browser_turn_session()
+
+    records = asyncio.run(run_tools())
+    assert all(record.status == "ok" for record in records)
+    return finalize_turn_reply(
+        _BROWSER_LINKS_PROMPT, reply, tool_results=records, page_observations=observations
+    )
+
+
+def test_browser_find_links_zero_links_is_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeBrowserBackend(fixtures={_BROWSER_URL: "<p>A page with readable text.</p>"})
+
+    assert _finalize_browser_links_reply(monkeypatch, backend, _NO_LINKS_REPLY) == _NO_LINKS_REPLY
+
+
+def test_browser_find_links_zero_links_after_same_host_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
+    final_url = _BROWSER_URL + "/redirected"
+
+    class RedirectBackend(FakeBrowserBackend):
+        async def open_url(self, url, *, tool, scope):
+            assert scope.note_open(url, tool=tool) is None
+            assert scope.allow_top_level_request(url)
+            assert scope.allow_redirect_hop(url, final_url, tool=tool)
+            assert scope.allow_top_level_request(final_url)
+            scope.finish_open(success=True)
+            self.page = BrowserPageState(final_url, text="A page with readable text.", links=())
+            return self.page
+
+    reply = f"{_NO_LINKS_REPLY} I opened {_BROWSER_URL} and reached {final_url}."
+    assert _finalize_browser_links_reply(monkeypatch, RedirectBackend(), reply) == _NO_LINKS_REPLY
+
+
 @pytest.mark.parametrize(
-    ("last_tool", "result", "status"),
+    "result", [READ_ONLY_NAVIGATION_REFUSAL, browser_disabled_message(), "Links unavailable on this page"]
+)
+def test_browser_find_links_errors_still_fail(monkeypatch: pytest.MonkeyPatch, result: str) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    page = wrap_browser_page_for_tool(_BROWSER_URL, "Documentation example domain")
+    opened = classify_tool_result("browser_open", f"Opened {_BROWSER_URL}\n\n{page}")
+    if result == browser_disabled_message():
+        monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
+    failed = classify_tool_result("browser_find_links", result)
+
+    assert failed.status == "error"
+    assert verify_claimed_actions(
+        _BROWSER_LINKS_PROMPT, "Here is a link: https://example.com/details", tool_results=[opened, failed]
+    ) == MSG_WEB
+
+
+def test_browser_find_links_zero_links_blocks_invented_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeBrowserBackend(fixtures={_BROWSER_URL: "<p>A page with readable text.</p>"})
+    reply = f"[Details]({_BROWSER_URL}/details)"
+
+    assert _finalize_browser_links_reply(monkeypatch, backend, reply) == _NO_LINKS_REPLY
+
+
+def test_browser_find_links_passes_reply_with_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = FakeBrowserBackend(fixtures={_BROWSER_URL: '<a href="/details">Details</a>'})
+    reply = f"[Details]({_BROWSER_URL}/details)"
+
+    assert _finalize_browser_links_reply(monkeypatch, backend, reply) == reply
+
+
+@pytest.mark.parametrize(
+    ("last_tool", "result", "status", "expected"),
     [
-        ("browser_find_links", "TOOL_ERROR: Page unavailable.", "error"),
-        ("browser_read", "TOOL_ERROR: Page unavailable.", "error"),
-        ("browser_open", "TOOL_ERROR: Page unavailable.", "error"),
-        ("browser_find_links", "No links found on the page.", "ok"),
+        ("browser_find_links", "TOOL_ERROR: Page unavailable.", "error", MSG_WEB),
+        ("browser_read", "TOOL_ERROR: Page unavailable.", "error", MSG_WEB),
+        ("browser_open", "TOOL_ERROR: Page unavailable.", "error", MSG_WEB),
+        ("browser_find_links", "No links found on the page.", "ok", "There are no links on this page."),
     ],
 )
 def test_last_browser_failure_overrides_earlier_open_success(
-    monkeypatch: pytest.MonkeyPatch, last_tool: str, result: str, status: str
+    monkeypatch: pytest.MonkeyPatch, last_tool: str, result: str, status: str, expected: str
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     page = wrap_browser_page_for_tool(_BROWSER_URL, "Documentation example domain")
@@ -306,7 +394,7 @@ def test_last_browser_failure_overrides_earlier_open_success(
     failed = classify_tool_result(last_tool, result)
     assert failed.status == status
     prompt = f"Open {_BROWSER_URL}, follow the link, and tell me the title"
-    assert verify_claimed_actions(prompt, "Example Domains", tool_results=[opened, failed]) == MSG_WEB
+    assert verify_claimed_actions(prompt, "Example Domains", tool_results=[opened, failed]) == expected
     assert (
         verify_claimed_actions(prompt, _BROWSER_PAGE_CLAIM, tool_results=[opened])
         == _BROWSER_PAGE_CLAIM
