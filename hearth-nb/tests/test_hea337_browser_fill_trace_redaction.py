@@ -318,3 +318,35 @@ def test_overlong_fill_validation_error_is_redacted_everywhere(tmp_path, monkeyp
         retry = json.loads(model_row["attrs"]["input_messages"])[1]["parts"][0]
         assert retry["result"] == [{"type": "string_too_long"}]
         _assert_clean_db(runtime, _FILL, overlong)
+
+
+def test_fill_exception_status_description_is_redacted(tmp_path, monkeypatch):
+    runtime = tracing.TracingRuntime(tmp_path / "traces.db")
+    name = "execute_tool browser_fill"
+    attrs = {"gen_ai.tool.name": "browser_fill"}
+    error = ValueError(f"Unable to fill field with {_FILL}")
+    with closing(runtime.store):
+        with runtime.turn(source="test", channel="cli", chat_id="fill", user_message="Fill.") as turn:
+            pass
+        exported = _capture_exports(runtime, monkeypatch)
+        if runtime.tracer is not None:
+            from opentelemetry.trace import Status, StatusCode
+
+            with runtime.tracer.start_as_current_span(name, attributes=attrs) as span:
+                span.record_exception(error)
+                span.set_status(Status(StatusCode.ERROR, str(error)))
+            [out] = exported
+            assert out.status.status_code == StatusCode.ERROR
+            assert out.status.description == "[REDACTED]"
+            assert _FILL not in out.to_json()
+        else:
+            monkeypatch.setattr(tracing, "StatusCode", SimpleNamespace(ERROR="ERROR"), raising=False)
+
+        # Exercise an unprocessed span whose only error text is its description.
+        raw = _fake_span(name, attrs, turn.trace_id)
+        raw.status = SimpleNamespace(status_code=tracing.StatusCode.ERROR, description=str(error))
+        row = tracing.summarize_span(raw, runtime.redactor)
+        assert row["status"] == "error"
+        assert row["error"] == "[REDACTED]"
+        runtime.store.insert_span(row)
+        _assert_clean_db(runtime, _FILL)
