@@ -218,3 +218,41 @@ def test_greeting_while_handling_child_task_cancellation(provider) -> None:
 
     asyncio.run(run())
     provider.aclose.assert_awaited_once()
+
+
+def test_greeting_after_handling_own_task_cancellation(provider) -> None:
+    async def run() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.sleep(0)
+
+        assert await _chat("Hello", ToolRegistry()) == "Hello! How can I help?"
+
+    asyncio.run(run())
+    provider.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "cancel_target",
+    [
+        "hearth_nb.turn.pipeline.prefetch_urls_for_turn",
+        "hearth_nb.turn.handlers.agent_loop.AgentRunner.run",
+    ],
+    ids=["prefetch", "agent-loop"],
+)
+def test_child_task_cancellation_survives_provider_close_error(
+    provider, monkeypatch, cancel_target
+) -> None:
+    async def await_cancelled_child(*_args) -> None:
+        child = asyncio.create_task(asyncio.sleep(0))
+        child.cancel("child cancelled")
+        await child
+
+    monkeypatch.setattr(cancel_target, await_cancelled_child)
+    provider.aclose.side_effect = RuntimeError("provider close failed")
+
+    with pytest.raises(asyncio.CancelledError, match="child cancelled"):
+        asyncio.run(_chat("Tell me a joke", ToolRegistry()))
+    provider.aclose.assert_awaited_once()

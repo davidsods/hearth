@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from hearth_nb.turn.completion import (
     complete_approval_pending_path,
     complete_handler_path,
@@ -201,7 +203,11 @@ async def run_chat_handler_pipeline(
             approval_pending_reply,
             redact_send_history=approval_redact_send_history,
         )
+    cancellation: asyncio.CancelledError | None = None
     try:
         return await run_handler_pipeline(ctx)
+    except asyncio.CancelledError as exc:
+        cancellation = exc
+        raise
     finally:
-        await teardown_turn(ctx)
+        await teardown_turn(ctx, cancellation=cancellation)

@@ -53,11 +53,9 @@ async def teardown_browser_then_provider(
     reset_pref_memory: bool,
     reset_fetch: bool,
     reset_briefing: bool,
+    cancellation: asyncio.CancelledError | None = None,
 ) -> None:
     """Browser session always closes before the provider; fetch/briefing reset even on errors."""
-    # The turn task can already be cancelling when its finally block starts teardown.
-    task = asyncio.current_task()
-    cancellation = asyncio.CancelledError() if task is not None and task.cancelling() else None
     if reset_pref_memory:
         reset_preference_turn_memory(ctx.mem_token)
     if ctx.loop_token is not None:
@@ -117,7 +115,9 @@ async def reset_turn_context_vars(
     )
 
 
-async def teardown_turn(ctx: TurnContext) -> None:
+async def teardown_turn(
+    ctx: TurnContext, *, cancellation: asyncio.CancelledError | None = None
+) -> None:
     """Run full turn teardown once, even if a close raises or is cancelled."""
     if ctx.turn_torn_down:
         return
@@ -128,11 +128,14 @@ async def teardown_turn(ctx: TurnContext) -> None:
         reset_pref_memory=True,
         reset_fetch=True,
         reset_briefing=True,
+        cancellation=cancellation,
     )
 
 
-async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
-    await teardown_turn(ctx)
+async def cleanup_agent_loop_turn(
+    ctx: TurnContext, *, cancellation: asyncio.CancelledError | None = None
+) -> None:
+    await teardown_turn(ctx, cancellation=cancellation)
 
 
 async def complete_handler_path(
