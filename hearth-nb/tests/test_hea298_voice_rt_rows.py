@@ -161,19 +161,19 @@ def test_cli_combines_three_lanes_and_detects_leftover_audio(tmp_path):
         _seed(db, [("user", user), ("assistant", assistant)])
         args.extend(("--check", f"{case}={db}:{tmp_path / case}-data"))
 
-    good = _run(*args)
+    good = _run(*args, "--since", "2000-01-01T00:00:00+00:00")
     assert good.returncode == 0 and good.stdout.count("PASS ") == 3
 
     leftover = tmp_path / "noise-data" / "inbound-tmp" / "download" / "voice.WAV"
     leftover.parent.mkdir(parents=True)
     leftover.write_bytes(b"synthetic audio")
-    failed = _run(*args)
+    failed = _run(*args, "--since", "2000-01-01T00:00:00+00:00")
     assert failed.returncode == 1 and failed.stdout.count("PASS ") == 2
     assert "FAIL noise" in failed.stdout and "1 audio file(s) remain" in failed.stdout
 
     leftover.unlink()
     _seed(tmp_path / "noise" / "nb" / "hearth.db", [("user", ""), ("assistant", "Wrong reply")])
-    failed = _run(*args)
+    failed = _run(*args, "--since", "2000-01-01T00:00:00+00:00")
     assert failed.returncode == 1 and "does not match the no-speech reply" in failed.stdout
 
 
@@ -231,3 +231,32 @@ def test_history_write_failure_sends_one_reply_and_cleans_up(tmp_path, monkeypat
     channel.send.assert_awaited_once()
     assert channel.send.call_args.args[0].content == VOICE_EMPTY_TRANSCRIPT_REPLY
     assert list((settings.data_dir / "inbound-tmp").iterdir()) == []
+
+
+def test_cli_combined_requires_since_and_distinct_databases(tmp_path):
+    args = []
+    for case, user in (("two_plus_two", "What's 2 plus 2?"), ("silence", ""), ("noise", "")):
+        db = tmp_path / case / "nb" / "hearth.db"
+        reply = MATH_REPLY if case == "two_plus_two" else VOICE_EMPTY_TRANSCRIPT_REPLY
+        _seed(db, [("user", user), ("assistant", reply)])
+        args.extend(("--check", f"{case}={db}"))
+    missing_since = _run(*args)
+    assert missing_since.returncode == 2 and "requires --since" in missing_since.stderr
+    ok = _run(*args, "--since", "2000-01-01T00:00:00+00:00")
+    assert ok.returncode == 0 and ok.stdout.count("PASS ") == 3
+    same = tmp_path / "two_plus_two" / "nb" / "hearth.db"
+    dup = _run("--check", f"two_plus_two={same}", "--check", f"silence={same}", "--check", f"noise={same}",
+               "--since", "2000-01-01T00:00:00+00:00")
+    assert dup.returncode == 2 and "different lane database" in dup.stderr
+
+
+def test_cli_compares_stored_reply_with_observed_round_trip_reply(tmp_path):
+    db = tmp_path / "lane" / "nb" / "hearth.db"
+    _seed(db, [("user", "What's 2 plus 2?"), ("assistant", "It is 5, not 4.")])
+    mismatch = _run("--case", "two_plus_two", "--db", db, "--reply", "2 + 2 = 4")
+    assert mismatch.returncode == 1 and "differs from the reply" in mismatch.stdout
+    _seed(db, [("user", "What's 2 plus 2?"), ("assistant", MATH_REPLY)])
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"cases": [{"attempts": [{"reply_excerpt": MATH_REPLY}]}]}))
+    good = _run("--case", "two_plus_two", "--db", db, "--report", report)
+    assert good.returncode == 0 and good.stdout.startswith("PASS two_plus_two")

@@ -56,8 +56,12 @@ Use the matching case name (`two_plus_two`, `silence`, or `noise`).
 
 ```bash
 python3 scripts/hea298-voice-rt-rows.py --case two_plus_two \
-  --db "$lane_data_dir/nb/hearth.db" --data-dir "$lane_data_dir" --chat-id "$chat_id"
+  --db "$lane_data_dir/nb/hearth.db" --data-dir "$lane_data_dir" --chat-id "$chat_id" \
+  --since "$suite_started_at" --report "$roundtrip_report.json"
 ```
+
+`--since` rejects a pair written before the suite started, and `--report`
+compares the stored assistant row with the reply the round trip observed.
 
 If the database has only one Hearth chat, `--chat-id` can be omitted. The check
 also scans the lane's `inbound-tmp` for leftover audio files. If all three lanes
@@ -67,8 +71,11 @@ are still available, check them in one command before any lane is reused.
 python3 scripts/hea298-voice-rt-rows.py \
   --check "two_plus_two=$math_lane/nb/hearth.db" \
   --check "silence=$silence_lane/nb/hearth.db" \
-  --check "noise=$noise_lane/nb/hearth.db"
+  --check "noise=$noise_lane/nb/hearth.db" \
+  --since "$suite_started_at"
 ```
+
+Combined mode requires `--since` and a different lane database for each case.
 
 **List suites** on the test bot can clear stale `groceries` rows before cases run.
 Set `suite_setup: reset_groceries_list` in the case YAML, or pass

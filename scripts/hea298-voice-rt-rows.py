@@ -42,7 +42,13 @@ def _row_time(record: dict):
     return parsed.astimezone(timezone.utc)
 
 
-def check_turn(db: Path, case: str, chat_id: int | None, since: str | None = None) -> None:
+def check_turn(
+    db: Path,
+    case: str,
+    chat_id: int | None,
+    since: str | None = None,
+    reply: str | None = None,
+) -> None:
     with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
         if chat_id is None:
@@ -83,6 +89,15 @@ def check_turn(db: Path, case: str, chat_id: int | None, since: str | None = Non
         # No-speech turns store an empty user row (the transcript is dropped).
         if user["content"].strip():
             raise ValueError("no-speech user row is not empty")
+    if reply is not None:
+        stored = _normalize(assistant["content"])
+        observed = _normalize(reply)
+        # The report truncates long replies to 177 chars plus "...".
+        matches = (
+            stored.startswith(observed[:-3]) if observed.endswith("...") and len(observed) >= 180 else stored == observed
+        )
+        if not matches:
+            raise ValueError("stored assistant row differs from the reply the round trip observed")
     if since is not None:
         from datetime import timezone
 
@@ -96,6 +111,10 @@ def check_turn(db: Path, case: str, chat_id: int | None, since: str | None = Non
                 raise ValueError("stored row has no readable timestamp")
             if when < cutoff:
                 raise ValueError("stored pair is older than --since (stale rows)")
+
+
+def _normalize(text: str) -> str:
+    return " ".join((text or "").split())
 
 
 def parse_check(value: str) -> tuple[str, Path, Path | None]:
@@ -116,6 +135,15 @@ def main() -> int:
     parser.add_argument(
         "--since", help="ISO time; fail if the stored pair was written before it (guards against stale rows)"
     )
+    parser.add_argument(
+        "--reply",
+        help="Reply the round trip observed (report reply_excerpt); stored assistant row must match it",
+    )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        help="Round-trip JSON report for this case; uses its attempt reply_excerpt as --reply",
+    )
     args = parser.parse_args()
     if args.check:
         if args.db is not None or args.case is not None or args.data_dir is not None:
@@ -128,6 +156,25 @@ def main() -> int:
             parser.error("use --db and --case, or repeat --check for all three cases")
         checks = [(args.case, args.db, args.data_dir)]
 
+    if args.check:
+        resolved = [str(db.expanduser().resolve()) for _, db, _ in checks]
+        if len(set(resolved)) != len(resolved):
+            parser.error("combined mode needs a different lane database for each case")
+        if args.since is None:
+            parser.error("combined mode requires --since (start of the round trips) so stale rows cannot pass")
+    reply = args.reply
+    if args.report is not None:
+        data = json.loads(args.report.expanduser().read_text())
+        excerpts = [
+            attempt.get("reply_excerpt")
+            for case_result in data.get("cases", [])
+            for attempt in case_result.get("attempts", [])
+            if attempt.get("reply_excerpt")
+        ]
+        if not excerpts:
+            parser.error("report has no reply_excerpt")
+        reply = excerpts[-1]
+
     failed = False
     for case, db, data_dir in checks:
         label = f"{case} ({db})"
@@ -135,7 +182,7 @@ def main() -> int:
             db = db.expanduser().resolve()
             if data_dir is None:
                 data_dir = db.parent.parent if db.parent.name == "nb" else db.parent
-            check_turn(db, case, args.chat_id, args.since)
+            check_turn(db, case, args.chat_id, args.since, None if args.check else reply)
             inbound = data_dir.expanduser() / "inbound-tmp"
             audio_count = sum(
                 path.suffix.lower() in AUDIO_EXTENSIONS and path.is_file()
