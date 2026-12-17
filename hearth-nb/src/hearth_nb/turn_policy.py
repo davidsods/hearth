@@ -155,6 +155,23 @@ def user_message_explicit_url_fetch_only(text: str) -> bool:
     return user_message_contains_https_url(text)
 
 
+_PAGE_LINKS_REQUEST = re.compile(
+    r"(?:please\s+|can\s+you\s+(?:please\s+)?)?"
+    r"(?:"
+    r"(?:list|show(?:\s+me)?)\s+(?:all\s+)?the\s+links"
+    r"(?:\s+on\s+(?:this|the)\s+page)?"
+    r"|(?:(?:what|which)\s+links\s+are|what\s+are\s+the\s+links)"
+    r"\s+on\s+(?:this|the|that)\s+page"
+    r")\s*[?.!]?",
+    re.IGNORECASE,
+)
+
+
+def user_message_asks_page_links(text: str) -> bool:
+    """Recognize standalone requests to list links on an open page."""
+    return _PAGE_LINKS_REQUEST.fullmatch((text or "").strip()) is not None
+
+
 _BROWSER_READ_TURN = re.compile(
     r"\b(?:"
     r"open\s+(?:this|that|the)\s+(?:page|site|url)"
@@ -199,11 +216,11 @@ def user_message_wants_browser_read_turn_no_url(text: str) -> bool:
 
 
 def user_message_wants_browser_read_turn(text: str) -> bool:
-    """True when the user asks for read-only browser tools (explicit cues only).
+    """True for explicit browser cues and standalone page-link requests.
 
     Bare https URLs still use research_web_page so dead-link and prefetch paths stay honest.
     """
-    return user_message_wants_browser_read_turn_no_url(text)
+    return user_message_asks_page_links(text) or user_message_wants_browser_read_turn_no_url(text)
 
 
 # "What is my favorite color?" / "What's my preferred name?"
