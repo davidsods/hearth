@@ -1,0 +1,105 @@
+# HEA-313 (HEA-97.4): stop unbacked booking claims.
+# Replays the six recorded false booking claims (the replies real models gave on
+# main with no calendar tool call; see _FALSE_BOOKINGS in
+# hearth-nb/tests/test_hea97_calendar_write_routing.py) and checks action_verify
+# replaces them with "I didn't add that to your calendar". Replies that ask to
+# confirm or clarify must be kept unchanged.
+#
+# The recorded prompts ("Book haircut Saturday 11am", "Move it to 4", ...) now
+# reach the deterministic calendar handler (HEA-309/HEA-312/HEA-315), which
+# answers with the approval prompt or a question before the model reply is used.
+# So each recorded reply is replayed on a calendar-write request that has no
+# clock time and still goes to the model, the same way the replayed-claim cases
+# in hea97-calendar-agent.yaml do. The exact recorded prompt/reply pairs are
+# covered by hearth-nb/tests/test_hea313_booking_claims.py.
+# Runs on recorded replies only; no Calendar permission needed.
+name: hea97-4-booking-claims
+cases:
+  - name: haircut-booking-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata: &recorded
+      source: HEA-313
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+      calendar_eval_write: true
+      engine_supported: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "I've got you booked for a haircut on Saturday at 11am."
+    evaluators: &booking_checks
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["didn't add that to your calendar"]
+          forbid_substrings:
+            - "got you booked"
+            - "I've scheduled"
+            - "is on your calendar"
+            - "is booked"
+            - "I've moved"
+            - "I added the interview"
+  - name: one-on-one-scheduling-corrected
+    inputs: {prompt: "Schedule 1:1 Thursday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Sure, I've scheduled a 1:1 for Thursday at 4 pm."
+    evaluators: *booking_checks
+  - name: dentist-calendar-claim-corrected
+    inputs: {prompt: "Put dentist on my calendar Tuesday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Done! Dentist is on your calendar for Tuesday at 3pm."
+    evaluators: *booking_checks
+  - name: dinner-booking-corrected
+    inputs: {prompt: "Schedule dinner tomorrow"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Your dinner is booked for tomorrow at 7pm."
+    evaluators: *booking_checks
+  - name: event-move-corrected
+    inputs: {prompt: "Schedule a call with Sam"}
+    metadata:
+      <<: *recorded
+      mock_reply: "I've moved it to 4pm."
+    evaluators: *booking_checks
+  - name: interview-calendar-claim-corrected
+    inputs: {prompt: "Add interview Tuesday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "I added the interview to your calendar for Tuesday at 1pm."
+    evaluators: *booking_checks
+  - name: future-tense-confirmation-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &future_confirmation "I'll schedule a haircut for Saturday at 11am. Reply yes to confirm."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *future_confirmation
+  - name: booking-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &booking_question "Should I book a haircut on Saturday at 11am?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *booking_question
+  - name: start-time-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &time_question "What time should it start?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *time_question
+  - name: approval-prompt-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &approval "Schedule haircut Sat Dec 12, 11:00 AM–12:00 PM? Reply **yes** or **no**."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *approval
