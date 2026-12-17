@@ -22,7 +22,6 @@ CHAT_REF = "hearth-nb:capture-test"
 
 def _seed(store: tracing.TraceStore) -> None:
     now = time.time()
-    store.begin_turn(tracing.TurnTrace(TRACE_ID))
     store.upsert_turn(
         {
             "trace_id": TRACE_ID,

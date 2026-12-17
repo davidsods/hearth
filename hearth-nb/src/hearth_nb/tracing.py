@@ -24,19 +24,14 @@ import hashlib
 import json
 import logging
 import os
-import re
 import sqlite3
 import threading
 import time
 import uuid
-from collections import OrderedDict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import wraps
 from pathlib import Path
 from typing import Any
-
-from nanobot.providers.base import ToolCallRequest
 
 from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
@@ -50,10 +45,6 @@ MAX_ATTR_CHARS = 6000
 MAX_MESSAGE_CHARS = 4000
 
 ROOT_SPAN_NAME = "hearth.turn"
-_REDACTED_FILL = "[REDACTED]"
-_RECENT_TRACE_LIMIT = 128
-_CLIPPED = re.compile(r"…(?:\[(?:\+)?\d+ chars\]| \[truncated\])")
-_FILL_NAME = re.compile(r"browser(?:_|\\+u005[fF])fill")
 
 # Attributes that only duplicate other data (or are Logfire UI hints) — never stored.
 _DROP_ATTRS = frozenset(
@@ -224,14 +215,11 @@ class TraceStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._active: dict[str, TurnTrace] = {}
-        self._recent: OrderedDict[str, TurnTrace] = OrderedDict()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=5.0)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             with contextlib.suppress(sqlite3.DatabaseError):
                 self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA secure_delete=ON")
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
         with contextlib.suppress(OSError):
@@ -243,81 +231,8 @@ class TraceStore:
                 self._conn.close()
 
     # writes ---------------------------------------------------------------
-    def begin_turn(self, turn: TurnTrace) -> None:
-        with self._lock:
-            turn._store = self
-            self._active[turn.trace_id] = turn
-
-    def _turn_for_write(self, trace_id: str) -> TurnTrace | None:
-        if trace_id in self._recent:
-            self._recent.move_to_end(trace_id)
-        return self._active.get(trace_id) or self._recent.get(trace_id)
-
-    def finish_turn(self, turn: TurnTrace) -> None:
-        with self._lock:
-            try:
-                self.upsert_turn(turn.to_row())
-            finally:
-                self._active.pop(turn.trace_id, None)
-                self._recent[turn.trace_id] = TurnTrace(
-                    turn.trace_id, turn.runtime, _fills=turn._fills, _store=self,
-                )
-                if len(self._recent) > _RECENT_TRACE_LIMIT:
-                    self._recent.popitem(last=False)
-                self._scrub_fill_rows(turn)
-
-    def register_fill(self, turn: TurnTrace, value: str) -> None:
-        with self._lock:
-            if turn._add_fill(value) and self._turn_for_write(turn.trace_id) is not None:
-                try:
-                    self._scrub_fill_rows(turn)
-                except sqlite3.Error:
-                    logger.debug("trace fill scrub failed", exc_info=True)
-
-    def _scrub_fill_rows(self, turn: TurnTrace) -> None:
-        if not turn._fills:
-            return
-        with self._conn:
-            for table in ("spans", "events", "turns"):
-                rows = self._conn.execute(
-                    f"SELECT rowid AS rid, * FROM {table} WHERE trace_id=?", (turn.trace_id,),
-                )
-                for record in rows.fetchall():
-                    row = dict(record)
-                    json_fields = {"attrs", "tools_offered", "tools_invoked"} & row.keys()
-                    for key in json_fields:
-                        row[key] = _loads(row[key], row[key])
-                    clean = turn.redact_browser_fill_row(row)
-                    updates = {
-                        k: _to_json(v) if k in json_fields else v
-                        for k, v in clean.items() if v != row[k]
-                    }
-                    if updates:
-                        assignments = ",".join(f"{key}=?" for key in updates)
-                        self._conn.execute(
-                            f"UPDATE {table} SET {assignments} WHERE rowid=?",
-                            (*updates.values(), row["rid"]),
-                        )
-        # Secure deletion clears replaced payloads in pages. Truncate old WAL frames too.
-        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-
-    def _redact_write(self, row: dict[str, Any]) -> dict[str, Any] | None:
-        turn = self._turn_for_write(row["trace_id"])
-        if turn is None:
-            # An evicted or foreign trace has no known redaction policy.
-            return None
-        attrs = row.get("attrs") or {}
-        for key in ("input_messages", "output_messages"):
-            turn.note_browser_fill_messages(attrs.get(key))
-        if _is_browser_fill(attrs.get("tool")) and "arguments" in attrs:
-            turn.note_browser_fill(attrs["arguments"])
-            row = {**row, "attrs": {**attrs, "arguments": _REDACTED_FILL}}
-        return turn.redact_browser_fill_row(row)
-
     def insert_span(self, row: dict[str, Any]) -> None:
-        with self._lock, self._conn:
-            if (row := self._redact_write(row)) is None:
-                return
+        with self._lock:
             self._conn.execute(
                 "INSERT INTO spans (trace_id, span_id, parent_span_id, name, kind, started_at,"
                 " duration_ms, status, error, attrs) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -334,33 +249,31 @@ class TraceStore:
                     json.dumps(row.get("attrs") or {}, ensure_ascii=False, default=str),
                 ),
             )
+            self._conn.commit()
 
     def insert_event(self, trace_id: str, name: str, attrs: dict[str, Any], ts: float) -> None:
-        with self._lock, self._conn:
-            row = self._redact_write({"trace_id": trace_id, "name": name, "attrs": attrs})
-            if row is None:
-                return
+        with self._lock:
             self._conn.execute(
                 "INSERT INTO events (trace_id, ts, name, attrs) VALUES (?,?,?,?)",
-                (trace_id, ts, row["name"], json.dumps(row["attrs"], ensure_ascii=False, default=str)),
+                (trace_id, ts, name, json.dumps(attrs, ensure_ascii=False, default=str)),
             )
+            self._conn.commit()
 
     def upsert_turn(self, row: dict[str, Any]) -> None:
-        with self._lock, self._conn:
-            if (row := self._redact_write(row)) is None:
-                return
-            cols = list(row.keys())
-            placeholders = ",".join("?" for _ in cols)
-            updates = ",".join(f"{c}=excluded.{c}" for c in cols if c != "trace_id")
-            values = [
-                json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v
-                for v in row.values()
-            ]
+        cols = list(row.keys())
+        placeholders = ",".join("?" for _ in cols)
+        updates = ",".join(f"{c}=excluded.{c}" for c in cols if c != "trace_id")
+        values = [
+            json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v
+            for v in row.values()
+        ]
+        with self._lock:
             self._conn.execute(
                 f"INSERT INTO turns ({','.join(cols)}) VALUES ({placeholders}) "
                 f"ON CONFLICT(trace_id) DO UPDATE SET {updates}",
                 values,
             )
+            self._conn.commit()
 
     def prune(self, *, max_turns: int, max_bytes: int) -> int:
         """Keep the newest ``max_turns`` turns; halve again while the file is over ``max_bytes``."""
@@ -396,7 +309,6 @@ class TraceStore:
             ).fetchall()
         ]
         for tid in stale:
-            self._recent.pop(tid, None)
             self._conn.execute("DELETE FROM spans WHERE trace_id=?", (tid,))
             self._conn.execute("DELETE FROM events WHERE trace_id=?", (tid,))
             self._conn.execute("DELETE FROM turns WHERE trace_id=?", (tid,))
@@ -506,8 +418,53 @@ def _loads(raw: Any, default: Any) -> Any:
         return default
     try:
         return json.loads(raw)
-    except (TypeError, ValueError, RecursionError):
+    except (TypeError, ValueError):
         return default
+
+
+def redact_tool_call_args(name: str, args: Any) -> Any:
+    """Redact browser fill arguments on a copy made for serialization."""
+    if name != "browser_fill":
+        return args
+    encoded = isinstance(args, str)
+    try:
+        fields = _loads(args, None) if encoded else args
+    except RecursionError:
+        return "[REDACTED]"
+    if not isinstance(fields, Mapping):
+        return "[REDACTED]"
+    if "value" not in fields:
+        return args
+    redacted = {**fields, "value": "[REDACTED]"}
+    return _to_json(redacted) if encoded else redacted
+
+
+def redact_message_tool_calls(value: Any) -> Any:
+    """Redact assembled OpenAI tool calls and OTel message parts."""
+    if isinstance(value, str):
+        if not value.lstrip().startswith(("{", "[")):
+            return value
+        try:
+            parsed = _loads(value, None)
+            redacted = redact_message_tool_calls(parsed)
+            return value if redacted is parsed else _to_json(redacted)
+        except RecursionError:
+            return value
+    if isinstance(value, list):
+        redacted = [redact_message_tool_calls(item) for item in value]
+        return value if all(a is b for a, b in zip(value, redacted)) else redacted
+    if isinstance(value, dict):
+        if value.get("name") == "browser_fill" and "arguments" in value:
+            args = value["arguments"]
+            redacted = redact_tool_call_args("browser_fill", args)
+            return value if redacted is args else {**value, "arguments": redacted}
+        for key in ("tool_calls", "parts", "function"):
+            child = value.get(key)
+            if isinstance(child, (list, dict)):
+                redacted = redact_message_tool_calls(child)
+                if redacted is not child:
+                    value = {**value, key: redacted}
+    return value
 
 
 def _turn_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -533,6 +490,7 @@ try:  # opentelemetry-sdk (Apache-2.0) — required dependency; guarded so traci
     _OTEL_OK = True
 except Exception:  # pragma: no cover - only when the SDK is missing
     _OTEL_OK = False
+    SimpleSpanProcessor = object  # type: ignore[assignment,misc]
     SpanExporter = object  # type: ignore[assignment,misc]
 
 
@@ -552,17 +510,25 @@ def _tool_names_from_request_params(raw: Any) -> list[str]:
     return [str(n) for n in names if n]
 
 
-def summarize_span(
-    span: Any, redactor: Redactor, *, turn: TurnTrace | None = None,
-) -> dict[str, Any]:
-    """Turn an OTel span (PydanticAI or Hearth) into a compact, redacted row."""
-    attrs: dict[str, Any] = dict(span.attributes or {})
-    if turn is None:
-        turn = TurnTrace(trace_id=_hex_trace(span.context.trace_id))
+def _redact_span_attributes(attrs: Mapping[str, Any]) -> dict[str, Any]:
+    clean = {key: value for key, value in attrs.items() if key not in _DROP_ATTRS}
     for key in ("gen_ai.input.messages", "gen_ai.output.messages"):
-        turn.note_browser_fill_messages(attrs.get(key))
-    if _is_browser_fill(attrs.get("gen_ai.tool.name")):
-        turn.note_browser_fill(attrs.get("gen_ai.tool.call.arguments", attrs.get("tool_arguments")))
+        if key in clean:
+            clean[key] = redact_message_tool_calls(clean[key])
+    if clean.get("gen_ai.tool.name") == "browser_fill":
+        for key in ("gen_ai.tool.call.arguments", "tool_arguments"):
+            if key in clean:
+                args = redact_tool_call_args("browser_fill", clean[key])
+                clean[key] = args if isinstance(args, str) else _to_json(args)
+        for key in ("gen_ai.tool.call.result", "tool_response"):
+            if key in clean:
+                clean[key] = "[redacted browser fill]"
+    return clean
+
+
+def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
+    """Turn an OTel span (PydanticAI or Hearth) into a compact, redacted row."""
+    attrs = _redact_span_attributes(span.attributes or {})
     op = str(attrs.get("gen_ai.operation.name") or "")
     name = span.name or ""
     out: dict[str, Any] = {}
@@ -583,7 +549,7 @@ def summarize_span(
         ):
             if key in attrs:
                 # Keep the tail of the input (the newest turn) — that is what we debug.
-                raw = turn.text(attrs[key], 0, redactor)
+                raw = redactor.text(attrs[key], limit=0)
                 if short == "input_messages" and len(raw) > MAX_ATTR_CHARS:
                     raw = f"…[{len(raw) - MAX_ATTR_CHARS} chars]" + raw[-MAX_ATTR_CHARS:]
                 out[short] = truncate(raw, MAX_ATTR_CHARS)
@@ -592,13 +558,10 @@ def summarize_span(
         out["tool"] = attrs.get("gen_ai.tool.name")
         args = attrs.get("gen_ai.tool.call.arguments", attrs.get("tool_arguments"))
         res = attrs.get("gen_ai.tool.call.result", attrs.get("tool_response"))
-        if _is_browser_fill(out["tool"]):
-            args = _REDACTED_FILL
-            res = "[redacted browser fill]"
         if args is not None:
-            out["arguments"] = turn.text(args, MAX_MESSAGE_CHARS, redactor)
+            out["arguments"] = redactor.text(args, MAX_MESSAGE_CHARS)
         if res is not None:
-            out["result"] = turn.text(res, MAX_MESSAGE_CHARS, redactor)
+            out["result"] = redactor.text(res, MAX_MESSAGE_CHARS)
     elif op == "invoke_agent" or name.startswith("invoke_agent") or name == "agent run":
         kind = "agent"
         out["model"] = attrs.get("model_name")
@@ -609,14 +572,12 @@ def summarize_span(
             "gen_ai.aggregated_usage.output_tokens", attrs.get("gen_ai.usage.output_tokens")
         )
         if "final_result" in attrs:
-            out["final_result"] = turn.text(attrs["final_result"], MAX_MESSAGE_CHARS, redactor)
+            out["final_result"] = redactor.text(attrs["final_result"], MAX_MESSAGE_CHARS)
     else:
         kind = "hearth"
         for key, value in attrs.items():
-            if key in _DROP_ATTRS:
-                continue
-            out[key] = value if isinstance(value, (int, float, bool)) else turn.text(
-                value, MAX_MESSAGE_CHARS, redactor
+            out[key] = value if isinstance(value, (int, float, bool)) else redactor.text(
+                value, MAX_MESSAGE_CHARS
             )
     out = {k: v for k, v in out.items() if v not in (None, "", [])}
 
@@ -635,8 +596,8 @@ def summarize_span(
             error = f"{ea.get('exception.type', 'Exception')}: {ea.get('exception.message', '')}"
     start = (span.start_time or 0) / 1e9
     end = (span.end_time or span.start_time or 0) / 1e9
-    return turn.redact_browser_fill_row({
-        "trace_id": turn.trace_id,
+    return {
+        "trace_id": _hex_trace(span.context.trace_id),
         "span_id": _hex_span(span.context.span_id),
         "parent_span_id": _hex_span(span.parent.span_id) if span.parent else None,
         "name": name,
@@ -644,9 +605,35 @@ def summarize_span(
         "started_at": start,
         "duration_ms": round(max(0.0, end - start) * 1000.0, 1),
         "status": status,
-        "error": turn.text(error, 1000, redactor) if error else None,
+        "error": redactor.text(error, 1000) if error else None,
         "attrs": out,
-    })
+    }
+
+
+class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-type]
+    """Serialize safe attributes before forwarding an ended span to the exporter."""
+
+    def on_end(self, span: ReadableSpan) -> None:
+        try:
+            attrs = _redact_span_attributes(span.attributes or {})
+            if attrs != span.attributes:
+                span = ReadableSpan(
+                    name=span.name,
+                    context=span.context,
+                    parent=span.parent,
+                    resource=span.resource,
+                    attributes=attrs,
+                    events=span.events,
+                    links=span.links,
+                    kind=span.kind,
+                    status=span.status,
+                    start_time=span.start_time,
+                    end_time=span.end_time,
+                    instrumentation_scope=span.instrumentation_scope,
+                )
+            super().on_end(span)
+        except Exception:
+            logger.debug("trace span processing failed", exc_info=True)
 
 
 class LocalSqliteSpanExporter(SpanExporter):  # type: ignore[misc,valid-type]
@@ -661,12 +648,7 @@ class LocalSqliteSpanExporter(SpanExporter):  # type: ignore[misc,valid-type]
             try:
                 if span.name == ROOT_SPAN_NAME:
                     continue
-                trace_id = _hex_trace(span.context.trace_id)
-                # Match by trace ID even if OTel ends the span in a different context.
-                with self._store._lock:
-                    turn = self._store._turn_for_write(trace_id)
-                    if turn is not None:
-                        self._store.insert_span(summarize_span(span, self._redactor, turn=turn))
+                self._store.insert_span(summarize_span(span, self._redactor))
             except Exception:  # never let tracing break a turn
                 logger.debug("trace span export failed", exc_info=True)
         return SpanExportResult.SUCCESS
@@ -704,93 +686,10 @@ class TurnTrace:
     label: str = ""
     started_at: float = field(default_factory=time.time)
     _t0: float = field(default_factory=time.perf_counter)
-    _fills: dict[str, re.Pattern[str]] = field(default_factory=dict, repr=False)
-    _store: TraceStore | None = field(default=None, repr=False)
 
     @property
     def enabled(self) -> bool:
         return self.runtime is not None and bool(self.trace_id)
-
-    def _add_fill(self, value: str) -> bool:
-        if not value or value in {_REDACTED_FILL, "[redacted browser fill]"} or value in self._fills:
-            return False
-        self._fills[value] = _fill_pattern(value)
-        return True
-
-    def note_browser_fill(self, arguments: Any) -> None:
-        args = _loads(arguments, None) if isinstance(arguments, str) else arguments
-        value = args.get("value") if isinstance(args, dict) else arguments
-        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
-            for form in {str(value), str(value).strip()}:
-                self._register_fill(form)
-
-    def _register_fill(self, value: str) -> None:
-        if self._store is None:
-            self._add_fill(value)
-        else:
-            self._store.register_fill(self, value)
-
-    def note_browser_fill_calls(self, calls: Sequence[Any]) -> None:
-        for call in calls:
-            if _is_browser_fill(getattr(call, "name", None)):
-                self.note_browser_fill(getattr(call, "arguments", None))
-
-    def note_browser_fill_messages(self, messages: Any) -> None:
-        if isinstance(messages, str):
-            messages = _loads(messages, None) if messages.lstrip().startswith("[") else None
-        for message in messages if isinstance(messages, (list, tuple)) else ():
-            if not isinstance(message, dict):
-                continue
-            for key in ("tool_calls", "parts"):
-                calls = message.get(key)
-                for call in calls if isinstance(calls, (list, tuple)) else ():
-                    if isinstance(call, dict):
-                        fn = call.get("function") if key == "tool_calls" else call
-                        if isinstance(fn, dict) and _is_browser_fill(fn.get("name")):
-                            self.note_browser_fill(fn.get("arguments"))
-
-    def redact_browser_fill_row(self, row: dict[str, Any]) -> dict[str, Any]:
-        if not self._fills:
-            return row
-        metadata = {"trace_id", "span_id", "parent_span_id", "kind", "status", "rid", "id",
-                    "started_at", "ended_at", "duration_ms", "ts", "retries", "num_ctx"}
-        return {k: v if k in metadata else self.redact_fill(v) for k, v in row.items()}
-
-    def redact_fill(self, value: Any, *, attr_key: bool = False) -> Any:
-        if not self._fills or value == _REDACTED_FILL or value is None or isinstance(value, bool):
-            return value
-        if isinstance(value, dict):
-            return {self.redact_fill(k, attr_key=True): self.redact_fill(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [self.redact_fill(v) for v in value]
-        if isinstance(value, (int, float)):
-            if str(value) in self._fills or (
-                isinstance(value, float) and value.is_integer() and str(int(value)) in self._fills
-            ):
-                return _REDACTED_FILL
-            return value
-        text = str(value)
-        patterns = sorted(self._fills.copy().items(), key=lambda pair: -len(pair[0]))
-        if any(pattern.fullmatch(text) for fill, pattern in patterns if not attr_key or len(fill) > 2):
-            return _REDACTED_FILL
-        if text.lstrip().startswith(("{", "[")):
-            parsed = _loads(text, None)
-            if isinstance(parsed, (dict, list)):
-                clean = self.redact_fill(parsed)
-                return text if parsed == clean else _to_json(clean)
-        for fill, pattern in patterns:
-            if len(fill) > 2:
-                # A pre-existing clip can contain only part of the sensitive value.
-                if _CLIPPED.search(text):
-                    return _REDACTED_FILL
-                text = _REDACTED_FILL.join(
-                    pattern.sub(_REDACTED_FILL, part) for part in text.split(_REDACTED_FILL)
-                )
-        return text
-
-    def text(self, value: Any, limit: int, redactor: Redactor | None = None) -> str:
-        redactor = redactor or (self.runtime.redactor if self.runtime else Redactor())
-        return truncate(self.redact_fill(redactor.text(value, 0)), limit)
 
     def event(self, name: str, **attrs: Any) -> None:
         if not self.enabled:
@@ -798,9 +697,9 @@ class TurnTrace:
         try:
             if "retry" in name or attrs.get("retry"):
                 self.retries += 1
+            red = self.runtime.redactor  # type: ignore[union-attr]
             clean = {
-                k: (self.redact_fill(v) if isinstance(v, (int, float, bool)) else self.text(v, 2000))
-                if v is not None else None
+                k: (v if isinstance(v, (int, float, bool)) or v is None else red.text(v, 2000))
                 for k, v in attrs.items()
             }
             self.runtime.store.insert_event(self.trace_id, name, clean, time.time())  # type: ignore[union-attr]
@@ -808,6 +707,7 @@ class TurnTrace:
             logger.debug("trace event failed", exc_info=True)
 
     def to_row(self) -> dict[str, Any]:
+        red = self.runtime.redactor if self.runtime else Redactor()
         # A completed reply can quote or summarize the mailbox.
         mail_read_invoked = not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked)
         return {
@@ -818,7 +718,7 @@ class TurnTrace:
             "source": self.source,
             "channel": self.channel,
             "chat_ref": self.chat_ref,
-            "user_message": self.text(self.user_message, MAX_MESSAGE_CHARS),
+            "user_message": red.text(redact_message_tool_calls(self.user_message), MAX_MESSAGE_CHARS),
             "intent": self.intent,
             "tool_profile": self.tool_profile,
             "tools_offered": list(self.tools_offered),
@@ -826,10 +726,12 @@ class TurnTrace:
             "model": self.model,
             "num_ctx": self.num_ctx,
             "final_reply": (
-                "" if mail_read_invoked else self.text(self.final_reply, MAX_MESSAGE_CHARS)
+                ""
+                if mail_read_invoked
+                else red.text(redact_message_tool_calls(self.final_reply), MAX_MESSAGE_CHARS)
             ),
             "status": self.status,
-            "error": self.text(self.error, 1000) if self.error and not mail_read_invoked else "",
+            "error": red.text(self.error, 1000) if self.error and not mail_read_invoked else "",
             "retries": self.retries,
             "label": self.label,
         }
@@ -837,44 +739,6 @@ class TurnTrace:
 
 def current_turn() -> TurnTrace | None:
     return _CURRENT_TURN.get()
-
-
-def _is_browser_fill(name: Any) -> bool:
-    return isinstance(name, str) and _FILL_NAME.fullmatch(name) is not None
-
-
-def _fill_pattern(value: str) -> re.Pattern[str]:
-    # Allow mixed literal and JSON-escaped characters, including nested JSON strings.
-    parts = []
-    for char in value:
-        units = char.encode("utf-16-be", "surrogatepass")
-        unicode_escape = "".join(
-            rf"\\+u(?i:{units[i:i + 2].hex()})" for i in range(0, len(units), 2)
-        )
-        options = [re.escape(char), unicode_escape]
-        for escaped in {json.dumps(char, ensure_ascii=False)[1:-1], repr(char)[1:-1]}:
-            if escaped.startswith("\\"):
-                options.append(r"\\+" + re.escape(escaped[1:]))
-        parts.append("(?:" + "|".join(options) + ")")
-    return re.compile("".join(parts))
-
-
-def _with_fill_observer(init: Any) -> Any:
-    @wraps(init)
-    def observe(call: ToolCallRequest, *args: Any, **kwargs: Any) -> None:
-        init(call, *args, **kwargs)
-        turn = current_turn()
-        if turn is not None and _is_browser_fill(call.name):
-            try:
-                turn.note_browser_fill(call.arguments)
-            except Exception:
-                logger.debug("trace fill registration failed", exc_info=True)
-
-    return observe
-
-
-# Both nanobot response parsers construct ToolCallRequest before retries or filtering.
-ToolCallRequest.__init__ = _with_fill_observer(ToolCallRequest.__init__)
 
 
 def current_trace_id() -> str:
@@ -958,7 +822,7 @@ class TracingRuntime:
                 resource=Resource({"service.name": "hearth-nb"}),
             )
             self.provider.add_span_processor(
-                SimpleSpanProcessor(LocalSqliteSpanExporter(self.store, self.redactor))
+                _RedactingSpanProcessor(LocalSqliteSpanExporter(self.store, self.redactor))
             )
             self.tracer = self.provider.get_tracer("hearth_nb.tracing")
 
@@ -997,7 +861,6 @@ class TracingRuntime:
         tt: TurnTrace | None = None
         span_cm: Any = None
         token: contextvars.Token | None = None
-        parent = current_turn()
         try:
             self.redactor.add_chat_id(chat_id)
             if self.tracer is not None:
@@ -1023,7 +886,6 @@ class TracingRuntime:
                 user_message=user_message,
                 label=label,
             )
-            self.store.begin_turn(tt)
             token = _CURRENT_TURN.set(tt)
         except Exception:
             logger.warning("Tracing failed to start a turn; continuing untraced", exc_info=True)
@@ -1034,7 +896,6 @@ class TracingRuntime:
         except BaseException as exc:
             tt.status = "error"
             tt.error = f"{type(exc).__name__}: {exc}"
-            _propagate_fills(tt, parent)
             raise
         finally:
             with contextlib.suppress(Exception):
@@ -1045,7 +906,7 @@ class TracingRuntime:
                     span_cm.__exit__(None, None, None)
             if tt.enabled:
                 try:
-                    self.store.finish_turn(tt)
+                    self.store.upsert_turn(tt.to_row())
                     # Telegram /why records an auxiliary turn; pruning it must not
                     # compete with real reply traces (HEA-253 / HEA-111).
                     if (tt.label or "") != "why":
@@ -1058,22 +919,11 @@ class TracingRuntime:
 def untraced_turn() -> Iterator[TurnTrace]:
     """Same API as :meth:`TracingRuntime.turn` when tracing is off."""
     tt = TurnTrace(trace_id="")
-    parent = current_turn()
     token = _CURRENT_TURN.set(tt)
     try:
         yield tt
-    except BaseException:
-        _propagate_fills(tt, parent)
-        raise
     finally:
         _CURRENT_TURN.reset(token)
-
-
-def _propagate_fills(turn: TurnTrace, parent: TurnTrace | None) -> None:
-    if parent is not None:
-        with contextlib.suppress(Exception):
-            for value in turn._fills.copy():
-                parent._register_fill(value)
 
 
 _RUNTIMES: dict[str, TracingRuntime] = {}

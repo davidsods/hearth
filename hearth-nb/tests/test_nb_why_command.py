@@ -81,7 +81,6 @@ def _seed(
         "label": "",
     }
     row.update(turn_fields)
-    store.begin_turn(trace_db.TurnTrace(trace_id))
     store.upsert_turn(row)
     for name, attrs in events or ():
         store.insert_event(trace_id, name, attrs, started + 0.2)

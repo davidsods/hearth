@@ -47,7 +47,6 @@ def test_nb_capture_draft_loads_with_eval_loader(tmp_path: Path) -> None:
     db = tmp_path / "traces.db"
     store = tracing.TraceStore(db)
     try:
-        store.begin_turn(tracing.TurnTrace(trace_id))
         store.upsert_turn(
             {
                 "trace_id": trace_id,

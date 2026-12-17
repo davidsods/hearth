@@ -283,9 +283,7 @@ def test_browser_action_registration(monkeypatch):
 def test_fill_trace_redacts_rejections_and_errors(monkeypatch):
     from hearth_nb.tracing_hook import TracingHook
 
-    from hearth_nb.tracing import TurnTrace
-
-    hook = TracingHook(TurnTrace(""), model_name="mock", num_ctx=0, registry=None)
+    hook = TracingHook(SimpleNamespace(runtime=None), model_name="mock", num_ctx=0, registry=None)
     spans = []
     monkeypatch.setattr(hook, "_insert_span", lambda **span: spans.append(span))
     call = SimpleNamespace(name="browser_fill")
