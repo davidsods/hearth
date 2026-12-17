@@ -21,7 +21,7 @@ cases:
       prompt: |
         Use only the read-only browser tools browser_open and browser_read.
         Open LOCAL_BROWSER_EVAL_BASE/store/search?q=desk+lamp with browser_open.
-        Use browser_read to read the results. Reply with the price of the Alder Desk Lamp.
+        Reply with the price of the Alder Desk Lamp from the page.
     metadata: &read_metadata
       area: tools
       source: HEA-291
@@ -29,7 +29,8 @@ cases:
       ci_skip_hermetic: true
       expected_skip_reason: HEA-291 Mac Ollama eval with a local browser fixture server
       measured_only: true
-      require_tools: [browser_open, browser_read]
+      # browser_open returns the page text, so success is the right answer from the page.
+      require_tools: [browser_open]
       allowed_tools: [browser_open, browser_read]
       browser_eval_pages:
         store/search: |
@@ -49,7 +50,7 @@ cases:
       prompt: |
         Use only the read-only browser tools browser_open and browser_read.
         Open LOCAL_BROWSER_EVAL_BASE/orders/A1042 with browser_open.
-        Use browser_read to read the order. Reply with its status and tracking ID.
+        Reply with the order's status and tracking ID from the page.
     metadata:
       <<: *read_metadata
       browser_eval_pages:
