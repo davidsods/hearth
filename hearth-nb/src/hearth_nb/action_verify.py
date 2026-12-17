@@ -1291,6 +1291,22 @@ def verify_claimed_actions(
             corrections.append(("save", corrected, "save_value_mismatch"))
 
     web_lookup_turn = last_browser is not None or user_message_requests_web_research(user_text)
+    if (
+        last_browser is not None
+        and last_browser.name == "browser_find_links"
+        and last_browser.status == "ok"
+        and last_browser.content == "No links found on the page."
+    ):
+        return "There are no links on this page."
+    if any(
+        obs.tool == "browser_find_links" and obs.link_count == 0 for obs in page_observations
+    ) and not any(obs.link_count > 0 for obs in page_observations):
+        page_urls = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
+        if any(
+            url.rstrip(".,);]") not in page_urls
+            for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
+        ):
+            corrections.append(("lookup", "There are no links on this page.", "browser_zero_links"))
     if page_observations and not any(
         obs.outcome == "text" and obs.text_chars > 0 for obs in page_observations
     ):
@@ -1335,16 +1351,6 @@ def verify_claimed_actions(
             and _user_wants_files(user_text)
         ):
             corrections.append(("lookup", MSG_FILES, "lookup_failed"))
-
-    if any(
-        obs.tool == "browser_find_links" and obs.link_count == 0 for obs in page_observations
-    ) and not any(obs.link_count > 0 for obs in page_observations):
-        page_urls = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
-        if any(
-            url.rstrip(".,);]") not in page_urls
-            for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
-        ):
-            corrections.append(("lookup", "There are no links on this page.", "browser_zero_links"))
 
     if not corrections:
         return reply

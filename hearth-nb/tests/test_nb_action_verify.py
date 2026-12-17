@@ -342,7 +342,7 @@ def test_browser_find_links_zero_links_after_same_host_redirect(monkeypatch: pyt
             return self.page
 
     reply = f"{_NO_LINKS_REPLY} I opened {_BROWSER_URL} and reached {final_url}."
-    assert _finalize_browser_links_reply(monkeypatch, RedirectBackend(), reply) == reply
+    assert _finalize_browser_links_reply(monkeypatch, RedirectBackend(), reply) == _NO_LINKS_REPLY
 
 
 @pytest.mark.parametrize(
@@ -377,16 +377,16 @@ def test_browser_find_links_passes_reply_with_links(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize(
-    ("last_tool", "result", "status"),
+    ("last_tool", "result", "status", "expected"),
     [
-        ("browser_find_links", "TOOL_ERROR: Page unavailable.", "error"),
-        ("browser_read", "TOOL_ERROR: Page unavailable.", "error"),
-        ("browser_open", "TOOL_ERROR: Page unavailable.", "error"),
-        ("browser_find_links", "No links found on the page.", "ok"),
+        ("browser_find_links", "TOOL_ERROR: Page unavailable.", "error", MSG_WEB),
+        ("browser_read", "TOOL_ERROR: Page unavailable.", "error", MSG_WEB),
+        ("browser_open", "TOOL_ERROR: Page unavailable.", "error", MSG_WEB),
+        ("browser_find_links", "No links found on the page.", "ok", "There are no links on this page."),
     ],
 )
 def test_last_browser_failure_overrides_earlier_open_success(
-    monkeypatch: pytest.MonkeyPatch, last_tool: str, result: str, status: str
+    monkeypatch: pytest.MonkeyPatch, last_tool: str, result: str, status: str, expected: str
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     page = wrap_browser_page_for_tool(_BROWSER_URL, "Documentation example domain")
@@ -394,7 +394,7 @@ def test_last_browser_failure_overrides_earlier_open_success(
     failed = classify_tool_result(last_tool, result)
     assert failed.status == status
     prompt = f"Open {_BROWSER_URL}, follow the link, and tell me the title"
-    assert verify_claimed_actions(prompt, "Example Domains", tool_results=[opened, failed]) == MSG_WEB
+    assert verify_claimed_actions(prompt, "Example Domains", tool_results=[opened, failed]) == expected
     assert (
         verify_claimed_actions(prompt, _BROWSER_PAGE_CLAIM, tool_results=[opened])
         == _BROWSER_PAGE_CLAIM
