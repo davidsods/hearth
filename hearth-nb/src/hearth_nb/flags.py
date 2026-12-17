@@ -29,7 +29,7 @@ class FlagKind(Enum):
     OPT_OUT_NEGATION = "opt_out_negation"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class FlagSpec:
     name: str
     kind: FlagKind
@@ -110,6 +110,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_CONTACTS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-92"),
     FlagSpec("HEARTH_NB_DIRECTIONS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-93"),
     FlagSpec("HEARTH_NB_IMPORTANT_DATES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-234"),
+    FlagSpec("HEARTH_NB_KEYCHAIN_DATA_PROTECTION", FlagKind.OPT_IN_STRICT, False, "HEA-353"),
     FlagSpec(
         "HEARTH_NB_DENIED_REPLY_ENABLED",
         FlagKind.OPT_IN_STRICT,
@@ -438,6 +439,10 @@ def clear_flag_value_cache() -> None:
 def is_flag_enabled(name: str) -> bool:
     """Return the effective value for a registered flag."""
     return flag_env_value(name)
+
+
+def keychain_data_protection_enabled() -> bool:
+    return flag_env_value("HEARTH_NB_KEYCHAIN_DATA_PROTECTION")
 
 
 def goals_enabled() -> bool:

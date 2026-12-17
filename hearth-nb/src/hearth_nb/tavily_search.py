@@ -19,12 +19,14 @@ from typing import Any
 import httpx
 
 from hearth_nb import tracing
+from hearth_nb.flags import keychain_data_protection_enabled
+from hearth_nb.keychain import get_secret
+from hearth_nb.keychain.types import TAVILY_KEYCHAIN_ACCOUNT, TAVILY_KEYCHAIN_SERVICE
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.web_search_runtime import web_step_httpx_hooks, web_step_timeout
 
 HEARTH_NB_TAVILY_ENABLED_ENV = "HEARTH_NB_TAVILY_ENABLED"
 HEARTH_TAVILY_API_KEY_ENV = "HEARTH_TAVILY_API_KEY"
-_TAVILY_KEYCHAIN_SERVICE = "hearth-tavily"
 _TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 _DEFAULT_DAILY_CAP = 30
 _COUNTER_NAME = "tavily_daily.json"
@@ -104,7 +106,9 @@ def _record_successful_tavily_call() -> None:
 
 
 def load_tavily_api_key() -> str | None:
-    """``HEARTH_TAVILY_API_KEY`` overrides macOS keychain ``hearth-tavily`` (never logged)."""
+    """Read the API key; legacy mode allows the ``HEARTH_TAVILY_API_KEY`` override."""
+    if keychain_data_protection_enabled():
+        return (get_secret(TAVILY_KEYCHAIN_SERVICE, TAVILY_KEYCHAIN_ACCOUNT) or "").strip() or None
     env_key = (os.environ.get(HEARTH_TAVILY_API_KEY_ENV) or "").strip()
     if env_key:
         return env_key
@@ -113,7 +117,7 @@ def load_tavily_api_key() -> str | None:
         return None
     try:
         result = subprocess.run(
-            ["security", "find-generic-password", "-s", _TAVILY_KEYCHAIN_SERVICE, "-w"],
+            ["security", "find-generic-password", "-s", TAVILY_KEYCHAIN_SERVICE, "-w"],
             capture_output=True,
             check=False,
             text=True,

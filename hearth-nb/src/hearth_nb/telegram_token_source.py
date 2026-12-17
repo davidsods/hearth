@@ -15,6 +15,7 @@ except ImportError:  # Python 3.9 and 3.10 have no StrEnum
 
         pass
 
+from hearth_nb.flags import keychain_data_protection_enabled
 from hearth_nb.telegram_token_vault import (
     ENV_VAR,
     env_file_path,
@@ -41,6 +42,7 @@ TEST_NB_VAULT_ID = "nb-test-secrets-vault"
 TEST_BOT_ENV_ID = "home-hearth-test-bot-env"
 TEST_PROCESS_ENV_ID = "process-env-HEARTH_TEST_BOT_TOKEN"
 TEST_KEYCHAIN_ID = "login-keychain-test-bot"
+TEST_DP_KEYCHAIN_ID = "data-protection-keychain-test-bot"
 EXPLICIT_TEST_TOKEN_FILE_ID = "explicit-hearth-nb-token-file"
 PROCESS_ENV_ID = "process-env-HEARTH_TELEGRAM_BOT_TOKEN"
 
@@ -196,12 +198,14 @@ def _keychain_has_test_token() -> bool:
 def locate_test_token_source(home: Path | None = None) -> TokenSourceRef | None:
     """Round-trip / dev test bot only (never Application Support production vault).
 
-    File sources come first, then ``HEARTH_TEST_BOT_TOKEN``, then the login
-    keychain for the selected allowed test bot. Every one of these is a TEST
-    source and still has to pass ``verify_test_bot_token`` (getMe id and username).
+    Data-protection mode uses the selected bot's Keychain item. Legacy mode
+    checks files, ``HEARTH_TEST_BOT_TOKEN``, then the login Keychain. Both
+    modes require ``verify_test_bot_token`` before use.
     """
     from hearth_nb.test_bot_token import TOKEN_ENV_VAR as TEST_TOKEN_ENV_VAR
 
+    if keychain_data_protection_enabled():
+        return TokenSourceRef(TokenSourceKind.TEST, TEST_DP_KEYCHAIN_ID) if _keychain_has_test_token() else None
     home_path = home if home is not None else Path.home()
     if _token_file_configured(test_bot_vault_path(home_path)):
         return TokenSourceRef(TokenSourceKind.TEST, TEST_NB_VAULT_ID)
@@ -228,7 +232,7 @@ def _require_explicit_token_file(home: Path) -> TokenSourceRef:
 
 def _resolve_test_only(home: Path, *, require_test: bool) -> TokenSourceRef | None:
     explicit = _explicit_token_file_path()
-    if explicit is not None:
+    if explicit is not None and not keychain_data_protection_enabled():
         return _require_explicit_token_file(home)
     ref = locate_test_token_source(home)
     if ref is not None:
@@ -255,6 +259,12 @@ def resolve_nb_telegram_token_source(
 
     explicit = _explicit_token_file_path()
     if explicit is not None:
+        if keychain_data_protection_enabled() and (
+            test_daemon_mode()
+            or classify_token_file_path(explicit, home_path).identifier
+            not in {PRODUCTION_VAULT_ID, PRODUCTION_LEGACY_ID, PRODUCTION_ENV_FILE_ID}
+        ):
+            return _resolve_test_only(home_path, require_test=test_daemon_mode() or cutover)
         ref = _require_explicit_token_file(home_path)
         # Unknown files stay on the getMe path. Known production paths do not.
         if (
@@ -291,6 +301,10 @@ def resolve_nb_telegram_token_source(
 
 def load_token_for_source(ref: TokenSourceRef, home: Path | None = None) -> str:
     """Load token bytes only after the source ref was resolved and cutover-checked."""
+    if keychain_data_protection_enabled() and ref.identifier not in {
+        TEST_DP_KEYCHAIN_ID, PRODUCTION_VAULT_ID, PRODUCTION_LEGACY_ID, PRODUCTION_ENV_FILE_ID, PROCESS_ENV_ID,
+    }:
+        raise RuntimeError("Test Telegram tokens require the data-protection Keychain.")
     home_path = home if home is not None else Path.home()
     if ref.identifier == PRODUCTION_VAULT_ID:
         token = read_token_file(vault_path(home_path))
@@ -308,7 +322,7 @@ def load_token_for_source(ref: TokenSourceRef, home: Path | None = None) -> str:
         from hearth_nb.test_bot_token import TOKEN_ENV_VAR as TEST_TOKEN_ENV_VAR
 
         token = os.environ.get(TEST_TOKEN_ENV_VAR, "").strip() or None
-    elif ref.identifier == TEST_KEYCHAIN_ID:
+    elif ref.identifier in {TEST_KEYCHAIN_ID, TEST_DP_KEYCHAIN_ID}:
         from hearth_nb import test_bot_token as tokens
 
         try:

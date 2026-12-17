@@ -1,0 +1,14 @@
+# HEA-353: data-protection Keychain and shared item registry.
+# Hermetic acceptance: hearth-nb/tests/test_hea260_keychain.py and test_hearth_nb_keychain.py
+name: hea353-keychain-data-protection
+cases:
+  - name: hea353-agent-smoke-flag-off
+    inputs:
+      prompt: say ok
+    metadata:
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [ok]
