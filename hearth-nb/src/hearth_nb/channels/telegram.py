@@ -1355,6 +1355,8 @@ async def _deliver_turn_body(
             integrity_state=integrity_state,
             prior_messages=prior_messages,
             user_id=approval_user_id,
+            inbound_forwarded=bool(meta.get("telegram_forwarded")),
+            inbound_callback=bool(meta.get("is_callback")),
         )
     except Exception:
         logger.exception("telegram turn failed")

@@ -1,0 +1,19 @@
+name: hea328-browser-prefetch-trigger
+cases:
+  - name: hea328-prefetch-without-a-model-tool-call
+    inputs:
+      prompt: >-
+        Use your browser tools (browser_open then browser_read) to open https://example.com
+        and tell me the page heading, in a few words.
+    metadata:
+      source: HEA-328
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: '<h1>Fixture Observatory</h1>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Fixture Observatory
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]

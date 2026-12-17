@@ -106,8 +106,9 @@ def test_hook_finalize_rewrites_false_send_claim() -> None:
 
 
 _BROWSER_URL = "https://example.com"
+# Exercise model-issued browser tool calls with a prompt outside the prefetch grammar.
 _BROWSER_USER_TEXT = (
-    f"Use your browser tools (browser_open then browser_read) to open {_BROWSER_URL} "
+    f"Use your browser tools (browser_open then browser_read) to open this page {_BROWSER_URL} "
     "and tell me the page heading"
 )
 _BROWSER_PAGE_CLAIM = 'The page says "Documentation example domain".'

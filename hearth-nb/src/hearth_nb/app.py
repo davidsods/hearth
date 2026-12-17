@@ -780,6 +780,8 @@ async def chat(
     source_message_id: str | None = None,
     reply_target_text: str | None = None,
     user_id: str | None = None,
+    inbound_forwarded: bool = False,
+    inbound_callback: bool = False,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     from hearth_nb.turn.pipeline import run_chat_handler_pipeline
@@ -832,6 +834,8 @@ async def chat(
             source_message_id=source_message_id,
             reply_target_text=reply_target_text,
             user_id=user_id,
+            inbound_forwarded=inbound_forwarded,
+            inbound_callback=inbound_callback,
         )
     )
     from hearth_nb.turn.completion import (
