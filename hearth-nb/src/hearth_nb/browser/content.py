@@ -8,6 +8,7 @@ from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 
 MAX_BROWSER_VISIBLE_TEXT_CHARS = 12_000
+_TRUNCATION_MARKER = "… [truncated]"
 
 _UNTRUSTED_START = "HEARTH_UNTRUSTED_PAGE_START"
 _UNTRUSTED_END = "HEARTH_UNTRUSTED_PAGE_END"
@@ -17,7 +18,14 @@ def cap_browser_visible_text(text: str, *, limit: int = MAX_BROWSER_VISIBLE_TEXT
     body = (text or "").strip()
     if len(body) <= limit:
         return body
-    return body[: limit - len("… [truncated]")] + "… [truncated]"
+    return body[: limit - len(_TRUNCATION_MARKER)] + _TRUNCATION_MARKER
+
+
+def browser_source_text(text: str) -> str:
+    """Return captured page text without the suffix added by the capture limit."""
+    if len(text) == MAX_BROWSER_VISIBLE_TEXT_CHARS:
+        return text.removesuffix(_TRUNCATION_MARKER)
+    return text
 
 
 def wrap_browser_page_for_tool(url: str, raw_text: str) -> str:

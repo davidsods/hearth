@@ -14,7 +14,7 @@ from hearth_nb.browser.backend import (
     get_browser_backend,
     visible_text_from_html,
 )
-from hearth_nb.browser.content import wrap_browser_page_for_tool
+from hearth_nb.browser.content import browser_source_text, wrap_browser_page_for_tool
 from hearth_nb.browser.evidence import BrowserToolName, PageObservation
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.runtime import (
@@ -25,7 +25,6 @@ from hearth_nb.browser.runtime import (
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
-from hearth_nb.web_content_sanitize import PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({
@@ -35,7 +34,7 @@ _BROWSER_TOOL_NAMES = frozenset({
     "browser_find_links",
 })
 
-# Keep page text within AgentRunner's inline result limit so the tool can count it.
+# AgentRunner offloads results above 4,000 chars, showing only a preview to the model.
 _MODEL_RESULT_LIMIT = 4_000
 
 
@@ -49,7 +48,9 @@ def _list_page_links(
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
     if remaining < len(max_notice):
-        return (None if text else max_notice), 0
+        if text:
+            return f"{wrap_browser_page_for_tool(state.url, text)}\n\n{max_notice}", 0
+        return max_notice, 0
     remaining -= len(max_notice) + 1
     lines: list[str] = []
     shown: list[str] = []
@@ -99,44 +100,30 @@ async def _execute_page_tool(
             return ToolResult(body or "No links found on the page.")
 
         raw_text = state.text
+        source_text = browser_source_text(raw_text)
         if tool == "browser_extract":
-            raw_text = _extract_fragment(state.html, raw_text, query=query, selector=selector)
+            raw_text, source_text = _extract_fragment(state.html, raw_text, query=query, selector=selector)
             if not raw_text:
                 observation = replace(observation, outcome="failed")
                 return ToolResult("TOOL_ERROR: browser_extract found no matching text.")
-        prefix = ""
-        if tool == "browser_open":
-            prefix = f"Opened {sanitize_document_text(state.url) or '[page]'}\n\n"
-        visible = sanitize_document_text(raw_text)
-        text_chars = len(visible)
-        room = _MODEL_RESULT_LIMIT - len(prefix) - len(wrap_browser_page_for_tool(state.url, "-")) + 1
-        suffix = ""
+
         body, link_count = None, 0
-        if visible and len(visible) > room:
-            if tool == "browser_read" and state.links:
-                suffix = f"\n\n({len(state.links)} more links omitted)"
-                room -= len(suffix)
-            gap = "\n… [truncated]\n"
-            if room <= len(gap):
-                observation = replace(observation, outcome="not_shown")
-                return ToolResult("TOOL_ERROR: The browser page result did not fit.")
-            # Preserve the tail, as the runner does for an offloaded result.
-            tail = max(1, (room - len(gap)) // 4)
-            head = room - len(gap) - tail
-            parts = (sanitize_document_text(visible[:head]), sanitize_document_text(visible[-tail:]))
-            visible = gap.join(part for part in parts if part)
-            text_chars = sum(map(len, parts))
-        elif tool == "browser_read":
-            body, link_count = _list_page_links(state, scope, text=visible)
+        if tool == "browser_read":
+            body, link_count = _list_page_links(state, scope, text=sanitize_document_text(state.text))
         if body is None:
-            body = PAGE_FILTERED_TOOL_ERROR if not visible and raw_text.strip() else wrap_browser_page_for_tool(state.url, visible)
+            body = wrap_browser_page_for_tool(state.url, raw_text)
+        if tool == "browser_open":
+            safe_url = sanitize_document_text(state.url) or "[page]"
+            body = f"Opened {safe_url}\n\n{body}"
+
+        visible = sanitize_document_text(source_text).strip()
         observation = replace(
             observation,
-            outcome="text" if visible else ("filtered" if raw_text.strip() else "no_text"),
-            text_chars=text_chars,
+            outcome="text" if visible else ("filtered" if raw_text else "no_text"),
+            text_chars=min(len(visible), _MODEL_RESULT_LIMIT),
             link_count=link_count,
         )
-        return ToolResult(prefix + body + suffix)
+        return ToolResult(body)
     except BaseException:
         observation = replace(observation, outcome="failed", text_chars=0, link_count=0)
         raise
@@ -219,7 +206,8 @@ class BrowserFindLinksTool(Tool):
         return await _execute_page_tool("browser_find_links")
 
 
-def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> str:
+def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> tuple[str, str]:
+    """Return the selected fragment and its page text for the observation."""
     q = (query or "").strip()
     sel = (selector or "").strip()
     if sel:
@@ -227,23 +215,18 @@ def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> str
             pattern = re.compile(
                 rf'(?is)<[^>]+id=["\']{re.escape(sel[1:])}["\'][^>]*>(.*?)</[^>]+>'
             )
-            match = pattern.search(html or "")
-            if match:
-                return visible_text_from_html(match.group(1))
         elif sel.startswith("."):
             pattern = re.compile(
                 rf'(?is)<[^>]+class=["\'][^"\']*{re.escape(sel[1:])}[^"\']*["\'][^>]*>(.*?)</[^>]+>'
             )
-            match = pattern.search(html or "")
-            if match:
-                return visible_text_from_html(match.group(1))
         else:
             pattern = re.compile(
                 rf"(?is)<{re.escape(sel)}[^>]*>(.*?)</{re.escape(sel)}>"
             )
-            match = pattern.search(html or "")
-            if match:
-                return visible_text_from_html(match.group(1))
+        match = pattern.search(html or "")
+        if match:
+            fragment = visible_text_from_html(match.group(1))
+            return fragment, browser_source_text(fragment)
     if q:
         low = (text or "").lower()
         needle = q.lower()
@@ -251,10 +234,10 @@ def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> str
         if idx >= 0:
             start = max(0, idx - 80)
             end = min(len(text), idx + len(q) + 120)
-            return text[start:end].strip()
+            return text[start:end].strip(), browser_source_text(text)[start:end].strip()
     if not q and not sel:
-        return (text or "").strip()
-    return ""
+        return (text or "").strip(), browser_source_text(text).strip()
+    return "", ""
 
 
 def browser_tools() -> list[Tool]:
