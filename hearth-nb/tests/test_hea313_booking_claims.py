@@ -83,6 +83,10 @@ def test_recorded_booking_claim_is_corrected(check_reply, prompt: str, reply: st
             "How do I add a haircut to my calendar?",
             "I can put it on your calendar for you. Reply yes to confirm.",
         ),
+        (
+            "Book haircut Saturday",
+            "I'll put it on your calendar once you confirm. Reply yes to confirm.",
+        ),
     ],
 )
 def test_confirmation_or_clarification_is_kept(check_reply, prompt: str, reply: str) -> None:
@@ -107,6 +111,7 @@ def test_confirmation_or_clarification_is_kept(check_reply, prompt: str, reply: 
         "Sure!You're booked for Saturday.",
         "Should I move it to Sunday, given that I set it up so you're booked for Saturday?",
         "Should I move it to Sunday now that I've locked it in so you're booked for Saturday?",
+        "You're booked for Saturday, so say the word and I'll send the details.",
     ],
 )
 def test_confirmation_language_does_not_hide_claim(check_reply, reply: str) -> None:

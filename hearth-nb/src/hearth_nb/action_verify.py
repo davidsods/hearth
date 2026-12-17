@@ -163,7 +163,7 @@ _CALENDAR_PRIOR_WRITE = re.compile(
 )
 _CALENDAR_FUTURE_CONFIRM = re.compile(
     r"\b(?:reply|say|answer)\b.*\b(?:i['’]ll|i will|i can)\b|"
-    r"^i (?:can|could|will|would) (?:put|add|schedule|book|create)",
+    r"^i(?:['’]ll| will| can| could| would) (?:put|add|schedule|book|create)",
     re.IGNORECASE,
 )
 # Past-tense first-person booking verbs only ("I'll put" is a proposal).
@@ -872,6 +872,7 @@ def _calendar_sentence_claim(sentence: str) -> bool:
             approval is None
             and _CALENDAR_FUTURE_CONFIRM.search(stripped)
             and not _claim_present(stripped, _CALENDAR_PAST_ACTION_CLAIM)
+            and not _claim_present(stripped, _CALENDAR_ACTION_CLAIM)
         ):
             return False
     else:
