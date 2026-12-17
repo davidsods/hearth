@@ -445,6 +445,10 @@ def goals_enabled() -> bool:
     return flag_env_value("HEARTH_NB_GOALS_ENABLED")
 
 
+def nb_browser_actions_enabled() -> bool:
+    return flag_env_value("HEARTH_NB_BROWSER_ENABLED") and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
+
+
 def flag_env_value(name: str) -> bool:
     """Evaluate a registered flag from the current process environment."""
     spec = FLAG_REGISTRY.get(name)

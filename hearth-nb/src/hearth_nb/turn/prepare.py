@@ -465,7 +465,7 @@ async def prepare_turn_context(
     }:
         from hearth_nb.browser.runtime import begin_browser_turn
 
-        begin_browser_turn(user_text, page_observations=state.page_observations)
+        begin_browser_turn(user_text, page_observations=state.page_observations, chat_id=chat_id)
     from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
 
     undo_immediate = complete_undo_immediate_reply(

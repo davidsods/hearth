@@ -65,11 +65,11 @@ def format_working_tools_block(
         lines = "\n".join(f"- {n}" for n in names) if names else "(none this turn)"
         return f"Working tools (only these may be offered when needed):\n{lines}"
 
-    from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG, tool_name_offered_to_model
+    from hearth_nb.tools.catalog import hearth_tool_catalog, tool_name_offered_to_model
 
     web_on = web_research_enabled_from_env()
     names: list[str] = []
-    for entry in HEARTH_TOOL_CATALOG:
+    for entry in hearth_tool_catalog():
         if entry.status != "real":
             continue
         if not tool_name_offered_to_model(entry.name):
@@ -147,11 +147,11 @@ def estimate_turn_prompt_tokens(
 
 def worst_case_offered_tool_names() -> list[str]:
     """All catalog ``real`` tools (full working-tools block text)."""
-    from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG, tool_name_offered_to_model
+    from hearth_nb.tools.catalog import hearth_tool_catalog, tool_name_offered_to_model
 
     return [
         e.name
-        for e in HEARTH_TOOL_CATALOG
+        for e in hearth_tool_catalog()
         if e.status == "real" and tool_name_offered_to_model(e.name)
     ]
 

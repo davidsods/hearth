@@ -10,17 +10,16 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from pydantic import TypeAdapter
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 
 from hearth_daemon.eval.models import HearthEvalOutput
 
+from hearth_nb.browser.action_fixture import action_fixture_snapshot
 from hearth_nb.browser.actions import (
     ACTION_REFUSAL,
     ActionClassification,
     ActionKind,
     BrowserActionSnapshot,
-    ElementSnapshot,
     classify_action,
 )
 from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend
@@ -39,10 +38,7 @@ class BrowserActionContract(Evaluator):
     inert_document: bool = True
 
     def snapshot(self) -> BrowserActionSnapshot:
-        elements = (TypeAdapter(ElementSnapshot).validate_python(self.element),) if self.element else ()
-        return BrowserActionSnapshot(
-            "https://actions.example/", "eval", elements, inert_document=self.inert_document,
-        )
+        return action_fixture_snapshot(self.element, inert_document=self.inert_document)
 
     async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
         snapshot = self.snapshot()
@@ -56,7 +52,7 @@ class BrowserActionContract(Evaluator):
         class FixtureBackend(FakeBrowserBackend):
             called = False
 
-            async def execute_action(self, action, *, scope) -> bool:
+            async def execute_action(self, action, *, page, scope) -> bool:
                 self.called = True
                 return False
 

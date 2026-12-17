@@ -7,18 +7,18 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from threading import Lock
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
-from hearth_nb.approvals_store import ApprovalRow, ApprovalsStore, ApprovalStatus
+from hearth_nb.approvals import current_approval_user_id
+from hearth_nb.approvals_store import ApprovalsStore, ApprovalStatus
 from hearth_nb.browser.backend import BrowserBackend
 from hearth_nb.browser.flags import nb_browser_actions_enabled
-from hearth_nb.browser.runtime import browser_host_scope, browser_session
+from hearth_nb.browser.runtime import browser_chat_id, browser_host_scope, browser_session
 from hearth_nb.egress_policy import user_egress_tool
 
 ActionKind = Literal["click", "fill", "submit"]
@@ -36,8 +36,6 @@ _SENSITIVE_LINK = re.compile(
     r"unsubscrib|cancel|log[ -]?in|sign[ -]?in|password",
     re.IGNORECASE,
 )
-_EXECUTING: set[str] = set()
-_EXECUTION_LOCK = Lock()
 
 
 @dataclass(frozen=True)
@@ -58,6 +56,8 @@ class ElementSnapshot:
     attrs: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     form: FormSnapshot | None = None
     label: str = ""
+    # For fragments this also attests that the destination ID exists in the document.
+    navigation_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +72,7 @@ class BrowserActionSnapshot:
     revision: str
     elements: tuple[ElementSnapshot, ...]
     inert_document: bool = False
+    document_id: str = ""
 
     def find(self, target: str) -> ElementSnapshot | None:
         matches = [element for element in self.elements if element.target == target]
@@ -90,6 +91,9 @@ class PlannedBrowserAction:
     snapshot_revision: str
     element_digest: str
     classification: ActionClassification
+    document_id: str
+    destination_url: str | None
+    destination_host: str | None
 
     def fingerprint(self) -> str:
         return _fingerprint(asdict(self))
@@ -100,9 +104,11 @@ def _fingerprint(data: dict[str, Any]) -> str:
 
 
 def classify_action(
-    snapshot: BrowserActionSnapshot, kind: ActionKind, target: str
+    snapshot: BrowserActionSnapshot | None, kind: ActionKind, target: str
 ) -> ActionClassification:
     """Only bare fragment links on proven inert documents qualify as read."""
+    if snapshot is None or not snapshot.document_id or not snapshot.revision:
+        return "needs confirm"
     element = snapshot.find(target)
     if (
         kind == "click"
@@ -119,6 +125,7 @@ def classify_action(
             and attrs.get("id", target[1:]) == target[1:]
             and len(attrs) == len(element.attrs)
             and _TARGET.fullmatch(href)
+            and element.navigation_url == snapshot.url.partition("#")[0] + href
             and not _SENSITIVE_LINK.search(f"{target} {href} {element.label}")
         ):
             try:
@@ -154,11 +161,13 @@ def _action_args(kind: ActionKind, args: dict[str, Any]) -> tuple[str, str | Non
 
 def _page_host(url: str) -> str:
     parsed = urlsplit(url)
+    _ = parsed.port  # Validate any explicit port.
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
         or parsed.username is not None
-        or any(char.isspace() or ord(char) < 32 for char in url)
+        or "\\" in url
+        or any(char.isspace() or ord(char) < 32 or char == "\x7f" for char in url)
     ):
         raise ValueError("Invalid browser action URL")
     return parsed.hostname
@@ -189,38 +198,32 @@ def plan_browser_action(
         if element.tag not in {"input", "textarea"} or value is None or not _FIELD_NAME.fullmatch(name):
             raise ValueError("Browser fill requires a named input or textarea")
         fields = ((name, value),)
+    destination = None
+    method = None
+    input_type = dict(element.attrs).get("type", "").lower()
+    submits_form = (
+        (element.tag == "button" and input_type in {"", "submit"})
+        or (element.tag == "input" and input_type == "submit")
+    )
+    if form and (kind != "click" or submits_form):
+        destination, method = form.action_url, form.method
+    elif kind == "click" and element.tag == "a" and form is None:
+        destination = element.navigation_url
+        method = "GET" if destination else None
     return PlannedBrowserAction(
         kind, target, snapshot.url, _page_host(snapshot.url),
-        form.action_url if form else None, form.method if form else None, fields,
+        form.action_url if form else None, method, fields,
         snapshot.revision, _fingerprint(asdict(element)), classify_action(snapshot, kind, target),
+        snapshot.document_id, destination, _page_host(destination) if destination else None,
     )
 
 
 @dataclass(frozen=True)
 class BrowserActionClaim:
-    """Code-side binding provided only by the owner of a successful saved approval claim."""
+    """Approval reference from a code-side verifier. The tool must win the SQLite claim."""
 
     store: ApprovalsStore
     approval_id: str
-    chat_id: str
-    user_id: str
-
-    def live_row(self, tool_name: str) -> ApprovalRow | None:
-        row = self.store.get_by_id(self.approval_id)
-        if (
-            row is None
-            or row.status != ApprovalStatus.APPROVED.value
-            or row.tool != tool_name
-            or row.chat_id != self.chat_id
-            or row.user_id != self.user_id
-            or row.extra.get("confirm_shown") is not True
-        ):
-            return None
-        expiry = min(
-            datetime.fromisoformat(row.expires_at),
-            datetime.fromisoformat(row.created_at) + _ACTION_TTL,
-        )
-        return row if datetime.now(UTC) < expiry else None
 
 
 class _BrowserActionTool(Tool):
@@ -258,45 +261,66 @@ class _BrowserActionTool(Tool):
             claim = self._get_claim()
             if not isinstance(claim, BrowserActionClaim):
                 return ToolResult.error(ACTION_REFUSAL)
-            row = claim.live_row(self.name)
-            if row is None:
+            chat_id = browser_chat_id()
+            # Require the authenticated sender binding, even in chats with a missing sender.
+            user_id = current_approval_user_id("")
+            if not chat_id or not user_id:
+                return ToolResult.error(ACTION_REFUSAL)
+            row = claim.store.get_by_id(claim.approval_id)
+            if (
+                row is None or row.status != ApprovalStatus.PENDING.value or row.tool != self.name
+                or row.chat_id != chat_id or row.user_id != user_id
+                or not row.extra.get("confirm_delivered_at")
+            ):
+                return ToolResult.error(ACTION_REFUSAL)
+            expiry = min(
+                datetime.fromisoformat(row.expires_at),
+                datetime.fromisoformat(row.created_at) + _ACTION_TTL,
+            )
+            if datetime.now(UTC) >= expiry:
                 return ToolResult.error(ACTION_REFUSAL)
             session, scope = browser_session(), browser_host_scope()
             if not isinstance(session, BrowserBackend) or session.page is None or scope is None:
                 return ToolResult.error(ACTION_REFUSAL)
             page = session.page
             snapshot = page.action_snapshot
-            if snapshot is None or snapshot.url != page.url:
-                return ToolResult.error(ACTION_REFUSAL)
-            plan = plan_browser_action(snapshot, self.kind, **kwargs)
-            action_host = _page_host(plan.form_action_url) if plan.form_action_url else plan.host
             if (
-                plan.fingerprint() != row.args.get(ACTION_FINGERPRINT_KEY)
-                or not scope.may_request_host(plan.host)
-                or not scope.may_request_host(action_host)
+                snapshot is None or snapshot.url != page.url
+                or not page.document_id or snapshot.document_id != page.document_id
             ):
                 return ToolResult.error(ACTION_REFUSAL)
-            # Serialize use of the claimed row until its terminal outcome is saved.
-            with _EXECUTION_LOCK:
-                if row.id in _EXECUTING or claim.live_row(self.name) != row:
-                    return ToolResult.error(ACTION_REFUSAL)
-                _EXECUTING.add(row.id)
+            plan = plan_browser_action(snapshot, self.kind, **kwargs)
+            if (
+                not plan.destination_url or not plan.destination_host or not plan.method
+                or plan.fingerprint() != row.args.get(ACTION_FINGERPRINT_KEY)
+                or not scope.may_request_host(plan.host)
+                or not scope.may_request_host(plan.destination_host)
+            ):
+                return ToolResult.error(ACTION_REFUSAL)
+            result, claimed = claim.store.claim_for_execution(row.id, chat_id=chat_id, user_id=user_id)
+            if result != "ok":
+                return ToolResult.error(ACTION_REFUSAL)
         except (ValueError, TypeError, OverflowError, sqlite3.Error):
             return ToolResult.error(ACTION_REFUSAL)
 
         outcome = ToolResult.error("TOOL_ERROR: Browser action did not complete.")
         try:
-            with user_egress_tool(self.name, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
-                if await session.execute_action(plan, scope=scope) is True:
+            if (
+                claimed != replace(row, status=ApprovalStatus.APPROVED.value)
+                or datetime.now(UTC) >= expiry or session.page is not page
+                or page.action_snapshot is not snapshot or page.document_id != plan.document_id
+            ):
+                outcome = ToolResult.error(ACTION_REFUSAL)
+                return outcome
+            with user_egress_tool(self.name, declared_hosts=(plan.host, plan.destination_host)):
+                if await session.execute_action(plan, page=page, scope=scope) is True:
                     outcome = ToolResult("Browser action executed.")
         except Exception:
             # Backend errors can contain form values or page content.
             pass
         finally:
             # An interrupted or failed hook may have already changed the page. Consume it too.
-            if claim.store.mark_executed(row.id, str(outcome)):
-                with _EXECUTION_LOCK:
-                    _EXECUTING.discard(row.id)
+            claim.store.mark_executed(row.id, str(outcome))
         return outcome
 
 

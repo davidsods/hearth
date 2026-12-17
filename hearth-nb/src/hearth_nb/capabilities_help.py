@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG, tool_name_offered_to_model
+from hearth_nb.tools.catalog import hearth_tool_catalog, tool_name_offered_to_model
 
 # Tools that share a line are shown once. ``send_outbound_message`` has no line:
 # it can be offered to the model, but delivery stays off.
@@ -107,7 +107,7 @@ def _enabled_tool_names(*, web_research_enabled: bool) -> list[str]:
     from hearth_nb.tools.file_search import file_search_enabled
 
     names: list[str] = []
-    for entry in HEARTH_TOOL_CATALOG:
+    for entry in hearth_tool_catalog():
         if not tool_name_offered_to_model(entry.name):
             continue
         if not web_research_enabled and entry.name in ("search_web", "research_web_page"):
@@ -122,7 +122,7 @@ def _enabled_tool_names(*, web_research_enabled: bool) -> list[str]:
 def _unavailable_categories() -> list[str]:
     seen: set[str] = set()
     labels: list[str] = []
-    for entry in HEARTH_TOOL_CATALOG:
+    for entry in hearth_tool_catalog():
         # Outbound stays listed even when offered: delivery is off.
         if entry.name == "send_outbound_message":
             key = "outbound"

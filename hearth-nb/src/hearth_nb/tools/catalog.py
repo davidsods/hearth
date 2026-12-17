@@ -32,7 +32,6 @@ _BROWSER_TOOLS = frozenset({
     "browser_extract",
     "browser_find_links",
 })
-_BROWSER_ACTION_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
 _EVERYDAY_TOOLS = frozenset({"everyday_compute"})
 _SHEETS_TOOLS = frozenset({"query_spreadsheet"})
 _NOTEBOOK_TOOLS = frozenset({
@@ -90,9 +89,6 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "disabled",
         "List links on the current browser page when HEARTH_NB_BROWSER_ENABLED.",
     ),
-    ToolCatalogEntry("browser_click", "disabled", "Browser click with claimed approval."),
-    ToolCatalogEntry("browser_fill", "disabled", "Browser field fill with claimed approval."),
-    ToolCatalogEntry("browser_submit", "disabled", "Browser form submit with claimed approval."),
     ToolCatalogEntry(
         "search_email",
         "disabled",
@@ -258,9 +254,28 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
 )
 
 _CATALOG_BY_NAME: dict[str, ToolCatalogEntry] = {e.name: e for e in HEARTH_TOOL_CATALOG}
+_BROWSER_ACTION_CATALOG = {
+    entry.name: entry for entry in (
+        ToolCatalogEntry("browser_click", "disabled", "Browser click with claimed approval."),
+        ToolCatalogEntry("browser_fill", "disabled", "Browser field fill with claimed approval."),
+        ToolCatalogEntry("browser_submit", "disabled", "Browser form submit with claimed approval."),
+    )
+}
+
+
+def hearth_tool_catalog() -> tuple[ToolCatalogEntry, ...]:
+    from hearth_nb.flags import nb_browser_actions_enabled
+
+    if nb_browser_actions_enabled():
+        return (*HEARTH_TOOL_CATALOG, *_BROWSER_ACTION_CATALOG.values())
+    return HEARTH_TOOL_CATALOG
 
 
 def catalog_entry(tool_name: str) -> ToolCatalogEntry | None:
+    if tool_name in _BROWSER_ACTION_CATALOG:
+        from hearth_nb.flags import nb_browser_actions_enabled
+
+        return _BROWSER_ACTION_CATALOG[tool_name] if nb_browser_actions_enabled() else None
     return _CATALOG_BY_NAME.get(tool_name)
 
 
@@ -342,15 +357,11 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.browser.flags import nb_browser_enabled
 
         return nb_browser_enabled()
-    if entry.name in _BROWSER_ACTION_TOOLS:
-        from hearth_nb.browser.flags import nb_browser_actions_enabled
-
-        return nb_browser_actions_enabled()
-    return entry.status == "real"
+    return entry.status == "real" or entry.name in _BROWSER_ACTION_CATALOG
 
 
 def stub_or_disabled_tool_names() -> frozenset[str]:
-    return frozenset(e.name for e in HEARTH_TOOL_CATALOG if e.status != "real")
+    return frozenset(e.name for e in hearth_tool_catalog() if e.status != "real")
 
 
 def model_offered_tool_names(all_registered: list[str]) -> list[str]:

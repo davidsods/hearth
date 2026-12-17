@@ -17,6 +17,9 @@ _SESSION: contextvars.ContextVar[object | None] = contextvars.ContextVar(
     "hearth_nb_browser_session",
     default=None,
 )
+_CHAT_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_nb_browser_chat_id", default=None,
+)
 
 
 @dataclass(frozen=True)
@@ -25,8 +28,10 @@ class BrowserTurnContext:
 
 
 def begin_browser_turn(
-    user_turn_text: str, *, page_observations: list[PageObservation] | None = None
+    user_turn_text: str, *, page_observations: list[PageObservation] | None = None,
+    chat_id: str | None = None,
 ) -> None:
+    _CHAT_ID.set(chat_id)
     _BROWSER_SCOPE.set(
         BrowserHostScope(user_turn_text=user_turn_text, page_observations=page_observations)
     )
@@ -34,6 +39,10 @@ def begin_browser_turn(
 
 def browser_host_scope() -> BrowserHostScope | None:
     return _BROWSER_SCOPE.get()
+
+
+def browser_chat_id() -> str | None:
+    return _CHAT_ID.get()
 
 
 def set_browser_session(session: object | None) -> None:
@@ -48,6 +57,7 @@ async def close_browser_turn_session() -> None:
     session = _SESSION.get()
     _SESSION.set(None)
     _BROWSER_SCOPE.set(None)
+    _CHAT_ID.set(None)
     if session is None:
         return
     close = getattr(session, "close", None)
