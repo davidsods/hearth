@@ -1,8 +1,10 @@
-# HEA-259: Google OAuth secret scrubber (logs + traces).
+# HEA-259: Google OAuth secret scrubber (logs + traces + keychain live registration).
 # Twin: hearth-nb/tests/test_nb_google_oauth_redaction.py
 name: hea259-oauth-redaction
 cases:
   - name: redact-smoke
+    metadata:
+      source: HEA-259
     inputs:
       prompt: "Reply with exactly: hearth-hea259-redact-ok"
     evaluators:
