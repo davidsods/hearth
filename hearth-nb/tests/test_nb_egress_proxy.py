@@ -7,10 +7,10 @@ import os
 import socket
 import subprocess
 import sys
-import threading
 import time
-from time import sleep
+from contextlib import ExitStack
 from pathlib import Path
+from time import sleep
 
 import pytest
 
@@ -365,67 +365,72 @@ def test_vetted_upstream_refuses_cgnat(
     assert vetted_upstream_peer("carrier.example", 443) is None
 
 
+def _assert_connect_relay() -> None:
+    timeout = 10.0
+    hello = build_tls_client_hello("relay.test")
+    payload = b"relay-payload-bytes"
+    with ExitStack() as stack:
+        monkeypatch = stack.enter_context(pytest.MonkeyPatch.context())
+        listener = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(timeout)
+        upstream_address = listener.getsockname()
+
+        def _fake_vetted(hostname: str, port: int) -> tuple[str, int]:
+            assert (hostname, port) == ("relay.test", 443)
+            return upstream_address
+
+        monkeypatch.setattr("hearth_nb.egress_proxy.vetted_upstream_peer", _fake_vetted)
+        permit_server = _start_permit_ipc(monkeypatch)
+        stack.callback(permit_server.close)
+        server = stack.enter_context(serve_proxy(port=0))
+        stack.callback(server.shutdown)
+        assert span_open_tool("relay-span", "research_web_page", ["relay.test"]) is True
+        stack.callback(span_close, "relay-span")
+        assert span_redirect("relay-span", "relay.test") is True
+
+        with (
+            _STOCK_CREATE_CONNECTION(server.server_address, timeout=timeout) as client,
+            client.makefile("rb") as response,
+        ):
+            client.sendall(b"CONNECT relay.test:443 HTTP/1.1\r\nHost: relay.test\r\n\r\n")
+            status = response.readline()
+            assert status == b"HTTP/1.1 200 Connection Established\r\n", status
+            assert response.readline() == b"\r\n", "Incomplete CONNECT response"
+            client.sendall(hello)
+
+            upstream, _ = listener.accept()
+            with upstream, upstream.makefile("rb") as received:
+                upstream.settimeout(timeout)
+                assert received.read(len(hello)) == hello, "Upstream did not receive the ClientHello"
+                # Wait for prefetch to reach the upstream before exercising the relay loop.
+                client.sendall(payload)
+                assert received.read(len(payload)) == payload, "Upstream did not receive the relay payload"
+                upstream.sendall(b"OK")
+                assert response.read(2) == b"OK", "Client did not receive the upstream reply"
+
+
 def test_connect_relays_bytes(
     proxy_ipc_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    received = threading.Event()
-    payload = b"relay-payload-bytes"
+    # The daemon launches the proxy in a separate process. In the full pytest
+    # process, open trace databases can push relay sockets past select()'s fd limit.
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_SPAN_TTL_SEC", raising=False)
+    script = """
+import logging
+import runpy
+import sys
 
-    def _echo_server() -> None:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", 0))
-        sock.listen(1)
-        port_holder.append(sock.getsockname()[1])
-        conn, _addr = sock.accept()
-        buf = b""
-        while len(buf) < 16384:
-            chunk = conn.recv(4096)
-            if not chunk:
-                break
-            buf += chunk
-            if payload in buf:
-                received.set()
-                break
-        conn.sendall(b"OK")
-        conn.close()
-        sock.close()
-
-    port_holder: list[int] = []
-    threading.Thread(target=_echo_server, daemon=True).start()
-    for _ in range(50):
-        if port_holder:
-            break
-        threading.Event().wait(0.01)
-    echo_port = port_holder[0]
-
-    def _fake_vetted(hostname: str, port: int) -> tuple[str, int] | None:
-        if hostname == "relay.test":
-            return "127.0.0.1", echo_port
-        return vetted_upstream_peer(hostname, port)
-
-    monkeypatch.setattr("hearth_nb.egress_proxy.vetted_upstream_peer", _fake_vetted)
-
-    permit_server = _start_permit_ipc(monkeypatch)
-    server = serve_proxy(port=0)
-    proxy_host, proxy_port = server.server_address
-    assert isinstance(proxy_port, int)
-    try:
-        assert span_open_tool("relay-span", "research_web_page", ["relay.test"]) is True
-        assert span_redirect("relay-span", "relay.test") is True
-        client = _STOCK_CREATE_CONNECTION((proxy_host, proxy_port), timeout=3.0)
-        try:
-            client.sendall(b"CONNECT relay.test:443 HTTP/1.1\r\nHost: relay.test\r\n\r\n")
-            header = client.recv(256)
-            assert b"200" in header.split(b"\r\n", 1)[0]
-            client.sendall(build_tls_client_hello("relay.test"))
-            client.sendall(payload)
-            client.recv(16)
-        finally:
-            client.close()
-        assert received.wait(timeout=3.0)
-    finally:
-        server.shutdown()
-        server.server_close()
-        permit_server.close()
+logging.basicConfig(level=logging.DEBUG)
+runpy.run_path(sys.argv[1])["_assert_connect_relay"]()
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script, __file__],
+        capture_output=True,
+        text=True,
+        timeout=45.0,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
