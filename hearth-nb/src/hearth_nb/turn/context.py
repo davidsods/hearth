@@ -54,3 +54,4 @@ class TurnContext:
     loop_token: contextvars.Token[Any] | None = None
     saw_untrusted_history: bool = False
     handler_notes: dict[str, Any] = field(default_factory=dict)
+    turn_torn_down: bool = False

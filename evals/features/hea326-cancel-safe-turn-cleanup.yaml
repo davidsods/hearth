@@ -1,0 +1,15 @@
+# HEA-326 (HEA-286.a): cancel-safe turn cleanup. A normal greeting turn completes and
+# still tears down once. Cancellation paths are covered by
+# hearth-nb/tests/test_turn_teardown_cancel.py.
+name: hea326-cancel-safe-turn-cleanup
+cases:
+  - name: hea326-normal-greeting-turn-completes
+    inputs:
+      prompt: "Hello"
+    metadata:
+      source: HEA-326
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "Hello"

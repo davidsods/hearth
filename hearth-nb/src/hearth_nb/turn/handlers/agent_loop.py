@@ -131,6 +131,7 @@ class AgentLoopHandler:
         )
         saw_untrusted_history = False
         result = None
+        cancellation: asyncio.CancelledError | None = None
         try:
             from hearth_nb.intent_router import TurnIntent
 
@@ -218,8 +219,11 @@ class AgentLoopHandler:
                     result.final_content,
                     read_was_partial=ctx.doc_view.read_was_partial,
                 )
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+            raise
         finally:
-            await cleanup_agent_loop_turn(ctx)
+            await cleanup_agent_loop_turn(ctx, cancellation=cancellation)
 
         assert result is not None
         goal_save_tool = ctx.handler_notes.get("goal_save_tool")

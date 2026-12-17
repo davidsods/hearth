@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import TYPE_CHECKING
 
@@ -52,6 +53,7 @@ async def teardown_browser_then_provider(
     reset_pref_memory: bool,
     reset_fetch: bool,
     reset_briefing: bool,
+    cancellation: asyncio.CancelledError | None = None,
 ) -> None:
     """Browser session always closes before the provider; fetch/briefing reset even on errors."""
     if reset_pref_memory:
@@ -63,17 +65,38 @@ async def teardown_browser_then_provider(
         ctx.loop_token = None
     set_reminder_turn_context(None)
     try:
-        await _close_browser_turn_session_if_enabled()
-    finally:
         try:
-            if close_provider and ctx.provider is not None:
-                await ctx.provider.aclose()
+            await _close_browser_turn_session_if_enabled()
+        except asyncio.CancelledError as exc:
+            cancellation = exc
         finally:
-            if reset_fetch and ctx.fetch_ctx is not None:
-                reset_fetch_turn_context(ctx.fetch_ctx)
-                ctx.fetch_ctx = None
-            if reset_briefing and nb_briefing_enabled():
-                set_briefing_turn_context(None)
+            try:
+                if close_provider and ctx.provider is not None:
+                    closing = asyncio.ensure_future(ctx.provider.aclose())
+                    while True:
+                        try:
+                            await asyncio.shield(closing)
+                            break
+                        except asyncio.CancelledError as exc:
+                            cancellation = exc
+                            if closing.cancelled():
+                                break
+            except Exception:
+                if cancellation is None:
+                    raise
+    except Exception:
+        if cancellation is None:
+            raise
+    finally:
+        if cancellation is not None and not reset_pref_memory:
+            reset_preference_turn_memory(ctx.mem_token)
+        if (reset_fetch or cancellation is not None) and ctx.fetch_ctx is not None:
+            reset_fetch_turn_context(ctx.fetch_ctx)
+            ctx.fetch_ctx = None
+        if (reset_briefing or cancellation is not None) and nb_briefing_enabled():
+            set_briefing_turn_context(None)
+    if cancellation is not None:
+        raise cancellation
 
 
 async def reset_turn_context_vars(
@@ -92,15 +115,27 @@ async def reset_turn_context_vars(
     )
 
 
-async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
-    """Agent-loop teardown: browser before provider; errors must not skip fetch/briefing."""
+async def teardown_turn(
+    ctx: TurnContext, *, cancellation: asyncio.CancelledError | None = None
+) -> None:
+    """Run full turn teardown once, even if a close raises or is cancelled."""
+    if ctx.turn_torn_down:
+        return
+    ctx.turn_torn_down = True
     await teardown_browser_then_provider(
         ctx,
         close_provider=True,
         reset_pref_memory=True,
         reset_fetch=True,
         reset_briefing=True,
+        cancellation=cancellation,
     )
+
+
+async def cleanup_agent_loop_turn(
+    ctx: TurnContext, *, cancellation: asyncio.CancelledError | None = None
+) -> None:
+    await teardown_turn(ctx, cancellation=cancellation)
 
 
 async def complete_handler_path(
@@ -193,6 +228,7 @@ async def complete_handler_path(
                 redact_send_history=send_redact or result.redact_send_history,
             )
 
+    ctx.turn_torn_down = True
     await teardown_browser_then_provider(
         ctx,
         close_provider=result.close_provider,
