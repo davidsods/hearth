@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 from dataclasses import dataclass
 
+from hearth_nb.browser.evidence import PageObservation
 from hearth_nb.browser.scope import BrowserHostScope
 
 _BROWSER_SCOPE: contextvars.ContextVar[BrowserHostScope | None] = contextvars.ContextVar(
@@ -23,8 +24,12 @@ class BrowserTurnContext:
     user_turn_text: str
 
 
-def begin_browser_turn(user_turn_text: str) -> None:
-    _BROWSER_SCOPE.set(BrowserHostScope(user_turn_text=user_turn_text))
+def begin_browser_turn(
+    user_turn_text: str, *, page_observations: list[PageObservation] | None = None
+) -> None:
+    _BROWSER_SCOPE.set(
+        BrowserHostScope(user_turn_text=user_turn_text, page_observations=page_observations)
+    )
 
 
 def browser_host_scope() -> BrowserHostScope | None:

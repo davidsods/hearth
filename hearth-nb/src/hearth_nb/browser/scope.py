@@ -9,6 +9,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import idna
 
+from hearth_nb.browser.evidence import PageObservation
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
 
@@ -208,7 +209,10 @@ def navigation_url(url: str) -> str:
 
 
 class BrowserHostScope:
-    def __init__(self, *, user_turn_text: str) -> None:
+    def __init__(
+        self, *, user_turn_text: str, page_observations: list[PageObservation] | None = None
+    ) -> None:
+        self.page_observations = [] if page_observations is None else page_observations
         self._user_hosts = hosts_named_in_user_turn(user_turn_text)
         self._follow_intent = user_turn_requests_link_follow(user_turn_text)
         self._opened_hosts: set[str] = set()

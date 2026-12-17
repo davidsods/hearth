@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 from hearth_nb.action_verify import (
     ToolResultRecord,
@@ -45,6 +45,9 @@ from hearth_nb.web_turn_reply import (
     reply_shares_fetched_page,
     sources_for_reply,
 )
+
+if TYPE_CHECKING:
+    from hearth_nb.browser.evidence import PageObservation
 
 
 def _approval_reply_when_leak_blocked(
@@ -123,6 +126,7 @@ def finalize_turn_reply(
     reply: str,
     *,
     tool_results: Sequence[ToolResultRecord],
+    page_observations: Sequence[PageObservation] = (),
     memory: Any | None = None,
     pattern_saved: tuple[str, str] | None = None,
     system_prompt: str | None = None,
@@ -182,6 +186,7 @@ def finalize_turn_reply(
         user_text,
         text,
         tool_results=tool_results,
+        page_observations=page_observations,
         memory=memory,
         pattern_saved=pattern_saved,
     )

@@ -18,6 +18,7 @@ from hearth_nb.tools.registry import offered_tool_names
 
 
 if TYPE_CHECKING:
+    from hearth_nb.browser.evidence import PageObservation
     from hearth_nb.goals import GoalSaveTool
 
 
@@ -47,6 +48,7 @@ class TurnIntegrityState:
     finalized: bool = False
     memory: Any | None = None
     pattern_saved: tuple[str, str] | None = None
+    page_observations: list[PageObservation] = field(default_factory=list)
 
 
 class HearthIntegrityHook(AgentHook):
@@ -150,6 +152,7 @@ class HearthIntegrityHook(AgentHook):
                 self._state.user_text,
                 content,
                 tool_results=self._state.tool_results,
+                page_observations=self._state.page_observations,
                 memory=self._state.memory,
                 pattern_saved=self._state.pattern_saved,
                 system_prompt=self._system_prompt,

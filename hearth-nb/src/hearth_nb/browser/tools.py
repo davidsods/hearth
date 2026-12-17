@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
@@ -14,6 +15,7 @@ from hearth_nb.browser.backend import (
     visible_text_from_html,
 )
 from hearth_nb.browser.content import wrap_browser_page_for_tool
+from hearth_nb.browser.evidence import BrowserToolName, PageObservation
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.runtime import (
     browser_host_scope,
@@ -23,6 +25,7 @@ from hearth_nb.browser.runtime import (
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.web_content_sanitize import PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({
@@ -32,40 +35,21 @@ _BROWSER_TOOL_NAMES = frozenset({
     "browser_find_links",
 })
 
-# AgentRunner offloads results above 4,000 chars, showing only a preview to the model.
+# Keep page text within AgentRunner's inline result limit so the tool can count it.
 _MODEL_RESULT_LIMIT = 4_000
 
 
-async def _session_for_turn() -> tuple[object | None, str | None]:
-    scope = browser_host_scope()
-    if scope is None:
-        return None, "TOOL_ERROR: browser turn was not initialized"
-    session = browser_session()
-    if session is None:
-        backend = await get_browser_backend()
-        set_browser_session(backend)
-        session = backend
-    return session, None
-
-
-def _declared_hosts() -> tuple[str, ...]:
-    scope = browser_host_scope()
-    if scope is None:
-        return ()
-    return tuple(sorted(scope.allowed_hosts()))
-
-
-def _list_page_links(state: BrowserPageState, scope: BrowserHostScope, *, text: str = "") -> str | None:
+def _list_page_links(
+    state: BrowserPageState, scope: BrowserHostScope, *, text: str = ""
+) -> tuple[str | None, int]:
     if not state.links:
-        return None
+        return None, 0
     prefix = f"{text}\n\nLinks:\n" if text else ""
     remaining = _MODEL_RESULT_LIMIT - len(wrap_browser_page_for_tool(state.url, "-")) + 1
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
     if remaining < len(max_notice):
-        if text:
-            return f"{wrap_browser_page_for_tool(state.url, text)}\n\n{max_notice}"
-        return max_notice
+        return (None if text else max_notice), 0
     remaining -= len(max_notice) + 1
     lines: list[str] = []
     shown: list[str] = []
@@ -82,7 +66,83 @@ def _list_page_links(state: BrowserPageState, scope: BrowserHostScope, *, text: 
     body = wrap_browser_page_for_tool(state.url, prefix + "\n".join(lines))
     if shown:
         scope.note_link_listing(state.url, shown, body)
-    return body
+    return body, len(shown)
+
+
+async def _execute_page_tool(
+    tool: BrowserToolName, *, url: str | None = None, query: str = "", selector: str = ""
+) -> ToolResult:
+    scope = browser_host_scope()
+    observation = PageObservation(tool, url or "", None, "failed")
+    try:
+        if not nb_browser_enabled():
+            return ToolResult(browser_disabled_message())
+        if scope is None:
+            return ToolResult("TOOL_ERROR: browser turn was not initialized")
+        session = browser_session()
+        if session is None:
+            session = await get_browser_backend()
+            set_browser_session(session)
+        with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
+            state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
+        observation = acquired
+        if isinstance(state, str):
+            if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
+                return ToolResult(page_fetch_failed_tool_message(url or ""))
+            return ToolResult(state)
+
+        if tool == "browser_find_links":
+            if state.links is None:
+                return ToolResult("Links unavailable on this page")
+            body, link_count = _list_page_links(state, scope)
+            observation = replace(observation, link_count=link_count)
+            return ToolResult(body or "No links found on the page.")
+
+        raw_text = state.text
+        if tool == "browser_extract":
+            raw_text = _extract_fragment(state.html, raw_text, query=query, selector=selector)
+            if not raw_text:
+                observation = replace(observation, outcome="failed")
+                return ToolResult("TOOL_ERROR: browser_extract found no matching text.")
+        prefix = ""
+        if tool == "browser_open":
+            prefix = f"Opened {sanitize_document_text(state.url) or '[page]'}\n\n"
+        visible = sanitize_document_text(raw_text)
+        text_chars = len(visible)
+        room = _MODEL_RESULT_LIMIT - len(prefix) - len(wrap_browser_page_for_tool(state.url, "-")) + 1
+        suffix = ""
+        body, link_count = None, 0
+        if visible and len(visible) > room:
+            if tool == "browser_read" and state.links:
+                suffix = f"\n\n({len(state.links)} more links omitted)"
+                room -= len(suffix)
+            gap = "\n… [truncated]\n"
+            if room <= len(gap):
+                observation = replace(observation, outcome="not_shown")
+                return ToolResult("TOOL_ERROR: The browser page result did not fit.")
+            # Preserve the tail, as the runner does for an offloaded result.
+            tail = max(1, (room - len(gap)) // 4)
+            head = room - len(gap) - tail
+            parts = (sanitize_document_text(visible[:head]), sanitize_document_text(visible[-tail:]))
+            visible = gap.join(part for part in parts if part)
+            text_chars = sum(map(len, parts))
+        elif tool == "browser_read":
+            body, link_count = _list_page_links(state, scope, text=visible)
+        if body is None:
+            body = PAGE_FILTERED_TOOL_ERROR if not visible and raw_text.strip() else wrap_browser_page_for_tool(state.url, visible)
+        observation = replace(
+            observation,
+            outcome="text" if visible else ("filtered" if raw_text.strip() else "no_text"),
+            text_chars=text_chars,
+            link_count=link_count,
+        )
+        return ToolResult(prefix + body + suffix)
+    except BaseException:
+        observation = replace(observation, outcome="failed", text_chars=0, link_count=0)
+        raise
+    finally:
+        if scope is not None:
+            scope.page_observations.append(observation)
 
 
 class BrowserOpenTool(Tool):
@@ -99,22 +159,7 @@ class BrowserOpenTool(Tool):
         return {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}
 
     async def execute(self, url: str) -> ToolResult:
-        if not nb_browser_enabled():
-            return ToolResult(browser_disabled_message())
-        session, err = await _session_for_turn()
-        if err:
-            return ToolResult(err)
-        scope = browser_host_scope()
-        assert scope is not None
-        with user_egress_tool(self.name, declared_hosts=_declared_hosts()):
-            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=url)
-        if isinstance(state, str):
-            if state.strip().lower().startswith("tool_error"):
-                return ToolResult(page_fetch_failed_tool_message(url))
-            return ToolResult(state)
-        body = wrap_browser_page_for_tool(state.url, state.text)
-        safe_url = sanitize_document_text(state.url) or "[page]"
-        return ToolResult(f"Opened {safe_url}\n\n{body}")
+        return await _execute_page_tool("browser_open", url=url)
 
 
 class BrowserReadTool(Tool):
@@ -131,21 +176,7 @@ class BrowserReadTool(Tool):
         return {"type": "object", "properties": {}, "required": []}
 
     async def execute(self) -> ToolResult:
-        if not nb_browser_enabled():
-            return ToolResult(browser_disabled_message())
-        session, err = await _session_for_turn()
-        if err:
-            return ToolResult(err)
-        scope = browser_host_scope()
-        assert scope is not None
-        with user_egress_tool(self.name, declared_hosts=_declared_hosts()):
-            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=None)
-        if isinstance(state, str):
-            return ToolResult(state)
-        body = _list_page_links(state, scope, text=sanitize_document_text(state.text))
-        if body is None:
-            body = wrap_browser_page_for_tool(state.url, state.text)
-        return ToolResult(body)
+        return await _execute_page_tool("browser_read")
 
 
 class BrowserExtractTool(Tool):
@@ -168,22 +199,7 @@ class BrowserExtractTool(Tool):
         }
 
     async def execute(self, query: str = "", selector: str = "") -> ToolResult:
-        if not nb_browser_enabled():
-            return ToolResult(browser_disabled_message())
-        session, err = await _session_for_turn()
-        if err:
-            return ToolResult(err)
-        scope = browser_host_scope()
-        assert scope is not None
-        with user_egress_tool(self.name, declared_hosts=_declared_hosts()):
-            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=None)
-        if isinstance(state, str):
-            return ToolResult(state)
-        fragment = _extract_fragment(state.html, state.text, query=query, selector=selector)
-        if not fragment:
-            return ToolResult("TOOL_ERROR: browser_extract found no matching text.")
-        body = wrap_browser_page_for_tool(state.url, fragment)
-        return ToolResult(body)
+        return await _execute_page_tool("browser_extract", query=query, selector=selector)
 
 
 class BrowserFindLinksTool(Tool):
@@ -200,20 +216,7 @@ class BrowserFindLinksTool(Tool):
         return {"type": "object", "properties": {}, "required": []}
 
     async def execute(self) -> ToolResult:
-        if not nb_browser_enabled():
-            return ToolResult(browser_disabled_message())
-        session, err = await _session_for_turn()
-        if err:
-            return ToolResult(err)
-        scope = browser_host_scope()
-        assert scope is not None
-        with user_egress_tool(self.name, declared_hosts=_declared_hosts()):
-            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=None)
-        if isinstance(state, str):
-            return ToolResult(state)
-        if state.links is None:
-            return ToolResult("Links unavailable on this page")
-        return ToolResult(_list_page_links(state, scope) or "No links found on the page.")
+        return await _execute_page_tool("browser_find_links")
 
 
 def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> str:

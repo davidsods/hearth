@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Sequence
 
-from hearth_nb.action_verify import ToolResultRecord
+from hearth_nb.action_verify import ToolResultRecord, browser_opened_without_text
 from hearth_nb.research_url_policy import normalize_research_url, urls_from_user_text
 from hearth_nb.web_citations import split_displayed_page
 from hearth_nb.web_content_sanitize import (
@@ -56,6 +56,8 @@ def _tool_failed(rec: ToolResultRecord) -> bool:
         return True
     if rec.cause == "approval_required":
         return True
+    if rec.name == "browser_open" and browser_opened_without_text(text):
+        return False
     if _TOOL_ERROR.match(text):
         return True
     if text.startswith("Search returned no URLs."):
@@ -163,7 +165,7 @@ def _sources_from_successful_tool(
 
 def _page_plaintext_from_tool_content(content: str) -> str:
     text = (content or "").strip()
-    if not text or _TOOL_ERROR.match(text):
+    if not text or _TOOL_ERROR.match(text) or browser_opened_without_text(text):
         return ""
     low = text.lower()
     if "search results:" in low and "content from " not in low and "page excerpts" not in low:
