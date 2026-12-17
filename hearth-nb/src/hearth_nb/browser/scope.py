@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from ipaddress import IPv4Address, IPv6Address
+from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import idna
@@ -213,6 +214,7 @@ class BrowserHostScope:
         self, *, user_turn_text: str, page_observations: list[PageObservation] | None = None
     ) -> None:
         self.page_observations = [] if page_observations is None else page_observations
+        self.tool_result_bucket: Path | None = None
         self._user_hosts = hosts_named_in_user_turn(user_turn_text)
         self._follow_intent = user_turn_requests_link_follow(user_turn_text)
         self._opened_hosts: set[str] = set()

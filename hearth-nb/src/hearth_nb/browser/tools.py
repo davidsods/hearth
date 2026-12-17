@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
+from nanobot.utils.helpers import _render_tool_result_reference
 
 from hearth_nb.browser.backend import (
     BrowserPageState,
@@ -14,8 +17,13 @@ from hearth_nb.browser.backend import (
     get_browser_backend,
     visible_text_from_html,
 )
-from hearth_nb.browser.content import browser_source_text, wrap_browser_page_for_tool
-from hearth_nb.browser.evidence import BrowserToolName, PageObservation
+from hearth_nb.browser.content import (
+    _UNTRUSTED_START,
+    browser_source_text,
+    cap_browser_visible_text,
+    wrap_browser_page_for_tool,
+)
+from hearth_nb.browser.evidence import BrowserToolName, PageObservation, PageOutcome
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.runtime import (
     browser_host_scope,
@@ -36,6 +44,51 @@ _BROWSER_TOOL_NAMES = frozenset({
 
 # AgentRunner offloads results above 4,000 chars, showing only a preview to the model.
 _MODEL_RESULT_LIMIT = 4_000
+
+
+def _preview_page_text_chars(
+    body: str, visible: str, *, url: str, opened_prefix: str, bucket: Path | None
+) -> int:
+    if not visible or bucket is None:
+        return 0
+    header = f"{opened_prefix}Content from {url.strip()}:\n\n{_UNTRUSTED_START}:"
+    if not body.startswith(header):
+        return 0
+    text_start = body.find("\n", len(header)) + 1
+    visible = browser_source_text(cap_browser_visible_text(visible))
+    if not text_start or not body.startswith(visible, text_start):
+        return 0
+
+    # The call ID is unknown here. Bound the resolved path by the actual bucket
+    # and the filesystem's maximum filename length, including the .txt suffix.
+    try:
+        bucket = bucket.resolve()
+        existing_dir = next(path for path in (bucket, *bucket.parents) if path.is_dir())
+        if existing_dir == bucket and any(path.is_symlink() for path in bucket.iterdir()):
+            return 0
+        name_max = os.pathconf(existing_dir, "PC_NAME_MAX")
+    except (OSError, RuntimeError, StopIteration, ValueError):
+        return 0
+    if name_max <= 0:
+        return 0
+    reference_overhead = len(_render_tool_result_reference(
+        "", original_size=len(body), preview="", truncated_preview=True,
+    ))
+    path_chars = len(str(bucket)) + 1 + name_max
+    available = _MODEL_RESULT_LIMIT - reference_overhead - path_chars
+    if available <= 0:
+        # The reference may collapse to a path with no preview.
+        return 0
+
+    # Match the pinned nanobot preview split and reserve the separator even
+    # when the lower bound for the tail is zero.
+    separator_chars = len("\n...\n")
+    tail_chars = min(1200, max(0, (available - separator_chars) // 4))
+    head_chars = max(0, available - separator_chars - tail_chars)
+    text_end = text_start + len(visible)
+    head = body[text_start:min(head_chars, text_end)]
+    tail = body[max(len(body) - tail_chars, text_start):text_end]
+    return len(head.strip()) + len(tail.strip())
 
 
 def _list_page_links(
@@ -112,15 +165,24 @@ async def _execute_page_tool(
             body, link_count = _list_page_links(state, scope, text=sanitize_document_text(state.text))
         if body is None:
             body = wrap_browser_page_for_tool(state.url, raw_text)
+        opened_prefix = ""
         if tool == "browser_open":
             safe_url = sanitize_document_text(state.url) or "[page]"
-            body = f"Opened {safe_url}\n\n{body}"
+            opened_prefix = f"Opened {safe_url}\n\n"
+            body = opened_prefix + body
 
         visible = sanitize_document_text(source_text).strip()
+        outcome: PageOutcome = "text" if visible else ("filtered" if raw_text else "no_text")
+        text_chars = min(len(visible), _MODEL_RESULT_LIMIT)
+        if len(body) > _MODEL_RESULT_LIMIT:
+            text_chars = _preview_page_text_chars(
+                body, visible, url=state.url, opened_prefix=opened_prefix, bucket=scope.tool_result_bucket,
+            )
+            outcome = "text" if text_chars else "not_shown"
         observation = replace(
             observation,
-            outcome="text" if visible else ("filtered" if raw_text else "no_text"),
-            text_chars=min(len(visible), _MODEL_RESULT_LIMIT),
+            outcome=outcome,
+            text_chars=text_chars,
             link_count=link_count,
         )
         return ToolResult(body)

@@ -9,8 +9,9 @@ _log = logging.getLogger(__name__)
 
 from nanobot.agent.context_governance import ModelRequestState
 from nanobot.agent.hook import CompositeHook
-from nanobot.agent.runner import AgentRunSpec, AgentRunner
+from nanobot.agent.runner import AgentRunResult, AgentRunSpec, AgentRunner
 from nanobot.providers.base import LLMResponse
+from nanobot.utils.helpers import _TOOL_RESULTS_DIR, safe_filename
 from nanobot.utils.llm_runtime import LLMRuntime
 
 from hearth_nb.browser.flags import nb_browser_enabled
@@ -36,6 +37,15 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
 
 
 class HearthAgentRunner(AgentRunner):
+    async def run(self, spec: AgentRunSpec) -> AgentRunResult:
+        scope = browser_host_scope()
+        if scope is not None:
+            scope.tool_result_bucket = (
+                spec.workspace / _TOOL_RESULTS_DIR / safe_filename(spec.session_key or "default")
+                if spec.workspace is not None else None
+            )
+        return await super().run(spec)
+
     async def _invoke_model(
         self, spec: AgentRunSpec, state: ModelRequestState, kwargs: dict[str, Any],
         *, record_timing: Callable[[LLMResponse], None] | None = None,
