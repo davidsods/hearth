@@ -245,3 +245,23 @@ cases:
       <<: *recorded
       mock_reply: "Should I move it to Sunday, given that I set it up so you're booked for Saturday?"
     evaluators: *booking_checks
+  - name: sure-want-me-to-approval-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &sure_want_question "Sure, want me to put it on your calendar? Reply yes to confirm."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *sure_want_question
+  - name: future-confirm-line-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &future_confirm_line |-
+        Should I book your haircut?
+        Reply yes and I'll put it on your calendar.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *future_confirm_line
