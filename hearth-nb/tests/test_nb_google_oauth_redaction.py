@@ -168,6 +168,48 @@ def test_mocked_oauth_flow_scans_logs_and_traces_without_leaks(tmp_path: Path) -
     assert_no_canaries_in_sinks(sinks, _oauth_flow_canaries())
 
 
+def test_keychain_token_load_registers_live_trace_redaction(tmp_path: Path) -> None:
+    from hearth_nb.google.models import GoogleOAuthToken
+    from hearth_nb.google.oauth_storage import KeychainGoogleTokenStorage
+    from hearth_nb.google.scopes import REQUESTED_SCOPES
+    from hearth_nb.keychain import memory_keychain_backend, set_backend_for_tests
+
+    live_access = "ya29.LiveAccessFromKeychainLoadHermetic259"
+    live_refresh = "1//LiveRefreshFromKeychainLoadHermetic259"
+    set_backend_for_tests(memory_keychain_backend())
+    storage = KeychainGoogleTokenStorage()
+    try:
+        storage.save(
+            GoogleOAuthToken(
+                access=live_access,
+                refresh=live_refresh,
+                expires=9_999_999_999_000,
+                scopes=REQUESTED_SCOPES,
+            )
+        )
+        storage.load()
+        settings = _settings(tmp_path)
+        rt = nb_tracing.get_tracing(settings)
+        assert rt is not None
+        with rt.turn(
+            source="test",
+            channel="test",
+            chat_id="1122334455",
+            user_message=f"tokens {live_access} {live_refresh}",
+        ) as turn:
+            turn.final_reply = live_access
+        blob = json.dumps(rt.store.full_trace(turn.trace_id))
+        assert live_access not in blob
+        assert live_refresh not in blob
+    finally:
+        storage.clear()
+        set_backend_for_tests(None)
+        from hearth_nb.secret_redaction import unregister_exact_secret
+
+        unregister_exact_secret(live_access)
+        unregister_exact_secret(live_refresh)
+
+
 def test_trace_db_dump_has_no_google_canaries(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     payload = build_canary_payload()

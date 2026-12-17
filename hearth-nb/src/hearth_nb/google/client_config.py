@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from hearth_nb.google.constants import _CLIENT_ACCOUNT
 from hearth_nb.keychain import GOOGLE_CLIENT_SERVICE, get_secret, set_secret
+from hearth_nb import tracing as trace_redaction
 
 
 @dataclass(frozen=True)
@@ -36,11 +37,17 @@ def _parse_client_json(raw: str) -> GoogleClientConfig | None:
     return GoogleClientConfig(client_id, client_secret, uris)
 
 
+def _register_client_secret(config: GoogleClientConfig | None) -> GoogleClientConfig | None:
+    if config is not None and config.client_secret:
+        trace_redaction.register_live_secret_redaction(config.client_secret)
+    return config
+
+
 def load_client_config() -> GoogleClientConfig | None:
     keychain_raw = get_secret(GOOGLE_CLIENT_SERVICE, _CLIENT_ACCOUNT)
     if not keychain_raw:
         return None
-    return _parse_client_json(keychain_raw)
+    return _register_client_secret(_parse_client_json(keychain_raw))
 
 
 def store_client_config_json(raw_json: str) -> GoogleClientConfig | None:
@@ -48,4 +55,4 @@ def store_client_config_json(raw_json: str) -> GoogleClientConfig | None:
     if parsed is None:
         return None
     set_secret(GOOGLE_CLIENT_SERVICE, _CLIENT_ACCOUNT, raw_json)
-    return parsed
+    return _register_client_secret(parsed)

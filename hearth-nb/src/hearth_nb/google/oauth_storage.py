@@ -9,7 +9,8 @@ from hearth_nb.google.constants import _KEYCHAIN_OAUTH_JSON_ACCOUNT
 from hearth_nb.google.models import GoogleOAuthToken
 from hearth_nb.google.scopes import REQUESTED_SCOPES
 from hearth_nb.keychain import GOOGLE_OAUTH_SERVICE, delete_secret, get_secret, set_secret
-from hearth_nb.secret_redaction import register_exact_secret, unregister_exact_secret
+from hearth_nb.secret_redaction import unregister_exact_secret
+from hearth_nb import tracing as trace_redaction
 
 
 class KeychainGoogleTokenStorage:
@@ -35,8 +36,8 @@ class KeychainGoogleTokenStorage:
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return None
-        register_exact_secret(token.access)
-        register_exact_secret(token.refresh)
+        trace_redaction.register_live_secret_redaction(token.access)
+        trace_redaction.register_live_secret_redaction(token.refresh)
         return token
 
     def save(self, token: GoogleOAuthToken) -> None:
@@ -53,8 +54,8 @@ class KeychainGoogleTokenStorage:
             _KEYCHAIN_OAUTH_JSON_ACCOUNT,
             json.dumps(payload, ensure_ascii=True),
         )
-        register_exact_secret(token.access)
-        register_exact_secret(token.refresh)
+        trace_redaction.register_live_secret_redaction(token.access)
+        trace_redaction.register_live_secret_redaction(token.refresh)
 
     def clear(self) -> None:
         existing = self.load()
