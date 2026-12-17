@@ -54,6 +54,7 @@ class _LiveToolSpan:
     redirect_hosts: set[str] = field(default_factory=set)
     pinned_ips: frozenset[str] = frozenset()
     ips_pinned_at_open: bool = True
+    local_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -193,6 +194,7 @@ def _policy_tool_span(live: _LiveToolSpan):
         redirect_hosts=frozenset(live.redirect_hosts),
         pinned_ips=live.pinned_ips,
         ips_pinned_at_open=live.ips_pinned_at_open,
+        local_only=live.local_only,
     )
 
 
@@ -313,23 +315,26 @@ def _tool_enforce_context(
     tool: str,
     *,
     declared_hosts: Iterable[str] | None,
+    local_only: bool,
 ) -> Iterator[None]:
     if tool not in USER_EGRESS_TOOLS:
         raise ValueError(f"bad egress tool {tool!r}")
-    effective = _declared_hosts_for_tool(tool, declared_hosts)
+    effective = frozenset() if local_only else _declared_hosts_for_tool(tool, declared_hosts)
     span = _LiveToolSpan(
         tool=tool,
         declared_hosts=effective,
         pinned_ips=_pin_hosts(effective),
         ips_pinned_at_open=True,
+        local_only=local_only,
     )
     span_id = uuid.uuid4().hex
     span_token = _ACTIVE_TOOL.set(span)
     proxy_token = _ACTIVE_PROXY_SPAN_ID.set(span_id)
     registered = False
     try:
-        _register_tool_span_proxy(span_id, tool, declared_hosts)
-        registered = True
+        if not local_only:
+            _register_tool_span_proxy(span_id, tool, declared_hosts)
+            registered = True
         yield
     finally:
         if registered:
@@ -374,11 +379,12 @@ def tool_enforce_context(
     tool: str,
     *,
     declared_hosts: Iterable[str] | None,
+    local_only: bool = False,
 ) -> Iterator[None]:
     if not egress_enforce_enabled():
         yield
         return
-    with _tool_enforce_context(tool, declared_hosts=declared_hosts):
+    with _tool_enforce_context(tool, declared_hosts=declared_hosts, local_only=local_only):
         yield
 
 
@@ -399,7 +405,7 @@ def note_tool_redirect(tool: str, to_host: str) -> None:
     if not egress_enforce_enabled():
         return
     live = _ACTIVE_TOOL.get()
-    if live is None or live.tool != tool:
+    if live is None or live.tool != tool or live.local_only:
         return
     dst = normalize_egress_host(to_host)
     if not dst:

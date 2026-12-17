@@ -179,6 +179,7 @@ class _ToolCallSpan:
     redirect_hosts: frozenset[str]
     pinned_ips: frozenset[str]
     ips_pinned_at_open: bool
+    local_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -199,6 +200,7 @@ def log_tool_phase(
     call_id: str,
     pid: int | None = None,
     egress_hosts: Iterable[str] | None = None,
+    local_only: bool = False,
 ) -> None:
     if phase not in {"start", "end"} or tool not in TRACKED_EGRESS_TOOLS:
         raise ValueError(f"bad tool phase {phase!r} / {tool!r}")
@@ -218,7 +220,9 @@ def log_tool_phase(
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "engine": "nb",
     }
-    if phase == "start" and egress_hosts is not None:
+    if phase == "start" and local_only:
+        record["local_only"] = True
+    elif phase == "start" and egress_hosts is not None:
         hosts = sorted({normalize_egress_host(h) for h in egress_hosts if normalize_egress_host(h)})
         if hosts:
             record["egress_hosts"] = hosts
@@ -344,12 +348,18 @@ def user_egress_tool(
     declared_hosts: Iterable[str] | None = None,
 ) -> Iterator[None]:
     from hearth_nb.egress_enforce import tool_enforce_context
+    from hearth_nb.research_fixture import research_fixture_active
 
+    # Fixture web calls keep the tool span without DNS pinning or a proxy permit.
+    local_only = tool in {"search_web", "research_web_page"} and research_fixture_active()
     call_id = secrets.token_hex(8)
-    log_tool_phase("start", tool, call_id=call_id, egress_hosts=declared_hosts)
+    if local_only:
+        log_tool_phase("start", tool, call_id=call_id, local_only=True)
+    else:
+        log_tool_phase("start", tool, call_id=call_id, egress_hosts=declared_hosts)
     token = _TOOL_CALL_ID.set(call_id)
     try:
-        with tool_enforce_context(tool, declared_hosts=declared_hosts):
+        with tool_enforce_context(tool, declared_hosts=declared_hosts, local_only=local_only):
             yield
     finally:
         _TOOL_CALL_ID.reset(token)
@@ -451,6 +461,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
                 redirect_hosts,
                 pinned,
                 existing.ips_pinned_at_open,
+                existing.local_only,
             )
             continue
         if phase == "start":
@@ -466,6 +477,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
                 frozenset(),
                 pinned,
                 "egress_resolved_ips" in row,
+                row.get("local_only") is True,
             )
             continue
         existing = spans.get(call_id)
@@ -481,6 +493,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             existing.redirect_hosts,
             existing.pinned_ips,
             existing.ips_pinned_at_open,
+            existing.local_only,
         )
     return spans
 
@@ -630,6 +643,8 @@ def _loopback_connect_allowed(host: str, port: int, labels: list[str]) -> bool:
 
 
 def _effective_declared_hosts(span: _ToolCallSpan) -> frozenset[str]:
+    if span.local_only:
+        return frozenset()
     if span.tool == "search_web":
         return frozenset(SEARCH_WEB_BACKEND_HOSTS)
     return span.declared_hosts | span.redirect_hosts

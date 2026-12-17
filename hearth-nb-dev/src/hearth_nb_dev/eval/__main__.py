@@ -33,6 +33,8 @@ def _maybe_enable_research_eval(argv: list[str]) -> None:
         return
     os.environ.setdefault("HEARTH_NB_RESEARCH_ENABLED", "1")
     os.environ.setdefault("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    os.environ.setdefault("HEARTH_NB_TEST_DAEMON", "1")
+    os.environ.setdefault("HEARTH_NB_RESEARCH_FIXTURE", "1")
 
 
 def register_research_evaluators() -> None:

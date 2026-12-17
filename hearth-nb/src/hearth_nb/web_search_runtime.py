@@ -21,6 +21,11 @@ from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.query_expansion import expand_search_query
+from hearth_nb.research_fixture import (
+    fixture_page_text,
+    fixture_search_urls,
+    research_fixture_active,
+)
 
 _SearchHook = Callable[..., Awaitable[str | None]]
 _FetchHook = Callable[..., Awaitable["HttpsFetchResult | str | None"]]
@@ -225,6 +230,11 @@ def search_web_sync(query: str, *, max_results: int = 5) -> str:
     """Sync search: optional Tavily slot, then no-account engines."""
     from hearth_nb.tavily_search import tavily_enabled, tavily_search_urls
 
+    if research_fixture_active():
+        urls = fixture_search_urls(query)[: max(0, max_results)]
+        if urls:
+            return "Search results:\n" + "\n".join(urls)
+        return "Search returned no URLs."
     q = (query or "").strip()
     if not q:
         return "TOOL_ERROR: empty search query"
@@ -264,6 +274,11 @@ def _http_status(exc: Exception) -> int | None:
 
 async def search_web(query: str, *, max_results: int = 5) -> str:
     query = expand_search_query(query)
+    if research_fixture_active():
+        urls = fixture_search_urls(query)[: max(0, max_results)]
+        if urls:
+            return "Search results:\n" + "\n".join(urls)
+        return "Search returned no URLs."
     hook = _EVAL_SEARCH.get()
     if hook is not None:
         overridden = await hook(query, max_results=max_results)
@@ -363,6 +378,11 @@ def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResul
 
 
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
+    if research_fixture_active():
+        text = fixture_page_text(url)
+        if text is None:
+            return HttpsFetchResult(ok=False)
+        return HttpsFetchResult(ok=True, text=text[:max_bytes], final_url=url)
     try:
         if web_step_timeout() <= 0:
             return HttpsFetchResult(ok=False)
@@ -384,6 +404,12 @@ def fetch_https_page_sync(url: str, *, max_bytes: int = 32_000) -> str:
 
 
 async def fetch_https_page_result(url: str, *, max_bytes: int | None = None) -> HttpsFetchResult:
+    if research_fixture_active():
+        text = fixture_page_text(url)
+        if text is None:
+            return HttpsFetchResult(ok=False)
+        limit = 32_000 if max_bytes is None else max_bytes
+        return HttpsFetchResult(ok=True, text=text[:limit], final_url=url)
     hook = _EVAL_FETCH.get()
     if hook is not None:
         overridden = await hook(url)

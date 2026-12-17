@@ -116,7 +116,7 @@ hearth_nb_cutover_skip_key() {
     HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|\
     SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|\
     BASH_ENV|PYTHONSTARTUP|\
-    HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_MAIL_FIXTURE|HEARTH_NB_PRODUCTION_TOKEN|\
+    HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_MAIL_FIXTURE|HEARTH_NB_RESEARCH_FIXTURE|HEARTH_NB_PRODUCTION_TOKEN|\
     HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|\
     DYLD_*|LD_*|_hearth_*|hearth_nb_*)
       return 0
@@ -198,6 +198,7 @@ hearth_nb_source_dotenv_for_cutover() {
   unset HEARTH_NB_CUTOVER
   unset HEARTH_NB_TEST_DAEMON
   unset HEARTH_NB_MAIL_FIXTURE
+  unset HEARTH_NB_RESEARCH_FIXTURE
   if [[ -z "${env_file}" || ! -f "${env_file}" ]]; then
     return 0
   fi
@@ -211,6 +212,7 @@ hearth_nb_source_dotenv_for_cutover() {
   unset HEARTH_NB_CUTOVER
   unset HEARTH_NB_TEST_DAEMON
   unset HEARTH_NB_MAIL_FIXTURE
+  unset HEARTH_NB_RESEARCH_FIXTURE
 }
 
 # Allow-list only: non-secret keys needed by hearth_nb doctor / settings probes.
@@ -284,7 +286,7 @@ hearth_nb_source_dotenv_for_doctor() {
 hearth_nb_environment_for_nb_status() {
   local app_support="$1"
   local env_file="${app_support}/.env"
-  unset HEARTH_NB_CUTOVER HEARTH_NB_TEST_DAEMON HEARTH_NB_MAIL_FIXTURE HEARTH_NB_PRODUCTION_TOKEN
+  unset HEARTH_NB_CUTOVER HEARTH_NB_TEST_DAEMON HEARTH_NB_MAIL_FIXTURE HEARTH_NB_RESEARCH_FIXTURE HEARTH_NB_PRODUCTION_TOKEN
   unset HEARTH_LAUNCH_AGENT_LABEL HEARTH_ALLOWED_TEST_BOT_IDS
   unset PYTHONPATH PYTHONHOME PYTHONEXECUTABLE
   unset LD_LIBRARY_PATH LD_PRELOAD
@@ -296,7 +298,7 @@ hearth_nb_environment_for_nb_status() {
   if [[ -f "${env_file}" ]]; then
     hearth_nb_source_dotenv_for_doctor "${env_file}" || return 1
   fi
-  unset HEARTH_NB_CUTOVER HEARTH_NB_TEST_DAEMON HEARTH_NB_MAIL_FIXTURE HEARTH_NB_PRODUCTION_TOKEN
+  unset HEARTH_NB_CUTOVER HEARTH_NB_TEST_DAEMON HEARTH_NB_MAIL_FIXTURE HEARTH_NB_RESEARCH_FIXTURE HEARTH_NB_PRODUCTION_TOKEN
   export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
   export HEARTH_LAUNCH_AGENT_LABEL="com.hearth.nb"
   export HEARTH_DATA_DIR="${app_support}/data"

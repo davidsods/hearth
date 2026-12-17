@@ -64,7 +64,8 @@ final class EnvConfigStore {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
             guard let (key, value) = DotenvLine.keyValue(from: trimmed) else { continue }
-            if key == "HEARTH_NB_TEST_DAEMON" || key == "HEARTH_NB_MAIL_FIXTURE" {
+            if key == "HEARTH_NB_TEST_DAEMON" || key == "HEARTH_NB_MAIL_FIXTURE"
+                || key == "HEARTH_NB_RESEARCH_FIXTURE" {
                 continue
             }
             setenv(key, value, 1)
