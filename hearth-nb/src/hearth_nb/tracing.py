@@ -569,14 +569,19 @@ def _redact_deferred_calls(raw: Any) -> Any:
     return _to_json(clean) if encoded else clean
 
 
-def _redact_span_attributes(attrs: Mapping[str, Any]) -> dict[str, Any]:
+def _redact_span_attributes(
+    attrs: Mapping[str, Any], span_name: str = ""
+) -> dict[str, Any]:
     clean = {key: value for key, value in attrs.items() if key not in _DROP_ATTRS}
     for key in ("gen_ai.input.messages", "gen_ai.output.messages"):
         if key in clean:
             clean[key] = redact_message_tool_calls(clean[key])
     if "final_result" in clean:
         clean["final_result"] = _redact_deferred_calls(clean["final_result"])
-    if clean.get("gen_ai.tool.name") == "browser_fill":
+    if (
+        clean.get("gen_ai.tool.name") == "browser_fill"
+        or _span_name_is_browser_fill(span_name)
+    ):
         for key in ("gen_ai.tool.call.arguments", "tool_arguments"):
             if key in clean:
                 args = redact_tool_call_args("browser_fill", clean[key])
@@ -589,9 +594,9 @@ def _redact_span_attributes(attrs: Mapping[str, Any]) -> dict[str, Any]:
 
 def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
     """Turn an OTel span (PydanticAI or Hearth) into a compact, redacted row."""
-    attrs = _redact_span_attributes(span.attributes or {})
-    op = str(attrs.get("gen_ai.operation.name") or "")
     name = span.name or ""
+    attrs = _redact_span_attributes(span.attributes or {}, name)
+    op = str(attrs.get("gen_ai.operation.name") or "")
     out: dict[str, Any] = {}
     if op == "chat" or name.startswith("chat "):
         kind = "model"
@@ -676,9 +681,20 @@ def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
     }
 
 
+def _span_name_is_browser_fill(name: Any) -> bool:
+    """Match tool spans named for browser_fill (e.g. 'execute_tool browser_fill')."""
+    parts = str(name or "").split()
+    return bool(parts) and parts[-1] == "browser_fill" and (
+        len(parts) == 1 or parts[0] in {"execute_tool", "running"}
+    )
+
+
 def _fill_exception_tied(span: Any) -> bool:
     attrs = span.attributes or {}
-    return attrs.get("gen_ai.tool.name") == "browser_fill" or any(
+    return (
+        attrs.get("gen_ai.tool.name") == "browser_fill"
+        or _span_name_is_browser_fill(getattr(span, "name", ""))
+    ) or any(
         ev.name == "exception"
         and any(
             "browser_fill" in str(dict(ev.attributes or {}).get(key, ""))
@@ -701,7 +717,7 @@ class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-t
 
     def on_end(self, span: ReadableSpan) -> None:
         try:
-            attrs = _redact_span_attributes(span.attributes or {})
+            attrs = _redact_span_attributes(span.attributes or {}, span.name or "")
             events = span.events
             status = span.status
             fill_tied = _fill_exception_tied(span)
