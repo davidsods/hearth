@@ -211,7 +211,7 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     )
     tracing_hook.record_code_invoked_tool(
         tool.name,
-        arguments=json.dumps({"url": target}),
+        arguments=json.dumps({"url": target}, ensure_ascii=False),
         result=result,
         duration_ms=(time.perf_counter() - started) * 1000,
     )

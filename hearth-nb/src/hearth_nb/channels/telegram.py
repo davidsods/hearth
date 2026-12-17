@@ -37,7 +37,7 @@ import httpx
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity, Update
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -766,6 +766,13 @@ class HearthTelegramChannel(TelegramChannel):
         }
         if _is_forwarded_message(message):
             meta["telegram_forwarded"] = True
+        if any(
+            entity.type in {MessageEntity.BLOCKQUOTE, MessageEntity.EXPANDABLE_BLOCKQUOTE}
+            for entity in (getattr(message, "entities", None) or ())
+        ):
+            meta["telegram_quoted"] = True
+        if getattr(message, "sender_chat", None) is not None:
+            meta["telegram_sender_chat"] = True
         if reply_to_id is not None:
             meta["reply_to_message_id"] = reply_to_id
         if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):

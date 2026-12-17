@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 from collections import deque
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from nanobot.providers.base import LLMResponse, ToolCallRequest
+from telegram import MessageEntity, TextQuote
 
 from hearth_nb.app import HearthOllamaProvider, chat, load_settings
 from hearth_nb.browser import prefetch
@@ -31,6 +33,7 @@ from hearth_nb.channels import telegram
 from hearth_nb.channels.telegram_batching import merge_inbound_messages
 from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE, page_fetch_char_budget
 from hearth_nb.integrity_hook import TurnIntegrityState
+from hearth_nb.secret_redaction import register_exact_secret, unregister_exact_secret
 from hearth_nb.tracing import get_tracing
 
 _URL = "https://example.com"
@@ -122,6 +125,26 @@ def test_browser_cue_with_url_prefetches_open(turn_calls: TurnCalls) -> None:
     tracing = get_tracing(load_settings())
     assert tracing is not None
     assert tracing.store.recent_turns(limit=1)[0]["tools_invoked"] == ["browser_open"]
+
+
+def test_browser_prefetch_redacts_unicode_secret_in_trace(turn_calls: TurnCalls) -> None:
+    secret = "clé-東京-🌲-fixture"
+    target = f"{_URL}/?q={secret}"
+    register_exact_secret(secret)
+    try:
+        asyncio.run(chat(f"Use your browser to open {target}"))
+    finally:
+        unregister_exact_secret(secret)
+
+    assert turn_calls.events == [f"browser_open {target}", "model"]
+    tracing = get_tracing(load_settings())
+    assert tracing is not None
+    turn = tracing.store.recent_turns(limit=1)[0]
+    tool_span = next(
+        span for span in tracing.store.spans_for(turn["trace_id"])
+        if span["kind"] == "tool" and span["attrs"].get("source") == "code"
+    )
+    assert json.loads(tool_span["attrs"]["arguments"]) == {"url": f"{_URL}/?q=<REDACTED>"}
 
 
 @pytest.mark.parametrize(
@@ -216,6 +239,42 @@ def test_telegram_browser_prefetch_provenance(turn_calls: TurnCalls, telegram_tu
 
 
 @pytest.mark.parametrize(
+    ("message_fields", "can_prefetch"),
+    [
+        pytest.param(
+            {"entities": (MessageEntity(MessageEntity.BOLD, 0, 3),)}, True, id="bold"
+        ),
+        pytest.param(
+            {"quote": TextQuote(_ROUND_TRIP_PROMPT, 0)}, False, id="reply-quote"
+        ),
+        pytest.param(
+            {"entities": (MessageEntity(MessageEntity.BLOCKQUOTE, 0, len(_ROUND_TRIP_PROMPT)),)},
+            False,
+            id="blockquote",
+        ),
+        pytest.param(
+            {"entities": (MessageEntity(MessageEntity.EXPANDABLE_BLOCKQUOTE, 0, len(_ROUND_TRIP_PROMPT)),)},
+            False,
+            id="expandable-blockquote",
+        ),
+    ],
+)
+def test_telegram_quoted_text_cannot_prefetch(turn_calls: TurnCalls, telegram_turn, message_fields, can_prefetch) -> None:
+    channel, deliver = telegram_turn
+    user = SimpleNamespace(id=42)
+    message = SimpleNamespace(chat_id=42, text=_ROUND_TRIP_PROMPT, **message_fields)
+
+    async def run() -> None:
+        await telegram.accept_telegram_update(channel, SimpleNamespace(message=message, effective_user=user))
+        assert not channel.bus.inbound.empty()
+        await deliver(await channel.bus.consume_inbound())
+
+    asyncio.run(run())
+    assert "browser_open" in turn_calls.offered_tools
+    assert turn_calls.events == ([f"browser_open {_URL}", "model"] if can_prefetch else ["model"])
+
+
+@pytest.mark.parametrize(
     "meta",
     [
         pytest.param({}, id="typed"),
@@ -227,21 +286,52 @@ def test_telegram_browser_prefetch_provenance(turn_calls: TurnCalls, telegram_tu
 )
 def test_telegram_browser_prefetch_batch_provenance(turn_calls: TurnCalls, telegram_turn, meta) -> None:
     channel, deliver = telegram_turn
+    author = {"user_id": 42}
 
     async def run() -> None:
-        assert await channel._handle_message("42", "42", "Use your browser to open")
-        assert await channel._handle_message("42", "42", _URL, metadata=meta)
+        assert await channel._handle_message("42", "42", "Use your browser to open", metadata=author)
+        assert await channel._handle_message("42", "42", _URL, metadata=author | meta)
         first = await channel.bus.consume_inbound()
         second = await channel.bus.consume_inbound()
         merged = merge_inbound_messages([first, second])
         # The coordinator can merge an already merged turn after an interrupt.
-        assert await channel._handle_message("42", "42", "Please")
+        assert await channel._handle_message("42", "42", "Please", metadata=author)
         prefix = await channel.bus.consume_inbound()
         await deliver(merge_inbound_messages([prefix, merged]))
 
     asyncio.run(run())
     assert "browser_open" in turn_calls.offered_tools
     assert turn_calls.events == (["model"] if meta else [f"browser_open {_URL}", "model"])
+
+
+@pytest.mark.parametrize(
+    ("user_ids", "sender_chat", "can_prefetch"),
+    [
+        pytest.param((101, 101), None, True, id="same-user"),
+        pytest.param((101, 102), None, False, id="different-users"),
+        pytest.param((1087968824, 1087968824), SimpleNamespace(id=42), False, id="anonymous-admins"),
+    ],
+)
+def test_telegram_group_prefetch_batch_requires_one_author(
+    turn_calls: TurnCalls, telegram_turn, user_ids, sender_chat, can_prefetch
+) -> None:
+    channel, deliver = telegram_turn
+
+    async def run() -> None:
+        for user_id, text in zip(user_ids, ("Use your browser to open", _URL), strict=True):
+            user = SimpleNamespace(id=user_id)
+            message = SimpleNamespace(
+                chat_id=42, chat=SimpleNamespace(type="supergroup"), text=text, sender_chat=sender_chat
+            )
+            await telegram.accept_telegram_update(channel, SimpleNamespace(message=message, effective_user=user))
+        assert channel.bus.inbound.qsize() == 2
+        first = await channel.bus.consume_inbound()
+        second = await channel.bus.consume_inbound()
+        await deliver(merge_inbound_messages([first, second]))
+
+    asyncio.run(run())
+    assert "browser_open" in turn_calls.offered_tools
+    assert turn_calls.events == ([f"browser_open {_URL}", "model"] if can_prefetch else ["model"])
 
 
 def test_telegram_voice_transcript_cannot_prefetch(turn_calls: TurnCalls, telegram_turn, monkeypatch) -> None:
