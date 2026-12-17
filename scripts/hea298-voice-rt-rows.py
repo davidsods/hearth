@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Check a lane's stored voice turn and inbound audio cleanup (HEA-298)."""
+
+import argparse
+import json
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+CASES = ("two_plus_two", "silence", "noise")
+AUDIO_EXTENSIONS = {".ogg", ".wav", ".oga", ".mp3", ".m4a"}
+MATH_TRANSCRIPT = re.compile(r"\b(?:two\s+plus\s+two|2\s+plus\s+2|2\s*\+\s*2)\b", re.I)
+# Exact product reply, kept here so the checker needs only the standard library.
+NO_SPEECH_REPLY = (
+    "I could not make out any speech in that voice note. "
+    "Try again closer to the mic or type your message."
+)
+
+
+def check_turn(db: Path, case: str, chat_id: int | None) -> None:
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("BEGIN")
+        if chat_id is None:
+            sessions = conn.execute(
+                "SELECT DISTINCT session_key FROM messages "
+                "WHERE session_key GLOB 'hearth-nb:*' LIMIT 2"
+            ).fetchall()
+            if not sessions:
+                raise ValueError("no Hearth chat has stored messages")
+            if len(sessions) > 1:
+                raise ValueError("multiple Hearth chats have stored messages; specify --chat-id")
+            session_key = sessions[0][0]
+        else:
+            session_key = f"hearth-nb:{chat_id}"
+        rows = conn.execute(
+            "SELECT record FROM messages WHERE session_key = ? ORDER BY position DESC LIMIT 2",
+            (session_key,),
+        ).fetchall()
+
+    if len(rows) != 2:
+        raise ValueError("expected two stored messages in the chat")
+    user, assistant = (json.loads(row[0]) for row in reversed(rows))
+    for record, role in ((user, "user"), (assistant, "assistant")):
+        if not isinstance(record, dict) or record.get("role") != role:
+            raise ValueError("expected the final two messages to be user followed by assistant")
+        if not isinstance(record.get("content"), str):
+            raise ValueError(f"expected text content in the {role} row")
+    if case == "two_plus_two":
+        if not MATH_TRANSCRIPT.search(user["content"]):
+            raise ValueError("user transcript does not mention two plus two")
+        if not assistant["content"].strip():
+            raise ValueError("assistant reply is empty")
+    elif assistant["content"] != NO_SPEECH_REPLY:
+        raise ValueError("assistant reply does not match the no-speech reply")
+
+
+def parse_check(value: str) -> tuple[str, Path, Path | None]:
+    case, separator, paths = value.partition("=")
+    db, data_separator, data_dir = paths.partition(":")
+    if not separator or case not in CASES or not db or (data_separator and not data_dir):
+        raise argparse.ArgumentTypeError("expected CASE=DB[:DATA_DIR] for a voice case")
+    return case, Path(db), Path(data_dir) if data_dir else None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, help="path to the lane's hearth.db")
+    parser.add_argument("--case", choices=CASES)
+    parser.add_argument("--chat-id", type=int, help="Telegram chat ID (applies to every check)")
+    parser.add_argument("--data-dir", type=Path, help="lane data directory holding inbound-tmp")
+    parser.add_argument("--check", type=parse_check, action="append", metavar="CASE=DB[:DATA_DIR]")
+    args = parser.parse_args()
+    if args.check:
+        if args.db is not None or args.case is not None or args.data_dir is not None:
+            parser.error("use --check separately from --db, --case and --data-dir")
+        if sorted(case for case, _, _ in args.check) != sorted(CASES):
+            parser.error("combined mode requires one --check for each of the three cases")
+        checks = args.check
+    else:
+        if args.db is None or args.case is None:
+            parser.error("use --db and --case, or repeat --check for all three cases")
+        checks = [(args.case, args.db, args.data_dir)]
+
+    failed = False
+    for case, db, data_dir in checks:
+        label = f"{case} ({db})"
+        try:
+            db = db.expanduser().resolve()
+            if data_dir is None:
+                data_dir = db.parent.parent if db.parent.name == "nb" else db.parent
+            check_turn(db, case, args.chat_id)
+            inbound = data_dir.expanduser() / "inbound-tmp"
+            audio_count = sum(
+                path.suffix.lower() in AUDIO_EXTENSIONS and path.is_file()
+                for path in inbound.rglob("*")
+            )
+            if audio_count:
+                raise ValueError(f"{audio_count} audio file(s) remain under {inbound}")
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            print(f"FAIL {label}: {exc}")
+            failed = True
+        else:
+            print(f"PASS {label}: stored user/assistant pair and no leftover inbound audio")
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -816,6 +816,7 @@ class HearthTelegramChannel(TelegramChannel):
                 await self.send(
                     OutboundMessage(channel="telegram", chat_id=str(chat_id), content=immediate)
                 )
+                remember_channel_turn(self._settings, str(chat_id), transcript or "", immediate)
                 return
             if not transcript:
                 return
