@@ -18,6 +18,7 @@ from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
 from hearth_nb.preference_reply import (
+    extract_document_preference,
     finalize_preference_turn_reply,
     format_preference_recall_reply,
     format_preference_saved_reply,
@@ -492,6 +493,12 @@ async def prepare_preference_turn(
                     user_text, ctx.untrusted_document_text
                 )
             from_document = extracted is not None
+    if extracted is None:
+        # Models often answer in text here; save the line the user pointed at.
+        turn = get_reminder_turn_context()
+        extracted = extract_document_preference(
+            user_text, turn.untrusted_document_text if turn else None
+        )
     if extracted is None:
         return None
     key, value = extracted

@@ -203,7 +203,9 @@ _HONEST_MISS_PARTIAL_INSTRUCTION = (
 )
 
 _HONEST_MISS_FULL_INSTRUCTION = (
-    "If the text does not contain the answer, say you could not find it in the document."
+    "If the text does not contain the answer, say you could not find it in the document. "
+    "For a missing token, marker, or value, also say plainly that you do not see it and "
+    "it is not in the file. Never invent a token or marker."
 )
 
 _PARTIAL_READ_CONTEXT_NOTE = (
