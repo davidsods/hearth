@@ -55,6 +55,5 @@ class TurnContext:
     saw_untrusted_history: bool = False
     handler_notes: dict[str, Any] = field(default_factory=dict)
     turn_torn_down: bool = False
-    inbound_forwarded: bool = False
-    inbound_callback: bool = False
-    inbound_standalone_text: bool = True
+    # Set only by a channel adapter that proved one first-hand typed message.
+    prefetch_eligible: bool = False

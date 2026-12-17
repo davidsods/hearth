@@ -51,9 +51,11 @@ def browser_backend(monkeypatch: pytest.MonkeyPatch):
         reset_browser_backend_for_tests()
 
 
-async def _chat(prompt: str, registry: ToolRegistry, *, route: TurnRoute = TurnRoute()) -> str:
+async def _chat(
+    prompt: str, registry: ToolRegistry, *, route: TurnRoute = TurnRoute(), prefetch_eligible: bool = False
+) -> str:
     try:
-        return await app.chat(prompt, registry=registry, turn_route=route)
+        return await app.chat(prompt, registry=registry, turn_route=route, prefetch_eligible=prefetch_eligible)
     finally:
         # ContextVars must be inspected in the task that ran chat.
         assert get_reminder_turn_context() is None
@@ -81,7 +83,9 @@ def _start_browser_turn(provider: Mock, backend: FakeBrowserBackend, monkeypatch
     registry = ToolRegistry()
     registry.register(BrowserOpenTool())
     route = TurnRoute(tool_allowlist=frozenset({"browser_open"})) if prefetch else TurnRoute()
-    task = asyncio.create_task(_chat(f"Open {_URL} in your browser", registry, route=route))
+    task = asyncio.create_task(
+        _chat(f"Open {_URL} in your browser", registry, route=route, prefetch_eligible=prefetch)
+    )
     return task, opening
 
 

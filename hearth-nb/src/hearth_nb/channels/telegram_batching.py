@@ -52,16 +52,9 @@ def join_inbound_text(messages: Sequence[InboundMessage]) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def is_standalone_telegram_text(meta: dict) -> bool:
-    """Whether the turn is typed, first-hand, standalone text from one author."""
-    return not (
-        meta.get("telegram_forwarded")
-        or meta.get("telegram_quoted")
-        or "reply_to_message_id" in meta
-        or meta.get("is_callback")
-        or meta.get("telegram_voice")
-        or meta.get("telegram_batch_has_non_standalone_text")
-    )
+def telegram_prefetch_eligible(meta: dict) -> bool:
+    """Only the Telegram text adapter sets this, and only for one allowlisted message."""
+    return meta.get("prefetch_eligible") is True
 
 
 def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage:
@@ -70,19 +63,11 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     first = messages[0]
     combined = join_inbound_text(messages)
     meta = dict(first.metadata or {})
-    # The Telegram bus uses the chat ID as sender_id. Anonymous admins can
-    # also share a synthetic user ID, so messages sent as a chat cannot prove authorship.
-    user_id = meta.get("user_id")
+    # A batched turn is never one allowlisted message, so it never prefetches.
+    meta["prefetch_eligible"] = len(messages) == 1 and telegram_prefetch_eligible(meta)
     ids: list[object] = []
     for msg in messages:
         msg_meta = msg.metadata or {}
-        same_author = (
-            user_id is not None
-            and msg_meta.get("user_id") == user_id
-            and not msg_meta.get("telegram_sender_chat")
-        )
-        if not is_standalone_telegram_text(msg_meta) or (len(messages) > 1 and not same_author):
-            meta["telegram_batch_has_non_standalone_text"] = True
         raw = msg_meta.get("message_id")
         if raw is not None:
             ids.append(raw)

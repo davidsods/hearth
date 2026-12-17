@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import inspect
 import logging
 import os
 import re
@@ -37,7 +38,7 @@ import httpx
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity, Update
 from telegram.error import BadRequest, NetworkError
 from telegram.ext import CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -60,7 +61,7 @@ from hearth_nb.channels.telegram_confirm import (
 )
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
-    is_standalone_telegram_text,
+    telegram_prefetch_eligible,
     message_batching_enabled,
     serve_inbound_batched,
 )
@@ -119,6 +120,36 @@ def _reply_to_message_id(message: object, chat_id: int) -> int | None:
     ):
         return 0
     return None
+
+
+# Message fields a prefetch-eligible message may carry. Every other field of the
+# pinned python-telegram-bot Message, and any unknown api_kwargs, must be empty.
+_PREFETCH_MESSAGE_FIELDS = frozenset(
+    {"self", "message_id", "date", "chat", "from_user", "text", "entities", "link_preview_options", "api_kwargs"}
+)
+_PREFETCH_ENTITY_TYPES = frozenset({MessageEntity.URL, MessageEntity.TEXT_LINK})
+_MESSAGE_FIELDS = tuple(inspect.signature(Message.__init__).parameters)
+
+
+def _message_prefetch_eligible(message: object, user: object, chat_id: int) -> bool:
+    """Allowlist: one plain text message typed by the private chat's own human user."""
+    chat = getattr(message, "chat", None)
+    if getattr(chat, "type", None) != "private":
+        return False
+    if user is None or getattr(user, "is_bot", True) is not False or getattr(user, "id", None) != chat_id:
+        return False
+    from_user = getattr(message, "from_user", None)
+    if from_user is not None and getattr(from_user, "id", None) != chat_id:
+        return False
+    if not str(getattr(message, "text", None) or "").strip():
+        return False
+    if any(getattr(entity, "type", None) not in _PREFETCH_ENTITY_TYPES for entity in getattr(message, "entities", None) or ()):
+        return False
+    if getattr(message, "api_kwargs", None):
+        return False
+    return not any(
+        getattr(message, name, None) for name in _MESSAGE_FIELDS if name not in _PREFETCH_MESSAGE_FIELDS
+    )
 
 
 def _is_forwarded_message(message: object) -> bool:
@@ -766,13 +797,8 @@ class HearthTelegramChannel(TelegramChannel):
         }
         if _is_forwarded_message(message):
             meta["telegram_forwarded"] = True
-        if any(
-            entity.type in {MessageEntity.BLOCKQUOTE, MessageEntity.EXPANDABLE_BLOCKQUOTE}
-            for entity in (getattr(message, "entities", None) or ())
-        ):
-            meta["telegram_quoted"] = True
-        if getattr(message, "sender_chat", None) is not None:
-            meta["telegram_sender_chat"] = True
+        if _message_prefetch_eligible(message, user, int(chat_id)):
+            meta["prefetch_eligible"] = True
         if reply_to_id is not None:
             meta["reply_to_message_id"] = reply_to_id
         if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
@@ -833,7 +859,6 @@ class HearthTelegramChannel(TelegramChannel):
             if not transcript:
                 return
             is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
-            meta["telegram_voice"] = True
             meta["message_id"] = getattr(message, "message_id", None)
             meta["user_id"] = getattr(getattr(message, "from_user", None), "id", None)
             if _is_forwarded_message(message):
@@ -1364,7 +1389,7 @@ async def _deliver_turn_body(
             integrity_state=integrity_state,
             prior_messages=prior_messages,
             user_id=approval_user_id,
-            inbound_standalone_text=is_standalone_telegram_text(meta),
+            prefetch_eligible=telegram_prefetch_eligible(meta),
         )
     except Exception:
         logger.exception("telegram turn failed")

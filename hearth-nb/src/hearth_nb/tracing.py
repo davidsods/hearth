@@ -98,8 +98,20 @@ class Redactor:
             self._chat_ids.append(digits)
             self._chat_ids.sort(key=len, reverse=True)
 
+    def _leaves(self, value: Any) -> Any:
+        if isinstance(value, str):
+            for secret in self._secrets:
+                value = value.replace(secret, "<REDACTED>")
+            return redact_secrets(value)
+        if isinstance(value, dict):
+            return {k: self._leaves(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._leaves(v) for v in value]
+        return value
+
     def text(self, value: Any, limit: int = MAX_ATTR_CHARS) -> str:
-        s = value if isinstance(value, str) else _to_json(value)
+        # Redact raw strings before JSON escaping can split a secret.
+        s = value if isinstance(value, str) else _to_json(self._leaves(value))
         for secret in self._secrets:
             if secret in s:
                 s = s.replace(secret, "<REDACTED>")

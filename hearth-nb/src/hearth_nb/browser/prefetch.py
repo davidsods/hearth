@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from dataclasses import replace
@@ -151,12 +150,7 @@ def _cap_page_result(result: str, num_ctx: int, max_chars: int) -> tuple[str, in
 
 async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     """Run the routed browser tool and return its model-facing turn text."""
-    if (
-        not ctx.inbound_standalone_text
-        or ctx.inbound_forwarded
-        or ctx.reply_target_text is not None
-        or ctx.inbound_callback
-    ):
+    if not ctx.prefetch_eligible or ctx.reply_target_text is not None:
         return None
     if not nb_browser_enabled() or (target := _requested_url(ctx.user_text)) is None:
         return None
@@ -211,7 +205,7 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     )
     tracing_hook.record_code_invoked_tool(
         tool.name,
-        arguments=json.dumps({"url": target}, ensure_ascii=False),
+        arguments={"url": target},
         result=result,
         duration_ms=(time.perf_counter() - started) * 1000,
     )
