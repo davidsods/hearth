@@ -6,12 +6,15 @@ from hearth_nb.research_turn import (
 )
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
+from hearth_nb.trip_planning import _TRAVEL, trip_research_requested
 
 
 class ResearchHandler:
     name = "research_early"
 
     def match(self, ctx: TurnContext) -> bool:
+        if (getattr(ctx, "doc_view", None) is not None or getattr(ctx, "file_context", None)) and _TRAVEL.search(ctx.user_text):
+            return False
         return user_message_requests_research_turn(ctx.user_text)
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
@@ -29,5 +32,6 @@ class ResearchHandler:
         return HandlerResult(
             reply=research_early.reply,
             run_finalize_reply=True,
+            carry_untrusted=trip_research_requested(ctx.user_text),
             tools_invoked=["research_report"],
         )

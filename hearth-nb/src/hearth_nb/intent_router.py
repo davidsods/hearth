@@ -24,6 +24,7 @@ from hearth_nb.tool_prepare import (
 )
 from hearth_nb.capabilities_help import user_message_requests_capabilities_help
 from hearth_nb.research_url_policy import urls_from_user_text
+from hearth_nb.trip_planning import private_trip_lookup, trip_research_requested
 from hearth_nb.turn_policy import (
     TurnRoute,
     _EXACT_REPLY,
@@ -109,9 +110,9 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if undo_turn_enabled() and user_message_requests_undo(stripped):
         return TurnIntent.UNDO
 
-    from hearth_nb.research_turn import nb_research_enabled, user_message_starts_research_prefix
+    from hearth_nb.research_turn import user_message_requests_research_turn
 
-    if nb_research_enabled() and user_message_starts_research_prefix(stripped):
+    if user_message_requests_research_turn(stripped):
         return TurnIntent.MULTI_STEP_RESEARCH
 
     from hearth_nb.rewrite_turn import user_message_requests_rewrite
@@ -176,6 +177,8 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     from hearth_nb.browser.flags import nb_browser_enabled
     from hearth_nb.lists.runtime import nb_lists_enabled, user_message_requests_list_action
 
+    if private_trip_lookup(stripped):
+        return TurnIntent.FILE_LOCAL if _LOOKS_LIKE_FILE_REQUEST(stripped) else TurnIntent.QUESTION_NO_TOOLS
     if nb_browser_enabled() and user_message_asks_page_links(stripped):
         return TurnIntent.WEB_RESEARCH
     if nb_lists_enabled() and user_message_requests_list_action(stripped.replace("’", "'")):
@@ -501,7 +504,7 @@ async def resolve_turn_route(
 ) -> TurnRoute:
     """Deterministic-first routing with optional Ollama JSON schema (HEA-47)."""
     stripped = user_text.strip()
-    if urls_from_user_text(stripped):
+    if urls_from_user_text(stripped) or private_trip_lookup(stripped) or trip_research_requested(stripped):
         return route_from_intent(user_text, reply_target_text=reply_target_text)
     from hearth_nb.send.routing import user_message_requests_draft_send
 

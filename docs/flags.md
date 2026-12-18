@@ -70,6 +70,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_SPENDING_TOTALS_ENABLED` | off | HEA-257 |  |
 | `HEARTH_NB_TAVILY_ENABLED` | off | HEA-179 |  |
 | `HEARTH_NB_THREAD_HISTORY_ENABLED` | off | HEA-48 |  |
+| `HEARTH_NB_TRIP_PLANNING_ENABLED` | off | HEA-229 |  |
 | `HEARTH_NB_UNDO_ENABLED` | off | HEA-104 |  |
 | `HEARTH_NB_URL_PREFETCH_ENABLED` | on | HEA-174 | HEA-203 |
 | `HEARTH_NB_VOICE_ENABLED` | off | HEA-57 |  |

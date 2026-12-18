@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, TypeVar
 
+from hearth_nb import trip_planning
 from hearth_nb.research_models import (
     FactExtractionOutput,
     ResearchPlanOutput,
@@ -100,12 +101,9 @@ def strip_research_prefix(text: str) -> str:
 
 
 def user_message_requests_research_turn(text: str) -> bool:
-    if not nb_research_enabled():
-        return False
-    stripped = text.strip()
-    if not stripped:
-        return False
-    return user_message_starts_research_prefix(stripped)
+    return trip_planning.trip_research_requested(text) or (
+        nb_research_enabled() and user_message_starts_research_prefix(text) and not trip_planning.private_trip_lookup(text)
+    )
 
 
 def _utc_now() -> str:
@@ -278,17 +276,18 @@ async def _await_with_budget(
             WEB_STEP_DEADLINE.reset(token)
 
 
-async def _plan_sub_questions(topic: str, settings: Any, budget: ResearchBudget) -> list[str]:
+async def _plan_sub_questions(topic: str, settings: Any, budget: ResearchBudget, *, trip: bool = False) -> list[str]:
     async def _run() -> list[str]:
         hook = _PLAN_HOOK.get()
         if hook is not None:
             planned = await hook(topic, settings)
             if planned:
                 return planned[:6]
+        hint = f"Today is {datetime.now().date()}. Write public search queries per travel leg and stay.\n" if trip else ""
         parsed = await ollama_json_chat(
             settings,
             system=_PLAN_SYSTEM,
-            user=f"User research topic:\n{topic}",
+            user=f"{hint}User research topic:\n{topic}",
             schema=research_plan_json_schema(),
             model_cls=ResearchPlanOutput,
             timeout_seconds=min(PLAN_STEP_TIMEOUT_SECONDS, budget.remaining_seconds()),
@@ -298,8 +297,8 @@ async def _plan_sub_questions(topic: str, settings: Any, budget: ResearchBudget)
     try:
         planned = await _await_with_budget(budget, _run(), step_timeout=PLAN_STEP_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
-        return _fallback_plan(topic)
-    return planned or _fallback_plan(topic)
+        planned = []
+    return planned or ([] if trip else _fallback_plan(topic))
 
 
 def _fenced_fetched_page_for_extract(url: str, plain: str) -> str | None:
@@ -689,7 +688,8 @@ async def run_research_turn(
 ) -> ResearchRunResult:
     from hearth_nb.prompts.loader import web_research_enabled_from_env
 
-    if not nb_research_enabled():
+    trip = trip_planning.trip_research_requested(user_text)
+    if trip_planning.private_trip_lookup(user_text) or (not trip and not nb_research_enabled()):
         return ResearchRunResult(reply="", ok=False, reason="disabled")
     if not web_research_enabled_from_env():
         return ResearchRunResult(
@@ -698,8 +698,11 @@ async def run_research_turn(
             reason="web_off",
         )
 
-    cached = _cached_reply(settings.data_dir, chat_id, source_message_id)
-    if cached is not None:
+    trip_key = f"turn:{source_message_id}" if source_message_id else None
+    if trip and (options := trip_planning.cached_trip(settings.data_dir, chat_id, trip_key)) is not None:
+        reply = trip_planning.remember_trip(settings.data_dir, chat_id, options)
+        return ResearchRunResult(reply=reply, ok=bool(options), reason="cached")
+    if not trip and (cached := _cached_reply(settings.data_dir, chat_id, source_message_id)) is not None:
         return ResearchRunResult(reply=cached, ok=True, reason="cached")
 
     topic = strip_research_prefix(user_text) if user_message_starts_research_prefix(user_text) else user_text.strip()
@@ -711,8 +714,8 @@ async def run_research_turn(
         )
 
     budget = ResearchBudget(deadline=_monotonic() + MAX_WALL_SECONDS)
-    sub_questions = await _plan_sub_questions(topic, settings, budget)
-    if len(sub_questions) < 3:
+    sub_questions = await _plan_sub_questions(topic, settings, budget, trip=trip)
+    if not trip and len(sub_questions) < 3:
         sub_questions = _fallback_plan(topic)
 
     fetched_by_url: dict[str, FetchedSource] = {}
@@ -743,6 +746,8 @@ async def run_research_turn(
                 if source is None:
                     continue
                 fetched_by_url[url] = source
+            if trip:
+                continue
             sanitized_plain = page_plaintext_from_tool_payload(
                 adopt_research_page_for_tool(source.url, source.plain)
             )
@@ -766,6 +771,17 @@ async def run_research_turn(
                 break
         if enough_sources:
             break
+
+    if trip:
+        try:
+            options = await _await_with_budget(
+                budget, trip_planning.select_trip(topic, fetched_by_url, settings, timeout_seconds=budget.remaining_seconds()),
+                step_timeout=EXTRACT_STEP_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            options = []
+        reply = trip_planning.remember_trip(settings.data_dir, chat_id, options, trip_key)
+        return ResearchRunResult(reply=reply, ok=bool(options), sources=list(fetched_by_url))
 
     titles = {src.url: src.title for src in fetched_by_url.values()}
     unique_source_urls = list(fetched_by_url.keys())
