@@ -21,6 +21,13 @@ def host_is_ip_literal(label: str) -> bool:
 
 
 def ip_literal_forbidden(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if not addr.is_global:
+        return True
+    # Deprecated fec0::/10 site-local IPv6 is reported as global by Python.
+    if isinstance(addr, ipaddress.IPv6Address) and addr.is_site_local:
+        return True
     if addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_multicast:
         return True
     if addr.is_reserved:

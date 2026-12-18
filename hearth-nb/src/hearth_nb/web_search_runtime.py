@@ -6,20 +6,25 @@ without this module importing hearth_daemon. Production leaves the hooks unset.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
+import ipaddress
 import random
+import socket
+import threading
 import time
+from collections.abc import Coroutine, Iterable
 from dataclasses import dataclass
-from typing import Awaitable, Callable
-
+from typing import Any, Awaitable, Callable, TypeVar
 from urllib.parse import urljoin
 
 import httpx
 
 from hearth_nb.egress_hosts import SEARCH_WEB_DDGS_BACKENDS
-from hearth_nb.egress_hosts import host_from_https_url
+from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import to_thread_with_context
+from hearth_nb.egress_proxy_resolve import ip_literal_forbidden
 from hearth_nb.query_expansion import expand_search_query
 from hearth_nb.research_fixture import (
     fixture_page_text,
@@ -29,6 +34,7 @@ from hearth_nb.research_fixture import (
 
 _SearchHook = Callable[..., Awaitable[str | None]]
 _FetchHook = Callable[..., Awaitable["HttpsFetchResult | str | None"]]
+_WebResult = TypeVar("_WebResult")
 
 HEARTH_HTTP_USER_AGENT = (
     "Hearth/0.1 (local assistant; +https://github.com/davidsods/hearth) httpx"
@@ -75,18 +81,74 @@ _EVAL_FETCH: contextvars.ContextVar[_FetchHook | None] = contextvars.ContextVar(
 WEB_STEP_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "hearth_nb_web_step_deadline", default=None
 )
+_WEB_EGRESS_CANCELLED: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "hearth_nb_web_egress_cancelled", default=None
+)
 
 
 def web_step_timeout(default: float = float("inf")) -> float:
     """Cap a network operation by the research step's remaining wall time."""
+    cancelled = _WEB_EGRESS_CANCELLED.get()
+    if cancelled is not None and cancelled.is_set():
+        return 0.0
     deadline = WEB_STEP_DEADLINE.get()
     if deadline is None:
         return default
     return min(default, deadline - time.monotonic())
 
 
+async def run_with_web_egress(
+    tool: str, hosts: Iterable[str], run: Callable[[], Coroutine[Any, Any, _WebResult]]
+) -> _WebResult:
+    """Open and close the possibly blocking egress scope on a worker."""
+    from hearth_nb.egress_policy import user_egress_tool
+
+    span = user_egress_tool(tool, declared_hosts=hosts)
+    cancel_event = threading.Event()
+    context = contextvars.copy_context()
+    context.run(_WEB_EGRESS_CANCELLED.set, cancel_event)
+    lock = threading.Lock()
+    opened = closing = False
+
+    def enter_span() -> None:
+        if web_step_timeout() <= 0:
+            raise asyncio.TimeoutError
+        span.__enter__()
+
+    def open_span() -> None:
+        nonlocal opened
+        context.run(enter_span)
+        with lock:
+            if not closing:
+                opened = True
+                return
+        # DNS finished after cancellation. Close even if the event loop has stopped.
+        context.run(span.__exit__, None, None, None)
+
+    loop = asyncio.get_running_loop()
+    cancelled = False
+    try:
+        await loop.run_in_executor(None, open_span)
+        if web_step_timeout() <= 0:
+            raise asyncio.TimeoutError
+        return await asyncio.create_task(run(), context=context.copy())
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
+    finally:
+        cancel_event.set()
+        with lock:
+            closing = True
+            close_here = opened
+        if close_here:
+            # The scope's ContextVar tokens belong to the context used to open it.
+            close = loop.run_in_executor(None, context.run, span.__exit__, None, None, None)
+            if not cancelled:
+                await asyncio.shield(close)
+
+
 def web_step_httpx_hooks(default: float) -> dict[str, list[Callable[..., None]]]:
-    if WEB_STEP_DEADLINE.get() is None:
+    if WEB_STEP_DEADLINE.get() is None and _WEB_EGRESS_CANCELLED.get() is None:
         return {}
 
     def remaining() -> float:
@@ -292,64 +354,114 @@ def _research_page_request_headers() -> dict[str, str]:
 
 
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
-_MAX_HTTPS_PROXY_REDIRECT_HOPS = 8
+_MAX_PAGE_HOPS = 8
+_PAGE_TIMEOUT = 8.0
 
 
-def _record_research_redirects(response: httpx.Response) -> None:
-    for prior in response.history:
-        location = prior.headers.get("location")
-        if not location:
-            continue
-        from_host = host_from_https_url(str(prior.url))
-        to_host = host_from_https_url(urljoin(str(prior.url), location))
-        if from_host and to_host:
-            log_tool_redirect("research_web_page", from_host, to_host)
+def _public_page_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_global and not ip_literal_forbidden(address)
 
 
-def _egress_proxy_fetch_enabled() -> bool:
-    from hearth_nb.http_egress import egress_http_proxy_url
-
-    return egress_http_proxy_url() is not None
-
-
-def _fetch_https_page_legacy(url: str, *, max_bytes: int) -> HttpsFetchResult:
-    if WEB_STEP_DEADLINE.get() is None:
-        response = httpx.get(
-            url,
-            follow_redirects=True,
-            timeout=8.0,
-            headers=_research_page_request_headers(),
-        )
-    else:
-        with httpx.Client(
-            follow_redirects=True,
-            headers=_research_page_request_headers(),
-            event_hooks=web_step_httpx_hooks(8.0),
-        ) as client:
-            response = client.get(url)
-    _record_research_redirects(response)
-    response.raise_for_status()
-    text = response.text
-    if len(text) > max_bytes:
-        text = text[:max_bytes]
-    return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
+def public_page_host_allowed(host: str) -> bool:
+    """Reject local names and non-public literals before opening a page scope."""
+    host = normalize_egress_host(host)
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".localdomain")):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # The OS resolver also accepts legacy IPv4 spellings.
+        try:
+            address = ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return True
+    return _public_page_address(address)
 
 
-def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
+def _public_page_peers(url: httpx.URL) -> list[str]:
+    host = url.raw_host.decode("ascii")
+    if url.scheme not in {"http", "https"} or not host or not public_page_host_allowed(host):
+        raise httpx.ConnectError("Page host is not public")
+    try:
+        answers = socket.getaddrinfo(host, url.port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise httpx.ConnectError("Page host could not be resolved") from exc
+    addresses = [
+        ipaddress.ip_address(sockaddr[0])
+        for family, _, _, _, sockaddr in answers
+        if family in {socket.AF_INET, socket.AF_INET6}
+    ]
+    if not addresses or any(not _public_page_address(address) for address in addresses):
+        raise httpx.ConnectError("Page host did not resolve exclusively to public addresses")
+    return list(dict.fromkeys(str(address) for address in addresses))
+
+
+class _PublicPageTransport(httpx.HTTPTransport):
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        peers = _public_page_peers(request.url)
+        for peer in peers:
+            timeout = web_step_timeout(_PAGE_TIMEOUT)
+            if timeout <= 0:
+                raise httpx.TimeoutException("research web step expired")
+            # Keep the logical URL on the client for cookies and redirects. Connect
+            # to the vetted IP while preserving the HTTP Host and the TLS identity.
+            pinned = httpx.Request(
+                request.method,
+                request.url.copy_with(host=peer),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={
+                    **request.extensions,
+                    "sni_hostname": request.url.raw_host.decode("ascii"),
+                    "timeout": httpx.Timeout(timeout).as_dict(),
+                },
+            )
+            try:
+                return super().handle_request(pinned)
+            except httpx.ConnectError:
+                if peer == peers[-1]:
+                    raise
+        raise httpx.ConnectError("Page host could not be reached")
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = httpx.URL(url)
+    scheme = parsed.scheme.lower()
+    host = parsed.raw_host.decode("ascii").lower()
+    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    port = parsed.port if parsed.port is not None else default_port
+    return (scheme, host, port)
+
+
+def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
     from hearth_nb.egress_enforce import active_proxy_span_id
     from hearth_nb.egress_proxy_client import permit_ipc_configured
     from hearth_nb.egress_proxy_client import request_redirect_host
     from hearth_nb.http_egress import httpx_client_extra_kwargs
 
+    client_options = httpx_client_extra_kwargs()
+    if "proxy" not in client_options:
+        client_options["transport"] = _PublicPageTransport(
+            trust_env=False,
+            # Two different TLS hostnames can resolve to the same IP.
+            limits=httpx.Limits(max_keepalive_connections=0),
+        )
+    initial_host = host_from_https_url(url)
+    if not initial_host or not public_page_host_allowed(initial_host):
+        return HttpsFetchResult(ok=False)
     current = url
     with httpx.Client(
         follow_redirects=False,
-        timeout=8.0,
+        timeout=_PAGE_TIMEOUT,
         headers=_research_page_request_headers(),
-        event_hooks=web_step_httpx_hooks(8.0),
-        **httpx_client_extra_kwargs(),
+        event_hooks=web_step_httpx_hooks(_PAGE_TIMEOUT),
+        **client_options,
     ) as client:
-        for _hop in range(_MAX_HTTPS_PROXY_REDIRECT_HOPS):
+        for _hop in range(_MAX_PAGE_HOPS):
+            if web_step_timeout() <= 0:
+                return HttpsFetchResult(ok=False)
             response = client.get(current)
             if response.status_code in _REDIRECT_STATUS_CODES:
                 if web_step_timeout() <= 0:
@@ -360,20 +472,23 @@ def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResul
                 from_host = host_from_https_url(current)
                 next_url = urljoin(current, location)
                 to_host = host_from_https_url(next_url)
-                if not to_host:
+                if not to_host or not public_page_host_allowed(to_host):
                     return HttpsFetchResult(ok=False, status_code=response.status_code)
                 if from_host:
                     log_tool_redirect("research_web_page", from_host, to_host)
                 elif permit_ipc_configured():
                     if not request_redirect_host(active_proxy_span_id(), to_host):
                         return HttpsFetchResult(ok=False)
+                if _url_origin(current) != _url_origin(next_url):
+                    if (cookies := getattr(client, "cookies", None)) is not None:
+                        cookies.clear()
                 current = next_url
                 continue
             response.raise_for_status()
             text = response.text
             if len(text) > max_bytes:
                 text = text[:max_bytes]
-            return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=current)
+            return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
     return HttpsFetchResult(ok=False)
 
 
@@ -386,13 +501,11 @@ def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsF
     try:
         if web_step_timeout() <= 0:
             return HttpsFetchResult(ok=False)
-        if _egress_proxy_fetch_enabled():
-            return _fetch_https_page_proxy_hops(url, max_bytes=max_bytes)
-        return _fetch_https_page_legacy(url, max_bytes=max_bytes)
+        return _fetch_page_hops(url, max_bytes=max_bytes)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code if exc.response is not None else None
         return HttpsFetchResult(ok=False, status_code=code)
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         return HttpsFetchResult(ok=False)
 
 

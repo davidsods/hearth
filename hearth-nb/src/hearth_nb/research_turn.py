@@ -6,9 +6,8 @@ import asyncio
 import contextvars
 import logging
 import re
-import threading
 import time
-from collections.abc import Coroutine, Iterable
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, TypeVar
@@ -33,6 +32,7 @@ from hearth_nb.web_search_runtime import (
     SEARCH_ALL_BACKENDS_FAILED_MESSAGE,
     WEB_STEP_DEADLINE,
     fetch_https_page_result,
+    run_with_web_egress,
     search_web,
     web_step_timeout,
 )
@@ -274,52 +274,6 @@ async def _await_with_budget(
     finally:
         if token is not None:
             WEB_STEP_DEADLINE.reset(token)
-
-
-async def _run_with_web_egress(
-    tool: str, hosts: Iterable[str], run: Callable[[], Coroutine[Any, Any, _StepResult]]
-) -> _StepResult:
-    from hearth_nb.egress_policy import user_egress_tool
-
-    span = user_egress_tool(tool, declared_hosts=hosts)
-    context = contextvars.copy_context()
-    lock = threading.Lock()
-    opened = closing = False
-
-    def enter_span() -> None:
-        if web_step_timeout() <= 0:
-            raise asyncio.TimeoutError
-        span.__enter__()
-
-    def open_span() -> None:
-        nonlocal opened
-        context.run(enter_span)
-        with lock:
-            if not closing:
-                opened = True
-                return
-        # DNS finished after cancellation. Close here even if the event loop has stopped.
-        context.run(span.__exit__, None, None, None)
-
-    loop = asyncio.get_running_loop()
-    cancelled = False
-    try:
-        await loop.run_in_executor(None, open_span)
-        if web_step_timeout() <= 0:
-            raise asyncio.TimeoutError
-        return await asyncio.create_task(run(), context=context.copy())
-    except asyncio.CancelledError:
-        cancelled = True
-        raise
-    finally:
-        with lock:
-            closing = True
-            close_here = opened
-        if close_here:
-            # The span's ContextVar tokens belong to the context used to open it.
-            close = loop.run_in_executor(None, context.run, span.__exit__, None, None, None)
-            if not cancelled:
-                await asyncio.shield(close)
 
 
 async def _plan_sub_questions(topic: str, settings: Any, budget: ResearchBudget, *, trip: bool = False) -> list[str]:
@@ -664,7 +618,7 @@ async def _search_step(
     try:
         body = await _await_with_budget(
             budget,
-            _run_with_web_egress("search_web", SEARCH_WEB_BACKEND_HOSTS, _run),
+            run_with_web_egress("search_web", SEARCH_WEB_BACKEND_HOSTS, _run),
             step_timeout=SEARCH_STEP_TIMEOUT_SECONDS,
             web_step=True,
         )
@@ -702,7 +656,7 @@ async def _fetch_step(
     try:
         body, final_url = await _await_with_budget(
             budget,
-            _run_with_web_egress("research_web_page", (host,), _run),
+            run_with_web_egress("research_web_page", (host,), _run),
             step_timeout=FETCH_STEP_TIMEOUT_SECONDS,
             web_step=True,
         )

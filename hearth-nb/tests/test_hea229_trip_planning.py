@@ -179,7 +179,7 @@ def test_fetched_listing_and_local_ranking_preferences(monkeypatch, tmp_path):
     async def no_network_egress(_tool, _hosts, run):
         return await run()
 
-    monkeypatch.setattr(research_turn, "_run_with_web_egress", no_network_egress)
+    monkeypatch.setattr(research_turn, "run_with_web_egress", no_network_egress)
     plan = AsyncMock(return_value=["downtown Austin hotel prices"])
     search = AsyncMock(return_value=url)
     http = AsyncMock(return_value=HttpsFetchResult(ok=True, text=quote))

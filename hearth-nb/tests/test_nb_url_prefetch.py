@@ -221,10 +221,12 @@ def test_prefetch_invokes_user_egress_tool(
 ) -> None:
     import contextlib
 
+    import hearth_nb.egress_policy as egress_policy_mod
     import hearth_nb.tools.web as web_mod
 
     seen: list[str] = []
-    real = web_mod.user_egress_tool
+    # run_with_web_egress resolves user_egress_tool from egress_policy at call time.
+    real = egress_policy_mod.user_egress_tool
 
     @contextlib.contextmanager
     def _recording(tool: str, *, declared_hosts: object = ()) -> object:
@@ -232,7 +234,7 @@ def test_prefetch_invokes_user_egress_tool(
         with real(tool, declared_hosts=declared_hosts):  # type: ignore[arg-type]
             yield
 
-    monkeypatch.setattr(web_mod, "user_egress_tool", _recording)
+    monkeypatch.setattr(egress_policy_mod, "user_egress_tool", _recording)
 
     from hearth_nb.web_search_runtime import HttpsFetchResult
 

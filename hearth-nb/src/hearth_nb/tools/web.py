@@ -2,42 +2,26 @@
 
 from __future__ import annotations
 
-import ipaddress
-import socket
 from typing import Any
 
 from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import host_from_https_url
-from hearth_nb.egress_policy import user_egress_tool
-from hearth_nb.egress_proxy_resolve import ip_literal_forbidden
 from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
 from hearth_nb.flags import flag_env_value
-from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
-from hearth_nb.web_search_runtime import fetch_https_page_result
-from hearth_nb.web_search_runtime import search_web
+from hearth_nb.web_search_runtime import (
+    fetch_https_page_result,
+    page_fetch_failed_tool_message,
+    public_page_host_allowed,
+    run_with_web_egress,
+    search_web,
+)
 from nanobot.agent.tools.base import Tool, ToolResult
 
 
 # Match the agent loop's inline result limit so it keeps the header and both fences.
 _SEARCH_RESULT_CHAR_LIMIT = 4000
 _SEARCH_URL_LIST_CHAR_LIMIT = 1000
-
-
-def _search_read_host_allowed(host: str) -> bool:
-    if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".localdomain")):
-        return False
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        # The direct transport's resolver accepts legacy IPv4 spellings.
-        try:
-            address = ipaddress.IPv4Address(socket.inet_aton(host))
-        except OSError:
-            return True
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
-    return not ip_literal_forbidden(address)
 
 
 class SearchWebTool(Tool):
@@ -58,8 +42,8 @@ class SearchWebTool(Tool):
 
         if not web_research_enabled_from_env():
             return ToolResult("Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false).")
-        # Close user_egress_tool (declared host scope) before return, including after exceptions.
-        with user_egress_tool("search_web", declared_hosts=SEARCH_WEB_BACKEND_HOSTS):
+
+        async def run_search() -> ToolResult:
             try:
                 from hearth_nb.web_content_sanitize import sanitize_search_web_tool_body
 
@@ -83,20 +67,19 @@ class SearchWebTool(Tool):
                 if attempts == 2:
                     break
                 if (
-                    len(url) > _SEARCH_URL_LIST_CHAR_LIMIT
+                    len(url) > _SEARCH_RESULT_CHAR_LIMIT
                     or not url.lower().startswith("https://")
                     or any(char.isspace() for char in url)
                 ):
                     continue
                 try:
                     host = host_from_https_url(url)
-                    if not host or not _search_read_host_allowed(host):
+                    if not host or not public_page_host_allowed(host):
                         continue
                     attempts += 1
-                    # Match ResearchWebPageTool's scope and redirect handling.
-                    # The shared direct fetch can follow redirects to private hosts.
-                    with user_egress_tool("research_web_page", declared_hosts=(host,)):
-                        fetched = await fetch_https_page_result(url)
+                    fetched = await run_with_web_egress(
+                        "research_web_page", (host,), lambda: fetch_https_page_result(url)
+                    )
                     if not fetched.ok:
                         continue
                     page = prepare_fetched_page_tool_payload(url, fetched.text)
@@ -118,6 +101,8 @@ class SearchWebTool(Tool):
                 except Exception:  # noqa: BLE001 — optional read, keep the search results
                     continue
             return ToolResult(body)
+
+        return await run_with_web_egress("search_web", SEARCH_WEB_BACKEND_HOSTS, run_search)
 
 
 class ResearchWebPageTool(Tool):
@@ -141,14 +126,12 @@ class ResearchWebPageTool(Tool):
         host = host_from_https_url(url)
         if not host:
             return ToolResult(page_fetch_failed_tool_message(url))
-        body = ""
-        with user_egress_tool("research_web_page", declared_hosts=(host,)):
-            try:
-                fetched = await fetch_https_page_result(url)
-                if not fetched.ok:
-                    body = page_fetch_failed_tool_message(url)
-                else:
-                    body = prepare_fetched_page_tool_payload(url, fetched.text)
-            except Exception:  # noqa: BLE001 — user-facing tool error
-                body = page_fetch_failed_tool_message(url)
-        return ToolResult(body)
+        try:
+            fetched = await run_with_web_egress(
+                "research_web_page", (host,), lambda: fetch_https_page_result(url)
+            )
+            if fetched.ok:
+                return ToolResult(prepare_fetched_page_tool_payload(url, fetched.text))
+        except Exception:  # noqa: BLE001 — user-facing tool error
+            pass
+        return ToolResult(page_fetch_failed_tool_message(url))

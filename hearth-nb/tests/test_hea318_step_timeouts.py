@@ -296,7 +296,7 @@ def test_threaded_search_stops_rotating_at_deadline(monkeypatch):
 def test_threaded_fetch_stops_following_redirects_at_deadline(monkeypatch, proxy):
     step_timeout = 0.1
     monkeypatch.setattr(research, "FETCH_STEP_TIMEOUT_SECONDS", step_timeout)
-    monkeypatch.setattr(runtime, "_egress_proxy_fetch_enabled", lambda: proxy)
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PROXY_PORT", "18443" if proxy else "")
     client_class = httpx.Client
     requests = []
 
@@ -308,7 +308,9 @@ def test_threaded_fetch_stops_following_redirects_at_deadline(monkeypatch, proxy
         return httpx.Response(302, headers={"Location": URLS[1]})
 
     def client(**kwargs):
-        return client_class(transport=httpx.MockTransport(request_handler), **kwargs)
+        kwargs.pop("proxy", None)
+        kwargs["transport"] = httpx.MockTransport(request_handler)
+        return client_class(**kwargs)
 
     monkeypatch.setattr(httpx, "Client", client)
     budget = research.ResearchBudget(time.monotonic() + 5)
@@ -423,7 +425,7 @@ def test_stop_after_three_distinct_sources(settings, model_hooks, monkeypatch, f
 @pytest.mark.parametrize("proxy", [False, True])
 @pytest.mark.parametrize("shared_target", [False, True])
 def test_stop_counts_final_redirect_urls(settings, model_hooks, monkeypatch, proxy, shared_target):
-    monkeypatch.setattr(runtime, "_egress_proxy_fetch_enabled", lambda: proxy)
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PROXY_PORT", "18443" if proxy else "")
     client_class = httpx.Client
     fetches = []
     targets = [f"https://hearth-eval-fixture.example/article-{i}" for i in range(5)]
@@ -439,7 +441,9 @@ def test_stop_counts_final_redirect_urls(settings, model_hooks, monkeypatch, pro
         return httpx.Response(200, text=f"{CLAIM}\n{SECOND_CLAIM}")
 
     def client(**kwargs):
-        return client_class(transport=httpx.MockTransport(request_handler), **kwargs)
+        kwargs.pop("proxy", None)
+        kwargs["transport"] = httpx.MockTransport(request_handler)
+        return client_class(**kwargs)
 
     async def search(query, *, max_results=5):
         return "\n".join(URLS[:5])
