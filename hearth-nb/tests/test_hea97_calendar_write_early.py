@@ -221,6 +221,64 @@ def test_named_calendar_reaches_approval(tmp_path: Path, _env: FakeCalendarWrite
     assert "Calendar: Home" in result.reply
 
 
+def test_trip_option_two_is_added_only_after_yes(
+    tmp_path: Path, _env: FakeCalendarWriteBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from approval_test_helpers import handle_user_reply_with_delivery
+    from hearth_nb import research_turn
+    from hearth_nb.trip_planning import TripSelection
+
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_NB_TRIP_PLANNING_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED", raising=False)
+    ctx = _ctx("Put option 2 on my calendar", tmp_path)
+    ctx.settings = SimpleNamespace(data_dir=tmp_path)
+    ctx.chat_id = "1"
+    url = "https://birch-air.example/austin"
+    amber = "Amber flight SFO to AUS 2027-01-07 09:00 to 14:30 $210."
+    birch = "Birch flight SFO to AUS 2027-01-07 10:00 to 15:25 $250."
+    selection = TripSelection.model_validate({"options": [
+        {"transport": [{"url": url, "quote": quote, "start": f"2027-01-07T{start}:00-08:00",
+                        "end": f"2027-01-07T{end}:00-06:00"}]}
+        for quote, start, end in [(amber, "09:00", "14:30"), (birch, "10:00", "15:25")]
+    ]})
+    monkeypatch.setattr(research_turn, "_plan_sub_questions", AsyncMock(return_value=["flights"]))
+    search = AsyncMock(return_value=url)
+    monkeypatch.setattr(research_turn, "_search_step", search)
+    monkeypatch.setattr(research_turn, "_fetch_step", AsyncMock(
+        return_value=research_turn.FetchedSource(url, "Flights", f"{amber}\n{birch}")
+    ))
+    monkeypatch.setattr("hearth_nb.research_ollama.ollama_json_chat", AsyncMock(return_value=selection))
+
+    async def research():
+        prompt = "Find flights from San Francisco to Austin."
+        args = {"settings": ctx.settings, "chat_id": ctx.chat_id}
+        original = await research_turn.run_research_turn(prompt, source_message_id="a", **args)
+        assert f"Option 2\n{birch}\n{url}" in original.reply
+        empty = await research_turn.run_research_turn(
+            prompt.replace("Austin", "Boston"), source_message_id="b", **args,
+        )
+        assert not empty.ok
+        replay = await research_turn.run_research_turn(prompt, source_message_id="a", **args)
+        assert replay.reason == "cached" and replay.reply == original.reply
+
+    asyncio.run(research())
+    assert search.await_count == 2
+    handler = CalendarWriteEarlyHandler()
+    assert handler.match(ctx)
+    result = asyncio.run(handler.handle(ctx))
+    assert result is not None and "yes:" in result.reply
+    assert birch in result.reply
+    assert "Amber" not in result.reply
+    assert not _env.events
+    handle_user_reply_with_delivery(ctx.approval_gate, "1", "yes", user_id="1")
+    [event] = _env.events.values()
+    assert event.start_local.isoformat() == "2027-01-07T10:00:00-08:00"
+    assert event.end_local.isoformat() == "2027-01-07T13:25:00-08:00"
+    assert url in (event.notes or "")
+
+
 @pytest.mark.parametrize(
     ("text", "title"),
     [

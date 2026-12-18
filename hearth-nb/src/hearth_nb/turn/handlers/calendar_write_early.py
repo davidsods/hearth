@@ -18,6 +18,7 @@ from hearth_nb.calendar_write_routing import (
     user_message_requests_calendar_create,
     user_message_requests_calendar_move,
 )
+from hearth_nb.trip_planning import trip_calendar_args, trip_option_number
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -441,7 +442,8 @@ class CalendarWriteEarlyHandler:
             return True
         return (
             ctx.registry.get("create_event") is not None
-            and parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone()) is not None
+            and (trip_option_number(ctx.user_text) is not None
+                 or parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone()) is not None)
         )
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
@@ -460,6 +462,9 @@ class CalendarWriteEarlyHandler:
             and _move_names_no_event(ctx.user_text)
         ):
             return HandlerResult(reply=_MOVE_REFERENCE_QUESTION)
+        elif (number := trip_option_number(ctx.user_text)) is not None:
+            tool_name = "create_event"
+            request = trip_calendar_args(ctx.settings.data_dir, ctx.chat_id, number)
         else:
             tool_name = "create_event"
             request = parse_calendar_create_request(ctx.user_text, tz_name=tz_name)

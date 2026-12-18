@@ -27,7 +27,8 @@ def test_fixture_substring_destination_not_resolved() -> None:
     assert result.message == MSG_UNKNOWN_PLACE
 
 
-def test_production_backend_off_macos_raises() -> None:
+def test_production_backend_off_macos_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     provider = MapKitSubprocessProvider()
     with pytest.raises(OSError):
         provider.travel(
