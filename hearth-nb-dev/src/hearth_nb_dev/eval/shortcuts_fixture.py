@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from hearth_nb.tools import shortcuts as shortcuts_mod
+from hearth_nb_dev.eval.send_fixture import use_eval_approval_gate
 
 _APPROVAL_ID_PLACEHOLDER = "{{approval_id}}"
 _LAST_APPROVAL_ID = ""
@@ -70,50 +71,42 @@ def _clear_approval_gate_cache() -> None:
     telegram_approvals._GATES.clear()
 
 
-def _eval_approval_gate() -> Any:
-    """Match ``agent_entry`` / ``chat()``: gate keyed off ``load_settings()`` + ``HEARTH_HEARTH_DB``."""
-    from hearth_nb.app import load_settings
-    from hearth_nb.channels.telegram_approvals import approval_gate_for
-
-    return approval_gate_for(load_settings())
-
-
-def _remember_shortcut_approval_id(chat_id: str) -> None:
+def _remember_shortcut_approval_id(runtime: Any, chat_id: str) -> None:
     global _LAST_APPROVAL_ID
     try:
-        gate = _eval_approval_gate()
-        pending = gate.get_pending(str(chat_id))
-        if pending is not None and pending.action_type == "run_shortcut" and pending.action_id:
-            _LAST_APPROVAL_ID = pending.action_id
-            return
-        if gate._persisted:
-            aid = gate.store.latest_run_shortcut_id(str(chat_id))
-            if aid:
-                _LAST_APPROVAL_ID = aid
+        with use_eval_approval_gate(runtime) as gate:
+            pending = gate.get_pending(str(chat_id))
+            if pending is not None and pending.action_type == "run_shortcut" and pending.action_id:
+                _LAST_APPROVAL_ID = pending.action_id
+                return
+            if gate._persisted:
+                aid = gate.store.latest_run_shortcut_id(str(chat_id))
+                if aid:
+                    _LAST_APPROVAL_ID = aid
     except Exception:
         return
 
 
-def _expand_prompt_placeholders(prompt: str, *, chat_id: str = "") -> str:
+def _expand_prompt_placeholders(runtime: Any, prompt: str, *, chat_id: str) -> str:
     if _APPROVAL_ID_PLACEHOLDER not in prompt:
         return prompt
     approval_id = _LAST_APPROVAL_ID
     if not approval_id and chat_id:
-        _remember_shortcut_approval_id(chat_id)
+        _remember_shortcut_approval_id(runtime, chat_id)
         approval_id = _LAST_APPROVAL_ID
     return prompt.replace(_APPROVAL_ID_PLACEHOLDER, approval_id)
 
 
-def _try_bound_shortcut_approval_reply(chat_id: str, text: str) -> Any | None:
+def _try_bound_shortcut_approval_reply(runtime: Any, chat_id: str, text: str) -> Any | None:
     """Deterministic approval outcomes for ``yes:<id>`` / ``no:<id>`` in nb eval."""
     from hearth_nb.approvals import current_approval_user_id, parse_bound_confirmation
 
     parsed = parse_bound_confirmation(text)
     if parsed is None or not parsed[1]:
         return None
-    gate = _eval_approval_gate()
     uid = str(current_approval_user_id(str(chat_id)))
-    reply = gate.handle_user_reply(str(chat_id), text, user_id=uid)
+    with use_eval_approval_gate(runtime) as gate:
+        reply = gate.handle_user_reply(str(chat_id), text, user_id=uid)
     if reply is None:
         return None
     from hearth_daemon.eval.models import HearthEvalOutput
@@ -130,15 +123,16 @@ def install_shortcuts_eval_run_turn_hook() -> None:
     _orig_run_turn = runner.EvalRuntime.run_turn
 
     async def _wrapped_run_turn(self, chat_id: str, prompt: str, *, inbound_document: Any | None = None):
-        expanded = _expand_prompt_placeholders(prompt, chat_id=str(chat_id))
-        if _RUNNER is not None:
-            bound_out = _try_bound_shortcut_approval_reply(str(chat_id), expanded)
-            if bound_out is not None:
-                self.memory.append_message(chat_id, "user", expanded)
-                self.memory.append_message(chat_id, "assistant", bound_out.reply)
-                return bound_out
+        if _RUNNER is None:
+            return await _orig_run_turn(self, chat_id, prompt, inbound_document=inbound_document)
+        expanded = _expand_prompt_placeholders(self, prompt, chat_id=str(chat_id))
+        bound_out = _try_bound_shortcut_approval_reply(self, str(chat_id), expanded)
+        if bound_out is not None:
+            self.memory.append_message(chat_id, "user", expanded)
+            self.memory.append_message(chat_id, "assistant", bound_out.reply)
+            return bound_out
         out = await _orig_run_turn(self, chat_id, expanded, inbound_document=inbound_document)
-        _remember_shortcut_approval_id(str(chat_id))
+        _remember_shortcut_approval_id(self, str(chat_id))
         return out
 
     runner.EvalRuntime.run_turn = _wrapped_run_turn  # type: ignore[method-assign]
