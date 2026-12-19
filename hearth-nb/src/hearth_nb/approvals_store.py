@@ -516,6 +516,15 @@ class ApprovalsStore:
             )
             self._conn.commit()
 
+    def store_confirm_message_id(self, approval_id: str, message_id: str) -> None:
+        # Update the compatibility field without overwriting concurrent delivery receipts.
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE approvals SET extra_json=json_set(extra_json, '$.confirm_message_id', ?) "
+                "WHERE id=?",
+                (message_id, approval_id),
+            )
+
     @staticmethod
     def record_confirm_delivery(
         extra: dict[str, Any],
