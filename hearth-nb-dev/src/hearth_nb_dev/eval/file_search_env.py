@@ -29,7 +29,8 @@ def eval_file_search_fixture_root(work_dir: Path) -> Path:
     readme = root / "README-eval-fixture.md"
     if not readme.is_file():
         readme.write_text(
-            "# eval fixture README\nLocal file search nb eval roots.\n",
+            "# eval fixture README\nLocal file search nb eval roots.\n"
+            "Marker: LOCAL-README-MARKER-266\n",
             encoding="utf-8",
         )
     return root
@@ -40,8 +41,15 @@ def enable_eval_file_search(runtime: _EvalWorkDir):
     """Turn on nb file search for shared eval turns and scope roots to the work dir."""
     flag_key = "HEARTH_NB_FILE_SEARCH_ENABLED"
     roots_key = "HEARTH_FILE_SEARCH_ROOTS"
+    read_key = "HEARTH_NB_FILE_READ"
+    # The file-read path also needs document QA, which nb eval turns on only for inbound documents.
+    doc_key = "HEARTH_NB_DOCUMENT_QA_ENABLED"
     prev_flag = os.environ.get(flag_key)
     prev_roots = os.environ.get(roots_key)
+    prev_read = os.environ.get(read_key)
+    prev_doc = os.environ.get(doc_key)
+    data_key = "HEARTH_DATA_DIR"
+    prev_data = os.environ.get(data_key)
     work_dir = _eval_work_dir(runtime)
     fixture_root = (
         str(eval_file_search_fixture_root(work_dir)) if work_dir is not None else None
@@ -49,6 +57,37 @@ def enable_eval_file_search(runtime: _EvalWorkDir):
     os.environ[flag_key] = "1"
     if fixture_root and not (prev_roots or "").strip():
         os.environ[roots_key] = fixture_root
+    # HEA-266: the default eval lane turns on local file read too (it has no _ENABLED suffix,
+    # so lane defaults that switch on *_ENABLED flags miss it). Only when the roots are the
+    # synthetic eval fixture folder, and never overriding an explicit setting.
+    read_defaulted = (
+        fixture_root is not None
+        and os.environ.get(roots_key) == fixture_root
+        and not (prev_read or "").strip()
+    )
+    if read_defaulted:
+        os.environ[read_key] = "1"
+    file_read_on = (os.environ.get(read_key) or "").strip().lower() in {"1", "true", "yes", "on"}
+    doc_defaulted = (
+        fixture_root is not None
+        and os.environ.get(roots_key) == fixture_root
+        and file_read_on
+        and not (prev_doc or "").strip()
+    )
+    if doc_defaulted:
+        os.environ[doc_key] = "1"
+    # When no data dir is set (the default is the checkout's ./data, which may be read-only),
+    # stage local-file copies in the throwaway eval work dir. A caller-set data dir is kept,
+    # so traces and documents stay where the caller looks for them.
+    data_defaulted = (
+        work_dir is not None
+        and fixture_root is not None
+        and os.environ.get(roots_key) == fixture_root
+        and file_read_on
+        and not (prev_data or "").strip()
+    )
+    if data_defaulted:
+        os.environ[data_key] = str(Path(work_dir).resolve())
     try:
         yield
     finally:
@@ -60,3 +99,18 @@ def enable_eval_file_search(runtime: _EvalWorkDir):
             os.environ.pop(roots_key, None)
         else:
             os.environ[roots_key] = prev_roots
+        if read_defaulted:
+            if prev_read is None:
+                os.environ.pop(read_key, None)
+            else:
+                os.environ[read_key] = prev_read
+        if data_defaulted:
+            if prev_data is None:
+                os.environ.pop(data_key, None)
+            else:
+                os.environ[data_key] = prev_data
+        if doc_defaulted:
+            if prev_doc is None:
+                os.environ.pop(doc_key, None)
+            else:
+                os.environ[doc_key] = prev_doc

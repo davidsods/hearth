@@ -354,6 +354,7 @@ def _ensure_feature_evaluators_registered() -> None:
         ("hearth_nb_dev.eval.reminder_evaluators", "NbReminderStatusCheck"),
         ("hearth_nb_dev.eval.hea46_evaluators", "BakeoffRamTierCheck"),
         ("hearth_nb_dev.eval.hea80_evaluators", "ActiveOllamaModelCheck"),
+        ("hearth_nb_dev.eval.hea266_evaluators", "Hea266LocalFileCollisionCheck"),
     ]
     for module_path, type_name in module_types:
         try:

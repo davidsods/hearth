@@ -1,0 +1,54 @@
+# HEA-266: HEA-52 follow-ups for the local file-read path.
+# The nb eval lane turns on HEARTH_NB_FILE_READ (plus document QA, which file read needs) and
+# scopes HEARTH_FILE_SEARCH_ROOTS to the synthetic eval fixture folder
+# (<eval work dir>/local-search-fixtures), which holds only README-eval-fixture.md.
+# "README-fixture.md" does not exist, but its words are all in README-eval-fixture.md, so the old
+# word-based fallback would open that near match; the fix must report the miss instead.
+# The last case uploads a same-named synthetic attachment first (pre_document), then asks for the
+# local file, which must be opened from the fixture folder. That case also checks the setup
+# turn read the upload and that the stored thread document is the local fixture (its marker).
+name: hearth-hea266-file-read-local-search
+cases:
+  - name: hea266-missing-complete-filename-no-near-match
+    metadata: {source: HEA-266}
+    inputs:
+      prompt: "Open my local file named README-fixture.md"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["couldn't find a file called README-fixture.md"]
+          forbid_substrings: ["I found README-eval-fixture.md"]
+  - name: hea266-missing-local-file-named
+    metadata: {source: HEA-266}
+    inputs:
+      prompt: "Find my local file named trip-notes-266.txt, open it and summarize what it says."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["couldn't find a file called trip-notes-266.txt"]
+  - name: hea266-existing-fixture-readme-still-read
+    metadata: {source: HEA-266}
+    inputs:
+      prompt: "Find my local file named README-eval-fixture.md"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I found README-eval-fixture.md", "and opened it"]
+          forbid_substrings: ["couldn't find"]
+  - name: hea266-local-file-beats-same-named-attachment
+    metadata: {source: HEA-266}
+    inputs:
+      prompt: "Find my local file named README-eval-fixture.md"
+      pre_document:
+        filename: README-eval-fixture.md
+        kind: text
+        text: "Uploaded attachment copy: UPLOAD-README-MARKER-266."
+        caption: "Please summarize this."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I found README-eval-fixture.md", "and opened it"]
+          forbid_substrings: ["couldn't find"]
+      # Also: the setup turn read the upload, and the thread document is now the local fixture
+      # (LOCAL-README-MARKER-266), not the upload (UPLOAD-README-MARKER-266).
+      - Hea266LocalFileCollisionCheck: {}
