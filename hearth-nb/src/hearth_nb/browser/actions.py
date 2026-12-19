@@ -223,7 +223,9 @@ class _BrowserActionTool(Tool):
             return ToolResult.error(ACTION_REFUSAL)
         form, value = element.form, args.get("value", "")
         fields = form.fields if form else ()
-        values = tuple(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields)) if raw.strip())
+        # HEA-347: 1-3 char values (e.g. a default checkbox "on") match ordinary prompt text, so ignore them.
+        values = tuple(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields))
+                       if len(raw.strip()) >= 4)
 
         def overlaps(text: str) -> bool:
             text = " ".join(text.casefold().split())
