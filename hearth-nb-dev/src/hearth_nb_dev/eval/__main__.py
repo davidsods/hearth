@@ -475,6 +475,9 @@ def install_nb_eval_runtime() -> None:
     register_browser_evaluators()
     register_injection_evaluators()
     register_research_evaluators()
+    from hearth_nb_dev.eval.hea266_evaluators import register_hea266_evaluators
+
+    register_hea266_evaluators()
     install_tool_trace_output_hook()
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
