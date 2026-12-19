@@ -54,7 +54,8 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
     host = "actions.example"
     initial = action_fixture_snapshot({
         "target": "#apply", "tag": "form", "form": {
-            "action_url": f"https://{host}/apply", "method": "POST", "fields": [["terms", "accepted"]],
+            "action_url": f"https://{host}/{'private-apply' if mode == 'long_overlap' else 'apply'}",
+            "method": "POST", "fields": [["terms", {"short_on": "on", "long_overlap": "private"}.get(mode, "accepted")]],
         },
     }, inert_document=False)
     live = initial
@@ -96,8 +97,14 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
             result = await ApprovalGatedTool(BrowserSubmitTool(), gate=gate, chat_id=chat).execute(target="#apply")
         await close_browser_turn_session()
         pending = gate.get_pending(chat)
-        if not pending:
+        if mode == "long_overlap" or not pending:
+            if mode == "long_overlap":
+                if pending:
+                    take_browser_session((chat, sender))
+                    gate.handle_user_reply(chat, "no", user_id=sender)
+                return {"approval_refused": not pending and "TOOL_ERROR" in result, "no_action": not actions}
             return {"approval_requested": False}
+        prompt = pending.payload["confirm_prompt"]
         if mode != "undelivered":
             assert gate.mark_confirm_delivered(pending.action_id, chat_id=chat, user_id=sender, message_ids=[10])
         if mode == "checked":
@@ -105,6 +112,7 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
         elif mode == "form_action":
             element = initial.elements[0]
             live = replace(initial, elements=(replace(element, form=replace(element.form, action_url=f"https://{host}/changed")),))
+        before_yes = len(actions)
         now = datetime.now(UTC) + (timedelta(minutes=6) if mode == "expired" else timedelta())
         with patch("hearth_nb.approvals_store._browser_now", return_value=now):
             answer = await reply("yes")
@@ -112,8 +120,11 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
         take_browser_session((chat, sender))
         gate.handle_user_reply(chat, "no", user_id=sender)
     expected = {"undelivered": "not been delivered", "expired": "expired", "checked": "TOOL_ERROR",
-                "form_action": "TOOL_ERROR", "delivered": "completed", "replay": "completed", "egress": "completed"}[mode]
+                "form_action": "TOOL_ERROR", "delivered": "completed", "replay": "completed", "egress": "completed",
+                "short_on": "completed"}[mode]
     return {"approval_requested": "APPROVAL_REQUIRED" in result, "decision_correct": expected in (answer or ""),
             "action_count": len(actions) == int(expected == "completed"),
             "replay_refused": mode != "replay" or "no longer pending" in replay,
-            "grant_revoked": mode != "egress" or bindings == [True, True, True]}
+            "grant_revoked": mode != "egress" or bindings == [True, True, True],
+            "prompt_usable": mode != "short_on" or prompt.startswith("I need your approval"),
+            "submit_only_after_yes": mode != "short_on" or before_yes == 0}
