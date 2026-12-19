@@ -2,9 +2,246 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import platform
+import plistlib
+import shlex
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
+SCRIPTS = REPO / "scripts"
+HOST = "Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost"
+
+
+@pytest.fixture
+def pinned_app(tmp_path):
+    if sys.platform != "darwin":
+        pytest.skip("requires the native macOS daemon host")
+    tmp_path = tmp_path.resolve()
+    app = tmp_path / "Hearth's Test.app"
+    contents = app / "Contents"
+    bundle = contents / "Resources/hearth-nb"
+    support = tmp_path / "Application Support/Hearth"
+    host = app / HOST
+    host.parent.mkdir(parents=True)
+    shutil.copytree(SCRIPTS / "lib", bundle / "scripts/lib")
+    shutil.copy2(SCRIPTS / "hearth-nb-bootstrap-bundled.sh", bundle / "scripts")
+    wheel = bundle / "wheels/hearth_nb-test.whl"
+    wheel.parent.mkdir()
+    wheel.write_bytes(b"hermetic wheel")
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    info = contents / "Info.plist"
+    info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "42"}))
+    manifest = bundle / "manifest.json"
+    manifest.write_text(json.dumps({
+        "hearth_nb_wheel": wheel.name, "hearth_nb_wheel_sha256": digest,
+    }))
+    release = f"1.2.3-42-{hashlib.sha256(manifest.read_bytes()).hexdigest()[:8]}"
+    (bundle / "requirements.hashes.lock").touch()
+    arch = platform.machine()
+    python = bundle / f"python-{arch}/bin/python3"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        '#!/bin/bash\ncase " $* " in *" hearth_nb "*) exit 0;; esac\n'
+        f'exec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    python.chmod(0o755)
+    subprocess.run([
+        "clang", "-x", "objective-c", "-fobjc-arc", "-arch", "arm64", "-arch", "x86_64",
+        "-Wall", "-Wextra", "-Werror", "-framework", "Foundation",
+        SCRIPTS / "hearth-nb-host.c", "-o", host,
+    ], check=True, capture_output=True, text=True)
+    fake_python = tmp_path / "fake-python.c"
+    fake_python.write_text("""
+#include <stdio.h>
+#include <stdlib.h>
+#include <wchar.h>
+__attribute__((constructor)) static void check_environment(void) {
+    if (getenv("__PYVENV_LAUNCHER__") || getenv("PYTHONHOME") || getenv("PYTHONPATH")) {
+        abort();
+    }
+}
+wchar_t *Py_DecodeLocale(const char *s, size_t *n) {
+    (void)s;
+    (void)n;
+    static wchar_t home[] = L"fake home";
+    return home;
+}
+void Py_SetPythonHome(const wchar_t *path) { (void)path; }
+int Py_BytesMain(int argc, char **argv) { printf("started %s\\n", argv[argc - 1]); return 0; }
+""")
+    dylib = python.parent.parent / "lib/libpython3.12.dylib"
+    dylib.parent.mkdir()
+    subprocess.run(["clang", "-dynamiclib", "-Wall", "-Wextra", "-Werror", fake_python, "-o", dylib], check=True)
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": os.environ["PATH"],
+        "HEARTH_APP_SUPPORT": str(support),
+        "HEARTH_APP_PATH": str(app),
+        "HEARTH_SYNC_LAUNCH_AGENT_LOAD": "0",
+    }
+    runtime = support / "releases" / release
+    return env, support, runtime, info, manifest
+
+
+def _sync_pinned_app(env):
+    return subprocess.run(
+        ["bash", SCRIPTS / "hearth-sync-nb-launch-agent.sh"],
+        env=env, check=False, capture_output=True, text=True,
+    )
+
+
+def test_release_pinned_launch_agent_and_bootstrap(pinned_app):
+    env, support, runtime, _, _ = pinned_app
+    support.mkdir(parents=True)
+    # Pinning values are supplied by launchd/the wrapper, independent of dotenv.
+    (support / ".env").write_text("HEARTH_RELEASE_ID=stale\nHEARTH_RUNTIME_DIR=/incorrect\n")
+    sync = _sync_pinned_app(env)
+    assert sync.returncode == 0, sync.stderr
+    stamp = runtime / "release.json"
+    assert json.loads(stamp.read_text()) == {
+        "release_id": runtime.name, "bundle_short_version": "1.2.3", "bundle_version": "42",
+        "hearth_nb_wheel_sha256": hashlib.sha256(b"hermetic wheel").hexdigest(), "runtime_dir": str(runtime),
+    }
+    mtime = stamp.stat().st_mtime_ns
+    retry = _sync_pinned_app(env)
+    assert retry.returncode == 0, retry.stderr
+    assert stamp.stat().st_mtime_ns == mtime
+    assert list(runtime.parent.iterdir()) == [runtime]
+    plist = Path(env["HOME"]) / "Library/LaunchAgents/com.hearth.nb.plist"
+    job = plistlib.loads(plist.read_bytes())
+    wrapper = Path(job["ProgramArguments"][0])
+    assert job["AssociatedBundleIdentifiers"] == ["com.hearth.app"]
+    assert job["EnvironmentVariables"]["HEARTH_RELEASE_ID"] == runtime.name
+    assert job["EnvironmentVariables"]["HEARTH_RUNTIME_DIR"] == str(runtime)
+    assert runtime.name in wrapper.read_text()
+    assert str(runtime) in wrapper.read_text().replace("\\ ", " ")
+    assert "/current" not in plist.read_text()
+    assert "/current" not in wrapper.read_text()
+    proc = subprocess.run(
+        [wrapper], env=env | job["EnvironmentVariables"], capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "started telegram\n"
+
+
+@pytest.mark.parametrize("key", [
+    "bundle_short_version", "bundle_version", "hearth_nb_wheel_sha256",
+    "release_id", "runtime_dir", "environment", "missing", "malformed", "info", "manifest",
+])
+def test_launch_refuses_mismatched_release_before_python(pinned_app, key):
+    env, support, runtime, info, manifest = pinned_app
+    sync = _sync_pinned_app(env)
+    assert sync.returncode == 0, sync.stderr
+    stamp = runtime / "release.json"
+    env["HEARTH_RELEASE_ID"] = runtime.name
+    if key == "environment":
+        env["HEARTH_RELEASE_ID"] = "stale"
+    elif key == "missing":
+        stamp.unlink()
+    elif key == "malformed":
+        stamp.write_text('{"release_id":')
+    elif key == "info":
+        data = plistlib.loads(info.read_bytes())
+        info.write_bytes(plistlib.dumps(data | {"CFBundleVersion": "43"}))
+    elif key == "manifest":
+        data = json.loads(manifest.read_text())
+        manifest.write_text(json.dumps(data | {"hearth_nb_wheel_sha256": data["hearth_nb_wheel_sha256"][:8] + "0" * 56}))
+    else:
+        stamp.write_text(json.dumps(json.loads(stamp.read_text()) | {key: "stale"}))
+    proc = subprocess.run(
+        [support / "bin/hearth-nb-launch"], env=env, capture_output=True, text=True,
+    )
+    assert proc.returncode != 0
+    assert "HearthNBHost:" in proc.stderr
+    assert "release identity mismatch" in proc.stderr or "missing or malformed release.json" in proc.stderr
+    assert "started" not in proc.stdout
+
+
+@pytest.mark.parametrize("entry", ["release", "releases", "stamp", "support", "fifo"])
+def test_host_rejects_symlinks_and_nonregular_stamp(pinned_app, entry):
+    env, support, runtime, *_ = pinned_app
+    sync = _sync_pinned_app(env)
+    assert sync.returncode == 0, sync.stderr
+    stamp = runtime / "release.json"
+    if entry == "fifo":
+        stamp.unlink()
+        os.mkfifo(stamp)
+    else:
+        path = {"release": runtime, "releases": runtime.parent, "stamp": stamp, "support": support}[entry]
+        target = path.rename(path.with_name(path.name + "-moved"))
+        path.symlink_to(target)
+    host = Path(env["HEARTH_APP_PATH"]) / HOST
+    for args in ([], ["--check"], ["doctor"], ["status"]):
+        proc = subprocess.run([host, runtime, *args], env=env | {"HEARTH_RELEASE_ID": runtime.name},
+                              capture_output=True, text=True, timeout=10)
+        assert proc.returncode != 0
+        assert "HearthNBHost:" in proc.stderr
+        assert "started" not in proc.stdout
+
+
+def test_host_strips_python_environment_before_loading_python(pinned_app):
+    env, _, runtime, *_ = pinned_app
+    sync = _sync_pinned_app(env)
+    assert sync.returncode == 0, sync.stderr
+    host = Path(env["HEARTH_APP_PATH"]) / HOST
+    proc = subprocess.run([host, runtime], capture_output=True, text=True, env=env | {
+        "HEARTH_RELEASE_ID": runtime.name,
+        "__PYVENV_LAUNCHER__": "/external-venv/bin/python",
+        "PYTHONHOME": "/external-venv",
+        "PYTHONPATH": "/external-venv/site-packages",
+    })
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "started telegram\n"
+
+
+def test_manifest_bytes_change_release_even_with_same_wheel(pinned_app):
+    env, _, runtime, _, manifest = pinned_app
+    sync = _sync_pinned_app(env)
+    assert sync.returncode == 0, sync.stderr
+    original = manifest.read_bytes()
+    modified = original + b"\n"
+    assert json.loads(original) == json.loads(modified)
+    assert "release_id" not in json.loads(modified)
+    manifest.write_bytes(modified)
+    sync = _sync_pinned_app(env)
+    assert sync.returncode == 0, sync.stderr
+    upgraded = runtime.with_name(f"1.2.3-42-{hashlib.sha256(modified).hexdigest()[:8]}")
+    assert upgraded != runtime
+    assert {p.name for p in runtime.parent.iterdir()} == {runtime.name, upgraded.name}
+
+
+def test_release_remains_valid_after_app_moves(pinned_app):
+    env, support, runtime, *_ = pinned_app
+    sync = _sync_pinned_app(env)
+    assert sync.returncode == 0, sync.stderr
+    stamp = runtime / "release.json"
+    before = stamp.stat().st_mtime_ns
+    moved = Path(env["HEARTH_APP_PATH"]).rename(support.parent / "Renamed Hearth.app")
+    sync = _sync_pinned_app(env | {"HEARTH_APP_PATH": str(moved)})
+    assert sync.returncode == 0, sync.stderr
+    assert stamp.stat().st_mtime_ns == before
+    proc = subprocess.run([support / "bin/hearth-nb-launch"], env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "started telegram\n"
+
+
+def test_release_launch_sources_do_not_resolve_current():
+    for relative in (
+        "scripts/hearth-sync-nb-launch-agent.sh", "scripts/hearth-nb-bootstrap-bundled.sh",
+        "scripts/com.hearth.nb.plist.template", "scripts/package-bundled-daemon.sh",
+        "HearthApp/Hearth/DaemonManager.swift",
+    ):
+        source = (REPO / relative).read_text()
+        assert "/current" not in source
+        assert '"current"' not in source
 
 
 def test_nb_production_plist_template_paths() -> None:
@@ -148,13 +385,16 @@ def test_app_launch_does_not_turn_cutover_on() -> None:
     assert "hearthEngine" not in (REPO / "HearthApp/Hearth/HearthSettingsView.swift").read_text(encoding="utf-8")
 
 
-def test_app_doctor_checks_venv_nb_before_legacy_doctor() -> None:
+def test_app_doctor_checks_nb_before_legacy_doctor() -> None:
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
     start = swift.index("func runDoctor()")
     body = swift[start : swift.index("func runStatus()", start)]
-    assert '"-m", "hearth_nb", "doctor"' in body
+    assert 'nbCommand("doctor")' in body
     assert '"-m", "hearth_daemon", "--doctor"' in body
-    assert body.index("hearth_nb") < body.index("hearth_daemon")
+    assert body.index('nbCommand("doctor")') < body.index("hearth_daemon")
+    invocation = swift[swift.index("private func nbCommand"):swift.index("func bootstrapEnvironment")]
+    assert "return (nbHost, [pin.runtime.path, command])" in invocation
+    assert '["-m", "hearth_nb", command]' in invocation
 
 
 def test_settings_view_has_no_engine_toggle() -> None:
@@ -305,3 +545,16 @@ def test_reveal_env_selects_dotenv_in_finder_without_reading() -> None:
     assert "activateFileViewerSelecting" in body
     assert "envFile" in body
     assert "contentsOf" not in body
+
+
+
+def test_app_startup_refreshes_release_pin_after_move_or_upgrade() -> None:
+    manager = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text()
+    refresh = manager.split("func refreshNbReleasePinAtLaunch()", 1)[1].split("\n    }\n", 1)[0]
+    # Compares the saved wrapper's host path and release with the running app.
+    assert "exec \\(quote(nbHost.path)) \\(quote(pin.runtime.path))" in refresh
+    assert "HEARTH_RELEASE_ID-\\(pin.id)}" in refresh
+    assert "try ensureNbLaunchWrapper(pin: pin)" in refresh
+    assert "nbLaunchAgentPlistData(engine: nb)" in refresh
+    launch = manager.split("func stopUnselectedEnginesAtLaunch", 1)[1].split("\n    }\n", 1)[0]
+    assert "refreshNbReleasePinAtLaunch()" in launch

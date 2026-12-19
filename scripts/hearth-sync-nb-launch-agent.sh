@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Point com.hearth.nb at venv-nb.
+# Point com.hearth.nb at the selected bundled release or repo venv.
 # com.hearth.daemon stays loaded until hearth-nb has a stable live PID.
 # If nb does not come up, the legacy LaunchAgent is loaded again.
 # The app rewrites the launch wrapper if this copy drifts; the safety lines match DaemonManager.
@@ -30,6 +30,18 @@ LOAD="${HEARTH_SYNC_LAUNCH_AGENT_LOAD:-1}"
 DOMAIN="gui/$(id -u)"
 STABLE_PID_SECONDS="${HEARTH_NB_STABLE_PID_SECONDS:-6}"
 BOOTOUT_GONE_TIMEOUT="${HEARTH_BOOTOUT_GONE_TIMEOUT:-10}"
+APP="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
+RELEASE_ID=""
+RUNTIME_DIR=""
+if [[ -n "${HEARTH_APP_PATH:-}" || -d "${APP}/Contents/Helpers" ]]; then
+  APP="$(cd "${APP}" && pwd -P)"
+  NB_PY="${APP}/Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost"
+  [[ -x "${NB_PY}" ]] || { echo "error: signed daemon host missing at ${NB_PY}" >&2; exit 1; }
+  NB="${APP}/Contents/Resources/hearth-nb"
+  RUNTIME_DIR="$(bash "${NB}/scripts/hearth-nb-bootstrap-bundled.sh" "${NB}" "${SUP}" "${APP}/Contents/Info.plist")"
+  RELEASE_ID="${RUNTIME_DIR##*/}"
+  HEARTH_RELEASE_ID="${RELEASE_ID}" "${NB_PY}" "${RUNTIME_DIR}" --check
+fi
 
 if [[ ! -x "${NB_PY}" ]]; then
   echo "error: venv-nb python missing at ${NB_PY}" >&2
@@ -198,7 +210,9 @@ rollback_to_legacy() {
   restore_legacy_agent
 }
 
-cat > "${WRAPPER}" <<'EOF'
+wrapper_tmp="$(mktemp "${WRAPPER}.XXXXXX")"
+trap 'rm -f "${wrapper_tmp}"' EXIT
+cat > "${wrapper_tmp}" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 SUP="$(cd "$(dirname "$0")/.." && pwd)"
@@ -239,7 +253,7 @@ if [[ -f "${SUP}/.env" ]]; then
       fi
       if [[ "${_hearth_pass}" -eq 1 ]]; then
         case "${_hearth_key}" in
-          PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_MAIL_FIXTURE|HEARTH_NB_RESEARCH_FIXTURE|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
+          PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|__PYVENV_LAUNCHER__|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_MAIL_FIXTURE|HEARTH_NB_RESEARCH_FIXTURE|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|HEARTH_RELEASE_ID|HEARTH_RUNTIME_DIR|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
             continue
             ;;
           *[!A-Za-z0-9_]*|[0-9]*)
@@ -261,13 +275,19 @@ unset HEARTH_NB_CUTOVER
 unset HEARTH_NB_TEST_DAEMON
 unset HEARTH_NB_MAIL_FIXTURE
 unset HEARTH_NB_RESEARCH_FIXTURE
-unset HEARTH_NB_PRODUCTION_TOKEN
+unset HEARTH_NB_PRODUCTION_TOKEN __PYVENV_LAUNCHER__
 # Existing data directory. hearth-nb writes under $HEARTH_DATA_DIR/nb.
 export HEARTH_DATA_DIR="${SUP}/data"
 mkdir -p "${HEARTH_DATA_DIR}"
-exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
 EOF
-chmod 755 "${WRAPPER}"
+if [[ -n "${RELEASE_ID}" ]]; then
+  printf 'export HEARTH_RELEASE_ID="${HEARTH_RELEASE_ID-%s}"\nexec %q %q\n' \
+    "${RELEASE_ID}" "${NB_PY}" "${RUNTIME_DIR}" >> "${wrapper_tmp}"
+else
+  printf '%s\n' 'exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram' >> "${wrapper_tmp}"
+fi
+chmod 755 "${wrapper_tmp}"
+mv -f "${wrapper_tmp}" "${WRAPPER}"
 
 if [[ -f "${LEGACY_PLIST}" ]]; then
   cp -p "${LEGACY_PLIST}" "${LEGACY_BACKUP}"
@@ -277,6 +297,10 @@ run_nb_doctor() {
   (
     set -euo pipefail
     hearth_nb_environment_for_nb_status "${SUP}"
+    if [[ -n "${RELEASE_ID}" ]]; then
+      HEARTH_RELEASE_ID="${RELEASE_ID}" exec "${NB_PY}" "${RUNTIME_DIR}" doctor
+    fi
+    unset __PYVENV_LAUNCHER__
     exec "${NB_PY}" -m hearth_nb doctor
   )
 }
@@ -297,12 +321,12 @@ if ! run_nb_doctor >/dev/null 2>&1; then
   exit 1
 fi
 
-python3 - "${TEMPLATE}" "${PLIST}" "${WRAPPER}" "${SUP}" "${LOGS}" "${DATA_DIR}" <<'PY'
+python3 - "${TEMPLATE}" "${PLIST}" "${WRAPPER}" "${SUP}" "${LOGS}" "${DATA_DIR}" "${RELEASE_ID}" "${RUNTIME_DIR}" <<'PY'
 import pathlib
 import sys
 import xml.sax.saxutils as xs
 
-template, dest, wrapper, support, logs, data_dir = sys.argv[1:]
+template, dest, wrapper, support, logs, data_dir, release, runtime = sys.argv[1:]
 
 def esc(value: str) -> str:
     return xs.escape(value, {"'": "&apos;", '"': "&quot;"})
@@ -313,6 +337,8 @@ text = (
     .replace("__HEARTH_APP_SUPPORT__", esc(support))
     .replace("__HEARTH_LOGS_DIR__", esc(logs))
     .replace("__HEARTH_DATA_DIR__", esc(data_dir))
+    .replace("__HEARTH_RELEASE_ID__", esc(release))
+    .replace("__HEARTH_RUNTIME_DIR__", esc(runtime))
 )
 pathlib.Path(dest).write_text(text, encoding="utf-8")
 PY

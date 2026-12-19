@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -138,6 +139,41 @@ final class DaemonManager {
         return paths.defaultRepoRootFromBundle()
     }
 
+    static func resolveNbRelease(app: URL, support: URL) throws -> (id: String, runtime: URL) {
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        let manifestData = try Data(contentsOf: app.appendingPathComponent("Contents/Resources/hearth-nb/manifest.json"))
+        guard let version = info?["CFBundleShortVersionString"] as? String,
+              let build = info?["CFBundleVersion"] as? String,
+              [version, build].allSatisfy({ $0.range(of: #"^[0-9]+(\.[0-9]+)*$"#, options: .regularExpression) != nil })
+        else { throw DaemonManagerError.bootstrapFailed("Invalid bundled hearth-nb release metadata") }
+        let sha8 = SHA256.hash(data: manifestData).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let release = "\(version)-\(build)-\(sha8)"
+        return (release, support.appendingPathComponent("releases/\(release)", isDirectory: true))
+    }
+
+    private var nbHost: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost")
+    }
+
+    private func nbRelease() throws -> (id: String, runtime: URL)? {
+        guard paths.bundledNbRoot() != nil || paths.usesBundledDaemon() || FileManager.default.fileExists(atPath: nbHost.path) else { return nil }
+        return try Self.resolveNbRelease(app: Bundle.main.bundleURL, support: paths.appSupportDirectory)
+    }
+
+    func environmentIsInstalled(_ engine: HearthEngineConfig) -> Bool {
+        do {
+            if engine.kind == .nb, let pin = try nbRelease() {
+                return FileManager.default.fileExists(atPath: pin.runtime.appendingPathComponent("release.json").path)
+            }
+            return FileManager.default.isExecutableFile(atPath: engine.venvPython(appSupport: paths.appSupportDirectory).path)
+        } catch { return false }
+    }
+
+    private func nbCommand(_ command: String) throws -> (URL, [String]) {
+        if let pin = try nbRelease() { return (nbHost, [pin.runtime.path, command]) }
+        return (HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory), ["-m", "hearth_nb", command])
+    }
+
     func bootstrapEnvironment(repoRoot: URL) async throws {
         try paths.ensureDirectoriesForCurrentEngine()
         if OnboardingDetection.bundledLayoutValid(at: repoRoot)
@@ -183,7 +219,8 @@ final class DaemonManager {
             }
             try await runProcess(
                 executable: "/bin/bash",
-                arguments: [script.path, bundled.path, paths.appSupportDirectory.path]
+                arguments: [script.path, bundled.path, paths.appSupportDirectory.path,
+                            Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist").path]
             )
             return
         }
@@ -223,7 +260,7 @@ final class DaemonManager {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
     }
 
-    private func ensureNbLaunchWrapper() throws {
+    private func ensureNbLaunchWrapper(pin: (id: String, runtime: URL)?) throws {
         try paths.ensureDirectories(includeNbData: true)
         let engine = HearthEngineConfig(kind: .nb)
         let binDir = paths.appSupportDirectory.appendingPathComponent("bin", isDirectory: true)
@@ -233,7 +270,7 @@ final class DaemonManager {
         // HEARTH_NB_CUTOVER, HEARTH_NB_TEST_DAEMON, HEARTH_ALLOWED_TEST_BOT_IDS,
         // PATH, HOME, proxy and certificate variables, and names starting with
         // _hearth_ or hearth_nb_ are not imported.
-        let script = """
+        var script = """
         #!/bin/bash
         set -euo pipefail
         SUP="$(cd "$(dirname "$0")/.." && pwd)"
@@ -274,7 +311,7 @@ final class DaemonManager {
               fi
               if [[ "${_hearth_pass}" -eq 1 ]]; then
                 case "${_hearth_key}" in
-                  PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_MAIL_FIXTURE|HEARTH_NB_RESEARCH_FIXTURE|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
+                  PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|__PYVENV_LAUNCHER__|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_MAIL_FIXTURE|HEARTH_NB_RESEARCH_FIXTURE|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|HEARTH_RELEASE_ID|HEARTH_RUNTIME_DIR|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
                     continue
                     ;;
                   *[!A-Za-z0-9_]*|[0-9]*)
@@ -296,21 +333,45 @@ final class DaemonManager {
         unset HEARTH_NB_TEST_DAEMON
         unset HEARTH_NB_MAIL_FIXTURE
         unset HEARTH_NB_RESEARCH_FIXTURE
-        unset HEARTH_NB_PRODUCTION_TOKEN
+        unset HEARTH_NB_PRODUCTION_TOKEN __PYVENV_LAUNCHER__
         # Existing data directory. hearth-nb writes under $HEARTH_DATA_DIR/nb.
         export HEARTH_DATA_DIR="${SUP}/data"
         mkdir -p "${HEARTH_DATA_DIR}"
-        exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
         """
+        let launch = pin.map { pin in
+            return "export HEARTH_RELEASE_ID=\"${HEARTH_RELEASE_ID-\(pin.id)}\"\nexec \(quote(nbHost.path)) \(quote(pin.runtime.path))"
+        } ?? #"exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram"#
+        script += "\n" + launch + "\n"
         let data = Data(script.utf8)
         let url = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
         if let existing = try? Data(contentsOf: url), existing == data,
            FileManager.default.isExecutableFile(atPath: url.path) {
             return
         }
-        try data.write(to: url)
+        try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
     }
+
+    /// App startup: re-pin the saved hearth-nb LaunchAgent after the app moved or upgraded.
+    func refreshNbReleasePinAtLaunch() {
+        let nb = HearthEngineConfig(kind: .nb)
+        let wrapper = nb.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
+        guard let saved = try? String(contentsOf: wrapper, encoding: .utf8), saved.contains("HearthNBHost"),
+              let pin = try? nbRelease() else { return }
+        let current = saved.contains("exec \(quote(nbHost.path)) \(quote(pin.runtime.path))")
+            && saved.contains("HEARTH_RELEASE_ID-\(pin.id)}")
+        guard !current, environmentIsInstalled(nb) else { return }
+        do {
+            try ensureNbLaunchWrapper(pin: pin)
+            let plistURL = nb.launchAgentPlist(home: Self.launchAgentHome)
+            guard FileManager.default.fileExists(atPath: plistURL.path) else { return }
+            try nbLaunchAgentPlistData(engine: nb).write(to: plistURL, options: .atomic)
+        } catch {
+            NSLog("Hearth: could not refresh hearth-nb release pin: \(error.localizedDescription)")
+        }
+    }
+
+    private func quote(_ path: String) -> String { "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
     private func launchAgentPlistData(engine: HearthEngineConfig) throws -> Data {
         switch engine.kind {
@@ -354,12 +415,13 @@ final class DaemonManager {
     }
 
     private func nbLaunchAgentPlistData(engine: HearthEngineConfig) throws -> Data {
-        guard FileManager.default.fileExists(atPath: engine.venvPython(appSupport: paths.appSupportDirectory).path) else {
+        let pin = try nbRelease()
+        guard environmentIsInstalled(engine) else {
             throw DaemonManagerError.bootstrapFailed("hearth-nb venv missing — run onboarding first")
         }
-        try ensureNbLaunchWrapper()
+        try ensureNbLaunchWrapper(pin: pin)
         if let template = nbPlistTemplateURL(),
-           let rendered = try? renderNbLaunchAgentPlist(templateURL: template, engine: engine) {
+           let rendered = try? renderNbLaunchAgentPlist(templateURL: template, engine: engine, pin: pin) {
             return rendered
         }
         let wrapper = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
@@ -376,6 +438,8 @@ final class DaemonManager {
                 "PYTHONUNBUFFERED": "1",
                 "HEARTH_LAUNCH_AGENT_LABEL": engine.launchAgentLabel,
                 "HEARTH_DATA_DIR": paths.dataDirectory.path,
+                "HEARTH_RELEASE_ID": pin?.id ?? "",
+                "HEARTH_RUNTIME_DIR": pin?.runtime.path ?? "",
             ],
             "RunAtLoad": true,
             // Restart only after a non-zero exit. A missing token exits 0.
@@ -392,13 +456,15 @@ final class DaemonManager {
         )
     }
 
-    private func renderNbLaunchAgentPlist(templateURL: URL, engine: HearthEngineConfig) throws -> Data {
+    private func renderNbLaunchAgentPlist(templateURL: URL, engine: HearthEngineConfig, pin: (id: String, runtime: URL)?) throws -> Data {
         let wrapper = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory).path
         let text = try String(contentsOf: templateURL, encoding: .utf8)
             .replacingOccurrences(of: "__HEARTH_LAUNCH_WRAPPER__", with: wrapper)
             .replacingOccurrences(of: "__HEARTH_APP_SUPPORT__", with: paths.appSupportDirectory.path)
             .replacingOccurrences(of: "__HEARTH_LOGS_DIR__", with: paths.logsDirectory.path)
             .replacingOccurrences(of: "__HEARTH_DATA_DIR__", with: paths.dataDirectory.path)
+            .replacingOccurrences(of: "__HEARTH_RELEASE_ID__", with: pin?.id ?? "")
+            .replacingOccurrences(of: "__HEARTH_RUNTIME_DIR__", with: pin?.runtime.path ?? "")
         guard let plist = try PropertyListSerialization.propertyList(
             from: Data(text.utf8),
             options: [],
@@ -552,7 +618,7 @@ final class DaemonManager {
 
     /// Doctor must pass before com.hearth.daemon is stopped. Output is discarded.
     private func requireNbHealthyBeforeReplacingLegacy() async throws {
-        let python = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
+        let (python, arguments) = try nbCommand("doctor")
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
             throw DaemonManagerError.doctorFailed(
                 "hearth-nb health check failed; leaving com.hearth.daemon in place"
@@ -572,7 +638,7 @@ final class DaemonManager {
                 process.arguments = override.arguments
             } else {
                 process.executableURL = python
-                process.arguments = ["-m", "hearth_nb", "doctor"]
+                process.arguments = arguments
             }
             process.environment = env
             process.currentDirectoryURL = workDir
@@ -682,8 +748,10 @@ final class DaemonManager {
 
     private func loadLaunchAgentBody() async throws {
         let engine = activeEngineConfig()
-        let python = engine.venvPython(appSupport: paths.appSupportDirectory)
-        guard FileManager.default.fileExists(atPath: python.path) else {
+        if engine.kind == .nb, let bundled = paths.bundledNbRoot(), !environmentIsInstalled(engine) {
+            try await bootstrapNbEnvironment(repoRoot: bundled)
+        }
+        guard environmentIsInstalled(engine) else {
             throw DaemonManagerError.bootstrapFailed(
                 engine.kind == .nb
                     ? "hearth-nb venv missing — run Install & start first"
@@ -830,6 +898,7 @@ final class DaemonManager {
         Task.detached {
             do {
                 try await self.engineOperations.perform {
+                    self.refreshNbReleasePinAtLaunch()
                     try await self.stopEnginesThatDoNotMatchSelection()
                 }
             } catch {
@@ -968,11 +1037,11 @@ final class DaemonManager {
 
     func runDoctor() async throws -> String {
         let engine = activeEngineConfig()
-        let nbPython = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
-        if FileManager.default.fileExists(atPath: nbPython.path) {
+        if environmentIsInstalled(HearthEngineConfig(kind: .nb)) {
+            let (nbPython, arguments) = try nbCommand("doctor")
             _ = try await runProcessCapture(
                 executable: nbPython.path,
-                arguments: ["-m", "hearth_nb", "doctor"],
+                arguments: arguments,
                 environment: environmentForNbStatus(),
                 workingDirectory: paths.appSupportDirectory
             )
@@ -1019,12 +1088,14 @@ final class DaemonManager {
             executable = override.executable
             arguments = override.arguments
         } else {
-            let python = engine.venvPython(appSupport: paths.appSupportDirectory)
+            let (python, args) = engine.kind == .nb
+                ? try nbCommand("status")
+                : (engine.venvPython(appSupport: paths.appSupportDirectory), engine.statusPythonArguments)
             guard FileManager.default.fileExists(atPath: python.path) else {
                 throw DaemonManagerError.bootstrapFailed("venv not installed")
             }
             executable = python.path
-            arguments = engine.statusPythonArguments
+            arguments = args
         }
         let env: [String: String]
         if engine.kind == .nb {
@@ -1231,6 +1302,7 @@ final class DaemonManager {
             "HOME",
             "PYTHONPATH",
             "PYTHONHOME",
+            "__PYVENV_LAUNCHER__",
             "PYTHONEXECUTABLE",
             "LD_LIBRARY_PATH",
             "LD_PRELOAD",
@@ -1273,6 +1345,7 @@ final class DaemonManager {
         }
         // Existing data directory. hearth-nb appends /nb, so this must not already end in nb.
         env["HEARTH_DATA_DIR"] = paths.dataDirectory.path
+        env["HEARTH_RELEASE_ID"] = (try? nbRelease())?.id
         return env
     }
 

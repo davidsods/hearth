@@ -182,6 +182,23 @@ payload = {
 }
 Path('${nb}/manifest.json').write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
 "
+  local arch pins
+  pins="$(mktemp)"
+  sed -n '/^[[:alnum:]]/{ s/ \\$//; p; }' "${lock}" > "${pins}"
+  for arch in arm64 x86_64; do
+    "${PIP}" install --no-index --find-links "${nb}/wheels" --only-binary=:all: --no-deps --no-compile \
+      --platform "macosx_13_0_${arch}" --implementation cp --python-version 3.12 \
+      --target "${nb}/python-${arch}/lib/python3.12/site-packages" -r "${pins}" "${wheel_path}"
+  done
+  rm -f "${pins}"
+  local host="${APP_PATH}/Contents/Helpers/HearthNBHost.app/Contents"
+  mkdir -p "${host}/MacOS"
+  plutil -create xml1 "${host}/Info.plist"
+  plutil -insert CFBundleIdentifier -string com.hearth.app.nb-host "${host}/Info.plist"
+  plutil -insert CFBundleExecutable -string HearthNBHost "${host}/Info.plist"
+  plutil -insert CFBundlePackageType -string APPL "${host}/Info.plist"
+  clang -x objective-c -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 -Wall -Wextra -Werror \
+    -framework Foundation "${SCRIPT_DIR}/hearth-nb-host.c" -o "${host}/MacOS/HearthNBHost"
   log "Bundled hearth-nb staged at ${nb}"
 }
 

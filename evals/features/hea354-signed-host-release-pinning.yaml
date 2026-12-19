@@ -1,0 +1,14 @@
+# HEA-354: signed daemon host and release-pinned launch.
+# Hermetic acceptance: tests/test_hearth_nb_app_launch_agent.py and tests/test_bundled_install.py
+name: hea354-signed-host-release-pinning
+cases:
+  - name: hea354-agent-smoke-flag-off
+    inputs:
+      prompt: say ok
+    metadata:
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [ok]

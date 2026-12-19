@@ -47,6 +47,33 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .legacy)
     }
 
+    func testBundledReleaseUsesInfoPlistAndManifestBytes() throws {
+        let app = home.appendingPathComponent("Hearth.app")
+        let support = home.appendingPathComponent("Application Support")
+        let bundled = app.appendingPathComponent("Contents/Resources/hearth-nb")
+        try FileManager.default.createDirectory(at: bundled, withIntermediateDirectories: true)
+        let info = app.appendingPathComponent("Contents/Info.plist")
+        func writeBuild(_ build: String) throws {
+            try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": build],
+                format: .binary, options: 0
+            ).write(to: info)
+        }
+        try writeBuild("42")
+        let wheel = String(repeating: "abcd1234", count: 8)
+        let manifest = bundled.appendingPathComponent("manifest.json")
+        let payload = "{\"hearth_nb_wheel_sha256\":\"\(wheel)\"}"
+        let release = "1.2.3-42-eed9a949"
+        try Data(payload.utf8).write(to: manifest)
+        let pin = try DaemonManager.resolveNbRelease(app: app, support: support)
+        XCTAssertEqual(pin.id, release)
+        XCTAssertEqual(pin.runtime.path, support.appendingPathComponent("releases/\(release)").path)
+        try Data((payload + "\n").utf8).write(to: manifest)
+        XCTAssertEqual(try DaemonManager.resolveNbRelease(app: app, support: support).id, "1.2.3-42-5c65d60a")
+        try writeBuild("43")
+        XCTAssertEqual(try DaemonManager.resolveNbRelease(app: app, support: support).id, "1.2.3-43-5c65d60a")
+    }
+
     func testRoundTripPersistence() {
         HearthEngineStore.writeKind(.nb, defaults: defaults)
         XCTAssertEqual(HearthEngineStore.readKind(defaults: defaults), .nb)
@@ -364,6 +391,7 @@ final class HearthEngineStoreTests: XCTestCase {
             "PATH=/evil/bin",
             "HOME=/evil/home",
             "PYTHONPATH=/evil/py",
+            "__PYVENV_LAUNCHER__=/evil/python",
             "HEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb-test",
             "HEARTH_NB_TEST_DAEMON=1",
             "HEARTH_NB_PRODUCTION_TOKEN=1",
@@ -399,6 +427,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertNil(env["HEARTH_NB_PRODUCTION_TOKEN"])
         XCTAssertNil(env["HEARTH_ALLOWED_TEST_BOT_IDS"])
         XCTAssertNil(env["PYTHONPATH"])
+        XCTAssertNil(env["__PYVENV_LAUNCHER__"])
         XCTAssertNil(env["DYLD_INSERT_LIBRARIES"])
         XCTAssertNil(env["DYLD_PRINT_LIBRARIES"])
         XCTAssertNil(env["_hearth_line"])

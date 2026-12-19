@@ -75,8 +75,8 @@ def _raise_on_status(
         )
 
 
-def create_trusted_app_access(Security: Any, executable_path: str, *, descriptor: str) -> Any:
-    """``SecAccessCreate(descriptor, trustedList, &access)`` with one trusted application."""
+def create_trusted_app_access(Security: Any, executable_path: str | None, *, descriptor: str) -> Any:
+    """``SecAccessCreate(descriptor, trustedList, &access)`` with one trusted application (None = caller)."""
     status, trusted = Security.SecTrustedApplicationCreateFromPath(executable_path, None)
     if status != _ERR_SEC_SUCCESS or trusted is None:
         raise KeychainError(
@@ -160,7 +160,9 @@ class SecurityFrameworkBackend:
     def _security(self) -> Any:
         return _security_bindings(self._security_module)
 
-    def _trusted_path(self) -> str:
+    def _trusted_path(self) -> str | None:
+        if self._trusted_executable_path is None:
+            return None  # Trust the running Mach-O (HearthNBHost when embedded), not sys.executable.
         return resolve_trusted_executable_path(self._trusted_executable_path)
 
     def _use_data_protection(self) -> bool:
