@@ -13,7 +13,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 import httpx
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, resolve_approval_reply
-from hearth_nb.browser.action_fixture import telegram_approval_proof
+from hearth_nb_dev.eval.action_fixture import telegram_approval_proof
 from hearth_nb.browser.actions import BrowserActionSnapshot, BrowserSubmitTool, ElementSnapshot, FormSnapshot
 from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
 from hearth_nb.tools.gated import ApprovalGatedTool

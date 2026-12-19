@@ -19,7 +19,7 @@ from hearth_nb import app, approvals_store, tracing, tracing_hook
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, bind_approval_user_id, resolve_approval_reply
 from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED, ApprovalsStore
 from hearth_nb.browser import runtime
-from hearth_nb.browser.action_fixture import telegram_approval_proof
+from hearth_nb_dev.eval.action_fixture import telegram_approval_proof
 from hearth_nb.browser.actions import (
     ACTION_REFUSAL,
     BrowserActionSnapshot,

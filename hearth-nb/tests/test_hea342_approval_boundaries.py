@@ -8,7 +8,7 @@ import pytest
 
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, _TELEGRAM_REPLY_IDS, resolve_approval_reply
 from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED, _BROWSER_PLANS
-from hearth_nb.browser.action_fixture import action_fixture_snapshot, telegram_approval_proof
+from hearth_nb_dev.eval.action_fixture import action_fixture_snapshot, telegram_approval_proof
 from hearth_nb.browser.actions import BrowserClickTool, BrowserSubmitTool
 from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
 from hearth_nb.channels import telegram
