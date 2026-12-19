@@ -38,9 +38,10 @@ from hearth_nb.turn_policy import (
     user_message_requests_preference_list,
     user_message_requests_preference_recall,
     user_message_requests_preference_save,
-    user_message_implies_web_research,
     user_message_requests_stub_capability,
     user_message_requests_web_research,
+    web_lookup_override,
+    web_lookup_vetoed,
 )
 
 logger = logging.getLogger(__name__)
@@ -205,8 +206,9 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
         return TurnIntent.SKILL
     if user_message_contains_https_url(stripped):
         return TurnIntent.WEB_RESEARCH
-    if user_message_requests_web_research(stripped) or user_message_implies_web_research(
-        stripped
+    lookup_override = web_lookup_override(stripped)
+    if lookup_override is True or (
+        lookup_override is None and user_message_requests_web_research(stripped)
     ):
         return TurnIntent.WEB_RESEARCH
     if user_message_requests_preference_save(stripped):
@@ -515,10 +517,18 @@ async def resolve_turn_route(
         det = classify_turn_intent(user_text, reply_target_text=reply_target_text)
         if mode == "hybrid" and det != TurnIntent.QUESTION_NO_TOOLS:
             return build_turn_route(user_text, det)
+        if (
+            mode == "ollama"
+            and det == TurnIntent.WEB_RESEARCH
+            and web_lookup_override(stripped) is True
+        ):
+            return build_turn_route(user_text, det)
         if mode in ("ollama", "hybrid"):
             from hearth_nb.intent_router_ollama import classify_turn_intent_ollama
 
             ollama_intent = await classify_turn_intent_ollama(user_text, settings)
+            if ollama_intent == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
+                ollama_intent = det
             if ollama_intent is not None:
                 return build_turn_route(user_text, ollama_intent)
         if mode == "hybrid":
