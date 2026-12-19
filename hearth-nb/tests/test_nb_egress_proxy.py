@@ -550,15 +550,25 @@ def test_relay_selector_closed_after_normal_exit(monkeypatch: pytest.MonkeyPatch
     assert len(created) == 1 and created[0].get_map() is None
 
 
-def test_relay_sockets_works_above_select_fd_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_relay_sockets_works_above_select_fd_limit() -> None:
+    import fcntl
+
     ballast: list[socket.socket] = []
+    dups: list[socket.socket] = []
+
+    def _high_fd_socketpair() -> tuple[socket.socket, socket.socket]:
+        a, b = socket.socketpair()
+        ballast.extend((a, b))
+        try:
+            pair = tuple(socket.socket(fileno=fcntl.fcntl(x.fileno(), fcntl.F_DUPFD, 1100)) for x in (a, b))
+        except OSError:
+            pytest.skip("cannot allocate FDs above 1024 under this process FD limit")
+        dups.extend(pair)
+        return pair  # type: ignore[return-value]
+
     try:
-        while not ballast or ballast[-1].fileno() < 1100:
-            ballast.append(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-            if len(ballast) > 5000:
-                pytest.skip("cannot raise FD numbers above 1024")
-        client_end, left = socket.socketpair()
-        right, upstream_end = socket.socketpair()
+        client_end, left = _high_fd_socketpair()
+        right, upstream_end = _high_fd_socketpair()
         assert min(left.fileno(), right.fileno()) > 1024
         with pytest.raises(ValueError):
             select.select([left], [], [], 0)
@@ -575,7 +585,7 @@ def test_relay_sockets_works_above_select_fd_limit(monkeypatch: pytest.MonkeyPat
             thread.join(5.0)
             assert not thread.is_alive()
     finally:
-        for sock in ballast:
+        for sock in dups + ballast:
             sock.close()
 
 

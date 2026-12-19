@@ -343,23 +343,56 @@ def _selector_ready(sock: socket.socket, events: int, timeout: float) -> bool:
         return bool(_selector_wait(sel, timeout))
 
 
+_RELAY_CHECK_INTERVAL = 0.25
+
+
+def _relay_interrupted(pair: list[socket.socket]) -> bool:
+    """True if another thread closed a relay socket (e.g. browser grant revocation) or TCP urgent data is pending.
+
+    kqueue/poll drop closed descriptors silently and do not report urgent data, unlike select()'s error list;
+    select() failed with EBADF as soon as a watched socket was closed, ending the relay."""
+    for sock in pair:
+        try:
+            if sock.fileno() < 0:
+                return True
+            sock.recv(1, socket.MSG_OOB | socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except OSError:
+            continue  # no urgent data (EINVAL) or socket unusable; the normal recv path handles errors
+        return True
+    return False
+
+
 def _relay_ready(
     sel: selectors.BaseSelector,
+    pair: list[socket.socket],
     timeout: float,
 ) -> list[socket.socket] | None:
-    """Readable relay sockets; [] on idle timeout; None if a socket reported an error without readable data."""
-    ready: list[socket.socket] = []
-    errored = False
-    for key, mask in _selector_wait(sel, timeout):
-        if not mask & selectors.EVENT_READ:
-            errored = True
-            continue
-        sock = key.fileobj
-        if sock not in ready:
-            ready.append(sock)
-    if errored and not ready:
-        return None
-    return ready
+    """Readable relay sockets in ``pair`` order; [] on idle timeout; None if the relay must stop."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if _relay_interrupted(pair):
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return []
+        # Wake periodically so a socket closed by another thread is noticed promptly.
+        events = sel.select(min(remaining, _RELAY_CHECK_INTERVAL))
+        if not events:
+            continue  # slice elapsed or interrupted by a signal; re-check until the idle deadline
+        readable: list[socket.socket] = []
+        errored = False
+        for key, mask in events:
+            if mask & selectors.EVENT_READ:
+                readable.append(key.fileobj)
+            else:
+                errored = True
+        if _relay_interrupted(pair):
+            return None
+        ordered = [sock for sock in pair if sock in readable]
+        if ordered:
+            return ordered
+        if errored:
+            return None
 
 
 def _relay_sockets(
@@ -376,7 +409,7 @@ def _relay_sockets(
             for registered in pair:
                 sel.register(registered, selectors.EVENT_READ)
             while True:
-                ready = _relay_ready(sel, 60.0)
+                ready = _relay_ready(sel, pair, 60.0)
                 if ready is None or not ready:
                     break
                 for sock in ready:
