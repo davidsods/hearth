@@ -9,7 +9,7 @@ import argparse
 import json
 import logging
 import os
-import select
+import selectors
 import socket
 import socketserver
 import threading
@@ -311,13 +311,55 @@ def _upstream_connect(hostname: str, port: int, token: str = "") -> socket.socke
     try:
         remote.setblocking(False)
         if (not _get_registry().bind_action_socket(token, normalize_egress_host(hostname), remote, peer)
-                or not select.select([], [remote], [], 15)[1] or remote.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)):
+                or not _selector_ready(remote, selectors.EVENT_WRITE, 15.0)
+                or remote.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)):
             raise OSError("browser upstream unavailable")
         remote.settimeout(15)
         return remote
     except BaseException:
         remote.close()
         raise
+
+
+def _selector_wait(
+    sel: selectors.BaseSelector,
+    timeout: float,
+) -> list[tuple[selectors.SelectorKey, int]]:
+    """Wait up to ``timeout`` seconds (selectors return early, empty, when interrupted by a signal)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return []
+        ready = sel.select(remaining)
+        if ready:
+            return ready
+
+
+def _selector_ready(sock: socket.socket, events: int, timeout: float) -> bool:
+    """Like select.select() on one socket, but without select()'s 1024 FD limit (HEA-352)."""
+    with selectors.DefaultSelector() as sel:
+        sel.register(sock, events)
+        return bool(_selector_wait(sel, timeout))
+
+
+def _relay_ready(
+    sel: selectors.BaseSelector,
+    timeout: float,
+) -> list[socket.socket] | None:
+    """Readable relay sockets; [] on idle timeout; None if a socket reported an error without readable data."""
+    ready: list[socket.socket] = []
+    errored = False
+    for key, mask in _selector_wait(sel, timeout):
+        if not mask & selectors.EVENT_READ:
+            errored = True
+            continue
+        sock = key.fileobj
+        if sock not in ready:
+            ready.append(sock)
+    if errored and not ready:
+        return None
+    return ready
 
 
 def _relay_sockets(
@@ -330,16 +372,19 @@ def _relay_sockets(
         right.sendall(left_prefetch)
     pair = [left, right]
     try:
-        while True:
-            readable, _, errors = select.select(pair, [], pair, 60.0)
-            if errors or not readable:
-                break
-            for sock in readable:
-                other = right if sock is left else left
-                chunk = sock.recv(_READ_CHUNK)
-                if not chunk:
-                    return
-                other.sendall(chunk)
+        with selectors.DefaultSelector() as sel:
+            for registered in pair:
+                sel.register(registered, selectors.EVENT_READ)
+            while True:
+                ready = _relay_ready(sel, 60.0)
+                if ready is None or not ready:
+                    break
+                for sock in ready:
+                    other = right if sock is left else left
+                    chunk = sock.recv(_READ_CHUNK)
+                    if not chunk:
+                        return
+                    other.sendall(chunk)
     finally:
         for sock in pair:
             try:

@@ -1,0 +1,15 @@
+# HEA-352: egress_proxy relay/upstream connect use selectors instead of select.select (1024 FD limit).
+# Hermetic acceptance: hearth-nb/tests/test_nb_egress_proxy.py (HEA-352 relay tests).
+name: hea352-egress-proxy-selectors
+cases:
+  - name: hea352-agent-smoke
+    inputs:
+      prompt: say ok
+    metadata:
+      source: HEA-352
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [ok]
