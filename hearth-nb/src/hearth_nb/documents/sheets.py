@@ -44,6 +44,29 @@ _MEAN = re.compile(r"\b(?:mean|average|avg)\b", re.IGNORECASE)
 _MIN = re.compile(r"\b(?:min|minimum|lowest|least)\b", re.IGNORECASE)
 _MAX = re.compile(r"\b(?:max|maximum|highest|most)\b", re.IGNORECASE)
 _COUNT = re.compile(r"\b(?:how many|count|number of)\s+rows?\b", re.IGNORECASE)
+# "how many gadgets are listed?" counts rows that mention the named item.
+_FILTERED_COUNT = re.compile(
+    r"(?:^|[.?!]\s+)(?:(?:please|kindly)\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+    r"(?:tell\s+me\s+)?(?:how\s+many|number\s+of|count(?:\s+the)?)\s+(?:of\s+the\s+)?(?:the\s+)?"
+    r"(?P<item>(?!(?:are|were|is)\b)[\w-]+(?:\s+(?!(?:are|were|is)\b)[\w-]+)?)\s+"
+    r"(?:(?:are|were|is)\s+)?(?:listed|shown|included)"
+    r"(?:\s+(?:here|there))?(?:\s+(?:in|on)\s+(?:this|the|that)\s+"
+    r"(?:spreadsheet|sheet|file|table|workbook|xlsx|csv))?"
+    r"(?:\s+in\s+(?:the\s+)?[\"'\u201c]?(?P<column>[^\"'\u201c\u201d?]+?)[\"'\u201d]?\s+column)?"
+    r"\s*[?.!]*\s*$",
+    re.IGNORECASE,
+)
+# "Do not count the gadgets listed." / "skip counting ..." is not a count request.
+_COUNT_NEGATED = re.compile(
+    r"\b(?:do\s+not|don['\u2019]?t|never|skip|stop|avoid)\s+(?!forget\b)(?:[\w,]+\s+){0,5}?count(?:ing)?\b",
+    re.IGNORECASE,
+)
+_FILTERED_COUNT_GENERIC = frozenset(
+    {
+        "row", "rows", "column", "columns", "item", "items", "entry", "entries",
+        "record", "records", "thing", "things", "line", "lines", "people", "result", "results",
+    }
+)
 _GROUP_MAX = re.compile(
     r"\bwhich\s+(.+?)\s+had\s+the\s+(?:most|highest|max(?:imum)?)\s+(.+?)\s*\??\s*$",
     re.IGNORECASE,
@@ -86,6 +109,7 @@ class SheetQuery:
     op: SheetOp
     column_index: int
     group_column_index: int | None = None
+    match_text: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,10 +129,12 @@ def user_message_requests_sheet_aggregate(text: str) -> bool:
         return False
     if _GROUP_MAX.search(stripped):
         return True
-    if _COUNT.search(stripped):
+    if _COUNT.search(stripped) and not _COUNT_NEGATED.search(stripped):
+        return True
+    if _filtered_count_item(stripped) is not None:
         return True
     lowered = stripped.lower()
-    if "column" in lowered and any(
+    if "column" in lowered and not _COUNT_NEGATED.search(stripped) and any(
         token in lowered for token in ("total", "sum", "mean", "average", "min", "max", "count")
     ):
         return True
@@ -543,6 +569,100 @@ def column_clarification_reply(user_text: str, table: TableData) -> str | None:
     return f"Which column should I use for that — {names}?"
 
 
+def _filtered_count_item(text: str) -> str | None:
+    text = text or ""
+    if _COUNT_NEGATED.search(text):
+        return None
+    match = _FILTERED_COUNT.search(text)
+    if match is None:
+        return None
+    item = match.group("item").strip()
+    words = item.lower().split()
+    if not words or words[0] in {"the", "a", "an", "of", "many"}:
+        return None
+    if all(word in _FILTERED_COUNT_GENERIC for word in words):
+        return None
+    column = (match.group("column") or "").strip()
+    return f"{item} in {column}" if column else item
+
+
+def _split_count_item(spec: str) -> tuple[str, str]:
+    item, _, column = spec.partition(" in ")
+    return item, column
+
+
+_COUNT_PROSE_HEADERS = frozenset(
+    "note notes description descriptions comment comments remark remarks detail details memo memos".split()
+)
+_COUNT_KEY_HEADERS = frozenset(
+    "category categories type types group department status kind item items name names "
+    "title product products inventory".split()
+)
+
+
+def _count_term_variants(term: str) -> set[str]:
+    variants = {term}
+    if term.endswith("ies") and len(term) > 4:
+        variants |= {term[:-1], term[:-3] + "y"}
+    elif term.endswith("y") and len(term) > 2 and term[-2] not in "aeiou":
+        variants.add(term[:-1] + "ies")
+    elif term.endswith("s") and not term.endswith(("ss", "us")) and len(term) > 3:
+        variants.add(term[:-1])
+        if term.endswith(("sses", "xes", "tches", "shes", "tuses", "buses", "nses")) and len(term) > 4:
+            variants.add(term[:-2])
+    else:
+        variants.add(term + "es" if term.endswith(("s", "x", "ch", "sh")) else term + "s")
+    return variants
+
+
+def _count_term_pattern(item: str) -> re.Pattern[str]:
+    body = r"\s+".join(
+        "(?:" + "|".join(re.escape(t) for t in sorted(_count_term_variants(w))) + ")"
+        for w in item.strip().lower().split()
+    )
+    return re.compile(r"(?<!\w)" + body + r"(?!\w)")
+
+
+def _count_columns(table: TableData, column: str) -> list[int]:
+    headers = [_normalize_column_header(h) for h in table.headers]
+    words = [
+        set(re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", raw).lower()))
+        for raw in table.headers
+    ]
+    named = [i for i, h in enumerate(headers) if column and h == _normalize_column_header(column)]
+    if named:
+        return named
+    prose = {i for i, w in enumerate(words) if w & _COUNT_PROSE_HEADERS}
+    columns = [i for i, w in enumerate(words) if i not in prose and w & _COUNT_KEY_HEADERS]
+    if not columns:
+        columns = [i for i in range(len(headers)) if i not in prose]
+    return columns
+
+
+def _filtered_count_relevant(table: TableData, item: str, columns: list[int]) -> bool:
+    pattern = _count_term_pattern(item)
+    if any(pattern.search(_normalize_column_header(table.headers[i])) for i in columns):
+        return True
+    return any(
+        pattern.search((row[i] or "").lower())
+        for row in table.rows
+        for i in columns
+        if i < len(row)
+    )
+
+
+def count_rows_matching_item(table: TableData, spec: str) -> int:
+    """Rows listing the item (case-insensitive, singular or plural, whole word)."""
+    item, column = _split_count_item(spec)
+    pattern = _count_term_pattern(item)
+    columns = _count_columns(table, column)
+    return sum(
+        1
+        for row in table.rows
+        if any(i < len(row) and pattern.search((row[i] or "").lower()) for i in columns)
+    )
+
+
 def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
     text = (user_text or "").strip()
     group = _GROUP_MAX.search(text)
@@ -552,8 +672,20 @@ def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
         if group_col is None or value_col is None:
             return None
         return SheetQuery(op="group_max", column_index=value_col, group_column_index=group_col)
-    if _COUNT.search(text):
+    if _COUNT.search(text) and not _COUNT_NEGATED.search(text):
         return SheetQuery(op="count", column_index=0)
+    spec = _filtered_count_item(text)
+    if spec is not None:
+        item, column = _split_count_item(spec)
+        column = column.strip("\"'“”")
+        headers = [_normalize_column_header(h) for h in table.headers]
+        if (not column or _normalize_column_header(column) in headers) and _filtered_count_relevant(
+            table, item, _count_columns(table, column)
+        ):
+            return SheetQuery(op="count", column_index=0, match_text=f"{item} in {column}" if column else item)
+        return None
+    if re.match(r"\W*(?:please\s+)?(?:tell\s+me\s+)?(?:how\s+many|number\s+of)\b", text, re.I):
+        return None
     op: SheetOp | None = None
     if _SUM.search(text):
         op = "sum"
@@ -604,6 +736,13 @@ def parse_model_sheet_query(raw: str, table: TableData) -> SheetQuery | None:
 
 
 def execute_sheet_query(table: TableData, query: SheetQuery) -> SheetComputeResult | None:
+    if query.op == "count" and query.match_text:
+        matched = count_rows_matching_item(table, query.match_text)
+        return SheetComputeResult(
+            label=f"count of {query.match_text}",
+            value=matched,
+            detail=f"rows={table.row_count} matching={matched}",
+        )
     if query.op == "count":
         return SheetComputeResult(
             label="row count",

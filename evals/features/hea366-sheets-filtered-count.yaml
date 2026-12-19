@@ -1,0 +1,119 @@
+# HEA-366 (HEA-267b): spreadsheet filtered count guards & header matching.
+# Spreadsheet cases store a synthetic CSV first (the eval fixture writer stores .xlsx
+# names as plain text, so the real xlsx path is covered in hearth-nb/tests/test_nb_sheets.py).
+# Count assertions include the trailing period so "is 30" or "is 13" cannot pass.
+name: hea366-sheets-filtered-count
+cases:
+  - name: spreadsheet-filtered-count-gadgets
+    inputs:
+      prompt: "how many gadgets are listed?"
+      pre_document:
+        filename: inventory.csv
+        kind: csv
+        caption: "Here is the inventory spreadsheet."
+        text: |
+          Item,Category,Qty
+          Bolt,hardware,3
+          Gadget,gadgets,2
+          gadget pro,electronics,1
+          Widget,widgets,5
+          Gadget,gadgets,7
+    metadata:
+      source: HEA-366
+      flag: HEARTH_NB_SHEETS_ENABLED
+      require_tools: [query_spreadsheet]
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: spreadsheet
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["count of gadgets is 3."]
+          forbid_substrings: ["is 5", "Error:", "llama-server", "server_error", "Compute error", "api_error"]
+
+  - name: spreadsheet-filtered-count-ignores-product-notes
+    inputs:
+      prompt: "how many gadgets are listed?"
+      pre_document:
+        filename: products.csv
+        kind: csv
+        caption: "Here is the product spreadsheet."
+        text: |
+          Product Name,Product Notes
+          Widget,compatible with gadgets
+          Gadget,
+          Case,
+    metadata:
+      source: HEA-366
+      flag: HEARTH_NB_SHEETS_ENABLED
+      require_tools: [query_spreadsheet]
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["count of gadgets is 1."]
+          forbid_substrings: ["is 2", "Error:", "llama-server", "server_error", "Compute error", "api_error"]
+
+  - name: spreadsheet-filtered-count-category-and-inventory-name
+    inputs:
+      prompt: "How many gadgets are listed?"
+      pre_document:
+        filename: stock.csv
+        kind: csv
+        caption: "Here is the stock spreadsheet."
+        text: |
+          Category,Inventory Name
+          gadgets,Gizmo
+          Tools,Widget
+          GADGETS,Thing
+    metadata:
+      source: HEA-366
+      flag: HEARTH_NB_SHEETS_ENABLED
+      require_tools: [query_spreadsheet]
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["count of gadgets is 2."]
+          forbid_substrings: ["Error:", "llama-server", "server_error", "Compute error", "api_error"]
+
+  - name: spreadsheet-negated-count-not-answered
+    inputs:
+      prompt: "Do not count the gadgets listed."
+      pre_document:
+        filename: inventory.csv
+        kind: csv
+        caption: "Here is the inventory spreadsheet."
+        text: |
+          Item,Category,Qty
+          Bolt,hardware,3
+          Gadget,gadgets,2
+          gadget pro,electronics,1
+          Widget,widgets,5
+          Gadget,gadgets,7
+    metadata:
+      source: HEA-366
+      flag: HEARTH_NB_SHEETS_ENABLED
+      mock_reply: "Okay, I won't count them."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["count of gadgets is", "query_spreadsheet", "Error:", "llama-server", "server_error", "Compute error", "api_error"]
+
+  - name: unrelated-senators-count-not-spreadsheet
+    inputs:
+      prompt: "How many senators are present?"
+    metadata:
+      source: HEA-366
+      flag: HEARTH_NB_SHEETS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "There are 100 senators in the U.S. Senate."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
+          allowed_offered_tools: []
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["count of senators is", "Error:", "llama-server", "server_error", "Compute error", "api_error"]
