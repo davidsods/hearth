@@ -18,7 +18,7 @@ from hearth_nb.approvals import bind_approval_user_id
 from hearth_nb.approvals_store import ApprovalsStore, ApprovalStatus
 from hearth_nb.browser import actions as browser_actions
 from hearth_nb.browser import runtime as browser_runtime
-from hearth_nb.browser.action_fixture import action_fixture_snapshot
+from hearth_nb_dev.eval.action_fixture import action_fixture_snapshot
 from hearth_nb.browser.actions import (
     ACTION_REFUSAL, BrowserActionSnapshot, BrowserClickTool, BrowserFillTool, BrowserSubmitTool,
     ElementSnapshot, classify_action,

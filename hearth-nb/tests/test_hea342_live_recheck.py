@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from hearth_nb.browser.action_fixture import probe_action_confirm
+from hearth_nb_dev.eval.action_fixture import probe_action_confirm
 from hearth_nb.browser.backend import BrowserPageState, PlaywrightBrowserBackend, _ACTION_DOM
 from hearth_nb.browser.scope import BrowserHostScope
 

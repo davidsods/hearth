@@ -1,4 +1,4 @@
-"""Parse HEA-289's synthetic action fixtures without the eval harness."""
+"""Parse HEA-289 synthetic action fixtures and bind eval-only Telegram approval proof (test/eval only, HEA-348)."""
 
 from contextlib import contextmanager
 from dataclasses import replace

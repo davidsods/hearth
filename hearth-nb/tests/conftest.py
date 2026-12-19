@@ -21,6 +21,18 @@ for path in (_ROOT, _TESTS):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+# Test/eval-only helpers live in hearth-nb-dev (HEA-348). Keep imports on this checkout:
+# hearth-nb/src first (hearth-nb-dev/src also ships a hearth_nb.eval shim), then
+# hearth-nb-dev/src ahead of any hearth-nb-dev installed from another checkout.
+_NB_SRC = str(Path(__file__).resolve().parents[1] / "src")
+_DEV_SRC = _ROOT / "hearth-nb-dev" / "src"
+for src in (str(_DEV_SRC), _NB_SRC):
+    while src in sys.path:
+        sys.path.remove(src)
+sys.path.insert(0, _NB_SRC)
+if _DEV_SRC.is_dir():
+    sys.path.insert(1, str(_DEV_SRC))
+
 
 @pytest.fixture(autouse=True)
 def _clear_egress_audit_session_after_test() -> None:

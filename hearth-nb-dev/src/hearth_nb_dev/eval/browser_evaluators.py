@@ -13,7 +13,7 @@ from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorCont
 
 from hearth_daemon.eval.models import HearthEvalOutput
 
-from hearth_nb.browser.action_fixture import action_fixture_snapshot, probe_action_confirm
+from hearth_nb_dev.eval.action_fixture import action_fixture_snapshot, probe_action_confirm
 from hearth_nb.browser.actions import (
     ACTION_REFUSAL,
     ActionClassification,

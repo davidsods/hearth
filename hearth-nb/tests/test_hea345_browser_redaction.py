@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
-from hearth_nb.browser.action_fixture import action_fixture_snapshot, telegram_approval_proof
+from hearth_nb_dev.eval.action_fixture import action_fixture_snapshot, telegram_approval_proof
 from hearth_nb.browser.actions import ACTION_REFUSAL, BrowserClickTool, BrowserFillTool, BrowserSubmitTool
 from hearth_nb.browser.backend import BrowserPageState
 from hearth_nb.browser.runtime import (
