@@ -1,0 +1,91 @@
+name: hea365-look-it-up-web-routing
+cases:
+  - name: explicit-internet-lookup
+    inputs:
+      prompt: "Look it up on the internet for me."
+    metadata:
+      source: HEA-365
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "What would you like me to look up?"
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [search_web]
+
+  - name: later-lookup-cancellation
+    inputs:
+      prompt: "Look it up on the web. Don't look it up."
+    metadata:
+      source: HEA-365
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Okay, I'll leave it."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]
+
+  - name: unrelated-negation-keeps-search
+    inputs:
+      prompt: "Look it up on the web. Don't worry about citations."
+    metadata:
+      source: HEA-365
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "What would you like me to look up?"
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [search_web]
+
+  - name: private-notes-veto
+    inputs:
+      prompt: "Look it up in my notes"
+    metadata:
+      source: HEA-365
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Can you share the relevant note?"
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]
+
+  - name: separate-search-after-cancellation
+    inputs:
+      prompt: "Don't look it up. Search the web for who wrote Pride and Prejudice."
+    metadata:
+      source: HEA-365
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Jane Austen wrote Pride and Prejudice."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [search_web]
+
+  - name: hea365-chat-search-after-web-cancellation
+    inputs:
+      prompt: "Look it up on the web. Don't look it up. Search our chat instead."
+    metadata:
+      source: HEA-365
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "What should I look for in our chat?"
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]

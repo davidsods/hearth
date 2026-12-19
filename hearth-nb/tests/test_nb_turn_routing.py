@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.app import chat, current_turn, load_settings
-from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+from hearth_nb.intent_router import TurnIntent, classify_turn_intent, resolve_turn_route
 from hearth_nb.tool_prepare import offered_tools_for_user_turn
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
-from hearth_nb.turn_policy import route_turn
+from hearth_nb.turn_policy import route_turn, web_lookup_vetoed
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
@@ -60,6 +61,100 @@ def test_classify_turn_intent_lookup_phrasing(
     monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "0")
     monkeypatch.setenv("HEARTH_NB_GATED_SEND_ENABLED", "0")
     assert classify_turn_intent(text) == intent
+
+
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("Look it up on the internet for me.", TurnIntent.WEB_RESEARCH),
+        ("Look it up on the web. Don't look it up.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Look it up on the web. Don't worry about citations.", TurnIntent.WEB_RESEARCH),
+        ("Don't worry about citations. Look it up.", TurnIntent.WEB_RESEARCH),
+        ("Search the web, but don’t even bother to search.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Search the web; no need to browse the web.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Search for the score! Stop searching for it.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Search the web. Never mind looking it up.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Do not look it up.\nPlease look it up.", TurnIntent.WEB_RESEARCH),
+        ("Don't google it. Search the web for the public version.", TurnIntent.WEB_RESEARCH),
+        ("Don't browse the web, but actually, look it up.", TurnIntent.WEB_RESEARCH),
+        ("Don't look it up. Searching the web takes too long.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Search the web for the phrase 'don’t look it up'.", TurnIntent.WEB_RESEARCH),
+        ("Don't search the web. Look it up in my notes.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Search the web for why my phone won't stop searching for Wi-Fi.", TurnIntent.WEB_RESEARCH),
+        ("Search the web. Actually, please don't search.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Don't look up the score. Check the web for the team roster.", TurnIntent.WEB_RESEARCH),
+        ("Look it up on the web. Don't look it up. Search our chat instead.", TurnIntent.QUESTION_NO_TOOLS),
+    ],
+)
+def test_explicit_web_lookup_clauses(text: str, intent: TurnIntent) -> None:
+    assert classify_turn_intent(text) == intent
+
+
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("It's in my internal wiki. Look it up.", TurnIntent.QUESTION_NO_TOOLS),
+        ("What are the latest election results in our county?", TurnIntent.WEB_RESEARCH),
+        ("Search the web for help organizing my folders.", TurnIntent.WEB_RESEARCH),
+        ("Can you find the best disk for backing up photos?", TurnIntent.WEB_RESEARCH),
+        ("Look up my flight confirmation at https://example.com/confirmation.", TurnIntent.QUESTION_NO_TOOLS),
+        ("What's the latest news in our area?", TurnIntent.WEB_RESEARCH),
+        ("Search the web for tips on backing up my files.", TurnIntent.WEB_RESEARCH),
+    ],
+)
+def test_web_lookup_keeps_main_routing(text: str, intent: TurnIntent) -> None:
+    assert classify_turn_intent(text) == intent
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("Look it up on the web. Don't look it up.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Look it up in my notes", TurnIntent.QUESTION_NO_TOOLS),
+        ("Don't worry about formatting. Look it up in my notes.", TurnIntent.QUESTION_NO_TOOLS),
+        ("It's in my notes. Look it up.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Look it up on the web. Don't look it up. Search our chat instead.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Who wrote Pride and Prejudice?", TurnIntent.WEB_RESEARCH),
+    ],
+)
+def test_model_web_route_respects_lookup_veto(
+    mode: str, text: str, intent: TurnIntent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def classify_as_web(user_text, settings):
+        return TurnIntent.WEB_RESEARCH
+
+    monkeypatch.setattr("hearth_nb.intent_router_ollama.classify_turn_intent_ollama", classify_as_web)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert route.turn_intent == intent
+    assert web_lookup_vetoed(text) == (intent == TurnIntent.QUESTION_NO_TOOLS)
+    if intent == TurnIntent.QUESTION_NO_TOOLS:
+        assert route.disable_tools
+    else:
+        assert "search_web" in (route.tool_allowlist or ())
+
+
+def test_lookup_cancellation_keeps_browser_read_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later browser read request routes as on origin/main despite an earlier cancel."""
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_GATED_SEND_ENABLED", "0")
+    text = "Don't look it up. Use your browser to read the page we already have open."
+    assert classify_turn_intent(text) == TurnIntent.WEB_RESEARCH
+
+
+def test_ollama_preserves_explicit_internet_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def classify_as_no_tools(user_text, settings):
+        return TurnIntent.QUESTION_NO_TOOLS
+
+    monkeypatch.setattr("hearth_nb.intent_router_ollama.classify_turn_intent_ollama", classify_as_no_tools)
+    route = asyncio.run(resolve_turn_route(
+        "Look it up on the internet for me.", SimpleNamespace(intent_router_mode="ollama")
+    ))
+
+    assert route.turn_intent == TurnIntent.WEB_RESEARCH
+    assert "search_web" in (route.tool_allowlist or ())
 
 
 def test_exact_reply_route_uses_tool_profile_none() -> None:

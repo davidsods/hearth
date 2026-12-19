@@ -377,6 +377,26 @@ _LOOK_UP_QUOTED_SPAN = re.compile(
     r'''"[^"]*(?:"|$)|(?<!\w)'(?:[^']|'(?=\w))*(?:'|$)'''
     r"|\x60+[^\x60]*(?:\x60+|$)|«[^»]*(?:»|$)"
 )
+_LOOKUP_CLAUSE_BREAK = re.compile(r"[.;!?\n]|,\s+but\s+", re.IGNORECASE)
+_LOOKUP_COMPLEMENT = r"\s+(?:(?:it|that|this|them)\s+up|up|for|into)"
+_LOOKUP_ACTION = rf"(?:look{_LOOKUP_COMPLEMENT}|search|google|browse\s+the\s+web)\b"
+_LOOKUP_GERUND = rf"(?:looking{_LOOKUP_COMPLEMENT}|searching|googling|browsing\s+the\s+web)\b"
+_LOOKUP_CANCEL = re.compile(
+    rf"^(?:(?:please|just|actually|and|so|but|you),?\s+)*"
+    rf"(?:don'?t|do\s+not|never(?:\s+mind)?|no\s+need\s+to|stop)\s+"
+    rf"(?:(?:even|actually|just|really|bother\s+to)\s+)*(?:{_LOOKUP_ACTION}|{_LOOKUP_GERUND})",
+    re.IGNORECASE,
+)
+_LOOKUP_AFFIRM = re.compile(
+    rf"(?:(?:actually|instead),?\s+)?(?:(?:can|could|would|will)\s+you\s+)?"
+    rf"(?:please\s+)?(?P<action>{_LOOKUP_ACTION})",
+    re.IGNORECASE,
+)
+
+
+def _mask_lookup_quotes(normalized: str) -> str:
+    # Mask quotes without creating sentence boundaries or shifting the match offsets.
+    return _LOOK_UP_QUOTED_SPAN.sub(lambda span: "#" * len(span[0]), normalized)
 
 
 def _is_direct_look_up_request(text: str) -> bool:
@@ -386,12 +406,62 @@ def _is_direct_look_up_request(text: str) -> bool:
     if _LOOK_UP_PRIVATE_TARGET.search(text):
         return False
     normalized = fold_typographic_quotes(text)
-    # Mask quotes without creating sentence boundaries or shifting the match offsets.
-    unquoted = _LOOK_UP_QUOTED_SPAN.sub(lambda span: "#" * len(span[0]), normalized)
-    request = _LOOK_UP_REQUEST.search(unquoted)
+    request = _LOOK_UP_REQUEST.search(_mask_lookup_quotes(normalized))
     if request is None or _LOOK_UP_NEGATION.search(normalized, 0, request.start()):
         return False
     return _LOOK_UP_NON_REQUEST_SUFFIX.match(normalized, request.end()) is None
+
+
+def web_lookup_override(text: str) -> bool | None:
+    """Return an explicit lookup decision, or None to use the usual routing cues."""
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    unquoted = _mask_lookup_quotes(fold_typographic_quotes(text))
+    override = None
+    for clause in _LOOKUP_CLAUSE_BREAK.split(unquoted):
+        clause = clause.strip()
+        if _LOOKUP_CANCEL.match(clause):
+            override = False
+            continue
+        request = _LOOKUP_AFFIRM.match(clause)
+        if request and _LOOK_UP_NON_REQUEST_SUFFIX.match(clause, request.end()):
+            continue
+        clause = clause[request.start("action"):] if request else clause
+        direct = _LOOK_UP_REQUEST.match(clause)
+        if direct and re.match(r"\s+on\s+the\s+(?:web|internet)\b", clause[direct.end():], re.IGNORECASE):
+            override = True
+        elif direct and _LOOK_UP_PRIVATE_TARGET.search(text):
+            continue
+        elif override is False:
+            if user_message_requests_web_research(clause):
+                override = True
+        elif direct and _LOOK_UP_NEGATION.search(unquoted) and not (
+            _looks_like_file_request(text)
+            or _LOCAL_TARGET.search(text)
+            or user_message_requests_preference_save(text)
+        ):
+            override = True
+    return override
+
+
+def web_lookup_vetoed(text: str) -> bool:
+    """Whether a model web classification would override a lookup veto."""
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    if web_lookup_override(text) is False:
+        return True
+    unquoted = _mask_lookup_quotes(fold_typographic_quotes(text))
+    start = 0
+    for boundary in _LOOKUP_CLAUSE_BREAK.finditer(unquoted + "\n"):
+        end = boundary.start()
+        clause = unquoted[start:end].lstrip()
+        request = _LOOK_UP_REQUEST.match(clause)
+        if request and _LOOK_UP_NON_REQUEST_SUFFIX.match(clause, request.end()) is None:
+            # Match origin/main's whole-message private-source veto.
+            if _LOOK_UP_PRIVATE_TARGET.search(text):
+                return True
+        start = boundary.end()
+    return False
 
 
 def user_message_implies_web_research(text: str) -> bool:
