@@ -304,19 +304,25 @@ def _shortcut_confirm_reply(pending: "PendingAction") -> str:
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
     if pending.action_type in BROWSER_APPROVAL_TOOLS:
         return prompt or _FORGED_MESSAGE
-    if prompt:
-        return prompt
-    return format_gate_approval_prompt(pending)
+    reply = prompt or format_gate_approval_prompt(pending)
+    return SendApprovalReshow(reply, pending.action_id) if pending.action_type == "send_outbound_message" else reply
 
 
 def _stale_approval_reply(pending: "PendingAction") -> str:
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
-    if prompt and "no longer valid" in prompt and "not run" in prompt:
-        return prompt
-    lead = "The previous approval is no longer valid. I did not run it."
-    if prompt:
-        return f"{lead}\n\n{prompt}"
-    return lead
+    if "no longer valid" not in prompt or "not run" not in prompt:
+        lead = "The previous approval is no longer valid. I did not run it."
+        prompt = f"{lead}\n\n{prompt}" if prompt else lead
+    return SendApprovalReshow(prompt, pending.action_id) if pending.action_type == "send_outbound_message" else prompt
+
+
+class SendApprovalReshow(str):
+    """Reply carrying the ID of the send prompt it contains."""
+
+    def __new__(cls, text: str, approval_id: str) -> SendApprovalReshow:
+        reply = super().__new__(cls, text)
+        reply.approval_id = approval_id
+        return reply
 
 
 def _tool_args_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -665,9 +671,7 @@ class ApprovalGate:
                 continue
             if row.tool in BROWSER_APPROVAL_TOOLS:
                 return  # The outbound receipt already carries the closing message ID.
-            extra = dict(row.extra)
-            extra["confirm_message_id"] = mid
-            store.update_extra(str(approval_id), extra)
+            store.store_confirm_message_id(str(approval_id), mid)
             return
 
     def _approval_row_by_id(self, approval_id: str) -> ApprovalRow | None:
@@ -705,8 +709,8 @@ class ApprovalGate:
             return _FORGED_MESSAGE
         pending = self._pending_from_row(row)
         send = pending.action_type == "send_outbound_message"
-        # Send delivery is recorded when Telegram receives the closing chunk.
-        if (approved and telegram_forwarded) or (
+        # Send buttons use the receipts for all delivered closing chunks.
+        if (telegram_forwarded and (approved or send)) or (
             send and (
                 message_id is None
                 or message_id not in pending.payload.get("send_confirm_message_ids", ())

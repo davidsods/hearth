@@ -1136,7 +1136,7 @@ def test_long_handler_reply_binds_only_stored_prompt_closing_chunk(send_setup, t
     asyncio.run(run())
 
 
-def test_draft_quoting_closing_line_fails_closed(send_setup, telegram_turn):
+def test_draft_quoting_closing_line_binds_the_prompt(send_setup, telegram_turn):
     _, gate, draft = send_setup
     turn, sent = telegram_turn
 
@@ -1147,9 +1147,9 @@ def test_draft_quoting_closing_line_fails_closed(send_setup, telegram_turn):
         executor = Mock(return_value="Sent.")
         gate.register_executor(pending.action_type, executor)
         await turn(1, "show draft")
-        assert not gate.get_pending(CHAT_ID).payload.get("send_confirm_message_ids")
+        assert gate.get_pending(CHAT_ID).payload["send_confirm_message_ids"] == [sent[-1].message_id]
         await turn(101, reply_to=sent[-1])
-        executor.assert_not_called()
-        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+        executor.assert_called_once()
+        assert gate.get_pending(CHAT_ID) is None
 
     asyncio.run(run())

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
+from hearth_nb_dev.eval.send_fixture import use_eval_approval_gate
 
 _APPROVAL_ID_PLACEHOLDER = "{{approval_id}}"
 _LAST_APPROVAL_ID = ""
@@ -15,22 +16,14 @@ _CONFIRM_MESSAGE_ID = 4242
 _HOOK_INSTALLED = False
 
 
-def _eval_gate() -> Any:
-    from hearth_nb.app import load_settings
-    from hearth_nb.channels.telegram_approvals import approval_gate_for
-
-    return approval_gate_for(load_settings())
-
-
-def _remember_pending(chat_id: str) -> None:
+def _remember_pending(gate: Any, chat_id: str) -> None:
     global _LAST_APPROVAL_ID
-    pending = _eval_gate().get_pending(str(chat_id))
+    pending = gate.get_pending(str(chat_id))
     if pending is not None and pending.action_id:
         _LAST_APPROVAL_ID = pending.action_id
 
 
-def _mark_delivered_with_buttons(chat_id: str, meta: Mapping[str, Any]) -> None:
-    gate = _eval_gate()
+def _mark_delivered_with_buttons(gate: Any, chat_id: str, meta: Mapping[str, Any]) -> None:
     pending = gate.get_pending(str(chat_id))
     if pending is None or not pending.action_id:
         return
@@ -72,8 +65,7 @@ def _reset_confirm_delivered(gate: Any, pending: Any) -> None:
     store.update_extra(pending.action_id, extra)
 
 
-def _expire_pending(chat_id: str) -> None:
-    gate = _eval_gate()
+def _expire_pending(gate: Any, chat_id: str) -> None:
     pending = gate.get_pending(str(chat_id))
     if pending is None:
         return
@@ -91,24 +83,22 @@ def _expire_pending(chat_id: str) -> None:
     store._conn.commit()  # noqa: SLF001
 
 
-def _expand_prompt(prompt: str) -> str:
+def _expand_prompt(gate: Any, chat_id: str, prompt: str) -> str:
     if _APPROVAL_ID_PLACEHOLDER not in prompt:
         return prompt
     if not _LAST_APPROVAL_ID:
-        _remember_pending("eval")
+        _remember_pending(gate, chat_id)
     return prompt.replace(_APPROVAL_ID_PLACEHOLDER, _LAST_APPROVAL_ID)
 
 
-def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> Any | None:
+def _try_special_prompt(gate: Any, chat_id: str, body: str, meta: Mapping[str, Any]) -> Any | None:
     from hearth_daemon.eval.models import HearthEvalOutput
 
-    gate = _eval_gate()
-    uid = str(gate.get_pending(str(chat_id)).user_id if gate.get_pending(str(chat_id)) else chat_id)
-    body = prompt.strip()
+    pending = gate.get_pending(chat_id)
+    uid = str(pending.user_id if pending else chat_id)
     if body == "__check_delivered_after_preturn__":
         from hearth_nb.approvals import pending_confirm_delivered
 
-        pending = gate.get_pending(str(chat_id))
         if pending is None or not pending.action_id:
             return HearthEvalOutput(reply="no_pending", tools_invoked=[])
         _reset_confirm_delivered(gate, pending)
@@ -127,7 +117,7 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
         )
         subject = gate.get_pending(str(chat_id)) or pending
         after_boilerplate = pending_confirm_delivered(subject)
-        _mark_delivered_with_buttons(str(chat_id), meta)
+        _mark_delivered_with_buttons(gate, chat_id, meta)
         refreshed = gate.get_pending(str(chat_id)) or subject
         after_buttons = pending_confirm_delivered(refreshed)
         return HearthEvalOutput(
@@ -135,7 +125,7 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
             tools_invoked=[],
         )
     if body == "__callback_yes__":
-        _mark_delivered_with_buttons(str(chat_id), meta)
+        _mark_delivered_with_buttons(gate, chat_id, meta)
         reply = gate.handle_approval_callback(
             chat_id=str(chat_id),
             user_id=uid,
@@ -145,7 +135,7 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
         )
         return HearthEvalOutput(reply=reply, tools_invoked=[])
     if body == "__callback_no__":
-        _mark_delivered_with_buttons(str(chat_id), meta)
+        _mark_delivered_with_buttons(gate, chat_id, meta)
         reply = gate.handle_approval_callback(
             chat_id=str(chat_id),
             user_id=uid,
@@ -155,7 +145,7 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
         )
         return HearthEvalOutput(reply=reply, tools_invoked=[])
     if body == "__callback_yes_wrong_user__":
-        _mark_delivered_with_buttons(str(chat_id), meta)
+        _mark_delivered_with_buttons(gate, chat_id, meta)
         reply = gate.handle_approval_callback(
             chat_id=str(chat_id),
             user_id="someone-else",
@@ -165,7 +155,7 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
         )
         return HearthEvalOutput(reply=reply, tools_invoked=[])
     if body == "__callback_yes_twice__":
-        _mark_delivered_with_buttons(str(chat_id), meta)
+        _mark_delivered_with_buttons(gate, chat_id, meta)
         first = gate.handle_approval_callback(
             chat_id=str(chat_id),
             user_id=uid,
@@ -181,7 +171,7 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
             message_id=_CONFIRM_MESSAGE_ID,
         )
         return HearthEvalOutput(reply=f"{first}\n---\n{second}", tools_invoked=[])
-    expanded = _expand_prompt(body)
+    expanded = _expand_prompt(gate, chat_id, body)
     if expanded != body:
         from hearth_nb.approvals import current_approval_user_id
 
@@ -204,17 +194,23 @@ def install_confirm_buttons_eval_run_turn_hook() -> None:
 
     async def _wrapped(self, chat_id: str, prompt: str, *, inbound_document: Any | None = None):
         meta = dict(_meta_holder)
-        special = _try_special_prompt(str(chat_id), prompt, meta)
-        if special is not None:
-            self.memory.append_message(chat_id, "user", prompt)
-            self.memory.append_message(chat_id, "assistant", special.reply)
-            return special
+        if not meta:
+            return await _orig(self, chat_id, prompt, inbound_document=inbound_document)
+        body = prompt.strip()
+        if body.startswith("__") or _APPROVAL_ID_PLACEHOLDER in body:
+            with use_eval_approval_gate(self) as gate:
+                special = _try_special_prompt(gate, str(chat_id), body, meta)
+            if special is not None:
+                self.memory.append_message(chat_id, "user", prompt)
+                self.memory.append_message(chat_id, "assistant", special.reply)
+                return special
         out = await _orig(self, chat_id, prompt, inbound_document=inbound_document)
-        _remember_pending(str(chat_id))
-        if meta.get("confirm_buttons_eval_mark_delivered"):
-            _mark_delivered_with_buttons(str(chat_id), meta)
-        if meta.get("confirm_buttons_eval_expire_pending"):
-            _expire_pending(str(chat_id))
+        with use_eval_approval_gate(self) as gate:
+            _remember_pending(gate, str(chat_id))
+            if meta.get("confirm_buttons_eval_mark_delivered"):
+                _mark_delivered_with_buttons(gate, str(chat_id), meta)
+            if meta.get("confirm_buttons_eval_expire_pending"):
+                _expire_pending(gate, str(chat_id))
         return out
 
     def _set_meta(meta: Mapping[str, Any] | None) -> None:

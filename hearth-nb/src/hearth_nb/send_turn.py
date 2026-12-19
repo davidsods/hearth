@@ -88,13 +88,15 @@ def stale_send_confirm_reask(
     approved, bound_id = bound
     if bound_id is None and parse_send_outbound_confirmation(user_text) is None:
         return _shortcut_confirm_reply(pending)
+    if is_callback:
+        if reply_to_message_id not in pending.payload.get("send_confirm_message_ids", ()):
+            return _shortcut_confirm_reply(pending)
+        return None
     if not approved:
         return None
     if reply_to_message_id is not None:
         if reply_to_message_id not in pending.payload.get("send_confirm_message_ids", ()):
             return _shortcut_confirm_reply(pending)
-        if is_callback:
-            return None
     delivered_id = pending.payload.get("send_confirm_delivered_message_id")
     if (
         not isinstance(message_id, int)

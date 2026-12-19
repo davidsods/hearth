@@ -37,16 +37,20 @@ def _hearth_db_for_runtime(runtime: Any) -> Iterator[str | None]:
         reload_settings()
 
 
-def _eval_approval_gate(runtime: Any) -> Any:
+@contextmanager
+def use_eval_approval_gate(runtime: Any) -> Iterator[Any]:
+    """Keep the full agent turn's data directory and database active during approval."""
     from dataclasses import replace
 
     from hearth_nb.app import load_settings
     from hearth_nb.channels.telegram_approvals import approval_gate_for
+    from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 
-    nb_settings = load_settings()
-    if nb_settings.thread_history_enabled:
-        nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
-    return approval_gate_for(nb_settings)
+    with enable_eval_file_search(runtime), _hearth_db_for_runtime(runtime):
+        nb_settings = load_settings()
+        if nb_settings.thread_history_enabled:
+            nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
+        yield approval_gate_for(nb_settings)
 
 
 def mark_send_eval_confirm_delivered(
@@ -78,11 +82,8 @@ def install_send_eval_run_turn_hook() -> None:
         self, chat_id: str, prompt: str, *, inbound_document: Any | None = None
     ):
         out = await _orig_run_turn(self, chat_id, prompt, inbound_document=inbound_document)
-        with _hearth_db_for_runtime(self) as db_path:
-            if db_path:
-                mark_send_eval_confirm_delivered(
-                    _eval_approval_gate(self), str(chat_id), out.reply
-                )
+        with use_eval_approval_gate(self) as gate:
+            mark_send_eval_confirm_delivered(gate, str(chat_id), out.reply)
         return out
 
     runner.EvalRuntime.run_turn = _wrapped_run_turn  # type: ignore[method-assign]

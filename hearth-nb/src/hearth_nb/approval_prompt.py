@@ -264,11 +264,10 @@ def telegram_outbound_is_literal_approval_confirm(text: str) -> bool:
     )
 
 
-def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str) -> str:
+def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str, pending: "PendingAction | None") -> str:
     """Telegram safety net: pending confirm from gate args, not model wording."""
     from hearth_nb.shortcut_reply import deliver_pending_shortcut_confirm
 
-    pending = gate.get_pending(str(chat_id))
     if pending is None:
         return reply
     if pending.action_type == "run_shortcut":
