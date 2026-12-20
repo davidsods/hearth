@@ -57,7 +57,7 @@ _MODEL_RESULT_LIMIT = 4_000
 def _model_result_limit(scope: BrowserHostScope) -> int:
     """The runner's tool-result cap; never above the 4,000 chars Hearth configures."""
     limit = scope.tool_result_char_limit
-    if limit is None or limit <= 0:
+    if not isinstance(limit, int) or limit <= 0:
         return _MODEL_RESULT_LIMIT
     return min(limit, _MODEL_RESULT_LIMIT)
 
@@ -123,16 +123,20 @@ def _list_page_links(
     if not state.links:
         return None, 0
     prefix = f"{text}\n\nLinks:\n" if text else ""
-    remaining = _MODEL_RESULT_LIMIT - len(wrap_browser_page_for_tool(state.url, "-")) + 1
+    limit = _model_result_limit(scope)
+    # Keep the full listing within the runner cap so the recorded rows reach the model
+    # unchanged, even when the runner has a workspace for offloaded results.
+    remaining = limit - len(wrap_browser_page_for_tool(state.url, "-")) + 1
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
     if remaining < len(max_notice):
         if text:
+            # Preserve the ordinary page-text preview. The notice is outside the page
+            # block, so this result is not parsed as a listing.
             return f"{wrap_browser_page_for_tool(state.url, text)}\n\n{max_notice}", 0
-        return max_notice, 0
+        return max_notice[:limit], 0
     remaining -= len(max_notice) + 1
-    lines: list[str] = []
-    shown: list[str] = []
+    listing: list[tuple[str, str]] = []
     for href, label in state.links:
         # HEA-346: scrub labels like page text; a trailing "?" or "#" would eat the ": " separator.
         safe_label = " ".join(sanitize_browser_text(label).split()).rstrip("?#").strip() or "(link)"
@@ -140,17 +144,20 @@ def _list_page_links(
         if len(line) + 1 > remaining or sanitize_document_text(line) != line:
             continue
         remaining -= len(line) + 1
-        lines.append(f"- {safe_label}: {browser_display_url(href)}")
-        shown.append(href)
-    if omitted := len(state.links) - len(shown):
+        listing.append((href, f"- {safe_label}: {browser_display_url(href)}"))
+    lines = [line for _, line in listing]
+    if omitted := len(state.links) - len(listing):
         lines.append(f"({omitted} more links omitted)")
     body = wrap_browser_page_for_tool(state.url, prefix + "\n".join(lines))
+    if len(body) > limit:
+        return max_notice[:limit], 0
+    rows = set(body.splitlines())
+    shown = [href for href, line in listing if line in rows]
     if shown:
-        # HEA-346: a link counts as shown only if its exact href survived the page scrubber in a row.
-        rows = [row for row in body.splitlines() if row.startswith("- ")]
-        scope.note_link_listing(state.url, (
-            href for href in shown
-            if href == browser_display_url(href) and any(row.endswith(f": {href}") for row in rows)), body)
+        # HEA-346: following a link requires its exact href to survive the page scrubber.
+        scope.note_link_listing(
+            state.url, (href for href in shown if href == browser_display_url(href)), body
+        )
     return body, len(shown)
 
 
@@ -188,10 +195,9 @@ async def _execute_page_tool(
         if tool == "browser_extract":
             raw_text, source_text = _extract_fragment(state.html, raw_text, query=query, selector=selector)
             if not raw_text:
-                # HEA-332: one observation per call, so keep acquisition's filtered outcome.
-                observation = replace(
-                    observation, outcome="filtered" if acquired.outcome == "filtered" else "failed"
-                )
+                # The current turn may have no other observation of a carried-over page.
+                outcome = acquired.outcome if acquired.outcome in {"filtered", "no_text"} else "failed"
+                observation = replace(observation, outcome=outcome)
                 return ToolResult("TOOL_ERROR: browser_extract found no matching text.")
 
         body, link_count = None, 0
