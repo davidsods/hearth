@@ -1112,13 +1112,36 @@ def _log_correction(kinds: list[str], cause: str, records: Sequence[ToolResultRe
     )
 
 
-_LISTED_LINK_ROW = re.compile(r"^- .*?: (https?://\S+)$")
+
+_LISTED_LINK_ROW = re.compile(r"^- (?P<label>.*?): (?P<href>https?://\S+)$")
 _LISTED_LINK_BLOCK = re.compile(
-    r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-f]+)\n(.*?)\nHEARTH_UNTRUSTED_PAGE_END:\1",
+    r"\AContent from (?P<page>\S+):\n\n"
+    r"HEARTH_UNTRUSTED_PAGE_START:[0-9a-f]+\n(?P<body>.*)\nHEARTH_UNTRUSTED_PAGE_END:[0-9a-f]+\Z",
     re.DOTALL,
 )
 _REPLY_URL = re.compile(r"""https?://[^\s<>"'`]+""", re.IGNORECASE)
 _LINK_TOOLS = frozenset({"browser_find_links", "browser_read"})
+_WORD = re.compile(r"[^\W_]+")
+# Words a reply may use besides the URLs and labels of links the page listing showed.
+_LINK_ANSWER_WORDS = frozenset(
+    "a an and are as at below by for found from here i in is it its link links list listed of on "
+    "only or page pages see that the there these this to with you your".split()
+)
+_PAGE_OPEN_TOOLS = frozenset({"browser_open", "browser_prefetch"})
+
+
+def _reply_url(token: str) -> str:
+    """Drop sentence punctuation a reply puts after a URL; brackets stay, so matching is exact."""
+    return token.rstrip(".,;:!?")
+
+
+def _current_page_url(page_observations: Sequence[PageObservation]) -> str | None:
+    """Page left open by the turn: a refused open keeps the captured page, a failed one drops it."""
+    for obs in reversed(page_observations):
+        if obs.tool not in _PAGE_OPEN_TOOLS or obs.outcome == "refused":
+            continue
+        return obs.final_url if obs.outcome in {"text", "no_text", "filtered", "not_shown"} else None
+    return None
 
 
 def _link_only_answer_backed(
@@ -1128,28 +1151,46 @@ def _link_only_answer_backed(
 ) -> bool:
     """HEA-329: a textless page may still list links; a reply that only cites listed links is honest.
 
-    Design B3.4 link-only exception: some link listing showed link_count > 0, the reply
-    names at least one URL, and every URL it names is a link row the listing showed.
+    Design B3.4 link-only exception. All must hold:
+    - some listing of the page left open showed link_count > 0, and no page was filtered;
+    - the reply names at least one URL, and every URL it names is a link row shown in a
+      successful listing of that same page;
+    - apart from those URLs and their listed labels, the reply uses only linking words, so a
+      content claim (a heading, a summary) next to a listed link is still corrected.
     """
-    if not any(
+    if any(obs.outcome == "filtered" for obs in page_observations):
+        return False
+    page = _current_page_url(page_observations)
+    if page is None or not any(
         obs.tool in _LINK_TOOLS
         and obs.link_count > 0
         and obs.outcome not in {"failed", "refused", "filtered"}
+        and page in {obs.requested_url, obs.final_url}
         for obs in page_observations
     ):
         return False
-    if any(obs.outcome == "filtered" for obs in page_observations):
-        return False
-    listed: set[str] = set()
+    listed: dict[str, str] = {}
     for rec in tool_results:
         if rec.name not in _LINK_TOOLS or rec.status != "ok":
             continue
-        for block in _LISTED_LINK_BLOCK.finditer(rec.content or ""):
-            for line in block.group(2).splitlines():
-                if match := _LISTED_LINK_ROW.match(line):
-                    listed.add(match.group(1))
-    urls = [url.rstrip(".,);]") for url in _REPLY_URL.findall(text)]
-    return bool(urls) and bool(listed) and all(url in listed for url in urls)
+        block = _LISTED_LINK_BLOCK.match((rec.content or "").strip())
+        if block is None or block["page"] != page:
+            continue
+        for line in block["body"].splitlines():
+            if match := _LISTED_LINK_ROW.match(line):
+                listed[match["href"]] = match["label"]
+    if not listed:
+        return False
+    tokens = _REPLY_URL.findall(text)
+    urls = [_reply_url(token) for token in tokens]
+    if not urls or not all(url in listed for url in urls):
+        return False
+    rest = _REPLY_URL.sub(" ", text).casefold()
+    for url in urls:
+        label = listed[url].casefold()
+        if label and label != "(link)":
+            rest = rest.replace(label, " ")
+    return all(word in _LINK_ANSWER_WORDS for word in _WORD.findall(rest))
 
 
 def verify_claimed_actions(

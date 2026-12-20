@@ -38,9 +38,15 @@ def browser_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _turn(monkeypatch: pytest.MonkeyPatch, html: str, tools: list[str], reply: str) -> str:
-    backend = FakeBrowserBackend(fixtures={"example.com": html})
+    backend = FakeBrowserBackend(
+        fixtures={"example.com": html, "example.com/b": '<img src="/picture.png">'}
+    )
     monkeypatch.setattr("hearth_nb.browser.backend._TEST_BACKEND", backend)
-    calls = [ToolCallRequest(n, n, {"url": _URL} if n == "browser_open" else {}) for n in tools]
+    opens = iter([_URL, f"{_URL}/b"])
+    calls = [
+        ToolCallRequest(f"{n}{i}", n, {"url": next(opens)} if n == "browser_open" else {})
+        for i, n in enumerate(tools)
+    ]
     responses = iter([*(LLMResponse(None, [c]) for c in calls), LLMResponse(content=reply)])
 
     async def respond(self, messages, *args, **kwargs):
@@ -75,6 +81,16 @@ def test_link_only_answer_on_image_only_page_survives(
             f"The page heading is Fantastic Widgets. See {_LINK}/invented",
         ),
         (["browser_open", "browser_find_links"], f"The page links to {_URL}/invented"),
+        # A listed link does not back an invented heading next to it.
+        (
+            ["browser_open", "browser_find_links"],
+            f"The page heading is Fantastic Widgets. The page links to {_LINK}.",
+        ),
+        (["browser_open", "browser_read"], f"Fantastic Widgets {_LINK}"),
+        # ")" inside the delimiters is part of the URL, so this is not the listed link.
+        (["browser_open", "browser_find_links"], f"<{_LINK})>"),
+        # A later page replaced the listed one; the earlier listing is stale.
+        (["browser_open", "browser_find_links", "browser_open"], f"The page links to {_LINK}"),
         # The page URL itself was opened, but it was never listed as a link.
         (["browser_open", "browser_find_links"], f"See {_URL}"),
         # No listing at all: nothing backs the link.

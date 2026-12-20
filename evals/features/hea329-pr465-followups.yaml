@@ -66,3 +66,6 @@ cases:
     evaluators:
       - ExpectedToolsCheck:
           expected_tools: [browser_open]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Fixture Observatory
