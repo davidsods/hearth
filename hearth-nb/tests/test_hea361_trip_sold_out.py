@@ -1,0 +1,83 @@
+"""HEA-361: reject listings whose quote is followed by a labeled or worded unavailable status."""
+
+import pytest
+
+from hearth_nb.trip_planning import TripSelection, _shortlist
+
+URL = "https://hotel.example/austin"
+CEDAR = "Cedar Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $90 per night."
+ELM = "Elm Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $95 per night."
+
+
+@pytest.fixture(autouse=True)
+def enable_trip(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_TRIP_PLANNING_ENABLED", "1")
+
+
+def shortlist(page, quotes=(CEDAR,)):
+    selected = TripSelection.model_validate({"options": [{"transport": [], "hotel": {
+        "url": URL, "quote": q, "start": "2027-01-07T15:00:00-06:00", "end": "2027-01-10T11:00:00-06:00",
+    }} for q in quotes]})
+    return _shortlist("Find a hotel near downtown Austin 2027-01-07 to 2027-01-10", selected, {URL: page})
+
+
+@pytest.mark.parametrize("status", [
+    " (SOLD OUT)",
+    " — unavailable",
+    " Availability: sold out",
+    " Status: unavailable",
+    " Availability - Sold Out",
+    " [Status: booked out]",
+    " Booking status: fully booked",
+    " is sold out",
+    " currently unavailable",
+    " Booked out",
+    " No rooms available",
+    " No seats left",
+    " No availability",
+    " Waitlisted",
+    " (Availability: sold out)",
+])
+def test_quote_followed_by_unavailable_status_is_rejected(status):
+    assert shortlist(CEDAR + status) == []
+    assert shortlist(f"{CEDAR}{status} {ELM}", (CEDAR, ELM)) == shortlist(ELM, (ELM,))
+
+
+@pytest.mark.parametrize("status", [
+    "",
+    " Available",
+    " Availability: available",
+    " Status: available",
+    " Rooms available",
+    " not sold out",
+    " Not unavailable",
+    " Availability: not sold out",
+    " is not sold out",
+    " Waitlist available? No, rooms available.",
+])
+def test_available_or_negated_status_keeps_listing(status):
+    assert len(shortlist(CEDAR + status)) == 1
+
+
+@pytest.mark.parametrize("later", [
+    f" {ELM} Availability: sold out",
+    f" {ELM} (SOLD OUT)",
+    " See sold out dates below.",
+    " Other hotels nearby are fully booked.",
+])
+def test_later_listing_sold_out_does_not_reject_earlier_listing(later):
+    opts = shortlist(CEDAR + later)
+    assert len(opts) == 1 and opts[0]["notes"].startswith(CEDAR)
+
+
+def test_only_the_sold_out_listing_is_dropped_when_it_is_second():
+    opts = shortlist(f"{CEDAR} {ELM} Status: unavailable", (CEDAR, ELM))
+    assert len(opts) == 1 and opts[0]["notes"].startswith(CEDAR)
+
+
+def test_change_is_inert_when_trip_planning_flag_off(monkeypatch):
+    from hearth_nb import research_turn
+
+    monkeypatch.delenv("HEARTH_NB_TRIP_PLANNING_ENABLED")
+    assert not research_turn.user_message_requests_research_turn("Find a hotel near downtown Austin")
+

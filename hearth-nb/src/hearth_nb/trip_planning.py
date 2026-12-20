@@ -181,6 +181,19 @@ def _clock_matches(match: re.Match[str], value: datetime, place: str) -> bool:
     return value.strftime("%z") == "+0000" if zone_label in {"UTC", "GMT"} else bool(offset and not zone_label)
 
 
+# HEA-361: an unavailable status right after the quote, bare ("(SOLD OUT)") or labeled/worded
+# ("Availability: sold out", "Status: unavailable"). Only separators, a status label, and linking words may
+# sit between the quote and the status, so a later listing's status or "not sold out" never counts.
+_UNAVAILABLE_AFTER = re.compile(
+    r"[\s:;,.\[\]()–—-]*"
+    r"(?:(?:availability|status|booking\s+status)\s*[:\-–—]?\s*)?"
+    r"(?:(?:is|are|currently|now)\s+)*"
+    r"(?:sold[\s-]+out|unavailable|booked[\s-]+out|fully\s+booked|no\s+(?:longer\s+)?availability"
+    r"|no\s+(?:rooms?|seats?)\s+(?:available|left)|wait[\s-]?listed)\b",
+    re.I,
+)
+
+
 def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple[str, ...] = ()) -> bool:
     from hearth_nb.research_turn import _claim_body_allowed_in_report
 
@@ -188,7 +201,7 @@ def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple
     page = f" {pages.get(listing.url, '')} "
     if (listing.start >= listing.end or not _PRICE.search(quote) or not _claim_body_allowed_in_report(quote)
             or f" {quote} " not in page
-            or re.search(rf"(?<!\S){re.escape(quote)}[\s:;,.\[(–—-]+(?:sold\s+out|unavailable)\b", page, re.I)):
+            or any(_UNAVAILABLE_AFTER.match(page, m.end()) for m in re.finditer(rf"(?<!\S){re.escape(quote)}", page))):
         return False
     if endpoints:
         clocks = list(_CLOCK.finditer(quote))

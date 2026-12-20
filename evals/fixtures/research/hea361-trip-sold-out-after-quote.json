@@ -1,0 +1,58 @@
+{
+  "questions": [
+    "Hotels in downtown Austin prices",
+    "Downtown Austin hotels"
+  ],
+  "pages": {
+    "https://cedar-hotel.example/austin": {
+      "html": "Cedar Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $155 per night. Availability: sold out.\nMaple Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $120 per night. Status: unavailable.\nElm Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $80 per night. Availability: available. Not sold out.\nOak Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $85 per night.\nBirch Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $150 per night. (SOLD OUT)\n"
+    }
+  },
+  "trip_options": [
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Cedar Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $155 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-10T11:00:00-06:00"
+      }
+    },
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Maple Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $120 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-10T11:00:00-06:00"
+      }
+    },
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Elm Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $80 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-10T11:00:00-06:00"
+      }
+    },
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Oak Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $85 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-10T11:00:00-06:00"
+      }
+    },
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Birch Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $150 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-10T11:00:00-06:00"
+      }
+    }
+  ]
+}
