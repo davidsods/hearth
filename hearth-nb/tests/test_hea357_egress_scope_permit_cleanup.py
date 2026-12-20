@@ -347,3 +347,56 @@ def test_real_redirect_timeout_after_one_host_registered_closes_permit(
     finally:
         _stop_real_permit_server(server)
     _assert_context_reset()
+
+
+def test_inherited_fd_close_still_delivered_when_dup_hits_fd_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+    import os
+
+    from hearth_nb.egress_proxy_client import dup_permit_socket_to_fd
+    from hearth_nb.egress_proxy_client import mark_inherited_permit_ipc_authenticated_for_tests
+    from hearth_nb.egress_proxy_client import permit_ipc_handoff_on_fd
+    from hearth_nb.egress_proxy_client import reset_permit_ipc_client_for_tests
+
+    inherited_fd = 21
+    server, token, registry = _start_real_permit_server(tmp_path, monkeypatch)
+    monkeypatch.setattr(enforce, "egress_enforce_enabled", lambda: True)
+    monkeypatch.setattr(enforce, "_pin_hosts", lambda hosts: frozenset())
+    try:
+        dup_permit_socket_to_fd(inherited_fd)
+        permit_ipc_handoff_on_fd(inherited_fd, token)
+        monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_FD", str(inherited_fd))
+        monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN", raising=False)
+        reset_permit_ipc_client_for_tests()
+        mark_inherited_permit_ipc_authenticated_for_tests()
+        registered: list[str] = []
+        real_redirect = egress_proxy_client.span_redirect
+
+        def _redirect_then_exhaust_fds(span_id, host):
+            if host == "b.example":
+                def _emfile(fd):
+                    raise OSError(errno.EMFILE, "Too many open files")
+
+                monkeypatch.setattr(os, "dup", _emfile)
+                return False
+            registered.append(host)
+            return real_redirect(span_id, host)
+
+        monkeypatch.setattr(egress_proxy_client, "span_redirect", _redirect_then_exhaust_fds)
+        with pytest.raises(RuntimeError, match="egress proxy refused redirect host"):
+            with enforce.tool_enforce_context(_TOOL, declared_hosts=("a.example", "b.example")):
+                pass
+        assert registered == ["a.example"]
+        assert registry.has_active_span() is False
+        assert registry.active_redirect_hosts(frozenset({_TOOL})) == frozenset()
+        os.fstat(inherited_fd)
+    finally:
+        try:
+            os.close(inherited_fd)
+        except OSError:
+            pass
+        _stop_real_permit_server(server)
+    _assert_context_reset()

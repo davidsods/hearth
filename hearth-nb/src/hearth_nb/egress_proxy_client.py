@@ -146,11 +146,9 @@ def _borrow_ipc_socket() -> socket.socket | None:
                 stream.detach()
             global _inherited_stream_authenticated
             _inherited_stream_authenticated = True
-        return socket.socket(fileno=os.dup(fd))
-    stream = _open_path_stream()
-    if stream is None:
-        return None
-    return socket.socket(fileno=os.dup(stream.fileno()))
+        # HEA-357: wrap without os.dup so close IPC still works at the fd limit.
+        return socket.socket(fileno=fd)
+    return _open_path_stream()
 
 
 def mark_inherited_permit_ipc_authenticated_for_tests() -> None:
@@ -171,7 +169,10 @@ def reset_permit_ipc_client_for_tests() -> None:
 
 def _send(payload: dict[str, object]) -> bool:
     with _send_lock:
-        sock = _borrow_ipc_socket()
+        try:
+            sock = _borrow_ipc_socket()
+        except OSError:
+            return False
         if sock is None:
             return False
         try:
@@ -180,7 +181,8 @@ def _send(payload: dict[str, object]) -> bool:
         except OSError:
             return False
         finally:
-            sock.close()
+            if sock is not _path_stream:
+                sock.detach()  # borrowed inherited fd; never close it
         return bool(response.get("ok"))
 
 
