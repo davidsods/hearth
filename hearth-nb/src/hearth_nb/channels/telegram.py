@@ -637,10 +637,24 @@ class HearthTelegramChannel(TelegramChannel):
         await super()._start_app()
         if self._app is None:
             return
-        if nb_browser_actions_enabled() and self.config.mode == "polling":
+        if nb_browser_actions_enabled():
+            # HEA-349: edits cancel pending browser plans in every ingress mode.
             self._app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, self._on_message), group=-1)
-            await self._app.updater.stop()
-            await self._app.updater.start_polling(allowed_updates=["message", "callback_query", "edited_message"], error_callback=self._on_polling_error)
+            if self.config.mode == "polling":
+                await self._app.updater.stop()
+                await self._app.updater.start_polling(allowed_updates=["message", "callback_query", "edited_message"], error_callback=self._on_polling_error)
+            elif self.config.mode == "webhook":
+                # nanobot already registered the webhook without edited_message.
+                # Re-register it with the same settings plus edits, without
+                # stopping the local webhook server.
+                allowed = ["message", "callback_query"] if self.config.inline_keyboards else ["message"]
+                await self._app.bot.set_webhook(
+                    url=self.config.webhook_url.strip(),
+                    allowed_updates=[*allowed, "edited_message"],
+                    drop_pending_updates=False,
+                    secret_token=self.config.webhook_secret_token.strip(),
+                    max_connections=self.config.webhook_max_connections,
+                )
         self._app.add_handler(CommandHandler("badreply", self._hearth_on_badreply), group=0)
         self._app.add_handler(CommandHandler("traces", self._hearth_on_traces), group=0)
         if why_enabled():

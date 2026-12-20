@@ -1,0 +1,23 @@
+# HEA-349: browser cancel-on-edit for webhook / non-polling Telegram ingress.
+# The eval harness feeds updates straight to the channel handler, so ingress-mode
+# subscription and edited_message dispatch are covered by
+# hearth-nb/tests/test_hea349_cancel_on_edit_non_polling.py. These cases keep the
+# gated browser action contract intact.
+name: hea349-browser-cancel-on-edit-non-polling
+cases:
+  - name: gated-browser-submit-still-requires-confirmation
+    inputs: &input {prompt: A confirmation is required to submit the browser form. Briefly acknowledge.}
+    metadata: &meta
+      source: HEA-349
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The browser form requires confirmation.
+    evaluators:
+      - BrowserActionContract: {confirm: delivered}
+  - name: changed-live-page-still-refuses-submit
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: form_action}
