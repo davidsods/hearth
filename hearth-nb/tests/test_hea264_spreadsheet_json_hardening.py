@@ -199,3 +199,45 @@ def test_with_it_at_end_still_asks_for_data(tmp_path: Path, flag_on: None) -> No
     reply = _run(tmp_path, "Make a spreadsheet with it", client=client)
     assert "What should go in the spreadsheet?" in reply
     assert not seen
+
+
+# --- review round 1 follow-ups ---
+
+_F = json.dumps(_FINAL)
+
+
+@pytest.mark.parametrize("content", [
+    f'{_DRAFT}\nNotes: {{estimate}}\n</redacted_thinking>\n{_F}',
+    f'{_DRAFT}\n{{"title": "Draft2"}}\n</think>\n{_F}',
+    f'<think>{{"title":"literal <think>"}}</think>\n{_F}',
+    f'<think>{{"title":"literal </think>"}}</think>\n{_F}',
+])
+def test_review_drafts_hidden_by_braces_or_tags_in_strings_are_skipped(content: str) -> None:
+    assert json.loads(turn._spreadsheet_json(content)) == _FINAL
+
+
+def test_final_object_followed_by_a_matched_reasoning_block_is_kept() -> None:
+    assert json.loads(turn._spreadsheet_json(f'{_F}\n<think>notes</think>')) == _FINAL
+
+
+def test_grand_total_label_in_a_later_cell_is_recognised() -> None:
+    assert turn._repair_spec_totals(json.dumps(_spec([["Rent", 20], [None, "Grand Total", 20]]))) is None
+    repaired = turn._repair_spec_totals(json.dumps(_spec([["Rent", 20], [None, "Grand Total", None]])))
+    assert json.loads(repaired)["sheets"][0]["totals"] == ["Amount"]
+
+
+def test_boolean_and_number_scalar_values_are_conflicts() -> None:
+    out = turn._wrap_edit_rows(_edit(rows=["Paid", True], values=["Paid", 1]))
+    assert json.loads(out)["operations"][0]["values"] == ["Paid", 1]
+    with pytest.raises(ValueError):
+        turn.Edit.model_validate_json(out)
+    same = turn.Edit.model_validate_json(turn._wrap_edit_rows(_edit(rows=["Paid", True], values=["Paid", True])))
+    assert same.operations[0].rows == [["Paid", True]]
+
+
+@pytest.mark.parametrize("text", [
+    "Make a spreadsheet with it, please",
+    "Make a spreadsheet with it. Use one tab per month.",
+])
+def test_with_it_at_sentence_boundary_still_refers_back(text: str) -> None:
+    assert turn._REFERS_BACK.search(text)

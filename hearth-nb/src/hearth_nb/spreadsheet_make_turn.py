@@ -63,7 +63,7 @@ _REFERS_BACK = re.compile(
     r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|about|turn|convert|put)\s+it\b"
     # Lowercase "with it" refers back only at the end of the request ("a spreadsheet with it");
     # "with it support expenses" or "with it laid out by month" use "it" as a noun or adverb.
-    r"|\b(?i:with)\s+it\b(?=\s*(?:$|[.!?]+\s*$|(?i:please|pls|thanks|thank you)\b))"
+    r"|\b(?i:with)\s+it\b(?=\s*(?:$|[.!?,]|(?i:please|pls|thanks|thank you)\b))"
 )
 
 _PROMPT = (
@@ -92,6 +92,15 @@ _REASONING_TAG = re.compile(r"<\s*(/?)\s*(?:think|redacted_thinking)\s*>", re.IG
 _LEADING_FENCE = re.compile(r"```(?:json)?", re.IGNORECASE)
 
 
+def _skip_json_object(content: str, pos: int) -> int:
+    """Return the end of the JSON object at pos, or pos if none decodes there."""
+    try:
+        obj, end = json.JSONDecoder().raw_decode(content, pos)
+    except (ValueError, RecursionError):
+        return pos
+    return end if isinstance(obj, dict) else pos
+
+
 def _strip_leading_reasoning(content: str) -> str | None:
     """Drop leading fences and reasoning blocks (nested ones included); None if a block never closes."""
     while True:
@@ -104,11 +113,34 @@ def _strip_leading_reasoning(content: str) -> str | None:
                 tag = _REASONING_TAG.search(content, pos)
                 if tag is None:
                     return None
+                # Tags inside a JSON object in the reasoning text are data, not nesting.
+                brace = content.find("{", pos, tag.start())
+                if brace >= 0 and (skipped := _skip_json_object(content, brace)) > tag.start():
+                    pos = skipped
+                    continue
                 depth += -1 if tag.group(1) else 1
                 pos = tag.end()
             content = content[pos:]
         else:
             return content
+
+
+def _stray_reasoning_close(rest: str) -> re.Match[str] | None:
+    """Find a closing reasoning tag in rest that closes no block opened after the object."""
+    depth, pos = 0, 0
+    while tag := _REASONING_TAG.search(rest, pos):
+        brace = rest.find("{", pos, tag.start())
+        if brace >= 0 and (skipped := _skip_json_object(rest, brace)) > tag.start():
+            pos = skipped
+            continue
+        if not tag.group(1):
+            depth += 1
+        elif depth:
+            depth -= 1
+        else:
+            return tag
+        pos = tag.end()
+    return None
 
 
 def _spreadsheet_json(content: str) -> str:
@@ -132,13 +164,12 @@ def _spreadsheet_json(content: str) -> str:
         except (ValueError, RecursionError):
             # Let Pydantic report malformed JSON and handle its own accepted syntax.
             return content
-        rest = content[end:]
-        # A stray closing reasoning tag after the object, before any later object, means this
-        # object was a draft written before reasoning ended. Skip it and look after the tag.
-        stray = _REASONING_CLOSE.search(rest)
-        if stray is None or "{" in rest[:stray.start()]:
+        # A stray closing reasoning tag after the object means this object was a draft written
+        # before reasoning ended. Skip it and look after the tag.
+        stray = _stray_reasoning_close(content[end:])
+        if stray is None:
             return content[start:end]
-        content = _strip_leading_reasoning(rest[stray.end():])
+        content = _strip_leading_reasoning(content[end + stray.end():])
         if content is None:
             return ""
 
@@ -149,6 +180,11 @@ def _json_object(content: str) -> dict | None:
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _same_cells(a: object, b: object) -> bool:
+    """Compare JSON cells by value and type, so true and 1 are different."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
 def _wrap_edit_rows(content: str) -> str:
@@ -174,7 +210,7 @@ def _wrap_edit_rows(content: str) -> str:
                 op["rows"] = values
                 op["values"] = []
                 changed = True
-            elif "rows" in op and values == rows:
+            elif "rows" in op and _same_cells(values, rows):
                 # Drop the duplicate only when it repeats rows; conflicting data stays and fails validation.
                 op["values"] = []
                 changed = True
@@ -183,7 +219,7 @@ def _wrap_edit_rows(content: str) -> str:
         ):
             # A flat scalar "values" that differs from "rows" is conflicting data; keep the flat
             # row so validation fails and the retry asks again, instead of silently dropping it.
-            if isinstance(values, list) and values and values != rows:
+            if isinstance(values, list) and values and not _same_cells(values, rows):
                 continue
             op["rows"] = [rows]
             changed = True
@@ -191,6 +227,17 @@ def _wrap_edit_rows(content: str) -> str:
 
 
 _TOTAL_LABELS = frozenset({"total", "totals", "grand total", "grand totals"})
+
+
+def _is_populated_total_row(row: object) -> bool:
+    """A row whose label cell (first nonblank cell) is a totals label and that has other values."""
+    if not isinstance(row, list):
+        return False
+    cells = [(i, cell) for i, cell in enumerate(row) if cell is not None and str(cell).strip()]
+    if len(cells) < 2:
+        return False
+    label = cells[0][1]
+    return isinstance(label, str) and " ".join(label.split()).lower().rstrip(":").strip() in _TOTAL_LABELS
 
 
 def _repair_spec_totals(content: str) -> str | None:
@@ -218,12 +265,7 @@ def _repair_spec_totals(content: str) -> str | None:
         # trailing Total row or Formula column may be something the user asked for.
         # If the model already wrote a totals row with values, adding totals would count it twice.
         rows = sheet.get("rows", [])
-        if isinstance(rows, list) and any(
-            isinstance(row, list) and row and isinstance(row[0], str)
-            and " ".join(row[0].split()).lower().rstrip(":").strip() in _TOTAL_LABELS
-            and any(cell is not None for cell in row[1:])
-            for row in rows
-        ):
+        if isinstance(rows, list) and any(_is_populated_total_row(row) for row in rows):
             continue
         sheet["totals"] = [numeric[0]["name"]]
         changed = True
