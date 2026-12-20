@@ -7,6 +7,8 @@ bots; nanobot-ai 0.4.2 exposes a FIFO bus only (no inbound batching).
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import weakref
 import contextlib
 import os
 import time
@@ -52,22 +54,50 @@ def join_inbound_text(messages: Sequence[InboundMessage]) -> str:
     return "\n".join(p for p in parts if p)
 
 
-# HEA-333: trust marker for browser-prefetch eligibility. Only the Telegram text
-# adapter puts this object in metadata, so a caller-supplied or spoofed
-# ``prefetch_eligible`` value (True, "true", 1, ...) is never trusted. The marker
-# cannot survive serialization, which keeps the check fail-closed.
-TELEGRAM_PREFETCH_MARK = object()
+# HEA-333: browser-prefetch eligibility is bound to the identity of the exact
+# InboundMessage the Telegram text adapter published, never to metadata. A
+# ``prefetch_eligible`` metadata key (from any caller, channel or copied metadata)
+# is always stripped, and copying an eligible message's metadata onto another
+# message grants nothing. Entries disappear when the message is garbage collected.
+_ADAPTER_PREFETCH_MESSAGES: dict[int, weakref.ReferenceType[InboundMessage]] = {}
+_ADAPTER_PREFETCH_GRANT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "telegram_adapter_prefetch_grant", default=False
+)
 
 
-def telegram_prefetch_eligible(meta: dict) -> bool:
-    """Only the Telegram text adapter sets this, and only for one allowlisted message."""
-    return meta.get("prefetch_eligible") is TELEGRAM_PREFETCH_MARK
+def grant_adapter_prefetch_eligibility(eligible: bool) -> contextvars.Token[bool]:
+    """Called only by the Telegram text adapter, around its ``_handle_message`` call."""
+    return _ADAPTER_PREFETCH_GRANT.set(eligible)
+
+
+def reset_adapter_prefetch_eligibility(token: contextvars.Token[bool]) -> None:
+    _ADAPTER_PREFETCH_GRANT.reset(token)
+
+
+def _remember_adapter_prefetch(message: InboundMessage) -> None:
+    key = id(message)
+
+    def _forget(_ref: weakref.ReferenceType[InboundMessage], key: int = key) -> None:
+        _ADAPTER_PREFETCH_MESSAGES.pop(key, None)
+
+    _ADAPTER_PREFETCH_MESSAGES[key] = weakref.ref(message, _forget)
+
+
+def record_published_prefetch_eligibility(message: InboundMessage) -> None:
+    """Record the adapter's grant (if any) for the message it just built."""
+    if _ADAPTER_PREFETCH_GRANT.get():
+        _remember_adapter_prefetch(message)
+
+
+def telegram_prefetch_eligible(message: InboundMessage) -> bool:
+    """True only for the adapter-published message itself (or its single-message merge)."""
+    ref = _ADAPTER_PREFETCH_MESSAGES.get(id(message))
+    return ref is not None and ref() is message and message.channel == "telegram"
 
 
 def strip_untrusted_prefetch_eligibility(meta: dict) -> None:
-    """Drop a ``prefetch_eligible`` key that the Telegram text adapter did not set."""
-    if "prefetch_eligible" in meta and meta["prefetch_eligible"] is not TELEGRAM_PREFETCH_MARK:
-        del meta["prefetch_eligible"]
+    """Drop any ``prefetch_eligible`` metadata key; eligibility never lives in metadata."""
+    meta.pop("prefetch_eligible", None)
 
 
 def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage:
@@ -80,10 +110,8 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     # A batched turn is never one allowlisted message, so it never prefetches.
     # HEA-333 intended false negatives (fail-closed): batches, bold/formatted text,
     # groups and protected content stay ineligible under the strict Telegram allowlist.
-    if len(messages) == 1 and telegram_prefetch_eligible(meta):
-        meta["prefetch_eligible"] = TELEGRAM_PREFETCH_MARK
-    else:
-        meta.pop("prefetch_eligible", None)
+    strip_untrusted_prefetch_eligibility(meta)
+    carry_prefetch = len(messages) == 1 and telegram_prefetch_eligible(first)
     ids: list[object] = []
     for msg in messages:
         msg_meta = msg.metadata or {}
@@ -98,7 +126,7 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     if ids:
         meta["message_ids"] = ids
         meta["message_id"] = ids[-1]
-    return InboundMessage(
+    merged = InboundMessage(
         channel=first.channel,
         sender_id=first.sender_id,
         chat_id=first.chat_id,
@@ -109,6 +137,10 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
         session_generation=first.session_generation,
         require_existing_session=first.require_existing_session,
     )
+    if carry_prefetch:
+        # Only a single-message merge keeps the adapter's proof, bound to the new object.
+        _remember_adapter_prefetch(merged)
+    return merged
 
 
 def is_batchable_inbound(message: InboundMessage, gate: ApprovalGate) -> bool:

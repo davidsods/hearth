@@ -7,6 +7,7 @@ cases:
         and tell me the page heading, in a few words.
     metadata:
       source: HEA-333
+      channel: telegram
       flag: HEARTH_NB_BROWSER_ENABLED
       browser_fake_pages:
         example.com: '<h1>Fixture Observatory</h1>'
@@ -22,6 +23,7 @@ cases:
       prompt: Use your browser to open https://example.com and tell me the page heading.
     metadata:
       source: HEA-333
+      channel: telegram
       flag: HEARTH_NB_BROWSER_ENABLED
       browser_fake_pages:
         example.com: "<p>\u200B</p>"
