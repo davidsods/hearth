@@ -24,6 +24,43 @@ hearth_nb_require_python() {
   fi
 }
 
+hearth_nb_require_venv_root() {
+  local venv="$1"
+  if [[ -L "${venv}" ]]; then
+    echo "error: refusing symlinked venv-nb at ${venv}" >&2
+    return 1
+  fi
+}
+
+# HEA-348 removed this module without bumping the wheel version. Pip can reuse
+# the old install or leave files it does not track.
+hearth_nb_remove_stale_action_fixture() {
+  local venv="$1"
+  "${venv}/bin/python" -IB - "${venv}" <<'PY'
+from pathlib import Path
+import sys
+import sysconfig
+
+venv = Path(sys.argv[1])
+if venv.is_symlink():
+    raise SystemExit("error: refusing symlinked venv-nb")
+venv = venv.resolve()
+prefix = Path(sys.prefix)
+site_packages = Path(sysconfig.get_path("purelib"))
+if prefix.resolve() != venv or not site_packages.is_relative_to(prefix):
+    raise SystemExit("error: refusing stale module cleanup outside venv-nb")
+
+browser = venv / site_packages.relative_to(prefix) / "hearth_nb" / "browser"
+if browser.resolve() == browser:
+    (browser / "action_fixture.py").unlink(missing_ok=True)
+    (browser / "action_fixture.pyc").unlink(missing_ok=True)
+    cache = browser / "__pycache__"
+    if not cache.is_symlink():
+        for bytecode in cache.glob("action_fixture.*.pyc"):
+            bytecode.unlink(missing_ok=True)
+PY
+}
+
 # Prints the interpreter path. Writes .python-for-venv when it was missing.
 hearth_nb_resolve_repo_python() {
   local app_support="$1"

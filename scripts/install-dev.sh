@@ -372,7 +372,6 @@ bootstrap_nb_venv_if_selected() {
   if [[ -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
     log "Bootstrapping hearth-nb venv-nb (hearthEngine=nb)"
     bash "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${BUNDLED_NB_ROOT}" "${sup}"
-    install_hearth_nb_dev_editable
     return 0
   fi
   if [[ -x "${sup}/venv-nb/bin/python" ]]; then
@@ -381,7 +380,6 @@ bootstrap_nb_venv_if_selected() {
   if [[ -f "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" ]]; then
     log "Bootstrapping hearth-nb venv-nb from ${CLONE_DIR}"
     bash "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" "${CLONE_DIR}" "${sup}"
-    install_hearth_nb_dev_editable
     return 0
   fi
   die "hearthEngine=nb is set but hearth-nb bootstrap scripts are missing"
@@ -1003,7 +1001,6 @@ main() {
   pull_base_model
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     clone_repo
-    install_hearth_nb_dev_editable
   fi
   install_hearth_app
   ensure_hearth_ollama_variant
@@ -1017,6 +1014,7 @@ main() {
   log "Wrote install state to $(hearth_install_state_path)"
   launch_hearth
   bootstrap_nb_venv_if_selected
+  install_hearth_nb_dev_editable
   sync_launch_agent_if_ready
   print_next_steps
 }

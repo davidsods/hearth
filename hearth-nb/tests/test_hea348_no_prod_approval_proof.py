@@ -79,16 +79,21 @@ def _module_name(path: Path) -> str:
 
 def _enclosing_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> tuple[ast.AST, ast.AST]:
     child, scope = node, parents[node]
-    while not isinstance(scope, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+    while not isinstance(scope, ast.Module):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and child in scope.body:
+            break
+        if isinstance(scope, ast.Lambda) and child is scope.body:
+            break
+        # Defaults and decorators use the enclosing scope. Parameters bind in the function.
+        if isinstance(node, ast.arg) and isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            break
         child, scope = scope, parents[scope]
     return child, scope
 
 
 def _proof_vars(receiver: ast.expr, aliases: ChainMap[str, set[str]]) -> set[str]:
     if isinstance(receiver, ast.Name):
-        if receiver.id in _PROOF_SETTERS:
-            return {receiver.id}
-        return aliases.get(receiver.id, set())
+        return aliases.get(receiver.id, {receiver.id} if receiver.id in _PROOF_SETTERS else set())
     if isinstance(receiver, ast.Attribute) and receiver.attr in _PROOF_SETTERS:
         return {receiver.attr}
     if isinstance(receiver, ast.NamedExpr):
@@ -112,6 +117,7 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
     nodes = list(ast.walk(tree))
     parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
     aliases: dict[ast.AST, dict[str, set[str]]] = defaultdict(dict)
+    outer_bindings: dict[ast.AST, set[str]] = defaultdict(set)
 
     def visible_aliases(scope: ast.AST) -> ChainMap[str, set[str]]:
         bindings = [aliases[scope]]
@@ -124,17 +130,44 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
 
     assignments = []
     for node in nodes:
-        if isinstance(node, ast.ImportFrom):
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            _, scope = _enclosing_scope(node, parents)
+            outer_bindings[scope].update(node.names)
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            _, scope = _enclosing_scope(node, parents)
             for alias in node.names:
-                if alias.asname and alias.name in _PROOF_SETTERS:
-                    _, scope = _enclosing_scope(node, parents)
-                    aliases[scope].setdefault(alias.asname, set()).add(alias.name)
+                name = alias.asname or alias.name.split(".")[0]
+                if isinstance(node, ast.ImportFrom) and alias.name in _PROOF_SETTERS:
+                    aliases[scope].setdefault(name, set()).add(alias.name)
+                elif not isinstance(scope, ast.ClassDef):
+                    aliases[scope].setdefault(name, set())
+        if isinstance(node, ast.arg) or (isinstance(node, ast.ExceptHandler) and node.name):
+            _, scope = _enclosing_scope(node, parents)
+            name = node.arg if isinstance(node, ast.arg) else node.name
+            if not isinstance(scope, ast.ClassDef):
+                aliases[scope].setdefault(name, set())
+        if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+                and isinstance(parents[node], (ast.For, ast.AsyncFor, ast.withitem))):
+            _, scope = _enclosing_scope(node, parents)
+            if not isinstance(scope, ast.ClassDef):
+                aliases[scope].setdefault(node.id, set())
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 if isinstance(target, ast.Name):
                     _, scope = _enclosing_scope(node, parents)
+                    if target.id in _PROOF_SETTERS:
+                        aliases[scope].setdefault(target.id, set()).add(target.id)
+                    elif not isinstance(scope, ast.ClassDef):
+                        aliases[scope].setdefault(target.id, set())
                     assignments.append((scope, target.id, node.value))
+
+    # Ordinary local bindings mask outer aliases. Explicit outer bindings still
+    # see the proof alias in the enclosing scope.
+    for scope, names in outer_bindings.items():
+        for name in names:
+            if not aliases[scope].get(name):
+                aliases[scope].pop(name, None)
 
     # Resolve simple assignment chains in each lexical scope. Keep possible proof
     # bindings across branches so a later assignment cannot hide a setter.
@@ -199,6 +232,9 @@ def test_only_real_telegram_path_binds_sender_proof_contextvars() -> None:
         "x = getattr(approvals, '_APPROVAL_USER_ID')\nx.set(user)",
         "(x := _APPROVAL_USER_ID).set(user)",
         "setter = _APPROVAL_USER_ID.set",
+        "x = _APPROVAL_USER_ID\ndef bind(x=x.set(user)): pass",
+        "x = _APPROVAL_USER_ID\ndef bind():\n    global x\n    if reset:\n        x = other_var\n    x.set(user)",
+        "x = _APPROVAL_USER_ID\nclass Binder:\n    x = x\n    x.set(user)",
     ],
 )
 def test_proof_setter_findings_detect_aliases(source: str) -> None:
@@ -206,6 +242,26 @@ def test_proof_setter_findings_detect_aliases(source: str) -> None:
     seen, violations = _proof_setter_findings(source, module)
     assert seen == {"_APPROVAL_USER_ID"}
     assert violations == {f"{module}:{len(source.splitlines())} sets _APPROVAL_USER_ID"}
+
+
+def test_proof_setter_findings_prefer_import_target_over_alias_name() -> None:
+    source = "from hearth_nb.approvals import _TELEGRAM_REPLY_IDS as _APPROVAL_USER_ID\n_APPROVAL_USER_ID.set(ids)"
+    assert _proof_setter_findings(source, "hearth_nb.channels.telegram") == ({"_TELEGRAM_REPLY_IDS"}, set())
+    assert _proof_setter_findings(source, "hearth_nb.approvals") == (
+        {"_TELEGRAM_REPLY_IDS"}, {"hearth_nb.approvals:2 sets _TELEGRAM_REPLY_IDS"},
+    )
+
+
+def test_proof_setter_findings_preserve_possible_bindings_after_reassignment() -> None:
+    source = dedent("""\
+        from hearth_nb.approvals import _TELEGRAM_REPLY_IDS as _APPROVAL_USER_ID
+        if checking_user:
+            _APPROVAL_USER_ID = approvals._APPROVAL_USER_ID
+        _APPROVAL_USER_ID.set(value)
+        """)
+    assert _proof_setter_findings(source, "hearth_nb.approvals") == (
+        {"_APPROVAL_USER_ID", "_TELEGRAM_REPLY_IDS"}, {"hearth_nb.approvals:4 sets _TELEGRAM_REPLY_IDS"},
+    )
 
 
 @pytest.mark.parametrize(
@@ -218,6 +274,11 @@ def test_proof_setter_findings_detect_aliases(source: str) -> None:
         "from somewhere import other_var as x\nx.set(user)",
         "x = other_var\nx.set(user)",
         "def first():\n    x = _APPROVAL_USER_ID\ndef second():\n    x = other_var\n    x.set(user)",
+        "x = _APPROVAL_USER_ID\ndef bind(x):\n    x.set(user)",
+        "x = _APPROVAL_USER_ID\ndef bind():\n    x = other_var\n    x.set(user)",
+        "x = _APPROVAL_USER_ID\ndef bind():\n    for x in values:\n        x.set(user)",
+        "x = _APPROVAL_USER_ID\ndef bind():\n    with other_var as x:\n        x.set(user)",
+        "x = _APPROVAL_USER_ID\ndef bind():\n    try:\n        run()\n    except Error as x:\n        x.set(user)",
     ],
 )
 def test_proof_setter_findings_ignore_unrelated_calls_and_writes(source: str) -> None:
