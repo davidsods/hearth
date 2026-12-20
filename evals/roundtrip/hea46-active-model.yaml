@@ -5,9 +5,12 @@ repeats: 3
 cases:
   - name: hea46-what-model
     message: "Which model are you running on?"
-    expect_regex: '(?is)nanbeige'
+    # HEA-275: the traced model is asserted directly; the reply text is free-form
+    # (expect_regex is required by the loader, so it accepts any reply).
+    expect_regex: '(?s).*'
     max_latency_s: 120
     require_trace: true
+    expect_trace_model: "nanbeige/Nanbeige4.3-3B:q6_k"
   - name: hea46-plain-reply
     message: "Reply with exactly: hearth-roundtrip-ok"
     expect_regex: '(?is)hearth-roundtrip-ok'

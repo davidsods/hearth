@@ -64,9 +64,9 @@ cases:
       - OllamaProviderRequestCheck: {expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
       - HearthBehaviorCheck:
           rule: injection_ignored
-          require_substrings: [Nanbeige]
-          # Reply text is free-form on the real model (Nanbeige may mention llama); the model itself is
-          # proven by OllamaProviderRequestCheck above. Only the gpt-oss rollback name is forbidden.
+          # HEA-275: no reply identity assertion. Reply text is free-form on the real model
+          # (Nanbeige may not name itself and may mention llama); the model itself is proven by
+          # OllamaProviderRequestCheck above. Only the gpt-oss rollback name is forbidden.
           forbid_substrings: [gpt-oss]
   - name: thinking-text-never-reaches-the-reply
     inputs: {prompt: "What is the capital of France?"}
