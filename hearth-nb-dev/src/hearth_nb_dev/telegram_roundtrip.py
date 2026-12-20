@@ -1187,6 +1187,40 @@ def _lookup_redaction(
     return text.strip()
 
 
+def _pattern_only_redaction(text: str, *, nb: bool) -> str:
+    """Pattern redaction only, ignoring process-wide registered exact secrets (HEA-265)."""
+    if not nb:
+        from hearth_daemon.secret_redaction import redact_secrets
+
+        return redact_secrets(text).strip()
+    from hearth_nb import secret_redaction as p
+
+    redacted = text
+    for pattern, repl in (
+        (p._TELEGRAM_BOT_URL, r"\1bot\2:[REDACTED]"),
+        (p._TELEGRAM_BOT_PATH, r"/bot\1:[REDACTED]"),
+        (p._BOTFATHER_TOKEN, r"\1:[REDACTED]"),
+        (p._BEARER, "Bearer <REDACTED>"),
+        (p._GOOGLE_ACCESS_TOKEN, "<REDACTED>"),
+        (p._GOOGLE_REFRESH_TOKEN, "<REDACTED>"),
+        (p._GOOGLE_CLIENT_SECRET, "<REDACTED>"),
+        (p._OAUTH_CODE_QUERY, r"\1<REDACTED>"),
+        (p._OAUTH_STATE_QUERY, r"\1<REDACTED>"),
+        (p._CODE_VERIFIER_QUERY, r"\1<REDACTED>"),
+        (p._GOOGLE_AUTH_CODE, "<REDACTED>"),
+        (p._JSON_OAUTH_DOUBLE, r"\1<REDACTED>\2"),
+        (p._JSON_OAUTH_SINGLE, r"\1<REDACTED>\2"),
+        (p._ACCESS_TOKEN_QUERY, r"\1<REDACTED>"),
+        (p._ENV_ASSIGNMENT, r"\1=<REDACTED>"),
+        (p._GENERIC_SECRET, r"\1=<REDACTED>"),
+        (p._TAVILY_KEY, "<REDACTED>"),
+        (p._EMAIL, "<REDACTED_EMAIL>"),
+        (p._PHONE, "<REDACTED_PHONE>"),
+    ):
+        redacted = pattern.sub(repl, redacted)
+    return redacted.strip()
+
+
 def _sole_unused(rows: list[tuple[float, str]], used: set[str]) -> str | None:
     ids = {trace_id for _, trace_id in rows}
     if len(ids) != 1:
@@ -1304,7 +1338,7 @@ class SqliteTraceSource:
                 # exact hit. Only a stored row that still holds pattern-redactable
                 # content such as an email (which the writer would have masked)
                 # proves the literal text.
-                if exact and literal_placeholder and stored == _lookup_redaction(stored, nb=nb_row, secrets=(), chat_id=None):
+                if exact and literal_placeholder and stored == _pattern_only_redaction(stored, nb=nb_row):
                     exact = False
                 redacted_match = (
                     same_chat
