@@ -718,20 +718,27 @@ def _without_pending_prompts(reply: str, records: Sequence[ToolResultRecord]) ->
     wording in model text ("Reply yes to confirm") never exempts a claim. A claim
     with no successful record is replaced by the pending record's own prompt (or
     the honest correction), and that prompt is not scanned again as a claim.
-    Only send/calendar tools that run through the approval gate count, and the
-    placeholder keeps a negation on one side from reaching a claim on the other.
+    Only trusted gated tools count, and the placeholder keeps a negation on one
+    side from reaching a claim on the other. Folded and redacted variants match
+    the prompt after finalize_turn_reply has already rewritten it once.
     """
+    from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS, PERSISTED_ONLY_APPROVAL_TOOLS
+    from hearth_nb.reply_sanitize import fold_typographic_apostrophes as fold
     from hearth_nb.secret_redaction import redact_secrets
+    from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
 
+    gated = TOOL_IMPACT_BY_NAME.keys() | BROWSER_APPROVAL_TOOLS | PERSISTED_ONLY_APPROVAL_TOOLS
     text = reply or ""
     for rec in records:
-        if rec.status != "approval_required" or rec.name not in _SEND_TOOLS | _CALENDAR_TOOLS:
+        if rec.status != "approval_required" or rec.name not in gated:
             continue
         if not _catalog_real(rec.name):
             continue
         match = _APPROVAL_USER_PROMPT.match((rec.content or "").strip())
         prompt = match.group(1).strip() if match else ""
-        for variant in {prompt, redact_secrets(prompt)} - {""}:
+        variants = {prompt, redact_secrets(prompt), fold(prompt)}
+        variants |= {redact_secrets(fold(prompt)), fold(redact_secrets(prompt))}
+        for variant in sorted(variants - {""}, key=len, reverse=True):
             text = text.replace(variant, "\n[approval prompt]\n")
     return text
 

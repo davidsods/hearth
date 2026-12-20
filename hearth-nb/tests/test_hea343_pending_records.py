@@ -140,3 +140,32 @@ def test_approval_envelope_in_a_read_only_result_does_not_mask_a_claim() -> None
     reply = "I sent the email to Sam."
     lookup = _pending("search_email", reply)
     assert "I sent the email" not in verify_claimed_actions(user, reply, tool_results=[lookup])
+
+
+def test_other_gated_tool_prompt_is_not_rescanned_as_a_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    user = "Run my Log shortcut"
+    gate = (
+        "I need your approval to run the shortcut Log with input: I sent the email to Sam. "
+        "Reply **yes** or **no**."
+    )
+    pending = _pending("run_shortcut", gate)
+    assert verify_claimed_actions(user, gate, tool_results=[pending]) == gate
+    out = finalize_turn_reply(user, gate, tool_results=[pending])
+    assert "didn't send" not in out
+    assert finalize_turn_reply(user, out, tool_results=[pending]) == out
+
+
+def test_curly_apostrophe_gate_prompt_survives_a_second_finalize_pass() -> None:
+    gate = (
+        "I need your approval to add Follow-up Sat 11:00 AM. "
+        "Notes: I’ve sent the email. Reply **yes** or **no**."
+    )
+    pending = _pending("create_event", gate)
+    out = finalize_turn_reply(_PROMPT, _BOOKED_CONFIRM, tool_results=[pending])
+    assert "didn't send" not in out
+    again = finalize_turn_reply(_PROMPT, out, tool_results=[pending])
+    assert again == out
+    assert "didn't send" not in again
