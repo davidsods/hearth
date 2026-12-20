@@ -1,0 +1,44 @@
+# Run /why through real handler registration and an in-process Bot API.
+name: hea406-offline-telegram-startup
+cases:
+  - name: why-names-the-last-handler
+    inputs:
+      prompt: "/why"
+      preturns:
+        - "What can you help me with?"
+    metadata:
+      source: HEA-406
+      area: multi-turn
+      channel: telegram
+      flag: HEARTH_NB_WHY_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "generic model response"
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Reply handler: capabilities_help"]
+  - name: why-after-a-reminder-list
+    inputs:
+      prompt: "/why"
+      preturns:
+        - "list my reminders"
+    metadata:
+      source: HEA-406
+      area: multi-turn
+      channel: telegram
+      flag: HEARTH_NB_WHY_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      HEARTH_NB_REMINDERS_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "generic model response"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Reply handler: reminder_early"]
+          forbid_substrings: ["capabilities_help"]

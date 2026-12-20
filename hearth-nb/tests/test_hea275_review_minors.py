@@ -111,6 +111,65 @@ def test_why_eval_turn_fails_when_registration_is_miswired(
     assert _run_why(_why_settings(tmp_path), tmp_path) == "miswired"
 
 
+def test_offline_telegram_eval_respects_nanobot_handler_precedence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from nanobot.channels.telegram import runtime
+    from telegram.ext import ApplicationHandlerStop, MessageHandler, filters
+
+    monkeypatch.setenv("HEARTH_NB_WHY_ENABLED", "1")
+    original_start = runtime.TelegramChannel._start_app
+    original_request = runtime.HTTPXRequest
+
+    async def not_network(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("offline startup attempted an HTTP request")
+
+    monkeypatch.setattr(original_request, "do_request", not_network)
+    observed: list[Any] = []
+
+    async def intercept(_update: Any, _context: Any) -> None:
+        await _update.effective_message.reply_text("upstream handler took precedence")
+        raise ApplicationHandlerStop
+
+    async def upstream_changed(self: Any) -> None:
+        await original_start(self)
+        assert self._app_ready.is_set()
+        assert self._app.updater.running
+        self._app.add_handler(MessageHandler(filters.Regex(r"^/why$"), intercept), group=-2)
+        observed.append(self._app)
+
+    monkeypatch.setattr(runtime.TelegramChannel, "_start_app", upstream_changed)
+    assert _run_why(_why_settings(tmp_path), tmp_path) == "upstream handler took precedence"
+    assert runtime.HTTPXRequest is original_request
+    assert len(observed) == 1
+    assert not observed[0].running
+    assert not observed[0].updater.running
+
+
+def test_offline_telegram_startup_failure_restores_transport_and_stops_polling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from nanobot.channels.telegram import runtime
+
+    monkeypatch.setenv("HEARTH_NB_WHY_ENABLED", "1")
+    original_start = runtime.TelegramChannel._start_app
+    original_request = runtime.HTTPXRequest
+    observed: list[Any] = []
+
+    async def fail_after_start(self: Any) -> None:
+        await original_start(self)
+        observed.append(self._app)
+        raise RuntimeError("synthetic startup failure")
+
+    monkeypatch.setattr(runtime.TelegramChannel, "_start_app", fail_after_start)
+    with pytest.raises(RuntimeError, match="synthetic startup failure"):
+        _run_why(_why_settings(tmp_path), tmp_path)
+    assert runtime.HTTPXRequest is original_request
+    assert len(observed) == 1
+    assert not observed[0].running
+    assert not observed[0].updater.running
+
+
 # ---------------------------------------------------------------- 7-tool cap boundary
 
 
