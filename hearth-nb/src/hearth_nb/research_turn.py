@@ -21,6 +21,7 @@ from hearth_nb.research_models import (
 )
 from hearth_nb.research_ollama import ollama_json_chat
 from hearth_nb.research_url_policy import normalize_research_url
+from hearth_nb.turn_policy import web_lookup_override
 from hearth_nb.web_citations import format_sources_block, host_title, split_displayed_page
 from hearth_nb.web_content_sanitize import (
     adopt_research_page_for_tool,
@@ -101,9 +102,14 @@ def strip_research_prefix(text: str) -> str:
 
 
 def user_message_requests_research_turn(text: str) -> bool:
-    return trip_planning.trip_research_requested(text) or (
-        nb_research_enabled() and user_message_starts_research_prefix(text) and not trip_planning.private_trip_lookup(text)
-    )
+    return (
+        trip_planning.trip_research_requested(text)
+        or (
+            nb_research_enabled()
+            and user_message_starts_research_prefix(text)
+            and not trip_planning.private_trip_lookup(text)
+        )
+    ) and web_lookup_override(text) is not False
 
 
 def _utc_now() -> str:
@@ -688,6 +694,8 @@ async def run_research_turn(
 ) -> ResearchRunResult:
     from hearth_nb.prompts.loader import web_research_enabled_from_env
 
+    if web_lookup_override(user_text) is False:
+        return ResearchRunResult(reply="", ok=False, reason="web_lookup_cancelled")
     trip = trip_planning.trip_research_requested(user_text)
     if trip_planning.private_trip_lookup(user_text) or (not trip and not nb_research_enabled()):
         return ResearchRunResult(reply="", ok=False, reason="disabled")

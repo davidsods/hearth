@@ -401,6 +401,13 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         )
 
     if intent == TurnIntent.WEB_RESEARCH:
+        from hearth_nb.research_turn import user_message_starts_research_prefix
+
+        # A cancelled research turn can still be classified as web research by Ollama.
+        if web_lookup_override(stripped) is False and (
+            user_message_starts_research_prefix(stripped) or trip_research_requested(stripped)
+        ):
+            return _ambiguous_no_tools_route()
         allowlist = web_research_tool_allowlist(stripped)
         return TurnRoute(
             tool_profile="all",
