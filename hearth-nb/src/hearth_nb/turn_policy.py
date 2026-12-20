@@ -167,25 +167,72 @@ _PAGE_LINKS_REQUEST = re.compile(
 )
 
 
+# HEA-282: a browser-cued request that also asks for the page's links ("Open X in your
+# browser and list the links") is a browser read, not a named-list read.
+_BROWSER_PAGE_LINKS_CLAUSE = re.compile(
+    r"\b(?:"
+    r"(?:list|show(?:\s+me)?)\s+(?:all\s+)?(?:the\s+|its\s+)?links"
+    r"|(?:what|which)\s+links\s+(?:are\s+)?(?:on|in)\b"
+    r"|what\s+are\s+the\s+links"
+    r")",
+    re.IGNORECASE,
+)
+# Quoted text ("Remove 'open the site and list the links' from my work list") and list
+# edits are not requests to read page links.
+_QUOTED_SPAN = re.compile(r"'[^']*'|\"[^\"]*\"|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019")
+_LIST_EDIT_REQUEST = re.compile(
+    r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:add|remove|delete|put|take|cross|check\s+off)\b"
+    r".*\b(?:list|todo|to-do)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_PAGE_LINKS_NEGATION = re.compile(
+    r"\b(?:don['\u2019]?t|do\s+not|never|without|no\s+need\s+to)\s+(?:list|show)\b",
+    re.IGNORECASE,
+)
+
+
 def user_message_asks_page_links(text: str) -> bool:
-    """Recognize standalone requests to list links on an open page."""
-    return _PAGE_LINKS_REQUEST.fullmatch((text or "").strip()) is not None
+    """Recognize standalone requests to list links on an open page.
+
+    Also true for an explicit browser-read request that asks for the page links.
+    """
+    stripped = (text or "").strip()
+    if _PAGE_LINKS_REQUEST.fullmatch(stripped) is not None:
+        return True
+    unquoted = _QUOTED_SPAN.sub(" ", stripped)
+    return (
+        bool(_BROWSER_PAGE_LINKS_CLAUSE.search(unquoted))
+        and not url_prefetch_vetoed(stripped)
+        and not _LIST_EDIT_REQUEST.search(stripped)
+        and not _PAGE_LINKS_NEGATION.search(stripped)
+        and not _BROWSER_READ_NEGATION.search(stripped)
+        and user_message_wants_browser_read_turn_no_url(unquoted)
+    )
 
 
+_BROWSER_TARGET_END = (
+    r"\b(?!(?:['\u2019]s|\s+(?:settings?|source|map|shortener|preferences|options|out)\b))"
+)
 _BROWSER_READ_TURN = re.compile(
     r"\b(?:"
-    r"open\s+(?:this|that|the)\s+(?:page|site|url)"
-    r"|read\s+(?:this|that|the)\s+site"
+    r"open\s+(?:this|that|the)\s+(?:page|site|url)" + _BROWSER_TARGET_END +
+    r"|read\s+(?:this|that|the)\s+site" + _BROWSER_TARGET_END +
     r"|read-only\s+browser"
-    r"|^(?:please[ \t]+)?(?:open|go to|browse to|visit)"
-    r"(?:[ \t]+(?!(?:and|then)\b)[^\s,;!?'\"“”]+){1,6}"
-    r"[ \t]+in[ \t]+(?:your|the)[ \t]+browser"
-    r"|browser_open|browser_read|browser_find_links|browser_extract"
-    r")\b",
+    r"|(?:^|[,;:]\s*|\b(?:please|can\s+you|could\s+you|would\s+you|hey)[ \t]+)"
+    r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|pull[ \t]+up)\b"
+    r"(?:[ \t]+(?!(?:and|then)\b)[^\s,;!'\"“”]+){1,6}"
+    r"[ \t]+in[ \t]+(?:your|my|the)[ \t]+(?:web[ \t]+)?browser\b"
+    r"|(?:^|[.!?]\s+)(?:please[ \t]+)?in[ \t]+(?:your|my|the)[ \t]+(?:web[ \t]+)?browser\b(?:[ \t]*[,:][ \t]*|[ \t]+)"
+    r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|read|check)\b"
+    r"|(?:browser_open|browser_read|browser_find_links|browser_extract)\b"
+    r")",
     re.IGNORECASE,
 )
 _BROWSER_USE_CUE = re.compile(
-    r"\b(?:use|using|via|with)\s+(?:your|the)\s+browser\b", re.IGNORECASE
+    r"\b(?:use|using|via|with)\s+(?:your|my|the)\s+(?:web\s+)?browser\b"
+    r"(?!\s+(?:history|settings|extensions?|tabs?|cache|cookies|bookmarks?|downloads?|data|window|preferences)\b)"
+    r"(?!['\u2019]s\b)",
+    re.IGNORECASE,
 )
 _BROWSER_USE_SUFFIX = re.compile(
     r"\s*:|\s+(?:to|for|and|open|read|go|visit|find|browse|check|search|look|tell)\b",
@@ -195,7 +242,7 @@ _BROWSER_READ_VERB = re.compile(r"\b(?:open|read|go|visit|find|browse)\b", re.IG
 _BROWSER_READ_NEGATION = re.compile(
     r"\b(?:(?:not|never|don['’]t)\s+(?:use|using)"
     r"|(?:without|avoid|avoiding|skip|rather than|instead of|no)(?:\s+(?:use|using))?)"
-    r"\s+(?:(?:your|the|a)\s+)?browser\b",
+    r"\s+(?:(?:your|my|the|a)\s+)?(?:web\s+)?browser\b",
     re.IGNORECASE,
 )
 

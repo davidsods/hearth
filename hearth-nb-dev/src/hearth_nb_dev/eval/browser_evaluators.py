@@ -266,3 +266,42 @@ class BrowserTwoPageTraceCheck(Evaluator):
                 ),
             )
         return True
+
+
+@dataclass
+class Hea282BrowserToolResultCheck(Evaluator):
+    """HEA-282: check the recorded browser tool results (status and returned text).
+
+    expect maps a browser tool name to {"status": ..., "result_contains": [...],
+    "result_not_contains": [...]}. absent lists browser tools that must not run.
+    """
+
+    expect: dict[str, Any] | None = None
+    absent: list[str] | None = None
+
+    def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
+        calls = _tool_calls_for_output(ctx.output)
+        for tool in self.absent or []:
+            if any(str(c.get("tool") or "") == tool for c in calls):
+                return EvaluationReason(value=False, reason=f"{tool} ran but should not have")
+        for tool, want in (self.expect or {}).items():
+            matched = [c for c in calls if str(c.get("tool") or "") == tool]
+            if not matched:
+                return EvaluationReason(value=False, reason=f"{tool} was not called")
+            call = matched[-1]
+            status = str(call.get("status") or "").strip().lower()
+            result = str(call.get("result") or "")
+            want_status = want.get("status")
+            if result.lstrip().upper().startswith(("TOOL_ERROR", "BROWSER_REFUSED")):
+                status = "error"
+            if want_status and status != want_status:
+                return EvaluationReason(
+                    value=False, reason=f"{tool} status {status!r}, expected {want_status!r}"
+                )
+            for sub in want.get("result_contains") or []:
+                if sub not in result:
+                    return EvaluationReason(value=False, reason=f"{tool} result missing {sub!r}")
+            for sub in want.get("result_not_contains") or []:
+                if sub in result:
+                    return EvaluationReason(value=False, reason=f"{tool} result contains {sub!r}")
+        return True
