@@ -29,7 +29,7 @@ from hearth_nb.browser.content import sanitize_browser_text, wrap_browser_page_f
         ("//[2001:db8::1]/p%23frag384", "//[2001:db8::1]/p"),
         ("//example.com./a%3Fx384", "//example.com./a"),
         ("see //cdn.example.com/a;jsessionid=SECRET384", "see //cdn.example.com/a"),
-        ("//cdn.example.com/a%3Bsid=s384", "//cdn.example.com/a%3Bsid=s384"),
+        ("//cdn.example.com/a%3Bsid=s384", "//cdn.example.com/a"),
         # Query and fragment secrets (also covered by the HEA-346 scrub).
         (
             "//cdn.example.com/app.js?token=secret384#access_token=abc384",
@@ -74,7 +74,6 @@ def test_scheme_relative_urls_lose_userinfo_and_secret_suffixes(text: str, scrub
         "https://x.example//y",
         "https://example.com/@handle/post",
         "[see //cdn.example.com/a]",
-        "//example.com/a;b",
         "Ready? Click Continue",
         "Use // for comments and a/b for paths",
     ],
@@ -101,3 +100,35 @@ def test_wrapped_page_hides_scheme_relative_secrets() -> None:
     assert "//cdn.example/a" in wrapped and "//cdn.example/b" in wrapped
     assert "// TODO: keep me" in wrapped
     assert "hea384" not in wrapped
+
+
+@pytest.mark.parametrize(
+    ("text", "scrubbed"),
+    [
+        # Encoded or ";" characters inside userinfo do not end the authority.
+        ("//u:p%3Fass@cdn.example/a", "//cdn.example/a"),
+        ("//account.name;token=private@attacker.example/a", "//attacker.example/a"),
+        # Browser-ignored tabs and extra leading slashes.
+        ("//u:pa\tss@cdn.example/a", "//cdn.example/a"),
+        ("///u:p@cdn.example/a", "///cdn.example/a"),
+        # Markup brackets and commas inside userinfo.
+        ("[//u:p@cdn.example]", "[//cdn.example]"),
+        ("[//u:p@[::1]]", "[//[::1]]"),
+        ("[//cdn.example/a%3Ftoken=secret384]tail", "[//cdn.example/a]tail"),
+        ("//u:p,ass@cdn.example/a", "//cdn.example/a"),
+        ("//cdn.example.com/a, //u:p@b.example/c", "//cdn.example.com/a, //b.example/c"),
+        # Internationalized, percent-encoded and non-dotted IPv4 hosts.
+        ("//u:p@bücher.example/a", "//bücher.example/a"),
+        ("//u:p@%65xample.com/a", "//%65xample.com/a"),
+        ("//2130706433/a%3Ftoken=secret384", "//2130706433/a"),
+        ("//0x7f000001/a%3Ftok384", "//0x7f000001/a"),
+        # ";" path params, encoded or without "=".
+        ("//cdn.example/a;sid%3Dsecret384", "//cdn.example/a"),
+        ("//cdn.example/a;opaque-session-id384", "//cdn.example/a"),
+        ("//example.com/a;b", "//example.com/a"),
+        # "@" with no credentials and an empty host is a path, not a URL.
+        ("//@/usr/local/bin", "//@/usr/local/bin"),
+    ],
+)
+def test_codex_review_spellings_are_scrubbed_without_markup_loss(text: str, scrubbed: str) -> None:
+    assert sanitize_browser_text(text) == scrubbed
