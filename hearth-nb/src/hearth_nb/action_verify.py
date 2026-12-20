@@ -1336,6 +1336,20 @@ def verify_claimed_actions(
         and obs.outcome not in {"failed", "refused"}
         for obs in page_observations
     )
+    links_unavailable = any(
+        rec.name == "browser_find_links" and _lookup_result_failed(rec) for rec in tool_results
+    ) and not any(
+        rec.name == "browser_find_links" and not _lookup_result_failed(rec) for rec in tool_results
+    )
+    if links_unavailable and not browser_failed:
+        page_urls = {u for obs in page_observations for u in (obs.requested_url, obs.final_url)}
+        if any(
+            url.rstrip(".,);]") not in page_urls
+            for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
+        ):
+            # HEA-282: links were never listed, and a later successful browser_read does not
+            # back a link the reply names, so fail closed instead of passing the invented link.
+            corrections.append(("lookup", MSG_WEB, "browser_links_unavailable"))
     if zero_links_observed and not any(obs.link_count > 0 for obs in page_observations):
         page_urls = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
         if any(

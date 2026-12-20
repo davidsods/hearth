@@ -202,15 +202,16 @@ def user_message_asks_page_links(text: str) -> bool:
     unquoted = _QUOTED_SPAN.sub(" ", stripped)
     return (
         bool(_BROWSER_PAGE_LINKS_CLAUSE.search(unquoted))
+        and not url_prefetch_vetoed(stripped)
         and not _LIST_EDIT_REQUEST.search(stripped)
         and not _PAGE_LINKS_NEGATION.search(stripped)
         and not _BROWSER_READ_NEGATION.search(stripped)
-        and user_message_wants_browser_read_turn_no_url(stripped)
+        and user_message_wants_browser_read_turn_no_url(unquoted)
     )
 
 
 _BROWSER_TARGET_END = (
-    r"(?!(?:['\u2019]s|\s+(?:settings?|source|map|shortener|preferences|options|out)\b))"
+    r"\b(?!(?:['\u2019]s|\s+(?:settings?|source|map|shortener|preferences|options|out)\b))"
 )
 _BROWSER_READ_TURN = re.compile(
     r"\b(?:"
@@ -218,11 +219,11 @@ _BROWSER_READ_TURN = re.compile(
     r"|read\s+(?:this|that|the)\s+site" + _BROWSER_TARGET_END +
     r"|read-only\s+browser"
     r"|(?:^|[,;:]\s*|\b(?:please|can\s+you|could\s+you|would\s+you|hey)[ \t]+)"
-    r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|pull[ \t]+up)"
-    r"(?:[ \t]+(?!(?:and|then)\b)[^\s,;!?'\"“”]+){1,6}"
+    r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|pull[ \t]+up)\b"
+    r"(?:[ \t]+(?!(?:and|then)\b)[^\s,;!'\"“”]+){1,6}"
     r"[ \t]+in[ \t]+(?:your|my|the)[ \t]+browser"
-    r"|(?:^|[.!?]\s+)(?:please[ \t]+)?in[ \t]+(?:your|my|the)[ \t]+browser[ \t]*[,:]?[ \t]*"
-    r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|read|check)"
+    r"|(?:^|[.!?]\s+)(?:please[ \t]+)?in[ \t]+(?:your|my|the)[ \t]+browser(?:[ \t]*[,:][ \t]*|[ \t]+)"
+    r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|read|check)\b"
     r"|(?:browser_open|browser_read|browser_find_links|browser_extract)\b"
     r")",
     re.IGNORECASE,
@@ -241,7 +242,7 @@ _BROWSER_READ_VERB = re.compile(r"\b(?:open|read|go|visit|find|browse)\b", re.IG
 _BROWSER_READ_NEGATION = re.compile(
     r"\b(?:(?:not|never|don['’]t)\s+(?:use|using)"
     r"|(?:without|avoid|avoiding|skip|rather than|instead of|no)(?:\s+(?:use|using))?)"
-    r"\s+(?:(?:your|my|the|a)\s+)?browser\b",
+    r"\s+(?:(?:your|my|the|a)\s+)?(?:web\s+)?browser\b",
     re.IGNORECASE,
 )
 

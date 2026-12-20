@@ -305,3 +305,76 @@ def test_browser_cues_with_trailing_adverbs_still_match(browser_flag_on: None, t
 def test_browser_word_mentions_do_not_select_browser_tools(browser_flag_on: None, text: str) -> None:
     assert not user_message_wants_browser_read_turn(text)
     assert not set(offered_tools_for_user_turn(text, _POOL)).intersection(BROWSER_READ_INTENT_TOOLS)
+
+
+def test_invented_link_after_unavailable_links_and_later_read_fails_closed(
+    browser_flag_on: None,
+) -> None:
+    from hearth_nb.browser.content import wrap_browser_page_for_tool
+
+    url = "https://example.com"
+    page = wrap_browser_page_for_tool(url, "Documentation example domain")
+    opened = classify_tool_result("browser_open", "Opened " + url + "\n\n" + page)
+    unavailable = classify_tool_result("browser_find_links", "Links unavailable on this page")
+    read = classify_tool_result("browser_read", page)
+    observations = [
+        PageObservation("browser_open", url, url, "text", 30, 0),
+        PageObservation("browser_find_links", url, url, "text", 0, 0),
+        PageObservation("browser_read", url, url, "text", 30, 0),
+    ]
+    prompt = f"Open {url} in your browser and tell me what links are on it."
+    final = finalize_turn_reply(
+        prompt,
+        "Here is a link: https://example.com/details",
+        tool_results=[opened, unavailable, read],
+        page_observations=observations,
+    )
+    assert final == MSG_WEB
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Open https://example.com/ in your browser and list the links. Actually, don't open it.",
+            TurnIntent.NAMED_LIST,
+        ),
+        ("Do not use your web browser to open https://example.com and list the links", TurnIntent.NAMED_LIST),
+        (
+            'I wrote "open the site" and want you to list the links in my bookmarks list',
+            TurnIntent.NAMED_LIST,
+        ),
+    ],
+)
+def test_cancelled_or_quoted_link_requests_keep_main_route(
+    browser_flag_on: None, text: str, expected: TurnIntent
+) -> None:
+    assert classify_turn_intent(text) == expected
+    assert not set(route_turn(text).tool_allowlist or ()).intersection(BROWSER_READ_INTENT_TOOLS)
+
+
+@pytest.mark.parametrize("text", ["Open the sitemap", "In your browser, OpenTable reservations"])
+def test_cue_word_boundaries(browser_flag_on: None, text: str) -> None:
+    assert not user_message_wants_browser_read_turn(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open https://example.com/?q=one in your browser",
+        "Open https://example.com/a?b=c in your browser and tell me the title",
+    ],
+)
+def test_browser_cue_accepts_urls_with_query_strings(browser_flag_on: None, text: str) -> None:
+    assert user_message_wants_browser_read_turn(text)
+    assert route_turn(text).tool_allowlist == BROWSER_READ_INTENT_TOOLS
+
+
+def test_in_your_browser_cue_is_linear_on_long_whitespace() -> None:
+    import time
+
+    from hearth_nb.turn_policy import _BROWSER_READ_TURN
+
+    start = time.perf_counter()
+    _BROWSER_READ_TURN.search("In your browser" + " " * 20000 + "explain")
+    assert time.perf_counter() - start < 1.0
