@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import ipaddress
 import json
 import logging
 import math
-from functools import lru_cache
-from http.client import HTTPException
+import time
+from collections import OrderedDict
 from typing import Any
 from urllib.parse import urlparse
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import httpx
 
-from hearth_nb.http_egress import url_targets_loopback_only
 from hearth_nb.intent_router import TurnIntent
 from hearth_nb.intent_router_models import (
     IntentRouterOutput,
@@ -83,6 +82,10 @@ _NANBEIGE_DEFAULT_STOPS = ("<|im_end|>", "<|im_start|>")
 ROUTER_STOP_SEQUENCES = ["}", *_NANBEIGE_DEFAULT_STOPS]
 _MODEL_SHOW_TIMEOUT_SEC = 2.0
 _MODEL_SHOW_MAX_BYTES = 4 * 1024 * 1024
+# HEA-404: failed lookups are retried after a short cooldown so a router that ran
+# while Ollama was still starting picks up the model's real stops once it recovers.
+_MODEL_SHOW_FAILURE_TTL_SEC = 45.0
+_MODEL_SHOW_CACHE_MAX = 32
 
 
 def _ollama_native_base(settings: Any) -> str:
@@ -94,9 +97,15 @@ def _ollama_native_base(settings: Any) -> str:
     return f"http://{host}:{port}"
 
 
-class _NoModelShowRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+def _model_show_host_is_loopback(native_base: str) -> bool:
+    """Same loopback rule as Hearth's Ollama settings: localhost or any loopback IP."""
+    host = (urlparse(native_base).hostname or "").strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _parse_stop_lines(text: object, prefix: tuple[str, ...]) -> tuple[str, ...]:
@@ -122,33 +131,105 @@ def _parse_stop_lines(text: object, prefix: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(stops)
 
 
-@lru_cache(maxsize=32)
-def _lookup_model_stops(native_base: str, model: str) -> tuple[str, ...]:
-    """Read Ollama's model stops, caching empty results when metadata is unavailable."""
+_MODEL_SHOW_STOPS: OrderedDict[tuple[str, str], tuple[str, ...]] = OrderedDict()
+_MODEL_SHOW_FAILURES: OrderedDict[tuple[str, str], float] = OrderedDict()
+
+
+def _model_show_cache_clear() -> None:
+    _MODEL_SHOW_STOPS.clear()
+    _MODEL_SHOW_FAILURES.clear()
+
+
+def _remember_model_show(cache: OrderedDict, key: tuple[str, str], value: object) -> None:
+    cache[key] = value  # type: ignore[assignment]
+    cache.move_to_end(key)
+    while len(cache) > _MODEL_SHOW_CACHE_MAX:
+        cache.popitem(last=False)
+
+
+def _cached_model_stops(key: tuple[str, str]) -> tuple[str, ...] | None:
+    """Cached stops, () while a recent failure is cooling down, or None to look up."""
+    if key in _MODEL_SHOW_STOPS:
+        _MODEL_SHOW_STOPS.move_to_end(key)
+        return _MODEL_SHOW_STOPS[key]
+    failed_at = _MODEL_SHOW_FAILURES.get(key)
+    if failed_at is not None:
+        if time.monotonic() - failed_at < _MODEL_SHOW_FAILURE_TTL_SEC:
+            return ()
+        del _MODEL_SHOW_FAILURES[key]
+    return None
+
+
+def _model_stops_from_show_payload(raw: bytes) -> tuple[str, ...] | None:
+    """Model stops from an /api/show body; None when the body is malformed."""
     try:
-        if not url_targets_loopback_only(native_base):
-            return ()
-        request = Request(
-            f"{native_base}/api/show",
-            data=json.dumps({"model": model}).encode(),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        opener = build_opener(ProxyHandler({}), _NoModelShowRedirect())
-        with opener.open(request, timeout=_MODEL_SHOW_TIMEOUT_SEC) as response:
-            if response.status != 200:
-                return ()
-            raw = response.read(_MODEL_SHOW_MAX_BYTES + 1)
-        if len(raw) > _MODEL_SHOW_MAX_BYTES:
-            return ()
         payload = json.loads(raw)
-    except (OSError, ValueError, HTTPException, RecursionError):
-        return ()
+    except (ValueError, RecursionError):
+        return None
     if not isinstance(payload, dict):
-        return ()
+        return None
     return _parse_stop_lines(payload.get("parameters"), ("stop",)) or _parse_stop_lines(
         payload.get("modelfile"), ("PARAMETER", "stop")
     )
+
+
+async def _fetch_model_stops(native_base: str, model: str) -> tuple[str, ...] | None:
+    """POST /api/show within one overall deadline; None on any failure.
+
+    A separate client is always used (no proxies, no redirects) so the chat client's
+    lifecycle and transport are untouched.
+    """
+    deadline = time.monotonic() + _MODEL_SHOW_TIMEOUT_SEC
+    show_client: httpx.AsyncClient | None = None
+    try:
+        async with asyncio.timeout(_MODEL_SHOW_TIMEOUT_SEC):
+            show_client = httpx.AsyncClient(trust_env=False, follow_redirects=False)
+            request = show_client.build_request(
+                "POST",
+                f"{native_base}/api/show",
+                json={"model": model},
+                timeout=httpx.Timeout(_MODEL_SHOW_TIMEOUT_SEC),
+            )
+            response = await show_client.send(request, stream=True, follow_redirects=False)
+            try:
+                if response.status_code != 200:
+                    return None
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > _MODEL_SHOW_MAX_BYTES:
+                        return None
+            finally:
+                await response.aclose()
+    except Exception:
+        return None
+    finally:
+        if show_client is not None:
+            try:
+                await show_client.aclose()
+            except Exception:
+                pass
+    if time.monotonic() > deadline:
+        return None
+    return _model_stops_from_show_payload(bytes(body))
+
+
+async def _resolve_model_stops(native_base: str, model: str) -> tuple[str, ...]:
+    """Look up the model's own stops per (native base URL, model), with bounded caching."""
+    key = (native_base, model)
+    cached = _cached_model_stops(key)
+    if cached is not None:
+        return cached
+    if not _model_show_host_is_loopback(native_base):
+        _remember_model_show(_MODEL_SHOW_STOPS, key, ())
+        return ()
+    stops = await _fetch_model_stops(native_base, model)
+    if stops is None:
+        _remember_model_show(_MODEL_SHOW_FAILURES, key, time.monotonic())
+        return ()
+    _MODEL_SHOW_FAILURES.pop(key, None)
+    _remember_model_show(_MODEL_SHOW_STOPS, key, stops)
+    return stops
 
 
 def _router_system_prompt(*, schema: dict[str, Any], use_format: bool) -> str:
@@ -366,14 +447,9 @@ async def classify_turn_intent_ollama(
         )
     try:
         if use_prompt_json:
-            try:
-                # Bound the router's wait across both connection and response reads.
-                model_stops = await asyncio.wait_for(
-                    asyncio.to_thread(_lookup_model_stops, native_base, settings.ollama_model),
-                    timeout=_MODEL_SHOW_TIMEOUT_SEC,
-                )
-            except Exception:
-                model_stops = ()
+            # One overall deadline covers connect and read; on expiry the request is
+            # cancelled and its connection closed rather than left running.
+            model_stops = await _resolve_model_stops(native_base, settings.ollama_model)
             resp = await client.post(
                 url,
                 json=_chat_request_body(

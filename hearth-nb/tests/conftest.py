@@ -5,7 +5,6 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator
 from pathlib import Path
-from urllib.error import URLError
 
 import pytest
 
@@ -41,13 +40,13 @@ def _mock_router_model_show(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Keep router tests independent of the local Ollama model metadata."""
     from hearth_nb import intent_router_ollama
 
-    def unavailable(*handlers: object) -> None:
-        raise URLError("Ollama model metadata is mocked in tests")
+    async def unavailable(native_base: str, model: str) -> None:
+        return None
 
-    intent_router_ollama._lookup_model_stops.cache_clear()
-    monkeypatch.setattr(intent_router_ollama, "build_opener", unavailable)
+    intent_router_ollama._model_show_cache_clear()
+    monkeypatch.setattr(intent_router_ollama, "_fetch_model_stops", unavailable)
     yield
-    intent_router_ollama._lookup_model_stops.cache_clear()
+    intent_router_ollama._model_show_cache_clear()
 
 
 @pytest.fixture(autouse=True)
