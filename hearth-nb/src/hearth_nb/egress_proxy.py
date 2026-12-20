@@ -344,6 +344,24 @@ def _selector_ready(sock: socket.socket, events: int, timeout: float) -> bool:
 
 
 _RELAY_CHECK_INTERVAL = 0.25
+_RELAY_IDLE_TIMEOUT = 60.0
+
+
+def _tcp_urgent_pending(sock: socket.socket) -> bool:
+    """TCP urgent (out-of-band) data pending, which select() reported in its error list.
+
+    Uses a non-blocking peek: MSG_DONTWAIT is ignored for MSG_OOB on a socket with a timeout, which would
+    otherwise block the relay for that timeout."""
+    timeout = sock.gettimeout()
+    try:
+        sock.setblocking(False)
+        try:
+            sock.recv(1, socket.MSG_OOB | socket.MSG_PEEK)
+        except OSError:
+            return False
+        return True
+    finally:
+        sock.settimeout(timeout)
 
 
 def _relay_interrupted(pair: list[socket.socket]) -> bool:
@@ -355,10 +373,10 @@ def _relay_interrupted(pair: list[socket.socket]) -> bool:
         try:
             if sock.fileno() < 0:
                 return True
-            sock.recv(1, socket.MSG_OOB | socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            if sock.family in (socket.AF_INET, socket.AF_INET6) and _tcp_urgent_pending(sock):
+                return True
         except OSError:
-            continue  # no urgent data (EINVAL) or socket unusable; the normal recv path handles errors
-        return True
+            return True  # socket unusable
     return False
 
 
@@ -409,7 +427,7 @@ def _relay_sockets(
             for registered in pair:
                 sel.register(registered, selectors.EVENT_READ)
             while True:
-                ready = _relay_ready(sel, pair, 60.0)
+                ready = _relay_ready(sel, pair, _RELAY_IDLE_TIMEOUT)
                 if ready is None or not ready:
                     break
                 for sock in ready:

@@ -484,22 +484,17 @@ def test_relay_sockets_uses_selectors_and_relays_both_directions(monkeypatch: py
 
 def test_relay_sockets_closes_both_sides_on_idle_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(select, "select", _raise_select_fd_limit)
-    timeouts: list[float] = []
-    real_wait = _egress_proxy_mod._selector_wait
-
-    def _short_wait(sel: selectors.BaseSelector, timeout: float) -> list:
-        timeouts.append(timeout)
-        return real_wait(sel, 0.2)
-
-    monkeypatch.setattr(_egress_proxy_mod, "_selector_wait", _short_wait)
+    assert _egress_proxy_mod._RELAY_IDLE_TIMEOUT == 60.0
+    monkeypatch.setattr(_egress_proxy_mod, "_RELAY_IDLE_TIMEOUT", 0.3)
     client_end, left = socket.socketpair()
     right, upstream_end = socket.socketpair()
     with client_end, upstream_end:
         upstream_end.settimeout(5.0)
+        started = time.monotonic()
         thread = _run_relay(left, right)
         thread.join(5.0)
         assert not thread.is_alive()
-        assert timeouts and set(timeouts) == {60.0}
+        assert time.monotonic() - started >= 0.3
         assert upstream_end.recv(16) == b""
         assert _closed(left) and _closed(right)
 
@@ -516,7 +511,12 @@ def test_relay_sockets_closes_selector_on_error(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(selectors, "DefaultSelector", _tracking_selector)
 
-    def _closed_left_ready(sel: selectors.BaseSelector, timeout: float) -> list[socket.socket]:
+    def _closed_left_ready(
+        sel: selectors.BaseSelector,
+        pair: list[socket.socket],
+        timeout: float,
+    ) -> list[socket.socket]:
+        del pair
         del sel, timeout
         left.close()  # registered socket closed underneath the relay: recv raises OSError.
         return [left]
@@ -580,7 +580,9 @@ def test_relay_sockets_works_above_select_fd_limit() -> None:
             assert upstream_end.recv(16) == b"ping"
             upstream_end.sendall(b"pong")
             assert client_end.recv(16) == b"pong"
+            # Close both descriptors of the upstream end so the relay sees EOF.
             upstream_end.close()
+            ballast[-1].close()
             assert client_end.recv(16) == b""
             thread.join(5.0)
             assert not thread.is_alive()
