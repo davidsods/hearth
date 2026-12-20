@@ -260,6 +260,11 @@ def resolve_nb_telegram_token_source(
     cutover_enabled: bool | None = None,
 ) -> TokenSourceRef | None:
     """Token source this hearth-nb run will use (not merely which sources exist on disk)."""
+    # HEA-330: contain fixture runtime paths before any token file is read.
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import check_research_fixture_before_token_lookup
+
+        check_research_fixture_before_token_lookup()
     from hearth_nb.cutover import nb_cutover_enabled
 
     home_path = home if home is not None else Path.home()

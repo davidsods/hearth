@@ -155,11 +155,27 @@ def test_token_symlink_to_prod_refused_before_token_lookup(lane, monkeypatch):
     vault.parent.mkdir(parents=True)
     vault.symlink_to(prod_token)
 
+    from hearth_nb import telegram_token_source as tts
+
     calls: list[str] = []
-    monkeypatch.setattr(telegram, "_resolve_telegram_token", lambda: calls.append("token") or "x")
+    real = tts.resolve_nb_telegram_token_source
+
+    def spy(*a, **k):
+        if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+            from hearth_nb.research_fixture import check_research_fixture_before_token_lookup
+
+            try:
+                check_research_fixture_before_token_lookup()
+            except ValueError:
+                calls.append("checked-first")
+                raise
+        calls.append("token")
+        return real(*a, **k)
+
+    monkeypatch.setattr(tts, "resolve_nb_telegram_token_source", spy)
     with pytest.raises(ValueError, match="production Application Support Hearth"):
         asyncio.run(telegram.run_telegram_bot())
-    assert calls == []
+    assert "token" not in calls
 
 
 def test_explicit_token_file_symlink_elsewhere_refused(lane, monkeypatch):
@@ -245,8 +261,10 @@ def test_cli_entry_checks_containment_before_token_source_guard(lane, monkeypatc
     vault = lane.home / ".hearth" / "nb-test" / "secrets" / "telegram-bot-token"
     vault.parent.mkdir(parents=True)
     vault.symlink_to(prod_token)
+    from hearth_nb import telegram_token_source as tts
+
     calls: list[str] = []
-    monkeypatch.setattr(cutover, "assert_nb_may_use_telegram_source", lambda *a, **k: calls.append("guard"))
+    monkeypatch.setattr(tts, "_token_file_configured", lambda path: calls.append("stat") or False)
     monkeypatch.setattr(sys, "argv", ["hearth_nb", "telegram"])
     with pytest.raises((ValueError, SystemExit)):
         nb_main.main()

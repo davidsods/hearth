@@ -1413,7 +1413,7 @@ def build_telegram_channel(settings: HearthSettings, token: str) -> HearthTelegr
     """In-memory channel. Redirects nanobot's home before any channel import side effect."""
     if not token or not str(token).strip():
         raise RuntimeError("Telegram bot token is empty")
-    settings, _config = bootstrap_hearth_nb(settings)
+    bootstrap_hearth_nb(settings)
     blocked = [
         name
         for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing")
@@ -1839,11 +1839,6 @@ def start_inbound_worker(
 
 
 async def run_telegram_bot() -> None:
-    # HEA-330: contain fixture runtime paths before any token file is read.
-    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
-        from hearth_nb.research_fixture import check_research_fixture_before_token_lookup
-
-        check_research_fixture_before_token_lookup()
     token = _resolve_telegram_token()
     install_log_redaction(token)
     logging.basicConfig(level=os.environ.get("HEARTH_LOG_LEVEL", "INFO"))

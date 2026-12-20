@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 
 
@@ -125,13 +124,8 @@ def main() -> None:
         import asyncio
 
         from hearth_nb.cutover import MissingTelegramToken, assert_nb_may_use_telegram_source
-        try:
-            # HEA-330: the token-source guard stats token files; contain first.
-            # Import only when configured: bootstrap guards run stdlib-only.
-            if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
-                from hearth_nb.research_fixture import check_research_fixture_before_token_lookup
 
-                check_research_fixture_before_token_lookup()
+        try:
             assert_nb_may_use_telegram_source()
         except (MissingTelegramToken, RuntimeError, ValueError) as exc:
             _exit_for_telegram_refusal(exc)
