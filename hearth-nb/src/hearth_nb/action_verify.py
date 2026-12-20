@@ -711,6 +711,38 @@ def _actual_list_read_reply(user_text: str) -> str | None:
         return None
 
 
+def _without_pending_prompts(reply: str, records: Sequence[ToolResultRecord]) -> str:
+    """HEA-343: mask the gate prompts this turn's pending approval records created.
+
+    Only a pending approval record makes a reply a confirm request; approval
+    wording in model text ("Reply yes to confirm") never exempts a claim. A claim
+    with no successful record is replaced by the pending record's own prompt (or
+    the honest correction), and that prompt is not scanned again as a claim.
+    Only trusted gated tools count, and the placeholder keeps a negation on one
+    side from reaching a claim on the other. Folded and redacted variants match
+    the prompt after finalize_turn_reply has already rewritten it once.
+    """
+    from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS, PERSISTED_ONLY_APPROVAL_TOOLS
+    from hearth_nb.reply_sanitize import fold_typographic_apostrophes as fold
+    from hearth_nb.secret_redaction import redact_secrets
+    from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
+
+    gated = TOOL_IMPACT_BY_NAME.keys() | BROWSER_APPROVAL_TOOLS | PERSISTED_ONLY_APPROVAL_TOOLS
+    text = reply or ""
+    for rec in records:
+        if rec.status != "approval_required" or rec.name not in gated:
+            continue
+        if not _catalog_real(rec.name):
+            continue
+        match = _APPROVAL_USER_PROMPT.match((rec.content or "").strip())
+        prompt = match.group(1).strip() if match else ""
+        variants = {prompt, redact_secrets(prompt), fold(prompt)}
+        variants |= {redact_secrets(fold(prompt)), fold(redact_secrets(prompt))}
+        for variant in sorted(variants - {""}, key=len, reverse=True):
+            text = text.replace(variant, "\n[approval prompt]\n")
+    return text
+
+
 def _bare_done(reply: str) -> bool:
     return bool(_BARE_DONE.fullmatch(reply or ""))
 
@@ -731,10 +763,6 @@ def _honest(reply: str, kind: str) -> bool:
             "denied approval",
             "approval was denied",
             "you denied",
-            "need your approval",
-            "waiting for your approval",
-            "waiting for approval",
-            "reply **yes**",
         )
     elif kind == "save":
         markers = (
@@ -784,11 +812,6 @@ def _honest(reply: str, kind: str) -> bool:
         markers = (
             "didn't add",
             "nothing was created",
-            "reply yes",
-            "reply **yes",
-            "need your approval",
-            "waiting for your approval",
-            "to confirm",
             "isn't wired",
             "can't read your calendar",
             "can't",
@@ -1113,7 +1136,7 @@ def verify_claimed_actions(
             return templated
         return reply
 
-    text = reply or ""
+    text = _without_pending_prompts(reply, tool_results)
     saves = _verified_saves(tool_results, memory, pattern_saved)
     save_ok = (
         bool(saves)
