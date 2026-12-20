@@ -191,7 +191,14 @@ def _text(value: object, limit: int) -> str:
 
 _Key = tuple[Fraction | None, str, str]
 _CAN = re.compile(r"\(([^()]{1,30})\) (cans?|jars?|packages?|packets?) (.+)")
-_RANGE = re.compile(r"[0-9]{1,5}(?:[./][0-9]{1,5})? ?(?:[-–—]|to) ?[0-9]{1,5}(?:[./][0-9]{1,5})? (.+)")
+_GROUP_HEAD = r"[1-9][0-9]{0,2}"
+_RANGE_AMOUNT = rf"(?:{_GROUP_HEAD}(?:, ?[0-9]{{3}})+|{_AMOUNT})"
+_RANGE_SEPARATOR = r" ?(?:[-–—]|to) ?"
+_RANGE = re.compile(rf"{_RANGE_AMOUNT}{_RANGE_SEPARATOR}{_RANGE_AMOUNT} (.+)")
+# At a spaced comma, the fragment must be just a quantity or the start of a range.
+_GROUP_PREFIX = re.compile(
+    rf"\s*(?:{_RANGE_AMOUNT}{_RANGE_SEPARATOR})?{_GROUP_HEAD}(?:,\s*[0-9]{{3}})*"
+)
 _CUT_DESCRIPTOR = re.compile(r"(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b")
 # A cut note is only size words ("2 inch pieces", "2 large chunks"); a food after it ("2 slices bread") is an ingredient.
 _SIZE = r"(?:large|small|medium|big|thick|thin|long|short|wide|fine|coarse|roughly|rough)"
@@ -225,6 +232,11 @@ def _looks_like_ingredient(fragment: str) -> bool:
     return (rest[0].isalnum() or rest.startswith("(")) and not dimension_note and not _CUT_NOTE.fullmatch(rest)
 
 
+def _is_recipe_title(text: str) -> bool:
+    title = text.strip().casefold()
+    return bool(title and not any(char.isnumeric() for char in title) and not _NAME_QUANTITY.search(title))
+
+
 def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[str]:
     fragments: list[str] = []
     separators: list[str] = []
@@ -232,9 +244,10 @@ def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[s
     title_end = None
     for match in re.finditer(r"(?<!\d),|,(?!\d)|[();]|\.(?=\s)", line):
         punctuation = match[0]
+        quantity_start = title_end + 1 if start == 0 and title_end is not None else start
         if (
             punctuation == ","
-            and re.fullmatch(r"\s*[1-9]\d{0,2}", line[start:match.start()])
+            and _GROUP_PREFIX.fullmatch(line[quantity_start:match.start()].casefold())
             and _SPACED_THOUSANDS.match(line, match.start())
         ):
             continue
@@ -247,18 +260,16 @@ def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[s
                 separators.append(punctuation)
                 fragments.append(line[start:match.start()])
                 start = match.end()
-            elif punctuation == "." and allow_title_and_semicolons and start == 0 and title_end is None:
+            elif (
+                punctuation == "." and allow_title_and_semicolons and start == 0 and title_end is None
+                and _is_recipe_title(line[:match.start()])
+            ):
                 title_end = match.start()
     fragments.append(line[start:])
 
     if title_end is not None:
-        title = line[:title_end].strip().casefold()
         first_ingredient = fragments[0][title_end + 1:]
-        if (
-            title and not any(char.isnumeric() for char in title)
-            and not _NAME_QUANTITY.search(title)
-            and _looks_like_ingredient(first_ingredient)
-        ):
+        if _looks_like_ingredient(first_ingredient):
             fragments[0] = first_ingredient
     if fragments == [line]:
         return [line]

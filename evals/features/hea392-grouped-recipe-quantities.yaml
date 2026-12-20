@@ -1,0 +1,34 @@
+name: hearth-hea392-grouped-recipe-quantities
+cases:
+  - name: hea392-grouped-range-after-title
+    metadata:
+      source: HEA-392
+      flag: HEARTH_NB_MEAL_PLANNING_ENABLED
+      HEARTH_NB_LISTS_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: '{"dinners": [], "ingredients": [["", "", "sugar"], ["2", "", "eggs"]]}'
+    inputs:
+      prompt: "Turn this recipe into a grocery list: Frosting. 1, 500–2, 000 g sugar, 2 eggs."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Ingredients\n- sugar\n- 2 eggs", "Quantity left off", "1, 500–2, 000 g sugar"]
+          forbid_substrings: ["couldn't read", "Not added"]
+  - name: hea392-grouped-scalar-after-title-preserves-neighbors
+    metadata:
+      source: HEA-392
+      flag: HEARTH_NB_MEAL_PLANNING_ENABLED
+      HEARTH_NB_LISTS_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: '{"dinners": [], "ingredients": [["2", "", "eggs"], ["1", "tbsp", "butter"]]}'
+    inputs:
+      prompt: "Turn this recipe into a grocery list: Frosting. 1, 500 g sugar, 2 eggs, 1 tbsp butter."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Ingredients\n- 2 eggs\n- 1 tbsp butter", "Not added", "1, 500 g sugar"]
+          forbid_substrings: ["couldn't read"]
