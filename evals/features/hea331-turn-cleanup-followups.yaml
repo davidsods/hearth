@@ -1,0 +1,28 @@
+# HEA-331: turn cleanup follow-ups from HEA-326. A normal goal-request turn finishes
+# inside prepare_turn_context (before the pipeline cleanup owner exists) and a normal
+# greeting turn still completes. Cancellation paths are covered by
+# hearth-nb/tests/test_hea331_turn_cleanup_followups.py.
+name: hea331-turn-cleanup-followups
+cases:
+  - name: hea331-goal-request-turn-completes
+    inputs:
+      prompt: "What are my goals?"
+    metadata:
+      source: HEA-331
+      flag: HEARTH_NB_GOALS_ENABLED
+      goals_eval_fixture: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "no saved goals"
+  - name: hea331-normal-greeting-turn-completes
+    inputs:
+      prompt: "Hello"
+    metadata:
+      source: HEA-331
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "Hello"

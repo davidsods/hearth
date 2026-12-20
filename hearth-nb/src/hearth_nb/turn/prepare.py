@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from collections.abc import Iterable
@@ -333,23 +334,37 @@ async def prepare_turn_context(
             from hearth_nb.turn.trace_scope import trace_chat_turn
             from hearth_nb.turn_trace import start_turn
 
-            start_turn()
-            with trace_chat_turn(ctx) as traced:
-                result = run_goal_request(
-                    settings.data_dir, chat_id, request, source_message_id,
-                    can_schedule=trace_channel == "telegram",
-                )
-                if result.is_error:
-                    traced.status = "error"
-                reply = await complete_handler_path(
-                    ctx,
-                    HandlerResult(
-                        reply=redact_secrets(sanitize_assistant_reply(str(result))),
-                        remember_history_plain=True,
-                        close_provider=False,
-                    ),
-                    handler_name="goal_request",
-                )
+            from hearth_nb.turn.completion import teardown_turn
+
+            # HEA-331: this path finishes inside prepare_turn_context, before app.chat
+            # creates the turn provider and before the pipeline's cleanup owner exists.
+            cancellation: asyncio.CancelledError | None = None
+            try:
+                start_turn()
+                with trace_chat_turn(ctx) as traced:
+                    result = run_goal_request(
+                        settings.data_dir, chat_id, request, source_message_id,
+                        can_schedule=trace_channel == "telegram",
+                    )
+                    if result.is_error:
+                        traced.status = "error"
+                    reply = await complete_handler_path(
+                        ctx,
+                        HandlerResult(
+                            reply=redact_secrets(sanitize_assistant_reply(str(result))),
+                            remember_history_plain=True,
+                            close_provider=False,
+                        ),
+                        handler_name="goal_request",
+                    )
+            except asyncio.CancelledError as exc:
+                cancellation = exc
+                raise
+            finally:
+                if not ctx.turn_torn_down:
+                    # Run in this task so ContextVar resets apply to the task that ran chat.
+                    # teardown_turn already drains the browser and provider closes under cancellation.
+                    await teardown_turn(ctx, cancellation=cancellation)
             return ctx, None, False, reply
 
     from hearth_nb import app as hearth_app

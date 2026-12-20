@@ -849,31 +849,31 @@ async def chat(
         reset_prepare_turn_installations,
     )
 
-    if undo_immediate_reply is not None:
-        await reset_prepare_turn_installations(ctx)
-        _mark_direct_chat_confirm_delivered_if_outbound(
-            ctx.approval_gate,
-            chat_id,
-            undo_immediate_reply,
-            trace_channel=trace_channel,
-            user_id=user_id,
-        )
-        return undo_immediate_reply
-    if approval_pending_reply is not None:
-        await reset_prepare_turn_installations(ctx)
-        reply = await complete_approval_pending_path(
-            ctx,
-            approval_pending_reply,
-            redact_send_history=approval_redact_send_history,
-        )
-        _mark_direct_chat_confirm_delivered_if_outbound(
-            ctx.approval_gate,
-            chat_id,
-            reply,
-            trace_channel=trace_channel,
-            user_id=user_id,
-        )
-        return reply
+    if undo_immediate_reply is not None or approval_pending_reply is not None:
+        # HEA-331: these returns never reach the pipeline's cleanup owner, so reset in a
+        # finally that still runs when the turn is cancelled before or during the reset.
+        try:
+            await reset_prepare_turn_installations(ctx)
+            if undo_immediate_reply is not None:
+                reply = undo_immediate_reply
+            else:
+                assert approval_pending_reply is not None
+                reply = await complete_approval_pending_path(
+                    ctx,
+                    approval_pending_reply,
+                    redact_send_history=approval_redact_send_history,
+                )
+            _mark_direct_chat_confirm_delivered_if_outbound(
+                ctx.approval_gate,
+                chat_id,
+                reply,
+                trace_channel=trace_channel,
+                user_id=user_id,
+            )
+            return reply
+        finally:
+            # Idempotent second reset: covers cancellation before or during the reset above.
+            await reset_prepare_turn_installations(ctx)
     try:
         provider = _provider(config, settings)
     except Exception:
