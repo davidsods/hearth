@@ -321,30 +321,24 @@ def _upstream_connect(hostname: str, port: int, token: str = "") -> socket.socke
         raise
 
 
-def _selector_wait(
-    sel: selectors.BaseSelector,
-    timeout: float,
-) -> list[tuple[selectors.SelectorKey, int]]:
-    """Wait up to ``timeout`` seconds (selectors return early, empty, when interrupted by a signal)."""
-    deadline = time.monotonic() + timeout
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return []
-        ready = sel.select(remaining)
-        if ready:
-            return ready
+_RELAY_CHECK_INTERVAL = 0.25
+_RELAY_IDLE_TIMEOUT = 60.0
 
 
 def _selector_ready(sock: socket.socket, events: int, timeout: float) -> bool:
     """Like select.select() on one socket, but without select()'s 1024 FD limit (HEA-352)."""
+    deadline = time.monotonic() + timeout
     with selectors.DefaultSelector() as sel:
         sel.register(sock, events)
-        return bool(_selector_wait(sel, timeout))
-
-
-_RELAY_CHECK_INTERVAL = 0.25
-_RELAY_IDLE_TIMEOUT = 60.0
+        while True:
+            if sock.fileno() < 0:
+                return False  # closed by another thread (e.g. grant revocation); select() failed with EBADF
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            # Wake periodically so a socket closed by another thread is noticed promptly.
+            if sel.select(min(remaining, _RELAY_CHECK_INTERVAL)):
+                return sock.fileno() >= 0
 
 
 def _tcp_urgent_pending(sock: socket.socket) -> bool:

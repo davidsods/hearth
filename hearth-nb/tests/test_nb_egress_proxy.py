@@ -606,3 +606,88 @@ def test_selector_ready_replaces_select_for_upstream_connect(monkeypatch: pytest
         started = time.monotonic()
         assert _egress_proxy_mod._selector_ready(a, selectors.EVENT_READ, 0.2) is False
         assert time.monotonic() - started >= 0.2
+
+
+def test_selector_ready_returns_promptly_when_socket_closed_by_another_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    remote = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    remote.setblocking(False)
+    remote.connect_ex(listener.getsockname())
+    peer, _ = listener.accept()
+    results: list[tuple[bool, float]] = []
+
+    def _wait() -> None:
+        started = time.monotonic()
+        # Not writable until the peer reads; here the grant is revoked (socket closed) instead.
+        results.append((_egress_proxy_mod._selector_ready(remote, selectors.EVENT_READ, 5.0), time.monotonic() - started))
+
+    with listener, peer:
+        thread = threading.Thread(target=_wait, daemon=True)
+        thread.start()
+        time.sleep(0.2)
+        remote.shutdown(socket.SHUT_RDWR)
+        remote.close()  # as PermitRegistry._revoke does
+        thread.join(5.0)
+        assert not thread.is_alive()
+    assert results and results[0][0] is False
+    assert results[0][1] < 2.0
+
+
+def _tcp_pair() -> tuple[socket.socket, socket.socket, socket.socket]:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    client = socket.create_connection(listener.getsockname())
+    server, _ = listener.accept()
+    return listener, server, client
+
+
+def test_relay_closes_tunnel_on_tcp_urgent_data_like_select(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    l1, left, client_end = _tcp_pair()
+    l2, right, upstream_end = _tcp_pair()
+    with l1, l2, client_end, upstream_end:
+        client_end.settimeout(5.0)
+        upstream_end.settimeout(5.0)
+        thread = _run_relay(left, right)
+        client_end.sendall(b"before")
+        assert upstream_end.recv(16) == b"before"
+        upstream_end.sendall(b"U", socket.MSG_OOB)
+        thread.join(5.0)
+        assert not thread.is_alive()
+        assert client_end.recv(16) == b""
+        assert _closed(left) and _closed(right)
+
+
+def test_relay_processes_client_side_before_upstream_when_both_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    # origin/main iterated select()'s readable list, which is ordered like the input pair [left, right].
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    client_end, left = socket.socketpair()
+    right, upstream_end = socket.socketpair()
+    with client_end, upstream_end:
+        client_end.settimeout(5.0)
+        upstream_end.settimeout(5.0)
+        upstream_end.sendall(b"from-upstream")
+        client_end.sendall(b"from-client")
+        time.sleep(0.1)
+        ready = _egress_proxy_mod._relay_ready
+        seen: list[list[int]] = []
+
+        def _record(sel: selectors.BaseSelector, pair: list[socket.socket], timeout: float) -> list[socket.socket] | None:
+            result = ready(sel, pair, timeout)
+            if isinstance(result, list):
+                seen.append([pair.index(sock) for sock in result])
+            return result
+
+        monkeypatch.setattr(_egress_proxy_mod, "_relay_ready", _record)
+        thread = _run_relay(left, right)
+        assert upstream_end.recv(16) == b"from-client"
+        assert client_end.recv(16) == b"from-upstream"
+        client_end.close()
+        thread.join(5.0)
+        assert seen and seen[0] == [0, 1]
