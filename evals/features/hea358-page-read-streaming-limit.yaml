@@ -1,0 +1,47 @@
+name: hea358-page-read-streaming-limit
+cases:
+  - name: hea358-search-reads-page-under-stream-cap-and-cites-it
+    inputs:
+      prompt: "Who calibrated the LUMA telescope? Look it up."
+      hermetic_search_urls:
+        - "https://hearth-eval-search.example/calibration/xxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      web_fixture_url: hearth-eval-search.example/calibration/
+      web_fixture_html: |
+        <title>Calibration Ledger</title>
+        Calibration was completed in May.
+        Tamsin Vale calibrated the LUMA telescope.
+    metadata:
+      source: HEA-358
+      flag: HEARTH_NB_SEARCH_READS_PAGE_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_search_urls_only: true
+      mock_call_tools: [search_web]
+      nb_mock_tool_arguments:
+        search_web:
+          query: "LUMA telescope calibration"
+      mock_reply: "I looked it up and confirmed across multiple sources."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+          forbidden_tools: [research_web_page, browser_open]
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings:
+            - "Tamsin Vale calibrated the LUMA telescope."
+            - |-
+              Sources:
+              - Calibration Ledger (https://hearth-eval-search.example/calibration/

@@ -7,6 +7,7 @@ without this module importing hearth_daemon. Production leaves the hooks unset.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextvars
 import ipaddress
 import random
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, TypeVar
 from urllib.parse import urljoin
 
+import httpcore
 import httpx
 
 from hearth_nb.egress_hosts import SEARCH_WEB_DDGS_BACKENDS
@@ -356,6 +358,10 @@ def _research_page_request_headers() -> dict[str, str]:
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 _MAX_PAGE_HOPS = 8
 _PAGE_TIMEOUT = 8.0
+# Whole read, across redirects and body streaming; _PAGE_TIMEOUT only bounds inactivity.
+_PAGE_WALL_SECONDS = 20.0
+# Worst-case UTF-8 width, so a page cap of max_bytes characters can still fill.
+_PAGE_BYTES_PER_CHAR = 4
 
 
 def _public_page_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -426,6 +432,57 @@ class _PublicPageTransport(httpx.HTTPTransport):
         raise httpx.ConnectError("Page host could not be reached")
 
 
+def _socket_timeout(timeout: float | None) -> float | None:
+    remaining = web_step_timeout()
+    if remaining <= 0:
+        raise httpcore.ReadTimeout("research web step expired")
+    if remaining == float("inf"):
+        return timeout
+    return remaining if timeout is None else min(timeout, remaining)
+
+
+class _DeadlineNetworkStream(httpcore.NetworkStream):
+    """Re-check the deadline on every socket operation, header bytes included."""
+
+    def __init__(self, stream: httpcore.NetworkStream) -> None:
+        self._stream = stream
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, _socket_timeout(timeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, _socket_timeout(timeout))
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(self, ssl_context: Any, server_hostname: str | None = None, timeout: float | None = None):
+        try:
+            timeout = _socket_timeout(timeout)
+        except httpcore.TimeoutException:
+            self._stream.close()  # httpcore does not own this socket yet.
+            raise
+        return _DeadlineNetworkStream(self._stream.start_tls(ssl_context, server_hostname, timeout))
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+
+class _DeadlineNetworkBackend(httpcore.SyncBackend):
+    def connect_tcp(self, host: str, port: int, timeout: float | None = None, local_address=None, socket_options=None):
+        stream = super().connect_tcp(host, port, _socket_timeout(timeout), local_address, socket_options)
+        return _DeadlineNetworkStream(stream)
+
+
+def _with_deadline_sockets(transport: httpx.HTTPTransport) -> httpx.HTTPTransport:
+    # httpx==0.28.1 has no public network_backend option; fail closed if that changes.
+    pool = getattr(transport, "_pool", None)
+    if not hasattr(pool, "_network_backend"):
+        raise httpx.TransportError("page transport cannot enforce the read deadline")
+    pool._network_backend = _DeadlineNetworkBackend()
+    return transport
+
+
 def _url_origin(url: str) -> tuple[str, str, int | None]:
     parsed = httpx.URL(url)
     scheme = parsed.scheme.lower()
@@ -442,12 +499,15 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
     from hearth_nb.http_egress import httpx_client_extra_kwargs
 
     client_options = httpx_client_extra_kwargs()
-    if "proxy" not in client_options:
-        client_options["transport"] = _PublicPageTransport(
+    if (proxy := client_options.pop("proxy", None)) is None:
+        transport = _PublicPageTransport(
             trust_env=False,
             # Two different TLS hostnames can resolve to the same IP.
             limits=httpx.Limits(max_keepalive_connections=0),
         )
+    else:
+        transport = httpx.HTTPTransport(proxy=proxy, trust_env=False)
+    client_options["transport"] = _with_deadline_sockets(transport)
     initial_host = host_from_https_url(url)
     if not initial_host or not public_page_host_allowed(initial_host):
         return HttpsFetchResult(ok=False)
@@ -462,7 +522,15 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
         for _hop in range(_MAX_PAGE_HOPS):
             if web_step_timeout() <= 0:
                 return HttpsFetchResult(ok=False)
-            response = client.get(current)
+            # Identity keeps the byte cap meaningful; compressed bodies could expand per chunk.
+            with client.stream("GET", current, headers={"Accept-Encoding": "identity"}) as response:
+                if response.status_code not in _REDIRECT_STATUS_CODES:
+                    response.raise_for_status()
+                    if response.headers.get("content-encoding", "identity").strip().lower() not in {"", "identity"}:
+                        return HttpsFetchResult(ok=False)
+                    text = _read_page_text(response, max_bytes)
+                    return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
+            # Closed before any blocking redirect bookkeeping; status and headers stay readable.
             if response.status_code in _REDIRECT_STATUS_CODES:
                 if web_step_timeout() <= 0:
                     return HttpsFetchResult(ok=False)
@@ -484,12 +552,25 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
                         cookies.clear()
                 current = next_url
                 continue
-            response.raise_for_status()
-            text = response.text
-            if len(text) > max_bytes:
-                text = text[:max_bytes]
-            return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
     return HttpsFetchResult(ok=False)
+
+
+def _read_page_text(response: httpx.Response, max_chars: int) -> str:
+    """Read at most the capped decoded body, then stop; the caller closes the stream."""
+    cap = max(0, max_chars) * _PAGE_BYTES_PER_CHAR
+    decoder = codecs.getincrementaldecoder(response.encoding or "utf-8")(errors="replace")
+    parts: list[str] = []
+    chars = read = 0
+    for chunk in response.iter_bytes():
+        chunk = chunk[: cap - read]
+        read += len(chunk)
+        parts.append(decoder.decode(chunk))
+        chars += len(parts[-1])
+        if chars >= max_chars or read >= cap:
+            break  # Truncated: no extra read, and no final flush of a cut codepoint.
+    else:
+        parts.append(decoder.decode(b"", final=True))  # Real end of body.
+    return "".join(parts)[:max_chars]
 
 
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
@@ -501,7 +582,13 @@ def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsF
     try:
         if web_step_timeout() <= 0:
             return HttpsFetchResult(ok=False)
-        return _fetch_page_hops(url, max_bytes=max_bytes)
+        deadline = time.monotonic() + _PAGE_WALL_SECONDS
+        outer = WEB_STEP_DEADLINE.get()
+        token = WEB_STEP_DEADLINE.set(deadline if outer is None else min(outer, deadline))
+        try:
+            return _fetch_page_hops(url, max_bytes=max_bytes)
+        finally:
+            WEB_STEP_DEADLINE.reset(token)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code if exc.response is not None else None
         return HttpsFetchResult(ok=False, status_code=code)
