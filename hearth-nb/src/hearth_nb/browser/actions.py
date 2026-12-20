@@ -241,7 +241,8 @@ class _BrowserActionTool(Tool):
             return "" if overlaps(clean) or overlaps(clean[:240]) else clean[:240]
 
         def redact_url(url: str) -> str:
-            return redact(browser_display_url(url))
+            # HEA-346: check the full path (with ";" params) before display shortens it.
+            return "" if overlaps(url.partition("#")[0].partition("?")[0]) else redact(browser_display_url(url))
 
         try:
             page = snapshot.url
@@ -261,7 +262,10 @@ class _BrowserActionTool(Tool):
                 summary += f"\nForm {metadata['method']} {metadata['form_action']}"
             elif element.tag == "a":
                 summary += f"\nLink {destination}"
-            if (not destination or redact_url(action) != destination or overlaps(summary)
+            # HEA-346: refuse if display would shorten the path (";" params, encoded "?"/"#").
+            full_path = action.partition("#")[0].partition("?")[0]
+            if (not destination or redact_url(action) != destination or destination != full_path
+                    or overlaps(summary)
                     or self.kind == "submit" and not form or element.tag == "a" and not element.navigation_url):
                 raise ValueError("Browser summary cannot be displayed")
             user_id = current_approval_user_id("")

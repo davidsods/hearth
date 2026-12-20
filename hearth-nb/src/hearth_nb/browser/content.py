@@ -15,12 +15,39 @@ _UNTRUSTED_START = "HEARTH_UNTRUSTED_PAGE_START"
 _UNTRUSTED_END = "HEARTH_UNTRUSTED_PAGE_END"
 
 
+# HEA-346: cut at the query, fragment, their encoded forms, and ";" path params.
+_DISPLAY_URL_CUT = re.compile(r"[?#;]|%3f|%23", re.IGNORECASE)
+# A scheme and any slashes (browsers accept "https:host" and "https:////host"), or a
+# scheme-relative "//", then the authority up to the path, query or fragment.
+_DISPLAY_URL_AUTHORITY = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*:[/\\]*|[/\\]{2,})([^/\\?#]*)")
+# Page-text URLs end at whitespace, quotes, commas and markup so neighbours never merge across "@".
+_URL_TOKEN = re.compile(r"""(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:[/\\]{2}[^\s"'<>,]*""")
+_BAD_AUTHORITY = re.compile(r"""[\s"'<>,]""")
+
+
 def browser_display_url(url: str | None) -> str:
-    return (url or "").partition("#")[0].partition("?")[0]
+    """URL safe to show: no userinfo, query, fragment, encoded delimiters, or path params."""
+    # Browsers drop tabs/newlines anywhere and trim C0 controls and spaces at the ends.
+    text = re.sub(r"[\t\n\r]", "", url or "").strip("".join(map(chr, range(33))))
+    prefix = authority = ""
+    if match := _DISPLAY_URL_AUTHORITY.match(text):
+        prefix, authority = match[1], match[2].rpartition("@")[2]
+        if _DISPLAY_URL_CUT.search(authority) or _BAD_AUTHORITY.search(match[2]) or "@" in match[2] and not authority:
+            return ""  # Malformed or empty host: show nothing rather than a suffix or another host.
+        text = text[match.end():]
+    # Cut only after the authority so the shown host is never shorter than the real one.
+    return prefix + authority + _DISPLAY_URL_CUT.split(text, maxsplit=1)[0]
 
 
 def sanitize_browser_text(text: str) -> str:
-    return sanitize_document_text(re.sub(r"""[?#][^\s<>"`]+""", "", text or ""))
+    # Keep every line drop the pre-HEA-346 scrub made, so the wider scrub cannot cut into a marker.
+    kept = [line for line in (text or "").splitlines()
+            if not line.strip() or sanitize_document_text(re.sub(r"""[?#][^\s<>"`]+""", "", line))]
+    # HEA-346: show URL-shaped text like browser_display_url. A "?" or "#" followed by a space
+    # ends a sentence, so prose after it stays.
+    # The query/fragment scrub runs first so it still reaches the end of the whitespace token.
+    text = re.sub(r"[?#]\S+", "", "\n".join(kept))
+    return sanitize_document_text(_URL_TOKEN.sub(lambda m: browser_display_url(m[0]), text))
 
 
 def cap_browser_visible_text(text: str, *, limit: int = MAX_BROWSER_VISIBLE_TEXT_CHARS) -> str:

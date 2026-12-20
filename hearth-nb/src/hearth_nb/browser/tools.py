@@ -114,7 +114,8 @@ def _list_page_links(
     lines: list[str] = []
     shown: list[str] = []
     for href, label in state.links:
-        safe_label = " ".join(sanitize_document_text(label).split()) or "(link)"
+        # HEA-346: scrub labels like page text; a trailing "?" or "#" would eat the ": " separator.
+        safe_label = " ".join(sanitize_browser_text(label).split()).rstrip("?#").strip() or "(link)"
         line = f"- {safe_label}: {href}"
         if len(line) + 1 > remaining or sanitize_document_text(line) != line:
             continue
@@ -125,7 +126,11 @@ def _list_page_links(
         lines.append(f"({omitted} more links omitted)")
     body = wrap_browser_page_for_tool(state.url, prefix + "\n".join(lines))
     if shown:
-        scope.note_link_listing(state.url, (href for href in shown if href == browser_display_url(href)), body)
+        # HEA-346: a link counts as shown only if its exact href survived the page scrubber in a row.
+        rows = [row for row in body.splitlines() if row.startswith("- ")]
+        scope.note_link_listing(state.url, (
+            href for href in shown
+            if href == browser_display_url(href) and any(row.endswith(f": {href}") for row in rows)), body)
     return body, len(shown)
 
 
