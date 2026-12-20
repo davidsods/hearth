@@ -73,7 +73,7 @@ def bootstrap_upgrade(
         """#!/bin/bash
 set -eu
 case "$1:$2" in
-    -m:pip) [[ "$3" == install && "$4" == --no-index ]] ;;
+    -m:pip) [[ "$3" == install && "$4" == --no-index ]] && echo pip >> "${0%/*}/pip-calls" ;;
     -m:hearth_nb) [[ "$3" == cutover && "$4" == bootstrap-guard ]] ;;
     *) exec "${0%/*}/python-real" "$@" ;;
 esac
@@ -105,20 +105,20 @@ esac
         guard_python.chmod(0o755)
         (support / ".python-for-venv").write_text(f"{guard_python}\n", encoding="utf-8")
         pip = venv_dir / "bin" / "pip"
-        pip.write_text('#!/bin/bash\n[[ "$1" == install ]]\n', encoding="utf-8")
+        pip.write_text('#!/bin/bash\n[[ "$1" == install ]] && echo pip >> "${0%/*}/pip-calls"\n', encoding="utf-8")
         pip.chmod(0o755)
         command = ["/bin/bash", str(_SCRIPTS / "hearth-nb-bootstrap.sh"), str(_SCRIPTS.parent), str(support)]
 
     def bootstrap() -> subprocess.CompletedProcess[str]:
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
-        if result.returncode == 0 and request.param != "checkout-dispatch":
+        if result.returncode == 0 and request.param == "checkout":
             assert "hearth-nb ready" in result.stdout
         return result
 
     return venv_dir, site_packages, bootstrap
 
 
-def test_upgrade_removes_only_stale_action_fixture(bootstrap_upgrade) -> None:
+def test_upgrade_removes_only_stale_action_fixture(bootstrap_upgrade, request: pytest.FixtureRequest) -> None:
     _, site_packages, bootstrap = bootstrap_upgrade
     browser = site_packages / "hearth_nb" / "browser"
     cache = browser / "__pycache__"
@@ -136,6 +136,16 @@ def test_upgrade_removes_only_stale_action_fixture(bootstrap_upgrade) -> None:
         assert result.returncode == 0, result.stdout + result.stderr
         assert all(not path.exists() for path in stale)
     assert all(path.read_bytes() == b"original bytes" for path in unrelated)
+    if request.node.callspec.params["bootstrap_upgrade"] != "checkout":
+        # An existing venv-nb is cleaned in place, without re-running the package install.
+        assert not (venv_dir_of(site_packages) / "bin" / "pip-calls").exists()
+
+
+def venv_dir_of(site_packages: Path) -> Path:
+    for parent in site_packages.parents:
+        if parent.name == "venv-nb":
+            return parent
+    raise AssertionError(site_packages)
 
 
 def test_upgrade_refuses_symlinked_venv_root(bootstrap_upgrade, tmp_path: Path) -> None:

@@ -369,21 +369,25 @@ bootstrap_nb_venv_if_selected() {
   nb_engine_explicitly_selected || return 0
   local sup="${HOME}/Library/Application Support/Hearth"
   local venv="${sup}/venv-nb"
-  # Run the bundled bootstrap on upgrades so it can migrate an existing venv-nb.
+  local helper=""
+  # Keep main's behavior for an existing venv-nb (no re-bootstrap); only drop the stale module.
+  if [[ -x "${venv}/bin/python" ]]; then
+    [[ ! -L "${venv}" ]] || die "refusing symlinked venv-nb at ${venv}"
+    for helper in "${BUNDLED_NB_ROOT:-}/scripts/lib/hearth-nb-python.sh"       "${CLONE_DIR:-}/scripts/lib/hearth-nb-python.sh" "${SCRIPT_DIR:-/nonexistent}/lib/hearth-nb-python.sh"; do
+      if [[ -f "${helper}" ]]; then
+        # shellcheck source=/dev/null
+        source "${helper}"
+        if declare -F hearth_nb_remove_stale_action_fixture >/dev/null 2>&1; then
+          hearth_nb_remove_stale_action_fixture "${venv}" || return $?
+          break
+        fi
+      fi
+    done
+    return 0
+  fi
   if [[ -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
     log "Bootstrapping hearth-nb venv-nb (hearthEngine=nb)"
     bash "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${BUNDLED_NB_ROOT}" "${sup}"
-    return 0
-  fi
-  if [[ -x "${venv}/bin/python" ]]; then
-    [[ ! -L "${venv}" ]] || die "refusing symlinked venv-nb at ${venv}"
-    if [[ -f "${CLONE_DIR}/scripts/lib/hearth-nb-python.sh" ]]; then
-      # shellcheck source=lib/hearth-nb-python.sh
-      source "${CLONE_DIR}/scripts/lib/hearth-nb-python.sh"
-      if declare -F hearth_nb_remove_stale_action_fixture >/dev/null 2>&1; then
-        hearth_nb_remove_stale_action_fixture "${venv}" || return $?
-      fi
-    fi
     return 0
   fi
   if [[ -f "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" ]]; then

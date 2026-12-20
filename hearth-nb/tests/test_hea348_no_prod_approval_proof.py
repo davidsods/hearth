@@ -119,6 +119,7 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
     parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
     aliases: dict[ast.AST, dict[str, set[str]]] = defaultdict(dict)
     declarations: dict[ast.AST, dict[str, ast.Global | ast.Nonlocal]] = defaultdict(dict)
+    renamed_imports: dict[ast.AST, set[str]] = defaultdict(set)
 
     def binding_scope(scope: ast.AST, name: str) -> ast.AST:
         while scope is not tree:
@@ -136,7 +137,13 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
     def proof_vars(receiver: ast.expr, scope: ast.AST) -> set[str]:
         def lookup(name: str) -> set[str]:
             owner = binding_scope(scope, name)
-            return aliases[owner].get(name, {name} if name in _PROOF_SETTERS else set())
+            found = set(aliases[owner].get(name, set()))
+            # Match main: a name spelled like a proof variable stays tracked even if a
+            # parameter or local binding shadows it, unless it is only an import
+            # renamed from another proof variable (then the import target wins).
+            if name in _PROOF_SETTERS and name not in renamed_imports.get(owner, ()):
+                found.add(name)
+            return found
 
         return _proof_vars(receiver, lookup)
 
@@ -152,6 +159,8 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
                 name = alias.asname or alias.name.split(".")[0]
                 if isinstance(node, ast.ImportFrom) and alias.name in _PROOF_SETTERS:
                     aliases[scope].setdefault(name, set()).add(alias.name)
+                    if alias.asname and alias.asname != alias.name:
+                        renamed_imports[scope].add(name)
                 elif not isinstance(scope, ast.ClassDef):
                     aliases[scope].setdefault(name, set())
         if isinstance(node, ast.arg) or (isinstance(node, ast.ExceptHandler) and node.name):
@@ -291,6 +300,8 @@ def test_only_real_telegram_path_binds_sender_proof_contextvars() -> None:
                 x.set(user)"""),
         "x = _APPROVAL_USER_ID\nclass Binder:\n    x = x\n    x.set(user)",
         "from hearth_nb.approvals import _APPROVAL_USER_ID as proof\ndef bind(proof=proof):\n    proof.set(user)",
+        "def bind(_APPROVAL_USER_ID):\n    _APPROVAL_USER_ID.set(user)",
+        "def bind(_APPROVAL_USER_ID=None):\n    _APPROVAL_USER_ID.set(user)",
         "proof = _APPROVAL_USER_ID\ndef bind(x=proof):\n    x.set(user)",
         "proof = _APPROVAL_USER_ID\ndef bind(*, x=proof):\n    x.set(user)",
         "def outer():\n    proof = _APPROVAL_USER_ID\n    def bind(proof=proof):\n        proof.set(user)",
