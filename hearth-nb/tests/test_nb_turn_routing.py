@@ -486,3 +486,25 @@ def test_hea376_deterministic_mode_unchanged(
     )
 
     assert route.turn_intent == classify_turn_intent(text)
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize(
+    ("text", "model_intent", "web"),
+    [
+        ("Search the web for used bikes. Don't look it up. Don't search for mountain bikes either.", TurnIntent.WEB_RESEARCH, False),
+        ("Look it up in my contacts for Web Design Inc. Don't search for the home number.", TurnIntent.WEB_RESEARCH, False),
+        ("Search the web for mountain bikes and road bikes. Don't search for mountain bikes.", TurnIntent.WEB_RESEARCH, True),
+        ("Look it up on the web. Don't look it up. Search our chat for the score instead. Thanks!", TurnIntent.WEB_RESEARCH, False),
+        ("Look it up on the web. Don't look it up. Search our chat for the score instead. Thanks!", None, False),
+        ("Look it up on the web. Tell me here in chat.", TurnIntent.QUESTION_NO_TOOLS, True),
+        (_HEA376_NARROWING, None, True),
+    ],
+)
+def test_hea376_review_edge_cases(
+    mode: str, text: str, model_intent: TurnIntent | None, web: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_router_model(monkeypatch, model_intent)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert (route.turn_intent == TurnIntent.WEB_RESEARCH) is web

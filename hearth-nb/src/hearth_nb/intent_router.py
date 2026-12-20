@@ -12,8 +12,6 @@ import re
 _EXPLICIT_WEB_LOOKUP = re.compile(
     r"\blook\s+(?:it|that|this|them)\s+up\s+on\s+the\s+(?:web|internet)\b", re.IGNORECASE
 )
-# HEA-376: clause boundaries and a later negated lookup clause ("Don't search for X").
-_LOOKUP_CLAUSE_SPLIT = re.compile(r"[.;!?\n]|—|–|,\s+but\s+", re.IGNORECASE)
 _LOOKUP_CLAUSE_SEP = re.compile(r"([.;!?\n]|—|–|,\s+but\s+)", re.IGNORECASE)
 _NEGATED_LOOKUP_CLAUSE = re.compile(
     r"^(?:(?:please|just|actually|and|so|but|you),?\s+)*"
@@ -29,8 +27,13 @@ _LOOKUP_OBJECT_STOPWORDS = frozenset(
     "web internet online look search google browse check find".split()
 )
 _WEB_MENTION = re.compile(r"\b(?:web|internet|online|google)", re.IGNORECASE)
+_WEB_REQUEST = re.compile(
+    r"\b(?:(?:search|check|look|browse|find)\w*\s+(?:on\s+|in\s+)?(?:the\s+)?(?:web|internet|online)"
+    r"|(?:on|from)\s+the\s+(?:web|internet)|online|google)\b",
+    re.IGNORECASE,
+)
 _PRIVATE_REDIRECT = re.compile(
-    r"\b(?:chat|notes?|files?|folders?|e-?mails?|inbox|calendar|messages?|documents?|"
+    r"\b(?:chat|notes?|files?|folders?|e-?mails?|inbox|calendar|messages?|documents?|contacts?|"
     r"handbook|wiki|drive|desktop|downloads|computer|mac)\b",
     re.IGNORECASE,
 )
@@ -524,15 +527,24 @@ def _lookup_words(text: str) -> set[str]:
     }
 
 
+def _sentence_parts(text: str) -> list[tuple[str, str]]:
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    pieces = _LOOKUP_CLAUSE_SEP.split(fold_typographic_quotes(text))
+    parts = []
+    for i in range(0, len(pieces), 2):
+        if pieces[i].strip():
+            parts.append((pieces[i].strip(), pieces[i + 1] if i + 1 < len(pieces) else ""))
+    return parts
+
+
 def _lookup_clauses(text: str) -> list[str]:
     from hearth_nb.reply_sanitize import fold_typographic_quotes
 
-    folded = fold_typographic_quotes(text)
-    return [c.strip() for c in _LOOKUP_CLAUSE_SPLIT.split(folded) if c.strip()]
+    return [c for c, _sep in _sentence_parts(text)]
 
 
 def _negated_lookup_kind(clause: str, earlier: list[str]) -> str | None:
-    """'narrow' if a negated lookup names something outside the earlier topic, else 'cancel'."""
     match = _NEGATED_LOOKUP_CLAUSE.match(clause)
     if match is None:
         return None
@@ -542,51 +554,39 @@ def _negated_lookup_kind(clause: str, earlier: list[str]) -> str | None:
     previous: set[str] = set()
     for prev in earlier:
         previous |= _lookup_words(prev)
-    return "cancel" if obj <= previous else "narrow"
+    if not obj <= previous:
+        return "narrow"
+    rest = previous - obj
+    coordinated = any(re.search(r"\b(?:and|or)\b|,", prev, re.IGNORECASE) for prev in earlier)
+    return "narrow" if rest and coordinated else "cancel"
 
 
 def later_negation_narrows_lookup(text: str) -> bool:
-    """HEA-376: a later "Don't search for X" narrows an earlier web lookup.
+    """HEA-376: a later "Don't search for X" narrows an earlier explicit web lookup.
 
-    Only an explicit earlier web request ("search the web ...") that is not aimed at a
-    private source can be narrowed, and a later cancellation still wins.
+    Not when the earlier lookup targets a private source or any clause cancels the lookup.
     """
     clauses = _lookup_clauses(text)
-    for i, clause in enumerate(clauses[1:], start=1):
-        if _negated_lookup_kind(clause, clauses[:i]) != "narrow":
-            continue
-        earlier = clauses[:i]
-        if not any(_WEB_MENTION.search(prev) for prev in earlier):
-            return False
-        if any(_PRIVATE_REDIRECT.search(prev) for prev in earlier):
-            return False
-        return not any(
-            _negated_lookup_kind(later, clauses[:j]) == "cancel"
-            for j, later in enumerate(clauses[i + 1 :], start=i + 1)
-        )
-    return False
+    kinds = [_negated_lookup_kind(c, clauses[:j]) for j, c in enumerate(clauses)]
+    if "cancel" in kinds:
+        return False
+    if "narrow" not in kinds[1:]:
+        return False
+    if not any(_WEB_REQUEST.search(c) for c in clauses[:-1]):
+        return False
+    return not any(_PRIVATE_REDIRECT.search(c) for c in clauses[:-1])
 
 
 def later_clause_revises_lookup(text: str) -> bool:
-    """HEA-376: explicit web lookup is followed by a negated lookup or a private redirect."""
     clauses = _lookup_clauses(text)
     for clause in clauses[1:]:
-        if _NEGATED_LOOKUP_CLAUSE.match(clause) or _PRIVATE_REDIRECT.search(clause):
+        if _NEGATED_LOOKUP_CLAUSE.match(clause):
+            return True
+        if _PRIVATE_REDIRECT.search(clause) and re.search(
+            r"\b(?:search|look|check|find|see)\w*\b", clause, re.IGNORECASE
+        ):
             return True
     return False
-
-
-def _sentence_parts(text: str) -> list[tuple[str, str]]:
-    """Sentences paired with the separator that follows them."""
-    from hearth_nb.reply_sanitize import fold_typographic_quotes
-
-    pieces = _LOOKUP_CLAUSE_SEP.split(fold_typographic_quotes(text))
-    parts = []
-    for i in range(0, len(pieces), 2):
-        sentence = pieces[i].strip()
-        if sentence:
-            parts.append((sentence, pieces[i + 1] if i + 1 < len(pieces) else ""))
-    return parts
 
 
 def redirect_after_cancel_drops_web(user_text: str, reply_target_text: str | None = None) -> bool:
@@ -596,17 +596,18 @@ def redirect_after_cancel_drops_web(user_text: str, reply_target_text: str | Non
     deterministic web route; judge the message without that redirect clause instead.
     """
     parts = _sentence_parts(user_text)
+    while len(parts) > 3 and not (
+        _PRIVATE_REDIRECT.search(parts[-1][0]) or _NEGATED_LOOKUP_CLAUSE.match(parts[-1][0])
+    ):
+        parts.pop()
     if len(parts) < 3:
         return False
     last, _sep = parts[-1]
     if not _PRIVATE_REDIRECT.search(last) or _WEB_MENTION.search(last):
         return False
     earlier = [sentence for sentence, _ in parts[:-1]]
-    if not any(
-        _negated_lookup_kind(clause, earlier[:j]) == "cancel" for j, clause in enumerate(earlier)
-    ):
+    if not any(_negated_lookup_kind(c, earlier[:j]) == "cancel" for j, c in enumerate(earlier)):
         return False
-    # Keep the original separators so the deterministic clause splitter still sees them.
     prefix = " ".join(f"{sentence}{sep.strip() or '.'}" for sentence, sep in parts[:-1])
     return classify_turn_intent(prefix, reply_target_text=reply_target_text) != TurnIntent.WEB_RESEARCH
 
@@ -636,7 +637,6 @@ async def resolve_turn_route(
         return route_from_intent(user_text, reply_target_text=reply_target_text)
     try:
         det = classify_turn_intent(user_text, reply_target_text=reply_target_text)
-        # HEA-376: a canceled lookup redirected to chat/notes/files stays off the web.
         redirected = redirect_after_cancel_drops_web(stripped, reply_target_text)
         if redirected:
             det = TurnIntent.QUESTION_NO_TOOLS
@@ -661,7 +661,6 @@ async def resolve_turn_route(
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
             and _EXPLICIT_WEB_LOOKUP.search(stripped)
-            # HEA-376: a multi-clause message may cancel or redirect the lookup later.
             and not later_clause_revises_lookup(stripped)
         ):
             return build_turn_route(user_text, det)
@@ -679,12 +678,17 @@ async def resolve_turn_route(
             if (
                 ollama_intent == TurnIntent.WEB_RESEARCH
                 and web_lookup_vetoed(stripped)
-                # HEA-376: a narrowing "Don't search for X" is not a cancel; trust the model.
                 and not later_negation_narrows_lookup(stripped)
             ):
                 ollama_intent = det
             if redirected and ollama_intent == TurnIntent.WEB_RESEARCH:
                 ollama_intent = TurnIntent.QUESTION_NO_TOOLS
+            if (
+                ollama_intent is None
+                and web_lookup_vetoed(stripped)
+                and later_negation_narrows_lookup(stripped)
+            ):
+                ollama_intent = TurnIntent.WEB_RESEARCH
             if ollama_intent is not None:
                 return build_turn_route(user_text, ollama_intent)
         if mode == "hybrid":
