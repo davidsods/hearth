@@ -199,3 +199,32 @@ def test_numbered_heading_bounds_section_even_when_its_number_repeats_later() ->
     excerpt = excerpt_for(document)
     assert MARKER in excerpt
     assert "COBALT-2082" not in excerpt
+
+
+
+@pytest.mark.parametrize("next_heading", ["Section 3: Mission 2", "## Section 3: Safety 101"])
+def test_numbered_heading_outside_common_numbering_words_bounds_section(next_heading: str) -> None:
+    document = long_section_then(next_heading, "Handbook marker word: COBALT-2082\n")
+    assert section_bounds(QUESTION, document) == (0, document.index(next_heading))
+    excerpt = excerpt_for(document)
+    assert MARKER in excerpt
+    assert "COBALT-2082" not in excerpt
+
+
+def test_contents_entry_with_numbered_title_and_page_inside_section_keeps_answer() -> None:
+    document = (
+        HEADING
+        + "Contents\nSection 3: Training Module 14\nMarker word: PELICAN-7731\n"
+        + FILLER * 550
+        + "Section 3: Training Module\n"
+    )
+    assert "PELICAN-7731" in excerpt_for(document)
+
+
+def test_fallback_keeps_compacted_answer_over_label_followed_by_prose() -> None:
+    document = fallback_document(7950, generic="The handbook marker word:\nSee the glossary.\n").replace(
+        MARKER, "Handbook marker word: PELICAN-7731 (handbook marker word)."
+    )
+    excerpt = excerpt_for(document)
+    assert "[... omitted ...]" in excerpt
+    assert "PELICAN-7731" in excerpt

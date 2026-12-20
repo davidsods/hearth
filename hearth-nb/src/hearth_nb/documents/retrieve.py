@@ -19,21 +19,47 @@ _SECTION_HEADING = re.compile(
 )
 _TOC_LEADERS = re.compile(r"(?:\.[ \t]*){2,}(?:\d+[ \t]*)?$")
 _PAGE_NUMBER_SUFFIX = re.compile(r"[ \t]+\d+[ \t]*$")
-# A trailing number that belongs to the title, as in "Section 3: Phase 2".
-_NUMBERED_TITLE_SUFFIX = re.compile(
-    r"\b(?:phase|part|stage|step|level|tier|round|unit|module|chapter|volume|book|wave|"
-    r"batch|group|team|grade|class|year|quarter|version|revision|edition|block|zone|area|"
-    r"building|wing|floor|room|gate|lot|track|no\.?|number|#)[ \t]+\d+[ \t]*$",
-    re.IGNORECASE,
-)
+_CONTENTS_HEADER = re.compile(r"^[ \t]*(?:table[ \t]+of[ \t]+)?contents[ \t]*:?[ \t]*$", re.IGNORECASE)
+# A title number followed by a page number, as in "Section 3: Phase 2 9".
+_NUMBERED_TITLE_PAGE = re.compile(r"\d[ \t]+\d+[ \t]*$")
+_TRAILING_PAGE = re.compile(r"(?:(?:\.[ \t]*){2,}\d*|[ \t]+\d+)[ \t]*$")
 
 
-def _looks_like_heading(heading: re.Match[str]) -> bool:
+def _is_contents_entry(line: str) -> bool:
+    heading = _SECTION_HEADING.match(line)
+    return heading is not None and bool(
+        _TOC_LEADERS.search(heading["title"]) or _PAGE_NUMBER_SUFFIX.search(heading["title"])
+    )
+
+
+def _in_contents_block(document: str, position: int) -> bool:
+    """Whether the line at position follows a Contents header, past only contents entries."""
+    for line in reversed(document[:position].splitlines()):
+        if not line.strip():
+            continue
+        if _CONTENTS_HEADER.match(line):
+            return True
+        if not _is_contents_entry(line):
+            return False
+    return False
+
+
+def _title_key(heading: re.Match[str]) -> str:
+    title = _TRAILING_PAGE.sub("", heading["title"])
+    return " ".join(re.findall(r"\w+", title.casefold()))
+
+
+def _looks_like_heading(
+    heading: re.Match[str], *, listed_in_contents: bool = False, repeated_title: bool = False
+) -> bool:
     suffix = heading["title"]
-    # Dot leaders mark a contents entry. A bare trailing number is a page number unless
-    # it follows a numbering word, as in "Section 3: Phase 2".
-    if _TOC_LEADERS.search(suffix) or (
-        _PAGE_NUMBER_SUFFIX.search(suffix) and not _NUMBERED_TITLE_SUFFIX.search(suffix)
+    # Dot leaders mark a contents entry. A bare trailing number is a page number when the
+    # line sits in a contents block or repeats a later heading's title; otherwise it is
+    # part of the title, as in "Section 3: Phase 2".
+    if (
+        _TOC_LEADERS.search(suffix)
+        or _NUMBERED_TITLE_PAGE.search(suffix)
+        or (_PAGE_NUMBER_SUFFIX.search(suffix) and (listed_in_contents or repeated_title))
     ):
         return False
     title = suffix.strip()
@@ -52,23 +78,39 @@ def section_bounds(
     (number,) = requested
     top_level = number.split(".", 1)[0]
     first_match = None
-    headings = _SECTION_HEADING.finditer(document)
-    for heading in headings:
-        if heading["number"].casefold() != number:
+    found = list(_SECTION_HEADING.finditer(document))
+    later_titles: set[tuple[str, str]] = set()
+    repeated = [False] * len(found)
+    for index in range(len(found) - 1, -1, -1):
+        key = (found[index]["number"].casefold(), _title_key(found[index]))
+        repeated[index] = key in later_titles
+        if _looks_like_heading(found[index]):
+            later_titles.add(key)
+    is_heading = [
+        _looks_like_heading(
+            heading,
+            listed_in_contents=_in_contents_block(document, heading.start()),
+            repeated_title=repeated[index],
+        )
+        for index, heading in enumerate(found)
+    ]
+    numbers = [heading["number"].casefold() for heading in found]
+    for index, heading in enumerate(found):
+        if numbers[index] != number:
             continue
         if not bounded:
             return heading.start(), len(document)
         if first_match is None:
             first_match = heading.start()
-        if _looks_like_heading(heading):
-            for following in headings:
-                following_number = following["number"].casefold()
+        if is_heading[index]:
+            for following_index in range(index + 1, len(found)):
+                following_number = numbers[following_index]
                 if (
                     following_number != top_level
                     and "." not in following_number
-                    and _looks_like_heading(following)
+                    and is_heading[following_index]
                 ):
-                    return heading.start(), following.start()
+                    return heading.start(), found[following_index].start()
             return heading.start(), len(document)
     if first_match is not None:
         return first_match, len(document)

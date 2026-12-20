@@ -612,6 +612,15 @@ def _passage_end(text: str, passage: re.Match[str]) -> int:
     return passage.end()
 
 
+_VALUE_LINE = re.compile(r"\s*\S*\d\S*\s*")
+
+
+def _ends_with_label_value(passage: str) -> bool:
+    """A label line followed by a short value such as "PELICAN-7731", not a prose sentence."""
+    label, newline, value = passage.rstrip().rpartition("\n")
+    return bool(newline) and bool(_VALUE_LINE.fullmatch(value))
+
+
 def _prefix_match_covers_compacted(passage: str, compact: str, query: str) -> bool:
     """Keep the prefix only if its match covers every query term the compacted passage matched."""
     terms = set(tokenize(query))
@@ -623,7 +632,7 @@ def _prefix_match_covers_compacted(passage: str, compact: str, query: str) -> bo
         return False
     if compacted_terms == prefix_terms:
         # Equal term coverage: keep the compacted answer when it matches the query better.
-        if "\n" in passage and "\n" not in compacted_passage:
+        if _ends_with_label_value(passage) and not _ends_with_label_value(compacted_passage):
             # A label with its value on the next line answers better than a repeated mention.
             return True
         prefix_score, compacted_score = _bm25_scores(query, [passage, compacted_passage])
