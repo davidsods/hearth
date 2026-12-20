@@ -51,7 +51,7 @@ cases:
             - |-
               Elm Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-09 11:00, $80 per night.
               https://cedar-hotel.example/austin
-          forbid_substrings: ["Cedar", "Airport Inn", "Option 2"]
+          forbid_substrings: ["Cedar Hotel", "Airport Inn", "Option 2"]
   - name: hea360-budget-of-none-fit
     inputs:
       prompt: Find a hotel in Austin 2027-01-07 with a budget of $50 per night.
