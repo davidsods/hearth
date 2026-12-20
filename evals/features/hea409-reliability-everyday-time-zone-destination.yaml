@@ -1,0 +1,41 @@
+name: hea409-time-zone-destination
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea409-timezone-pt-london
+    inputs:
+      prompt: What time is 3pm PT on 2 July 2026 in London?
+    metadata:
+      area: everyday
+      engine_supported: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - America/Los_Angeles
+            - Europe/London
+            - "11:00 PM"
+  - name: hea409-dst-gap
+    inputs:
+      prompt: What time is 2:30am ET on 8 March 2026 in London?
+    metadata:
+      area: everyday
+      engine_supported: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - does not exist
+            - America/New_York
+  - name: hea409-ambiguous-ist
+    inputs:
+      prompt: What time is 3pm IST on 2 July 2026 in London?
+    metadata:
+      area: everyday
+      engine_supported: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - Asia/Kolkata
+            - Which time zone

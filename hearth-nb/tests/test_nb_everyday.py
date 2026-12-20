@@ -147,3 +147,29 @@ def test_flag_off_imports_without_everyday_optional_deps(monkeypatch: pytest.Mon
     assert everyday_mod.EVERYDAY_PATH_MARKER == "everyday"
     names = {t.name for t in build_hearth_tool_pool()}
     assert "everyday_compute" not in names
+
+@pytest.mark.parametrize(
+    "prompt,want",
+    [
+        ("What time is 3pm PT on 2 July 2026 in London?", "11:00 PM Europe/London"),
+        ("What time is 2:30am ET on 8 March 2026 in London?", "does not exist"),
+        ("What time is 3pm IST on 2 July 2026 in London?", "Which time zone"),
+    ],
+)
+def test_clock_conversion_in_named_destination_is_not_translation(prompt: str, want: str) -> None:
+    result = _reply(prompt)
+    assert result is not None and result.kind == "timezone"
+    assert want in result.reply
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "What time is 3pm PT on 2 July 2026 in London? Say it in Spanish.",
+        "What time is 3pm PT on 2 July 2026 in London in Spanish?",
+        "What time is 3pm PT on 2 July 2026 in French?",
+        "What time is it in London?",
+    ],
+)
+def test_clock_conversion_change_leaves_unrelated_guards_intact(prompt: str) -> None:
+    assert _reply(prompt) is None
