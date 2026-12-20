@@ -1,0 +1,58 @@
+name: hea373-research-turn-web-cancel
+cases:
+  - name: cancel-web-search-after-research-request
+    inputs:
+      prompt: "Research the history of search engines. Don't search the web."
+    metadata: &cancel_metadata
+      source: HEA-373
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I can give you an overview from general knowledge."
+      nb_hermetic_router_intent: web_research
+    evaluators: &cancel_evaluators
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+      - NbRuntimeRouteExpectation:
+          expected_intent: question_no_tools
+          forbidden_offered_tools: [search_web, research_web_page, research_report]
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page, research_report]
+
+  - name: cancel-lookup-within-research-request
+    inputs:
+      prompt: "Research how sundials work, but don't look it up."
+    metadata: *cancel_metadata
+    evaluators: *cancel_evaluators
+
+  - name: ordinary-research-still-runs
+    inputs:
+      prompt: "Research how sundials work."
+      hermetic_search_urls: [https://hearth-eval-fixture.example/sundial]
+    metadata:
+      source: HEA-373
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "A sundial uses a shadow to indicate the time."
+      nb_search_urls_only: true
+      research_eval_fixture:
+        questions:
+          - How does a sundial indicate the time?
+          - What casts the shadow on a sundial?
+          - How does the shadow change during the day?
+        pages:
+          https://hearth-eval-fixture.example/sundial:
+            html: "<title>Sundials</title><p>A sundial uses a shadow to indicate the time.</p>"
+            claim: "A sundial uses a shadow to indicate the time."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: multi_step_research
+      - ExpectedToolsCheck:
+          require_tools: [research_report]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["https://hearth-eval-fixture.example/sundial"]
