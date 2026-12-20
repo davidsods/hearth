@@ -31,6 +31,7 @@ def _run_browser_listing(
     listing_id="listing", page_url=_URL,
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
