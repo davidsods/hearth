@@ -46,6 +46,7 @@ _NO_FIXTURE_SEARCH = (
 
 class _OutputWithToolTrace(dict[str, Any]):
     tool_calls: list[dict[str, Any]] | None
+    runtime_route: dict[str, Any] | None
 
 
 def install_tool_trace_output_hook() -> None:
@@ -62,6 +63,7 @@ def install_tool_trace_output_hook() -> None:
             return raw
         with_trace = _OutputWithToolTrace(raw)
         with_trace.tool_calls = out.tool_calls
+        with_trace.runtime_route = getattr(out, "runtime_route", None)
         return with_trace
 
     runner.output_to_dict = output_to_dict
@@ -370,6 +372,18 @@ async def run_nb_full_agent_turn(
         out.tool_calls = load_tool_calls_or_none(trace_id, nb_settings)  # type: ignore[attr-defined]
     except Exception:
         out.tool_calls = None  # type: ignore[attr-defined]
+    # HEA-375: keep this turn's resolved route for NbRuntimeRouteExpectation; the eval
+    # data dir is gone from settings by the time evaluators run.
+    out.runtime_route = (  # type: ignore[attr-defined]
+        {
+            "intent": turn.get("intent"),
+            "tool_profile": turn.get("tool_profile"),
+            "tools_offered": turn.get("tools_offered"),
+            "tools_invoked": turn.get("tools_invoked"),
+        }
+        if turn
+        else None
+    )
     return out
 
 

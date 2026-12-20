@@ -1,0 +1,203 @@
+name: hea375-private-vs-public-routing
+cases:
+- name: private-internal-wiki
+  inputs:
+    prompt: Look it up in the internal wiki.
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
+- name: private-employee-handbook
+  inputs:
+    prompt: Look up the vacation policy in the employee handbook.
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
+- name: private-handbook-how-to
+  inputs:
+    prompt: Look up how to request parental leave in the employee handbook
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
+- name: private-chat-not-on-web
+  inputs:
+    prompt: Look up the score in our chat, not on the web
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
+- name: private-wiki-under-benefits
+  inputs:
+    prompt: Look it up in the internal wiki under Benefits
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
+- name: private-our-chat
+  inputs:
+    prompt: Search our chat for the score.
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
+- name: public-backup-apps-on-my-mac
+  inputs:
+    prompt: Look up reviews of backup apps that run on my Mac
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: web_research
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+      require_offered_tools:
+      - search_web
+- name: public-quoted-phrase-meaning
+  inputs:
+    prompt: Look up what 'search our chat' means
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: web_research
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+      require_offered_tools:
+      - search_web
+- name: public-election-results-county
+  inputs:
+    prompt: What are the latest election results in our county?
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: web_research
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+      require_offered_tools:
+      - search_web
+- name: public-best-disk
+  inputs:
+    prompt: Can you find the best disk for backing up photos?
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: web_research
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+      require_offered_tools:
+      - search_web
+- name: public-web-organizing-folders
+  inputs:
+    prompt: Search the web for help organizing my folders.
+  metadata:
+    source: HEA-375
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: web_research
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+      require_offered_tools:
+      - search_web

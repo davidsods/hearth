@@ -230,7 +230,12 @@ def run_nb_fake_ollama_eval(dataset: Path) -> tuple[int, str]:
     v1_url, _native = fake.start()
     try:
         env = _pythonpath_env(os.environ.copy())
-        env.setdefault("HEARTH_INTENT_ROUTER", "deterministic")
+        # HEA-375: datasets that assert the runtime route need the hybrid model router
+        # (scripted per case on the fake Ollama); others keep deterministic routing.
+        if "NbRuntimeRouteExpectation" in dataset.read_text(encoding="utf-8"):
+            env["HEARTH_INTENT_ROUTER"] = "hybrid"
+        else:
+            env.setdefault("HEARTH_INTENT_ROUTER", "deterministic")
         env["HEARTH_EVAL_HERMETIC_ONLY"] = "1"
         env["HEARTH_OLLAMA_BASE_URL"] = v1_url
         env["HEARTH_OLLAMA_MODEL"] = "llama3.2"

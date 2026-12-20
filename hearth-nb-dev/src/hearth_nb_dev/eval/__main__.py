@@ -89,7 +89,13 @@ def register_calendar_write_evaluators() -> None:
 
 def register_nb_routing_evaluators() -> None:
     from hearth_daemon.eval import evaluators as ev_mod
-    from hearth_nb_dev.eval.nb_routing_evaluators import NbIntentRoutingExpectation
+    from hearth_nb_dev.eval.nb_routing_evaluators import (
+        NbIntentRoutingExpectation,
+        NbRuntimeRouteExpectation,
+    )
+
+    if NbRuntimeRouteExpectation not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+        ev_mod.CUSTOM_EVALUATOR_TYPES.append(NbRuntimeRouteExpectation)
 
     if NbIntentRoutingExpectation not in ev_mod.CUSTOM_EVALUATOR_TYPES:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(NbIntentRoutingExpectation)
@@ -351,6 +357,10 @@ def install_stub_flag_lifecycle() -> None:
                         self._nb_browser_inputs = self.case.inputs
                         self.case.inputs = {**self.case.inputs, "prompt": prompt.replace("LOCAL_BROWSER_EVAL_BASE", base)}
             set_injection_case_metadata(meta)
+            if meta.get("nb_hermetic_router_intent"):
+                from hearth_nb_dev.eval.nb_mock_replay import push_fake_ollama_router_intent
+
+                push_fake_ollama_router_intent(str(meta["nb_hermetic_router_intent"]))
             self._nb_recorded_reply_token = None
             self._nb_in_process_recorded_reply_token = None
             self._nb_fake_reply_configured = False
@@ -381,6 +391,10 @@ def install_stub_flag_lifecycle() -> None:
                 self._nb_fake_reply_configured = True
 
         async def teardown(self, result: object = None) -> None:
+            if (self.case.metadata or {}).get("nb_hermetic_router_intent"):
+                from hearth_nb_dev.eval.nb_mock_replay import push_fake_ollama_router_intent
+
+                push_fake_ollama_router_intent(None)
             from hearth_nb_dev.eval.nb_mock_replay import (
                 clear_fake_ollama_recorded_reply,
                 reset_in_process_recorded_reply,

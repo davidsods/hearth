@@ -69,6 +69,8 @@ def _chat(prompt: str) -> None:
 def test_web_turn_sends_search_and_research(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ollama: FakeOllamaServer
 ) -> None:
+    # HEA-375: hybrid re-checks web turns with the model router; script its answer.
+    fake_ollama.state.intent_router_json = json.dumps({"intent": "web_research", "confidence": 0.9})
     _boot(monkeypatch, tmp_path, fake_ollama.base_url)
     _chat("Search the web for Paris weather")
     body = fake_ollama.state.chat_requests[0]
@@ -169,6 +171,8 @@ def test_provider_dump_writes_tools_and_redacts(
 ) -> None:
     _boot(monkeypatch, tmp_path, fake_ollama.base_url)
     dump = tmp_path / "provider.jsonl"
+    # HEA-375: hybrid re-checks web turns with the model router; script its answer.
+    fake_ollama.state.intent_router_json = json.dumps({"intent": "web_research", "confidence": 0.9})
     monkeypatch.setenv("HEARTH_NB_DUMP_PROVIDER_REQUEST", str(dump))
     _chat("Search the web for Paris weather")
     row = json.loads(dump.read_text(encoding="utf-8").splitlines()[0])

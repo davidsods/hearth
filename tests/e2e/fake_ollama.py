@@ -143,6 +143,18 @@ class FakeOllamaServer:
                         state.quote_document = body.get("quote_document") is True
                     self._send_json({"ok": True})
                     return
+                if path == "/hermetic/router-intent":
+                    # HEA-375: script the fake model router's answer for the next case.
+                    body = self._read_json()
+                    intent = body.get("intent")
+                    with state._lock:
+                        state.intent_router_json = (
+                            json.dumps({"intent": str(intent), "confidence": 0.9})
+                            if intent
+                            else DEFAULT_INTENT_ROUTER_JSON
+                        )
+                    self._send_json({"ok": True})
+                    return
                 if path == "/api/chat":
                     body = self._read_json()
                     with state._lock:
