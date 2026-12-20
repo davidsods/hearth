@@ -122,7 +122,7 @@ def test_bare_domain_that_was_fetched_passes() -> None:
         "see e.g. the table",
         "i.e. this",
         "etc.",
-        "report.final",
+        "section.overview",
         "write to me@fabricated.com",
         "https://amber-air.example/fabricated.com/x",
     ],
@@ -141,7 +141,26 @@ def test_bare_domain_detector_ignores_filenames_and_abbreviations(text: str) -> 
         ("see fabricated.com", ["https://fabricated.com"]),
         ("(fabricated.org).", ["https://fabricated.org"]),
         ("visit example.co.uk/page", ["https://example.co.uk/page"]),
+        ("see fabricated.dog/x", ["https://fabricated.dog/x"]),
+        ("fabricated.com?x=1", ["https://fabricated.com?x=1"]),
+        ("(fabricated.com/x).", ["https://fabricated.com/x"]),
+        ("[fabricated.com/x]", ["https://fabricated.com/x"]),
     ],
 )
 def test_bare_domain_detector_finds_linkified_domains(text: str, expected: list[str]) -> None:
     assert bare_domain_citations(text) == expected
+
+
+def test_bare_domain_query_only_is_not_the_homepage() -> None:
+    reply = _report([_A, _B, _C]) + "\nbirch-air.example?x=1"
+    assert _failed(_evaluate(reply, _fetch_calls([_A, _B, _C])))
+
+
+def test_parenthesized_bare_domain_matches_fetch() -> None:
+    reply = _report([_A, _B, _C]) + "\n(birch-air.example/baggage)."
+    assert _evaluate(reply, _fetch_calls([_A, _B, _C])) is True
+
+
+def test_triple_slash_authority_fails_closed() -> None:
+    cited = ["https:///amber-air.example/baggage", _B, _C]
+    assert _failed(_evaluate(_report(cited), _fetch_calls([_A, _B, _C])))
