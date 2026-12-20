@@ -40,8 +40,8 @@ _MONTH_DAY = (
     r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?"
     r"|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?"
 )
-_DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}(?:/\d{{4}})?(?!/)|{_MONTH_DAY}(?:,?\s+\d{{4}})?)\b"
-_DAY = rf"(?:{_DATE}|(?:next\s+)?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)"
+_DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}(?:/\d{{4}}|/\d{{2}})?(?!/)|{_MONTH_DAY}(?:,?\s+\d{{4}})?)\b"
+_DAY = rf"(?:{_DATE}|(?:next\s+)?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b|today\b|tomorrow\b)"
 _DATES = re.compile(
     rf"\b(?P<start>{_DAY})\s*(?:\b(?:to|through|until|and)\b|[-–—])\s*"
     rf"(?P<end>{_DAY}|\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b)(?![\d:/])", re.I
@@ -49,7 +49,16 @@ _DATES = re.compile(
 _PRICE = re.compile(r"([$€£¥]|\b(?:USD|EUR|GBP|CAD|AUD))\s*(\d+(?:,\d{3})*(?:\.\d+)?)"
                     r"(?:\s*(/\s*night\b|per night\b|nightly\b))?", re.I)
 _CAP_WORD = r"under|below|max(?:imum)?|up to|at most"
-_CAP = re.compile(rf"\b(?:(total)\s+)?({_CAP_WORD})\s+{_PRICE.pattern}(?:\s+(total)\b)?", re.I)
+_CAP = re.compile(rf"\b(?:(total)\s+)?({_CAP_WORD}|budget(?:\s+of)?)\s+{_PRICE.pattern}(?:\s+(total)\b)?", re.I)
+_BUDGET_CAP = re.compile(rf"{_PRICE.pattern}\s+(?:(total)\s+)?budget\b", re.I)
+_DOWNTOWN = re.compile(r"\b(?:downtown|city cent(?:re|er))\b", re.I)
+def _year(phrase: str) -> int | None:
+    # A trailing two-digit number is a year only in M/D/YY (e.g. 1/7/27), never the day in M/D.
+    if m := re.search(r"[ /](\d{4})$", phrase):
+        return int(m[1])
+    if phrase.count("/") == 2 and (m := re.search(r"/(\d{2})$", phrase)):
+        return 2000 + int(m[1])
+    return None
 _CLOCK = re.compile(
     r"(?:(?<![\d:+-])\b(\d{1,2}):([0-5]\d)(?:\s*([ap]\.?m)\.?)?"
     r"|\b(\d{1,2})\s*([ap]\.?m)\.?)(?P<offset>\s*(?:UTC|GMT)?[+-]\d{2}:?\d{2}|Z)?"
@@ -62,7 +71,7 @@ _STAY = re.compile(
 _EXCLUDE = r"no|avoid|without|excluding|skip|not|except"
 _NO_RED_EYE = re.compile(rf"\b(?:{_EXCLUDE})\s+(?:any\s+)?(?:red[- ]?eyes?|overnight)\b", re.I)
 _PLACE_END = re.compile(
-    rf"\b(?:{_DAY}|and|with|on|for|between|depart(?:s|ure)?|total|{_EXCLUDE}|{_CAP_WORD}|(?:just|only|top|best)\s+(?:one|two|1|2))\b|[,;!?]|\.(?:\s|$)", re.I
+    rf"\b(?:{_DAY}|and|with|on|for|between|depart(?:s|ure)?|total|{_EXCLUDE}|{_CAP_WORD}|(?:just|only|top|best)\s+(?:one|two|1|2)|near|downtown|city\s+cent(?:re|er)|budget)\b|[$€£¥]|[,;!?]|\.(?:\s|$)", re.I
 )
 # Elsewhere the quote must give an offset for each clock used in the calendar.
 _PLACES = {"sfo": "san francisco", "aus": "austin", "bos": "boston"}
@@ -118,8 +127,8 @@ def _resolve_date(phrase: str, reference: date, year: int | None = None) -> date
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", phrase):
             return date.fromisoformat(phrase)
-        if explicit := re.search(r"[ /](\d{4})$", phrase):
-            year = int(explicit[1])
+        if (explicit := _year(phrase)) is not None:
+            year = explicit
         day = _resolve_day_phrase(phrase, date(year, 1, 1) if year else reference)
         return day.replace(year=day.year + 1) if day and phrase.count("/") == 1 and not year and day < reference else day
     except ValueError:
@@ -128,10 +137,10 @@ def _resolve_date(phrase: str, reference: date, year: int | None = None) -> date
 
 def _date_range(match: re.Match[str], reference: date) -> tuple[date, date] | None:
     first, last = match["start"], match["end"]
-    year = re.search(r"[ /](\d{4})$", last)
+    year = _year(last)
     if re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?", last, re.I):
         last = f"{first.split()[0]} {last}"
-    start = _resolve_date(first, reference, int(year[1]) if year else None)
+    start = _resolve_date(first, reference, year)
     end = _resolve_date(last, start) if start else None
     return (start, end) if start and end and start <= end else None
 
@@ -175,7 +184,9 @@ def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple
 
 
 def _within_budget(topic: str, listings: list[Listing], hotel: Listing | None) -> bool:
-    for prefix, bound, currency, amount, nightly, suffix in _CAP.findall(topic):
+    caps = [cap[:6] for cap in _CAP.findall(topic)]
+    caps += [("", "budget", currency, amount, nightly, total) for currency, amount, nightly, total in _BUDGET_CAP.findall(topic)]
+    for prefix, bound, currency, amount, nightly, suffix in caps:
         total = prefix or suffix
         prices = [max(Decimal(value.replace(",", "")) * ((item.end.date() - item.start.date()).days if rate and total else 1)
                       if unit.upper() == currency.upper() else Decimal("Infinity")
@@ -199,7 +210,8 @@ def _shortlist(topic: str, selected: TripSelection, pages: dict[str, str]) -> li
     stay = _STAY.search(topic, hotel_request.end()) if hotel_request else None
     area = _place(topic[stay.end():]) if stay else ""
     origin, destination = _route(topic[mode.end():]) if mode else ("", area)
-    if not destination or (stay and stay["downtown"] and area and area != destination):
+    downtown = bool(_DOWNTOWN.search(topic))
+    if not destination or (downtown and area and area != destination):
         return []
     hotel_place = f"{area} in {destination}" if area and area != destination else destination
     count = re.search(r"\b(?:(?:just|only|top|best)\s+(one|two|1|2)|(one|two|1|2)\s+(?:best\s+)?(?:options?|choices?)\b)\b", topic, re.I)
@@ -230,7 +242,7 @@ def _shortlist(topic: str, selected: TripSelection, pages: dict[str, str]) -> li
             location = _STAY.search(hotel.quote)
             if (not location or re.search(r"\b(?:not|outside|far from)\b", hotel.quote[:location.start()], re.I)
                     or _place(hotel.quote[location.end():]) != hotel_place
-                    or (stay and stay["downtown"] and not location["downtown"])
+                    or (downtown and not location["downtown"])
                     or not _listing_supported(hotel, pages, () if legs else (destination, destination))
                     or legs and (legs[0].end.date(), legs[-1].start.date()) != (hotel.start.date(), hotel.end.date())):
                 continue
