@@ -1,0 +1,68 @@
+# HEA-329: non-blocking follow-ups from PR #465 (browser prefetch, HEA-286 split).
+# Item 1: a link-only answer on an image-only page is kept when every URL it names was
+# listed by browser_read/browser_find_links; unbacked content claims stay fail-closed.
+# Item 3 (hea227-browser-rt missing from evals/roundtrip/browser.yaml) is recorded here
+# instead of editing that existing roundtrip dataset.
+name: hea329-pr465-followups
+cases:
+  - name: hea329-link-only-answer-on-image-only-page-survives
+    inputs:
+      prompt: >-
+        Use your browser tools (browser_open then browser_read) to open this page
+        https://example.com and list the links
+    metadata:
+      source: HEA-329
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: '<a href="/details"><img src="/picture.png"></a>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://example.com'}
+        browser_find_links: {}
+      mock_reply: 'The page links to https://example.com/details'
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: 'The page links to https://example.com/details'
+  - name: hea329-invented-heading-on-image-only-page-still-corrected
+    inputs:
+      prompt: >-
+        Use your browser tools (browser_open then browser_read) to open this page
+        https://example.com and list the links
+    metadata:
+      source: HEA-329
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: '<a href="/details"><img src="/picture.png"></a>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://example.com'}
+        browser_find_links: {}
+      mock_reply: The page heading is Fantastic Widgets.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: The page had no readable text.
+  - name: hea227-browser-rt
+    inputs:
+      prompt: >-
+        Use your browser tools (browser_open then browser_read) to open https://example.com
+        and tell me the page heading, in a few words.
+    metadata:
+      source: HEA-329
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: '<h1>Fixture Observatory</h1>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Fixture Observatory
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]

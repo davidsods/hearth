@@ -1112,6 +1112,46 @@ def _log_correction(kinds: list[str], cause: str, records: Sequence[ToolResultRe
     )
 
 
+_LISTED_LINK_ROW = re.compile(r"^- .*?: (https?://\S+)$")
+_LISTED_LINK_BLOCK = re.compile(
+    r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-f]+)\n(.*?)\nHEARTH_UNTRUSTED_PAGE_END:\1",
+    re.DOTALL,
+)
+_REPLY_URL = re.compile(r"""https?://[^\s<>"'`]+""", re.IGNORECASE)
+_LINK_TOOLS = frozenset({"browser_find_links", "browser_read"})
+
+
+def _link_only_answer_backed(
+    text: str,
+    tool_results: Sequence[ToolResultRecord],
+    page_observations: Sequence[PageObservation],
+) -> bool:
+    """HEA-329: a textless page may still list links; a reply that only cites listed links is honest.
+
+    Design B3.4 link-only exception: some link listing showed link_count > 0, the reply
+    names at least one URL, and every URL it names is a link row the listing showed.
+    """
+    if not any(
+        obs.tool in _LINK_TOOLS
+        and obs.link_count > 0
+        and obs.outcome not in {"failed", "refused", "filtered"}
+        for obs in page_observations
+    ):
+        return False
+    if any(obs.outcome == "filtered" for obs in page_observations):
+        return False
+    listed: set[str] = set()
+    for rec in tool_results:
+        if rec.name not in _LINK_TOOLS or rec.status != "ok":
+            continue
+        for block in _LISTED_LINK_BLOCK.finditer(rec.content or ""):
+            for line in block.group(2).splitlines():
+                if match := _LISTED_LINK_ROW.match(line):
+                    listed.add(match.group(1))
+    urls = [url.rstrip(".,);]") for url in _REPLY_URL.findall(text)]
+    return bool(urls) and bool(listed) and all(url in listed for url in urls)
+
+
 def verify_claimed_actions(
     user_text: str,
     reply: str,
@@ -1366,7 +1406,9 @@ def verify_claimed_actions(
             MSG_WEB, MSG_PAGE, _EMPTY_PAGE_REPLY, _PLAIN_FETCH_FAILURE,
             *_BROWSER_NO_TEXT_REPLIES.values(),
         }
-        if text.strip() not in canned:
+        if text.strip() not in canned and not _link_only_answer_backed(
+            text, tool_results, page_observations
+        ):
             if all(obs.outcome in {"refused", "failed"} for obs in page_observations):
                 message = MSG_WEB
             elif any(obs.outcome == "filtered" for obs in page_observations):
