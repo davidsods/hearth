@@ -139,6 +139,128 @@ def test_turn_only_exports_explicit_context_size(
     assert os.environ.get(env_key) == ambient_num_ctx
 
 
+def _clear_num_ctx_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop every case variant: daemon Settings reads env keys case-insensitively."""
+    for key in list(os.environ):
+        if key.upper() == "HEARTH_OLLAMA_NUM_CTX":
+            monkeypatch.delenv(key, raising=False)
+
+
+def _install_num_ctx_probe(monkeypatch: pytest.MonkeyPatch, seen: list[tuple[str | None, int]]):
+    """Record the env value and the effective nb context size resolved during the turn."""
+
+    async def fake_chat(prompt: str, *, settings: object = None, **kwargs: object) -> str:
+        del prompt, kwargs
+        from hearth_nb.app import resolve_num_ctx
+
+        effective = resolve_num_ctx()
+        assert getattr(settings, "ollama_num_ctx", effective) == effective
+        seen.append((os.environ.get("HEARTH_OLLAMA_NUM_CTX"), effective))
+        return "Hi there."
+
+    monkeypatch.setattr("hearth_nb.app.chat", fake_chat)
+
+
+@pytest.mark.parametrize(
+    ("configured_num_ctx", "ambient_num_ctx", "expected_effective"),
+    [
+        (None, None, 32768),  # unset: nb picks the 48 GiB RAM tier
+        (None, "16384", 16384),  # unset: ambient env wins over the RAM tier
+        ("8192", None, 8192),
+        ("4096", "32768", 4096),  # explicit daemon 4096 is exported as-is
+    ],
+)
+def test_turn_runs_with_effective_nb_context_size(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configured_num_ctx: str | None,
+    ambient_num_ctx: str | None,
+    expected_effective: int,
+) -> None:
+    _env(monkeypatch, tmp_path)
+    env_key = "HEARTH_OLLAMA_NUM_CTX"
+    monkeypatch.setenv("HEARTH_INSTALL_RAM_GB", "48")
+    _clear_num_ctx_env(monkeypatch)
+    with monkeypatch.context() as settings_env:
+        if configured_num_ctx is not None:
+            settings_env.setenv(env_key, configured_num_ctx)
+        settings = Settings(data_dir=tmp_path / "settings-placeholder", _env_file=None)
+    if ambient_num_ctx is not None:
+        monkeypatch.setenv(env_key, ambient_num_ctx)
+
+    runtime = _runtime(tmp_path)
+    runtime.config.settings = settings
+    seen: list[tuple[str | None, int]] = []
+    _install_num_ctx_probe(monkeypatch, seen)
+
+    _run(runtime, "Hello!", _DaemonTrace())
+
+    assert [effective for _, effective in seen] == [expected_effective]
+    assert os.environ.get(env_key) == ambient_num_ctx
+
+
+@pytest.mark.parametrize(
+    ("daemon_num_ctx", "expected_env", "expected_effective"),
+    [(4096, None, 32768), (16384, "16384", 16384)],
+)
+def test_settings_without_model_fields_set_use_non_default_as_explicit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    daemon_num_ctx: int,
+    expected_env: str | None,
+    expected_effective: int,
+) -> None:
+    _env(monkeypatch, tmp_path)
+    env_key = "HEARTH_OLLAMA_NUM_CTX"
+    monkeypatch.setenv("HEARTH_INSTALL_RAM_GB", "48")
+    _clear_num_ctx_env(monkeypatch)
+    runtime = _runtime(tmp_path)
+    settings = runtime.config.settings
+    assert not hasattr(settings, "model_fields_set")
+    settings.ollama_num_ctx = daemon_num_ctx
+    seen: list[tuple[str | None, int]] = []
+    _install_num_ctx_probe(monkeypatch, seen)
+
+    _run(runtime, "Hello!", _DaemonTrace())
+
+    assert seen == [(expected_env, expected_effective)]
+    assert os.environ.get(env_key) is None
+
+
+@pytest.mark.parametrize("ambient_num_ctx", [None, "16384"])
+def test_failed_turn_restores_num_ctx_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ambient_num_ctx: str | None,
+) -> None:
+    _env(monkeypatch, tmp_path)
+    env_key = "HEARTH_OLLAMA_NUM_CTX"
+    _clear_num_ctx_env(monkeypatch)
+    with monkeypatch.context() as settings_env:
+        settings_env.setenv(env_key, "8192")
+        settings = Settings(data_dir=tmp_path / "settings-placeholder", _env_file=None)
+    assert "ollama_num_ctx" in settings.model_fields_set
+    if ambient_num_ctx is not None:
+        monkeypatch.setenv(env_key, ambient_num_ctx)
+
+    runtime = _runtime(tmp_path)
+    runtime.config.settings = settings
+    seen_during_turn: list[str | None] = []
+
+    async def raising_chat(prompt: str, **kwargs: object) -> str:
+        del prompt, kwargs
+        seen_during_turn.append(os.environ.get(env_key))
+        raise RuntimeError("synthetic nb turn failure")
+
+    monkeypatch.setattr("hearth_nb.app.chat", raising_chat)
+
+    with pytest.raises(RuntimeError, match="synthetic nb turn failure"):
+        _run(runtime, "Hello!", _DaemonTrace())
+
+    assert seen_during_turn == ["8192"]
+    assert os.environ.get(env_key) == ambient_num_ctx
+
+
 def test_output_uses_nb_trace_tools_and_id(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
