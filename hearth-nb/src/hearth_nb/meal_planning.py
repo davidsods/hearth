@@ -196,10 +196,13 @@ _CUT_DESCRIPTOR = re.compile(r"(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cube
 # A cut note is only size words ("2 inch pieces", "2 large chunks"); a food after it ("2 slices bread") is an ingredient.
 _SIZE = r"(?:large|small|medium|big|thick|thin|long|short|wide|fine|coarse|roughly|rough)"
 _CUT_NOTE = re.compile(
-    rf"(?:(?:{_SIZE}|inch(?:es)?|cm|mm)\b[ -]*)*(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b[\s.]*"
+    # Size words or a parenthetical note may follow the cut term ("2 inches long", "2-inch pieces (chopped)").
+    rf"(?:(?:{_SIZE}|inch(?:es)?|cm|mm)\b[ -]*)*(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b"
+    rf"(?:[ -]*{_SIZE}\b)*(?:\s*\([^()]*\))?[\s.]*"
 )
 # "1, 500" is a spaced thousands separator, not a list comma.
-_SPACED_THOUSANDS = re.compile(r"(?<=\d),\s+(?=\d{3}(?!\d))")
+# Only a leading quantity is grouped ("1, 500 g"); a name ending in digits ("flour type 00, 500 g") is not.
+_SPACED_THOUSANDS = re.compile(r",\s+\d{3}(?!\d)")
 _CUT_SEPARATOR = re.compile(rf"(?<=\d)[ -]*(?={_CUT_DESCRIPTOR.pattern})")
 
 
@@ -226,7 +229,11 @@ def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[s
     title_end = None
     for match in re.finditer(r"(?<!\d),|,(?!\d)|[();]|\.(?=\s)", line):
         punctuation = match[0]
-        if punctuation == "," and _SPACED_THOUSANDS.match(line, match.start()):
+        if (
+            punctuation == ","
+            and re.fullmatch(r"\s*[1-9]\d{0,2}", line[start:match.start()])
+            and _SPACED_THOUSANDS.match(line, match.start())
+        ):
             continue
         if punctuation == "(":
             depth += 1

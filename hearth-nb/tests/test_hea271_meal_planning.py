@@ -1,5 +1,6 @@
 from hearth_nb.lists.runtime import get_lists_store
 
+import pytest
 from test_hea235_meal_planning import _chat, _output, model
 from hearth_nb.meal_planning import _recipe_lines
 
@@ -52,3 +53,29 @@ def test_recipe_line_splitting_for_review_minors():
     assert _recipe_lines("1 cup flour, 1, 500 g sugar") == ["1 cup flour", " 1, 500 g sugar"]
     # Cut notes without a food still stay attached to the previous ingredient.
     assert _recipe_lines("1 lb potatoes, 2 thick slices, 2 eggs") == ["1 lb potatoes, 2 thick slices", " 2 eggs"]
+
+
+@pytest.mark.parametrize("recipe, amount, unit, name", [
+    ("1 lb carrots, 2 inches long, 2 eggs", "1", "lb", "carrots, 2 inches long"),
+    ("Soup\n1 lb carrots, 2 inches long\n2 eggs", "1", "lb", "carrots, 2 inches long"),
+    (
+        "1 lb potatoes, 2-inch pieces (roughly chopped), 2 eggs",
+        "1", "lb", "potatoes, 2-inch pieces (roughly chopped)",
+    ),
+])
+def test_cut_notes_with_trailing_size_words_or_parentheses_stay_attached(model, recipe, amount, unit, name):
+    model.chat.return_value = _output([], [[amount, unit, name], ["2", "", "eggs"]])
+
+    reply = _chat(f"Turn this recipe into a grocery list: {recipe}")
+
+    assert "Added 2" in reply
+    assert _groceries() == [f"{amount} {unit} {name}", "2 eggs"]
+
+
+def test_list_comma_after_name_ending_in_digits_still_splits(model):
+    model.chat.return_value = _output([], [["1", "cup", "flour type 00"], ["500", "g", "sugar"], ["2", "", "eggs"]])
+
+    reply = _chat("Turn this recipe into a grocery list: 1 cup flour type 00, 500 g sugar, 2 eggs")
+
+    assert "Added 3" in reply
+    assert _groceries() == ["1 cup flour type 00", "500 g sugar", "2 eggs"]
