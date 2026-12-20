@@ -1125,14 +1125,20 @@ _WORD = re.compile(r"[^\W_]+")
 # Words a reply may use besides the URLs and labels of links the page listing showed.
 _LINK_ANSWER_WORDS = frozenset(
     "a an and are as at below by for found from here i in is it its link links list listed of on "
-    "only or page pages see that the there these this to with you your".split()
+    "or page pages see that the there these this to with you your".split()
 )
 _PAGE_OPEN_TOOLS = frozenset({"browser_open", "browser_prefetch"})
 
 
-def _reply_url(token: str) -> str:
-    """Drop sentence punctuation a reply puts after a URL; brackets stay, so matching is exact."""
-    return token.rstrip(".,;:!?")
+def _reply_url(token: str, text: str) -> str:
+    """Normalize one URL token from a reply; "!" stays because it can belong to the URL.
+
+    Sentence punctuation "." "," ";" ":" is dropped. A trailing ")" is dropped only for a
+    Markdown link "[label](url)", never inside "<...>" or other delimiters.
+    """
+    if token.endswith(")") and f"]({token}" in text:
+        token = token[:-1]
+    return token.rstrip(".,;:")
 
 
 def _current_page_url(page_observations: Sequence[PageObservation]) -> str | None:
@@ -1169,12 +1175,20 @@ def _link_only_answer_backed(
         for obs in page_observations
     ):
         return False
+    from hearth_nb.browser.content import browser_display_url
+
+    # Listing headers show the display form of the page URL (no query or fragment).
+    shown_page = browser_display_url(page).strip()
+    # Only listings made since the last open count: reopening the same URL captures it anew.
+    last_open = max(
+        (i for i, rec in enumerate(tool_results) if rec.name == "browser_open"), default=-1
+    )
     listed: dict[str, str] = {}
-    for rec in tool_results:
+    for rec in tool_results[last_open + 1 :]:
         if rec.name not in _LINK_TOOLS or rec.status != "ok":
             continue
         block = _LISTED_LINK_BLOCK.match((rec.content or "").strip())
-        if block is None or block["page"] != page:
+        if block is None or block["page"] != shown_page:
             continue
         for line in block["body"].splitlines():
             if match := _LISTED_LINK_ROW.match(line):
@@ -1182,7 +1196,7 @@ def _link_only_answer_backed(
     if not listed:
         return False
     tokens = _REPLY_URL.findall(text)
-    urls = [_reply_url(token) for token in tokens]
+    urls = [_reply_url(token, text) for token in tokens]
     if not urls or not all(url in listed for url in urls):
         return False
     rest = _REPLY_URL.sub(" ", text).casefold()
