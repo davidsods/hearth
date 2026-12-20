@@ -57,8 +57,13 @@ _MODEL_RESULT_LIMIT = 4_000
 def _preview_page_text_chars(
     body: str, visible: str, *, url: str, opened_prefix: str, bucket: Path | None
 ) -> int:
-    if not visible or bucket is None:
+    if not visible:
         return 0
+    if bucket is None:
+        scope = browser_host_scope()
+        if scope is None or not scope.tool_results_truncated_inline:
+            # Unknown whether or where the result was offloaded: fail closed.
+            return 0
     header = f"{opened_prefix}Content from {browser_display_url(url).strip()}:\n\n{_UNTRUSTED_START}:"
     if not body.startswith(header):
         return 0
@@ -69,6 +74,9 @@ def _preview_page_text_chars(
 
     # The call ID is unknown here. Bound the resolved path by the actual bucket
     # and the filesystem's maximum filename length, including the .txt suffix.
+    if bucket is None:
+        # No workspace: nanobot returns body[:4000] plus a truncation suffix, with no tail.
+        return visible_char_count(body[text_start:min(_MODEL_RESULT_LIMIT, text_start + len(visible))])
     try:
         bucket = bucket.resolve()
         existing_dir = next(path for path in (bucket, *bucket.parents) if path.is_dir())
@@ -190,7 +198,8 @@ async def _execute_page_tool(
             text_chars = _preview_page_text_chars(
                 body, visible, url=state.url, opened_prefix=opened_prefix, bucket=scope.tool_result_bucket,
             )
-            outcome = "text" if text_chars else "not_shown"
+            # HEA-332: one observation per call, so an offloaded filtered page keeps "filtered".
+            outcome = "text" if text_chars else ("filtered" if acquired.outcome == "filtered" else "not_shown")
         observation = replace(
             observation,
             outcome=outcome,

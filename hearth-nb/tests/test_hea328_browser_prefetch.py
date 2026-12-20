@@ -127,7 +127,6 @@ def test_browser_cue_with_url_prefetches_open(turn_calls: TurnCalls) -> None:
     assert (record.name, record.status, record.source) == ("browser_open", "ok", "browser_prefetch")
     assert record.content in model_text
     assert state.page_observations == [
-        PageObservation("browser_open", _URL, _URL, "not_shown"),
         PageObservation("browser_prefetch", _URL, _URL, "text", visible_char_count("Example Domain Other site")),
     ]
     tracing = get_tracing(load_settings())
@@ -289,7 +288,7 @@ def test_browser_prefetch_notices_do_not_supply_page_evidence(turn_calls: TurnCa
     assert reply == (
         "The page had no readable text." if clip_notice else "The page had no usable text after filtering."
     )
-    assert state.page_observations[-1] == PageObservation("browser_prefetch", _URL, _URL, "not_shown")
+    assert state.page_observations[-1] == PageObservation("browser_prefetch", _URL, _URL, "filtered" if not clip_notice else "not_shown")
     notice = FETCH_TRUNCATION_NOTE if clip_notice else capture_notice
     assert notice in turn_calls.messages[-1]["content"]
 

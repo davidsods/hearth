@@ -175,7 +175,10 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     # The tool records acquisition and its own display. Only prefetch knows what
     # will be included in the user message, so replace the display observation.
     observation = PageObservation("browser_prefetch", target, None, "failed")
+    filtered = False
     if len(ledger) > before_open and ledger[-1].tool == "browser_open":
+        # HEA-332: the tool records once, so carry its filtered outcome into the prefetch record.
+        filtered = ledger[-1].outcome == "filtered"
         observation = replace(ledger.pop(), tool="browser_prefetch")
 
     if result.startswith("Opened "):
@@ -194,9 +197,8 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     else:
         result, text_chars = capped
         if text_chars is not None:
-            observation = replace(
-                observation, outcome="text" if text_chars else "not_shown", text_chars=text_chars
-            )
+            outcome = "text" if text_chars else ("filtered" if filtered else "not_shown")
+            observation = replace(observation, outcome=outcome, text_chars=text_chars)
     ledger.append(observation)
     outcome = "success" if result.startswith("Opened ") else "failed"
     # A display failure should not mark the requested URL as unreachable.

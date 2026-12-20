@@ -40,13 +40,14 @@ def test_each_open_boundary_records_once(monkeypatch, outcome, html) -> None:
         begin_browser_turn(f"Open {_URL}", page_observations=ledger)
         scope = browser_host_scope()
         assert scope is not None
-        await ensure_browser_page(backend, tool="browser_open", scope=scope, url=url)
+        _, acquired = await ensure_browser_page(backend, tool="browser_open", scope=scope, url=url)
         final_url = None if outcome in {"refused", "failed"} else url
-        acquired = PageObservation("browser_open", url, final_url, "not_shown" if outcome == "text" else outcome)
-        assert ledger == [acquired]
+        # HEA-332: acquisition returns its observation but records nothing; the tool records once.
+        assert acquired == PageObservation("browser_open", url, final_url, "not_shown" if outcome == "text" else outcome)
+        assert ledger == []
         await BrowserOpenTool().execute(url=url)
         shown = PageObservation("browser_open", url, final_url, outcome, visible_char_count(_HEADING) if outcome == "text" else 0)
-        assert ledger == [acquired, acquired, shown]
+        assert ledger == [shown]
         await close_browser_turn_session()
 
     asyncio.run(exercise())
@@ -66,7 +67,6 @@ def test_tools_record_only_the_page_content_they_return(monkeypatch, tool, outco
         begin_browser_turn(f"Open {_URL}", page_observations=ledger)
         await tool.execute()
         assert ledger == [
-            PageObservation(tool.name, _URL, _URL, "not_shown"),
             PageObservation(tool.name, _URL, _URL, outcome, visible_char_count(_HEADING) if outcome == "text" else 0, link_count),
         ]
         await close_browser_turn_session()
