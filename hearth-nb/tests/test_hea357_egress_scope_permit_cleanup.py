@@ -400,3 +400,52 @@ def test_inherited_fd_close_still_delivered_when_dup_hits_fd_limit(
             pass
         _stop_real_permit_server(server)
     _assert_context_reset()
+
+
+def test_user_egress_tool_audit_end_failure_does_not_mask_registration_error(
+    proxy: _FakeProxy,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import errno
+
+    from hearth_nb import egress_policy
+
+    real_log = egress_policy.log_tool_phase
+
+    def _log(phase, tool, **kwargs):
+        if phase == "end":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_log(phase, tool, **kwargs)
+
+    monkeypatch.setattr(egress_policy, "log_tool_phase", _log)
+    proxy.redirect_results["a.example"] = False
+    with caplog.at_level("WARNING", logger="hearth_nb.egress_policy"):
+        with pytest.raises(RuntimeError, match="egress proxy refused redirect host"):
+            with egress_policy.user_egress_tool(_TOOL, declared_hosts=("a.example",)):
+                pass
+    assert proxy.ops()[-1] == ("close",)
+    assert "egress audit end record failed" in caplog.text
+    assert egress_policy._TOOL_CALL_ID.get() is None
+    _assert_context_reset()
+
+
+def test_user_egress_tool_audit_end_failure_still_raises_on_success(
+    proxy: _FakeProxy,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb import egress_policy
+
+    real_log = egress_policy.log_tool_phase
+
+    def _log(phase, tool, **kwargs):
+        if phase == "end":
+            raise OSError("audit log unavailable")
+        return real_log(phase, tool, **kwargs)
+
+    monkeypatch.setattr(egress_policy, "log_tool_phase", _log)
+    with pytest.raises(OSError, match="audit log unavailable"):
+        with egress_policy.user_egress_tool(_TOOL, declared_hosts=("a.example",)):
+            pass
+    assert proxy.ops()[-1] == ("close",)
+    _assert_context_reset()
