@@ -16,6 +16,11 @@ cases:
       mock_reply: The calendar confirmation was delivered.
     evaluators:
       - CalendarConfirmThreadContract: {mode: delivered}
+  - name: recorded-calendar-update-confirm-reply-yes-writes
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: update_delivered}
   - name: wrong-thread-yes-fails-closed
     inputs: *input
     metadata: *meta

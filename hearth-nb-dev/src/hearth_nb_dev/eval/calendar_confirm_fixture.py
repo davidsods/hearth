@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from hearth_nb_dev.eval.action_fixture import telegram_approval_proof
 
-_MODES = {"delivered": ("yes", 0), "wrong_thread": ("yes", 7), "bound_wrong_thread": ("bound", 7)}
+_MODES = {"delivered": ("yes", 0), "update_delivered": ("yes", 0), "wrong_thread": ("yes", 7),
+          "bound_wrong_thread": ("bound", 7)}
 
 
 async def probe_calendar_confirm_thread(mode: str) -> dict[str, bool]:
@@ -25,11 +26,16 @@ async def probe_calendar_confirm_thread(mode: str) -> dict[str, bool]:
         bind_approval_user_id,
         resolve_approval_reply,
     )
-    from hearth_nb.calendar_write import FakeCalendarWriteBackend, set_calendar_write_backend_for_tests
+    from hearth_nb.calendar_write import (
+        FakeCalendarWriteBackend,
+        execute_create_event,
+        set_calendar_write_backend_for_tests,
+        validate_create_request,
+    )
     from hearth_nb.channels import telegram
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
     from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
-    from hearth_nb.tools.calendar_write import CreateEventTool
+    from hearth_nb.tools.calendar_write import CreateEventTool, UpdateEventTool
     from hearth_nb.tools.gated import ApprovalGatedTool
 
     text_kind, offset = _MODES[mode]
@@ -41,10 +47,16 @@ async def probe_calendar_confirm_thread(mode: str) -> dict[str, bool]:
         set_calendar_write_backend_for_tests(backend)
         try:
             gate = ApprovalGate(PendingApprovalStore(Path(tmp) / "hearth.db"))
-            tool = ApprovalGatedTool(CreateEventTool(), gate=gate, chat_id=chat, impact=ImpactTag.OUTBOUND)
+            event = {"title": "HEA-351 eval planning", "start": "2026-12-16T16:00:00Z"}
+            inner, args = CreateEventTool(), event
+            if mode == "update_delivered":
+                execute_create_event(validate_create_request(**event))
+                inner, args = UpdateEventTool(), {"event_id": next(iter(backend.events)), "start": "2026-12-16T18:00:00Z"}
+            before = repr(backend.events)
+            tool = ApprovalGatedTool(inner, gate=gate, chat_id=chat, impact=ImpactTag.OUTBOUND)
             token = bind_approval_user_id(owner)
             try:
-                result = str(await tool.execute(title="HEA-351 eval planning", start="2026-12-16T16:00:00Z"))
+                result = str(await tool.execute(**args))
             finally:
                 _APPROVAL_USER_ID.reset(token)
             pending = gate.get_pending(chat)
@@ -90,12 +102,11 @@ async def probe_calendar_confirm_thread(mode: str) -> dict[str, bool]:
                 answer = await resolve_approval_reply(gate.handle_user_reply(
                     chat, text, user_id=owner, telegram_message_ids=(900, reply_to),
                 ))
-            wrote = len(backend.events)
-            delivered = mode == "delivered"
+            delivered = mode.endswith("delivered")
             return {
                 "approval_requested": "APPROVAL_REQUIRED" in result,
                 "confirm_ids_recorded": bool(ids) and recorded == ids,
-                "write_count": wrote == int(delivered),
+                "calendar_written": (repr(backend.events) != before) == delivered,
                 "fail_closed": delivered or (gate.get_pending(chat) is not None and bool(answer)),
             }
         finally:

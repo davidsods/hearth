@@ -257,6 +257,24 @@ _CALENDAR_CONFIRM_IDS: contextvars.ContextVar[list[tuple[str, int]] | None] = co
 )
 
 
+def _collect_calendar_confirm_chunk(
+    ids: list[tuple[str, int]], gate: ApprovalGate, chat_id: int, text: str, reply_markup: object, message_id: int,
+) -> None:
+    """A chunk binds only if it holds the full stored prompt, or ends in the instruction under this approval's keyboard."""
+    pending = gate.get_pending(str(chat_id))
+    if pending is None or pending.action_type not in CALENDAR_APPROVAL_TOOLS or not pending.action_id:
+        return
+    prompt = str(pending.payload.get("confirm_prompt") or "").strip()
+    keyed = any(
+        (parsed := parse_approval_callback_data(str(getattr(button, "callback_data", "") or "")))
+        and parsed[1] == pending.action_id
+        for row in getattr(reply_markup, "inline_keyboard", None) or () for button in row
+    )
+    lines = text.strip().splitlines()
+    if (prompt and prompt in text) or (keyed and lines and lines[-1].startswith("Reply **yes")):
+        ids.append((str(pending.action_id), message_id))
+
+
 async def _send_recording_calendar_confirms(channel: TelegramChannel, msg: OutboundMessage, approval_id: str) -> list[int]:
     """Send ``msg``; return IDs of chunks that carried this calendar confirm."""
     token = _CALENDAR_CONFIRM_IDS.set([])
@@ -511,15 +529,12 @@ class HearthTelegramChannel(TelegramChannel):
             )
             message_id = getattr(sent, "message_id", None)
             calendar_ids = _CALENDAR_CONFIRM_IDS.get()
-            if calendar_ids is not None and gate is not None and type(message_id) is int:
-                pending = gate.get_pending(str(chat_id))
-                prompt = str(pending.payload.get("confirm_prompt") or "").strip() if pending else ""
-                keyboard = [parse_approval_callback_data(str(getattr(b, "callback_data", "") or ""))
-                            for row in getattr(reply_markup, "inline_keyboard", None) or () for b in row]
-                if pending and pending.action_type in CALENDAR_APPROVAL_TOOLS and (
-                    (prompt and prompt in text) or any(k and k[1] == pending.action_id for k in keyboard)
-                ):
-                    calendar_ids.append((str(pending.action_id), message_id))
+            if (calendar_ids is not None and gate is not None and type(message_id) is int and message_id > 0
+                    and "Reply **yes" in text):
+                try:
+                    _collect_calendar_confirm_chunk(calendar_ids, gate, chat_id, text, reply_markup, message_id)
+                except Exception:
+                    logger.exception("calendar confirm receipt skipped")
             if draft_id and isinstance(message_id, int):
                 await asyncio.to_thread(
                     record_draft_confirmation, str(chat_id), self._settings.data_dir, draft_id, message_id,

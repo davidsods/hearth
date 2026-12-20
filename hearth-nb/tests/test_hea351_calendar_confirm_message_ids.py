@@ -7,13 +7,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from nanobot.channels.telegram import runtime as telegram_runtime
 
 from hearth_nb.approvals import PERSISTED_APPROVALS_FLAG, ImpactTag, bind_approval_user_id
-from hearth_nb.calendar_write import FakeCalendarWriteBackend, set_calendar_write_backend_for_tests
+from hearth_nb.calendar_write import (
+    FakeCalendarWriteBackend,
+    execute_create_event,
+    set_calendar_write_backend_for_tests,
+    validate_create_request,
+)
 from hearth_nb.channels import telegram
 from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.app import HearthSettings
-from hearth_nb.tools.calendar_write import CreateEventTool
+from hearth_nb.tools.calendar_write import CreateEventTool, UpdateEventTool
 from hearth_nb.tools.gated import ApprovalGatedTool
 from test_hea53_send_binding import CHAT_ID, OWNER_ID, telegram_turn  # noqa: F401
 
@@ -43,13 +49,16 @@ def send_setup(request, monkeypatch, tmp_path: Path):
     gate = approval_gate_for(settings)
     backend = FakeCalendarWriteBackend()
     set_calendar_write_backend_for_tests(backend)
-    tool = ApprovalGatedTool(CreateEventTool(), gate=gate, chat_id=CHAT_ID, impact=ImpactTag.OUTBOUND)
-
-    async def request_event():
+    async def request_event(tool_name: str = "create_event"):
         bind_approval_user_id(OWNER_ID)
-        await tool.execute(**EVENT_ARGS)
+        if tool_name == "update_event":
+            execute_create_event(validate_create_request(**EVENT_ARGS))
+            inner, args = UpdateEventTool(), {"event_id": next(iter(backend.events)), "start": "2026-12-16T18:00:00Z"}
+        else:
+            inner, args = CreateEventTool(), EVENT_ARGS
+        await ApprovalGatedTool(inner, gate=gate, chat_id=CHAT_ID, impact=ImpactTag.OUTBOUND).execute(**args)
         pending = gate.get_pending(CHAT_ID)
-        assert pending is not None and pending.action_type == "create_event"
+        assert pending is not None and pending.action_type == tool_name
         return pending
 
     try:
@@ -58,21 +67,20 @@ def send_setup(request, monkeypatch, tmp_path: Path):
         set_calendar_write_backend_for_tests(None)
 
 
-async def _show_confirm(send_setup, telegram_turn):
+async def _show_confirm(send_setup, telegram_turn, tool_name="create_event", model_reply="I can schedule that."):
     _, gate, (request_event, backend) = send_setup
     turn, sent = telegram_turn
     created = []
 
     async def model_turn(*args, **kwargs):
-        created.append(await request_event())
-        return "I can schedule that."
+        created.append(await request_event(tool_name))
+        return model_reply
 
     telegram.chat.side_effect = model_turn
     await turn(1, "Schedule planning Wednesday 8am")
     telegram.chat.side_effect = None
     (pending,) = created
-    prompt = sent[-1]
-    assert pending.payload["confirm_prompt"] in prompt.text
+    prompt = next(chunk for chunk in reversed(sent) if pending.payload["confirm_prompt"] in chunk.text)
     return gate, backend, turn, sent, prompt, gate.get_pending(CHAT_ID)
 
 
@@ -161,5 +169,39 @@ def test_reply_to_superseded_calendar_prompt_fails_closed(send_setup, telegram_t
         await turn(201, reply_to=old_prompt)
         assert not backend.events
         assert gate.get_pending(CHAT_ID).action_id == new.action_id
+
+    asyncio.run(run())
+
+
+
+
+
+def test_update_event_reply_yes_writes(send_setup, telegram_turn):
+    async def run():
+        gate, backend, turn, sent, prompt, pending = await _show_confirm(send_setup, telegram_turn, "update_event")
+        assert pending.payload["send_confirm_message_ids"] == [prompt.message_id]
+        (event,) = backend.events.values()
+        before = repr(event)
+        await turn(101, reply_to=prompt)
+        assert gate.get_pending(CHAT_ID) is None
+        assert repr(next(iter(backend.events.values()))) != before
+
+    asyncio.run(run())
+
+
+def test_model_text_chunks_are_not_confirm_targets(send_setup, telegram_turn):
+    """Only the chunk holding the full prompt is recorded; the keyboard chunk keeps its HEA-342 confirm_message_id."""
+    body = "x" * (2 * telegram_runtime.TELEGRAM_MAX_MESSAGE_LEN + 100)
+
+    async def run():
+        gate, backend, turn, sent, prompt, pending = await _show_confirm(send_setup, telegram_turn, model_reply=body)
+        middle, trailing = sent[-2:]
+        assert prompt not in (middle, trailing) and middle.reply_markup is None
+        assert trailing.reply_markup is not None and "Reply **yes" not in trailing.text
+        assert pending.payload["send_confirm_message_ids"] == [prompt.message_id]
+        await turn(201, reply_to=middle)
+        assert not backend.events
+        await turn(211, reply_to=prompt)
+        assert len(backend.events) == 1
 
     asyncio.run(run())
