@@ -712,21 +712,27 @@ def _actual_list_read_reply(user_text: str) -> str | None:
 
 
 def _without_pending_prompts(reply: str, records: Sequence[ToolResultRecord]) -> str:
-    """HEA-343: drop the gate prompts this turn's pending approval records created.
+    """HEA-343: mask the gate prompts this turn's pending approval records created.
 
     Only a pending approval record makes a reply a confirm request; approval
     wording in model text ("Reply yes to confirm") never exempts a claim. A claim
     with no successful record is replaced by the pending record's own prompt (or
     the honest correction), and that prompt is not scanned again as a claim.
+    Only send/calendar tools that run through the approval gate count, and the
+    placeholder keeps a negation on one side from reaching a claim on the other.
     """
+    from hearth_nb.secret_redaction import redact_secrets
+
     text = reply or ""
     for rec in records:
-        if rec.status != "approval_required":
+        if rec.status != "approval_required" or rec.name not in _SEND_TOOLS | _CALENDAR_TOOLS:
+            continue
+        if not _catalog_real(rec.name):
             continue
         match = _APPROVAL_USER_PROMPT.match((rec.content or "").strip())
         prompt = match.group(1).strip() if match else ""
-        if prompt:
-            text = text.replace(prompt, " ")
+        for variant in {prompt, redact_secrets(prompt)} - {""}:
+            text = text.replace(variant, "\n[approval prompt]\n")
     return text
 
 

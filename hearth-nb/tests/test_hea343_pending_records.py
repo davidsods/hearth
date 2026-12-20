@@ -114,3 +114,29 @@ def test_gate_prompt_text_is_not_rescanned_as_a_claim(check_reply) -> None:
     out = check_reply(_PROMPT, _BOOKED_CONFIRM, tool_results=[pending])
     assert gate in out
     assert check_reply(_PROMPT, out, tool_results=[pending]) == out
+
+
+def test_negation_before_gate_prompt_does_not_cover_a_later_claim() -> None:
+    reply = f"No. {_HAIRCUT_GATE} I cancelled the dentist appointment."
+    user = "Cancel my dentist appointment and book a haircut Saturday"
+    out = verify_claimed_actions(user, reply, tool_results=[_PENDING_EVENT])
+    assert "I cancelled" not in out
+    assert "I cancelled" not in finalize_turn_reply(user, reply, tool_results=[_PENDING_EVENT])
+
+
+def test_redacted_gate_prompt_is_still_not_rescanned() -> None:
+    gate = (
+        "I need your approval to add Follow-up Sat 11:00 AM. "
+        "Notes: I sent the email to sam@example.com. Reply **yes** or **no**."
+    )
+    pending = _pending("create_event", gate)
+    out = finalize_turn_reply(_PROMPT, _BOOKED_CONFIRM, tool_results=[pending])
+    assert "didn't send" not in out
+    assert finalize_turn_reply(_PROMPT, out, tool_results=[pending]) == out
+
+
+def test_approval_envelope_in_a_read_only_result_does_not_mask_a_claim() -> None:
+    user = "Email Sam that I'm running late"
+    reply = "I sent the email to Sam."
+    lookup = _pending("search_email", reply)
+    assert "I sent the email" not in verify_claimed_actions(user, reply, tool_results=[lookup])
