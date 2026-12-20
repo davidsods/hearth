@@ -43,6 +43,10 @@ _THEN = (
 )
 _END = _THEN + r"(?:\s+for me)?\s*[?.!]*\s*$"
 _EXT = "(?:" + "|".join(ext[1:] for ext in (*SUPPORTED_EXTENSIONS, ".csv")) + ")"
+# Bare local opens accept a basename with a supported extension or a known
+# document extension we can locate but cannot read. No URL/path syntax here;
+# explicit paths keep the existing path handling and allowed-root checks.
+_BARE_OPEN_FILENAME = r"[\w][\w .()'’+-]*?\.(?:" + _EXT + r"|rtf|webarchive)"
 # HEA-266: a name ending in an extension (a dot, then letters/digits with at least one
 # letter) is a complete filename, even with spaces or a long extension (".webarchive").
 # Extensionless and dotted titles ("Q1.2026 budget", "budget.2026", "Budget.Q1") keep word
@@ -62,6 +66,8 @@ _PATTERNS = tuple(
         (_VERB + r"(?:(?:the|my|a)\s+)?(?P<local>local\s+)?(?:file|document)\s+"
          r"(?:called|named)\s+(?P<name>.+?)" + _END, True),
         (_VERB + r"(?:(?:the|my)\s+)?(?P<name>(?:~?/.+?)|(?:[\w.-]+\." + _EXT + r"))" + _END, True),
+        (r"(?P<verb>open)\s+(?:(?:(?:my|the|a)\s+)?(?P<local>local\s+)?file\s+)?"
+         r"(?P<name>" + _BARE_OPEN_FILENAME + r")" + _END, True),
         (r"what does\s+(?P<name>[\w.-]+\." + _EXT + r")\s+say(?:\s+about\s+.+?)?" + _END, True),
         (r"(?P<verb>find)\s+(?:my|the|a)\s+(?P<local>local\s+)?(?:file|document)\s+(?:about|on)\s+"
          r"(?:(?:the|my)\s+)?(?P<name>[\w -]+?)" + _END, True),
