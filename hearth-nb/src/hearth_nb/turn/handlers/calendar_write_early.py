@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from datetime import UTC, datetime, time
 
 from hearth_nb.calendar_read import (
@@ -10,6 +11,7 @@ from hearth_nb.calendar_read import (
     _RE_NEXT_WEEK,
     _RE_SLASH_DATE,
     _RE_THE_ORDINAL,
+    _MONTHS,
     _WD,
     _prepare_calendar_text,
 )
@@ -296,8 +298,9 @@ def _move_reference_candidates(rest: str, reference: str) -> list[str]:
     if _quote_positions(reference):
         return [reference]
     candidates: list[str] = []
+    move_scan = None if _quote_positions(reference) else _MoveScan(rest)
     for index, match in enumerate(_MOVE_DESTINATION_SEPARATOR.finditer(rest)):
-        if not _move_text_after_cut_is_destination(rest[match.end():]):
+        if not _move_text_after_cut_is_destination(rest[match.end():], move_scan, match.end()):
             continue
         prefix = rest[:match.start()]
         if index == 0:
@@ -317,13 +320,29 @@ _MOVE_NEW_CLAUSE_VERB = (
 # A new clause starts after a sentence end or semicolon, or at a conjunction
 # (", then", " and", " then"), and only when a calendar verb follows.
 _MOVE_CLAUSE_BOUNDARY = re.compile(
-    rf"(?:[;.?!]\s+|\s*[,\n]\s*(?:(?:and|or|then)\s+)?|\s+(?:and|or|then)\s+)"
+    rf"(?:;\s*|[.?!]\s+|\s*[,\n]\s*(?:(?:and|or|then)\s+)?|\s+(?:and|or|then)\s+)"
     rf"(?:(?:and\s+)?then\s+)?(?={_MOVE_NEW_CLAUSE_VERB}\b)",
     re.IGNORECASE,
 )
+# Time words an unsupported destination or alternative can use ("tomorrow
+# afternoon", "4", "or later"). "to" is left out because it can start a title.
+_MOVE_TIME_WORD = re.compile(
+    r"(?:today|tonight|tomorrow|morning|afternoon|evening|night|noon|midnight|midday|sometime|soon|"
+    r"asap|lunchtime|later|early|late|this|next|last|coming|the|in|of|at|on|by|before|after|around|or|"
+    r"please|thanks|thank|you|"
+    r"eastern|pacific|central|mountain|atlantic|alaska|hawaiian|utc|gmt|zulu|"
+    r"et|est|edt|pt|pst|pdt|ct|cst|cdt|mt|mst|mdt|akt|akst|akdt|ht|hst|bst|cet|cest|"
+    r"standard|daylight|time|timezone|"
+    r"day|week|weekend|month|hours?|[0-9]{1,2}/[0-9]{1,2}(?:/[0-9]{2,4})?|[ap]\.?m\.?|[0-9]{1,2}(?:[:.][0-5][0-9]|st|nd|rd|th)?(?:[ap](?:\.)?m(?:\.)?)?|"
+    + "|".join(_WD) + r"|" + "|".join(_MONTHS) + r")",
+    re.IGNORECASE,
+)
+# Words that are time words only as part of a phrase.
+_MOVE_TIME_PHRASES = {("end", "of"), ("first", "thing")}
+_MOVE_TRAILING_PUNCTUATION = " .?!,;:-–—"
 # An alternative time for the same move: "or to midnight", ", or Friday".
 _MOVE_ALTERNATIVE = re.compile(
-    rf"\s*,?\s+or\s+(?=(?:to\s+)?(?:{_MOVE_DAY}|{_MOVE_CLOCK})\b)",
+    rf"(?:\s*,\s*|\s+)or\s+(?=(?:to\s+)?(?:{_MOVE_DAY}|{_MOVE_CLOCK})\b|to\s+(?:0?[0-9]|1[0-9]|2[0-3])\b)",
     re.IGNORECASE,
 )
 # "Jan." / "Sept." before a day number is an abbreviation, not a sentence end.
@@ -336,27 +355,119 @@ _MOVE_WEEKDAY_DOT = re.compile(
 )
 
 
-def _move_text_after_cut_is_destination(after: str) -> bool:
+def _move_clause_is_when(clause: str) -> bool:
+    """The clause is a complete day or time, apart from trailing punctuation."""
+    clause = _MOVE_WEEKDAY_DOT.sub(r"\1", clause)
+    when = " ".join(_prepare_calendar_text(clause).lower().split()).rstrip(_MOVE_TRAILING_PUNCTUATION)
+    timing = _MOVE_WHEN.fullmatch(when)
+    return bool(when) and timing is not None and bool(timing["day"] or timing["clock"])
+
+
+def _move_clause_is_time_phrase(clause: str) -> bool:
+    """A complete day or time, or an unsupported destination made only of time words.
+
+    Unsupported destinations ("tomorrow afternoon", "tonight", "4") still fall
+    through to the model, while other trailing words ("noon, the sequel") do not
+    count as the destination.
+    """
+    if _move_clause_is_when(clause):
+        return True
+    text = " ".join(_prepare_calendar_text(clause).lower().split()).strip(_MOVE_TRAILING_PUNCTUATION)
+    words = [
+        part for word in text.split()
+        for part in word.strip(_MOVE_TRAILING_PUNCTUATION).replace(",", " ").split()
+    ]
+    if not words:
+        return False
+    for index, word in enumerate(words):
+        if _MOVE_TIME_WORD.fullmatch(word):
+            continue
+        pair_after = (word, words[index + 1]) if index + 1 < len(words) else None
+        pair_before = (words[index - 1], word) if index > 0 else None
+        if pair_after not in _MOVE_TIME_PHRASES and pair_before not in _MOVE_TIME_PHRASES:
+            return False
+    return True
+
+
+class _MoveScan:
+    """Clause boundaries, " to " separators, and valid "or" alternatives of one move text.
+
+    Each list is computed once, and alternatives are validated right-to-left in
+    one pass, so checking every " to " cut in a long message stays near linear.
+    Positions refer to the scan text, with month abbreviation dots removed.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        scan = self.scan = _MOVE_ABBREV_DOT.sub(lambda m: m.group(0)[:-1], text)
+        clause_starts = self.clause_starts = [m.start() for m in _MOVE_CLAUSE_BOUNDARY.finditer(scan)]
+        separator_starts = self.separator_starts = [
+            m.start() for m in _MOVE_DESTINATION_SEPARATOR.finditer(scan)
+        ]
+        self.text_separator_starts = [m.start() for m in _MOVE_DESTINATION_SEPARATOR.finditer(text)]
+        valid: list[int] = []
+        next_valid: int | None = None
+        for alt in reversed(list(_MOVE_ALTERNATIVE.finditer(scan))):
+            ends = []
+            if (clause := _first_at_or_after(clause_starts, alt.end())) is not None:
+                ends.append(clause)
+            if next_valid is not None:
+                ends.append(next_valid)
+            end = min(ends) if ends else len(scan)
+            # Whitespace after "or" is already consumed, so a leading "to" is not a separator.
+            index = bisect_left(separator_starts, alt.end())
+            if index < len(separator_starts) and separator_starts[index] < end:
+                continue
+            segment = re.sub(r"^\s*to\b", "", scan[alt.end():end], flags=re.IGNORECASE)
+            if _move_clause_is_time_phrase(segment):
+                valid.append(alt.start())
+                next_valid = alt.start()
+        self.valid_alternatives = valid[::-1]
+        # Start offset of each suffix in the scan text; removing abbreviation dots shifts offsets.
+        self.scan_offsets = [0] * (len(text) + 1)
+        removed = 0
+        dots = {m.end() - 1 for m in _MOVE_ABBREV_DOT.finditer(text)}
+        for index in range(len(text) + 1):
+            self.scan_offsets[index] = index - removed
+            if index in dots:
+                removed += 1
+
+
+def _first_at_or_after(starts: list[int], position: int) -> int | None:
+    index = bisect_left(starts, position)
+    return starts[index] if index < len(starts) else None
+
+
+def _move_text_after_cut_is_destination(
+    after: str, move_scan: _MoveScan | None = None, offset: int = 0
+) -> bool:
     """The text after a cut is the destination when no further " to " comes
     before the first real clause boundary, and, when a boundary or a further
     " to " exists, the text before that boundary is a complete day or time.
 
     A bare comma, dash, or "and"/"then"/"or" does not end the clause, because it
-    can continue a title ("... to Noon, the Sequel to 5pm").
+    can continue a title ("... to Noon, the Sequel to 5pm"). An "or" ends it only
+    when the alternative after it is itself a time. With no boundary and no
+    further " to ", the whole text must be a time phrase.
+
+    move_scan is the analysis of the whole move text, with offset the start of
+    after in it; without it, after is analyzed on its own.
     """
-    scan = _MOVE_ABBREV_DOT.sub(lambda m: m.group(0)[:-1], after)
+    if move_scan is None or move_scan.text[offset:] != after:
+        move_scan, offset = _MoveScan(after), 0
+    scan = move_scan.scan
+    start = move_scan.scan_offsets[offset]
     ends = [
-        m.start() for m in (_MOVE_CLAUSE_BOUNDARY.search(scan), _MOVE_ALTERNATIVE.search(scan)) if m
+        position - start for starts in (move_scan.clause_starts, move_scan.valid_alternatives)
+        if (position := _first_at_or_after(starts, start)) is not None
     ]
-    if not ends and _MOVE_DESTINATION_SEPARATOR.search(after) is None:
-        return True
-    clause = scan[:min(ends)] if ends else scan
-    if _MOVE_DESTINATION_SEPARATOR.search(clause) is not None:
+    if not ends and _first_at_or_after(move_scan.text_separator_starts, offset) is None:
+        return _move_clause_is_time_phrase(scan[start:])
+    clause_end = start + min(ends) if ends else len(scan)
+    separator = _first_at_or_after(move_scan.separator_starts, start)
+    if separator is not None and separator < clause_end:
         return False
-    clause = _MOVE_WEEKDAY_DOT.sub(r"\1", clause)
-    when = " ".join(_prepare_calendar_text(clause).lower().split()).rstrip(" .?!")
-    timing = _MOVE_WHEN.fullmatch(when)
-    return bool(when) and timing is not None and bool(timing["day"] or timing["clock"])
+    return _move_clause_is_when(scan[start:clause_end])
 
 
 def _resolve_move_request(

@@ -1,0 +1,69 @@
+name: hea324-move-event-clause-boundaries
+cases:
+  - name: hea324-move-stored-calendar-event-awaits-approval
+    inputs:
+      prompt: Move Hearth Eval Trip to Mars to Wednesday at 4pm
+      preturns:
+        - Add an event called Hearth Eval Trip to Mars tomorrow at 3pm
+        - "yes"
+    metadata:
+      source: HEA-324
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      calendar_eval_write: true
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_mark_delivered: true
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: I need more details.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I'll move 'Hearth Eval Trip to Mars'", "Wednesday", "4:00 PM", "yes:"]
+          forbid_substrings: ["Updated calendar event"]
+  - name: hea324-move-trailing-words-after-time-asks-for-exact-title
+    inputs:
+      prompt: "Move Hearth Eval Trip to Mars to noon, the sequel"
+      preturns:
+        - Add an event called Hearth Eval Trip to Mars tomorrow at 3pm
+        - "yes"
+    metadata:
+      source: HEA-324
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      calendar_eval_write: true
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_mark_delivered: true
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: I need more details.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Which event should I move? Tell me its exact title, in quotes."
+  - name: hea324-move-or-alternative-naming-another-event-asks-for-exact-title
+    inputs:
+      prompt: "Move Hearth Eval Trip to Mars to Jan. 19 at noon or Friday Night Lights to 5pm"
+      preturns:
+        - Add an event called Hearth Eval Trip to Mars tomorrow at 3pm
+        - "yes"
+    metadata:
+      source: HEA-324
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      calendar_eval_write: true
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_mark_delivered: true
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: I need more details.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Which event should I move? Tell me its exact title, in quotes."
