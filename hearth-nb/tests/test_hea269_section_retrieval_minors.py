@@ -158,3 +158,44 @@ def test_real_handbook_fixture_returns_each_sections_marker() -> None:
         excerpt = excerpt_for(document, f"What is the marker word in section {number}?")
         assert marker in excerpt
 
+
+
+
+def test_fallback_keeps_compacted_answer_when_prefix_shares_all_query_terms() -> None:
+    document = fallback_document(
+        7950,
+        generic="Handbook marker word policy is reviewed annually.\n",
+        tail="",
+    ).replace(MARKER, "Handbook marker word: PELICAN-7731.")
+    excerpt = excerpt_for(document)
+    assert "[... omitted ...]" in excerpt
+    assert "Handbook marker word: PELICAN-7731." in excerpt
+
+
+def test_fallback_handles_literal_omission_text_inside_answer() -> None:
+    answer = "The marker word for Gardening is:\n[... omitted ...] PELICAN-7731"
+    document = fallback_document(7950).replace(MARKER, answer)
+    excerpt = excerpt_for(document)
+    assert "PELICAN-7731" in excerpt
+
+
+def test_bare_page_number_contents_entry_inside_section_does_not_truncate_it() -> None:
+    answer = "The marker word for this part (Gardening) is PELICAN-7731."
+    document = HEADING + "Contents\nSection 3: Facilities 14\n" + answer + "\n" + FILLER * 30
+    assert section_bounds(QUESTION, document) == (0, len(document))
+    assert answer in excerpt_for(document, budget=150)
+
+
+def test_numbered_heading_bounds_section_even_when_its_number_repeats_later() -> None:
+    document = (
+        HEADING
+        + FILLER * 550
+        + MARKER
+        + "\n## Section 3: Phase 2\nMarker word: COBALT-2082\n"
+        + FILLER * 30
+        + "Section 3: Summary\n"
+    )
+    assert section_bounds(QUESTION, document) == (0, document.index("## Section 3"))
+    excerpt = excerpt_for(document)
+    assert MARKER in excerpt
+    assert "COBALT-2082" not in excerpt
