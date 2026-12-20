@@ -297,6 +297,7 @@ async def run_nb_full_agent_turn(
                     settings=nb_settings,
                     approval_gate=gate,
                     chat_id=chat_id,
+                    user_id=chat_id,  # Direct eval cases have one synthetic sender per chat.
                     prior_messages=prior,
                     source_message_id=source_message_id,
                     prefetch_eligible=True,

@@ -158,12 +158,15 @@ def _message_prefetch_eligible(message: object, user: object, chat_id: int) -> b
 
 
 def _is_forwarded_message(message: object) -> bool:
+    legacy_fields = getattr(message, "api_kwargs", None) or {}
     return bool(getattr(message, "is_automatic_forward", False)) or any(
-        getattr(message, field, None) is not None
+        getattr(message, field, None) is not None or legacy_fields.get(field) is not None
         for field in (
             "forward_origin",
             "forward_from",
             "forward_from_chat",
+            "forward_from_message_id",
+            "forward_signature",
             "forward_date",
             "forward_sender_name",
         )
@@ -647,7 +650,7 @@ class HearthTelegramChannel(TelegramChannel):
         ):
             return
         label = str(query.data or "")
-        tapping_user = str(getattr(user, "id", chat_id))
+        tapping_user = str(getattr(user, "id", None) or "")
         forwarded = _is_forwarded_message(message)
         if nb_confirm_buttons_enabled():
             parsed = parse_approval_callback_data(label)
@@ -656,7 +659,7 @@ class HearthTelegramChannel(TelegramChannel):
                 gate = approval_gate_for(self._settings)
                 reply = gate.handle_approval_callback(
                     chat_id=str(chat_id),
-                    user_id=str(getattr(user, "id", "")),
+                    user_id=tapping_user,
                     approved=approved,
                     approval_id=approval_id,
                     message_id=getattr(message, "message_id", None),
@@ -811,13 +814,27 @@ class HearthTelegramChannel(TelegramChannel):
     async def _on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if (edit := getattr(update, "edited_message", None)) is None:
             return await super()._on_message(update, context)
+        if (
+            not getattr(edit, "text", None)
+            or getattr(edit, "photo", None)
+            or getattr(edit, "document", None) is not None
+            or getattr(edit, "caption", None) is not None
+            or _is_forwarded_message(edit)
+        ):
+            return
         if nb_browser_actions_enabled() and self.is_allowed(str(edit.chat_id)):
             gate = approval_gate_for(self._settings)
             pending = gate.get_pending(str(edit.chat_id))
-            if pending and pending.action_type in BROWSER_APPROVAL_TOOLS and update.effective_user:
+            sender_id = getattr(getattr(update, "effective_user", None), "id", None)
+            if (
+                pending
+                and pending.action_type in BROWSER_APPROVAL_TOOLS
+                and sender_id
+                and str(sender_id) == pending.user_id
+            ):
                 ids = pending.payload.get("send_confirm_message_ids", ())
                 start = pending.payload.get("request_message_id") or 0
-                if edit.message_id in ids or (str(update.effective_user.id) == pending.user_id and edit.message_id >= start):
+                if edit.message_id in ids or edit.message_id >= start:
                     gate.handle_user_reply(str(edit.chat_id), "no", user_id=pending.user_id, expected_approval_id=pending.action_id)
 
     async def _process_message_update(self, update: object) -> None:
@@ -1260,13 +1277,16 @@ async def deliver_turn(
     chat_id = str(message.chat_id)
     gate = approval_gate_for(settings)
     meta = dict(message.metadata or {})
-    approval_user_id = str(meta.get("user_id") or chat_id)
+    # Direct bus callers carry the sender on the message. Telegram updates set
+    # the metadata key explicitly, including when the sender is unavailable.
+    approval_user_id = str(meta.get("user_id", message.sender_id) or "")
     from hearth_nb.approvals import bind_approval_user_id
     from hearth_nb.mail.drafts import TelegramDraftTurn, telegram_draft_turn
     from hearth_nb.send.flags import nb_send_enabled
 
+    forwarded = meta.get("telegram_forwarded")
     user_token = bind_approval_user_id(approval_user_id)
-    gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
+    gate_token = _TELEGRAM_DELIVERY_GATE.set(gate if approval_user_id and not forwarded else None)
     draft_turn = TelegramDraftTurn(meta.get("reply_to_message_id")) if nb_send_enabled() else None
     draft_token = telegram_draft_turn.set(draft_turn)
     typed = not any(meta.get(key) for key in ("telegram_forwarded", "is_callback", "inbound_voice", "inbound_audio", "telegram_batched"))
@@ -1315,16 +1335,17 @@ async def _deliver_turn_body(
     confirmation = parse_bound_confirmation(message.content)
     uncertain_confirmation = meta.get("voice_low_confidence") and confirmation is not None
     # chat() checks approvals again, even if there is no pending approval here.
-    browser_enabled = nb_browser_actions_enabled()
     pending_before = getattr(gate, "get_pending", lambda _: None)(chat_id)
     send_pending = pending_before is not None and pending_before.action_type == "send_outbound_message"
-    forwarded_approval = meta.get("telegram_forwarded") and confirmation is not None and (
-        confirmation[0] or (send_pending and meta.get("is_callback"))
-    )
+    forwarded = meta.get("telegram_forwarded")
+    forwarded_approval = forwarded and confirmation is not None
     message_ids = (meta.get("message_id"), meta.get("reply_to_message_id"))
     browser_reply = getattr(gate, "browser_reply_id", lambda *_: None)(chat_id, message.content, pending_before, message_ids[1])
     unverified_thread = confirmation and message_ids[1] is not None and _TELEGRAM_REPLY_IDS.get() is None
-    if gate.has_pending(chat_id) or pending_before or forwarded_approval or browser_reply or unverified_thread:
+    if approval_user_id and (
+        forwarded_approval
+        or (not forwarded and (gate.has_pending(chat_id) or pending_before or browser_reply or unverified_thread))
+    ):
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1360,7 +1381,7 @@ async def _deliver_turn_body(
                     decision = gate.handle_user_reply(
                         chat_id,
                         message.content,
-                        user_id=meta.get("user_id") if browser_enabled else approval_user_id,
+                        user_id=approval_user_id,
                         expected_approval_id=pending_before.action_id if pending_before else None,
                         telegram_message_ids=message_ids,
                         telegram_callback=bool(meta.get("is_callback")),
@@ -1403,7 +1424,7 @@ async def _deliver_turn_body(
                 return
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-            if not send_confirm and not approval_changed:
+            if not forwarded and not send_confirm and not approval_changed:
                 mark_confirm_delivered_after_send(
                     gate,
                     chat_id,
@@ -1436,6 +1457,7 @@ async def _deliver_turn_body(
         await progress.start()
     progress_token = bind_telegram_turn_progress(progress) if progress is not None else None
     meta = dict(message.metadata or {})
+    approval_scope = contextlib.ExitStack()
     try:
         from hearth_nb.integrity_hook import TurnIntegrityState
 
@@ -1471,6 +1493,10 @@ async def _deliver_turn_body(
         await ensure_reminder_delivery(
             settings, _proactive_deliver, **_goal_delivery_kwargs(channel)
         )
+        if forwarded:
+            from hearth_nb.send_turn import media_caption_turn
+
+            approval_scope.enter_context(media_caption_turn())
         reply = await chat(
             message.content,
             settings=settings,
@@ -1482,13 +1508,14 @@ async def _deliver_turn_body(
             reply_target_text=reply_target_text,
             integrity_state=integrity_state,
             prior_messages=prior_messages,
-            user_id=meta.get("user_id") if browser_enabled else approval_user_id,
+            user_id=approval_user_id,
             prefetch_eligible=telegram_prefetch_eligible(meta),
         )
     except Exception:
         logger.exception("telegram turn failed")
         reply = "Sorry, I could not complete that turn."
     finally:
+        approval_scope.close()
         if progress_token is not None:
             reset_telegram_turn_progress(progress_token)
         if progress is not None:
@@ -1529,7 +1556,7 @@ async def _deliver_turn_body(
     except Exception:
         logger.exception("telegram turn reply send failed")
         return
-    if not send_confirm:
+    if approval_user_id and not forwarded and not send_confirm:
         mark_confirm_delivered_after_send(
             gate,
             chat_id,

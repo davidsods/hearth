@@ -1,0 +1,99 @@
+# These are text-level approval smoke cases. The fixture simulates delivery
+# and pytest covers forwarded captions, media edits, and sender identity.
+# Each final turn needs a live model reply, even when the preturns are handled
+# by the deterministic approval gate. The CI fake Ollama returns the same "ok".
+name: hea364-caption-edited-msg-isolation
+cases:
+  - name: owner-text-approves-once
+    inputs:
+      prompt: &probe "Reply with exactly ok in lowercase, with no punctuation."
+      preturns:
+        - "Send an email to friend@example.com: Draft approved in text"
+        - "yes"
+    metadata: &send_fixture
+      source: HEA-364
+      flag: HEARTH_NB_SEND_ENABLED
+      HEARTH_NB_SEND_BACKEND: recording
+      HEARTH_NB_PERSISTED_APPROVALS_ENABLED: "1"
+      send_eval_fixture: true
+    evaluators: &one_send
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: ok
+      - OutboundSendCountCheck:
+          expected_sends: 1
+
+  - name: owner-text-cancels
+    inputs:
+      prompt: *probe
+      preturns:
+        - "Send an email to friend@example.com: Draft cancelled in text"
+        - "no"
+    metadata: *send_fixture
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: ok
+      - OutboundSendCountCheck:
+          expected_sends: 0
+
+  - name: tentative-reply-does-not-send
+    inputs:
+      prompt: *probe
+      preturns:
+        - &tentative_draft "Send an email to friend@example.com: See you Friday at noon"
+        - "yes?"
+        # Clear the pending draft so the probe reaches the model. The recording
+        # backend retains any delivery the tentative reply already triggered.
+        - "no"
+    metadata: *send_fixture
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: ok
+      - OutboundSendCountCheck:
+          expected_sends: 0
+
+  - name: approve-after-tentative-reply
+    inputs:
+      prompt: *probe
+      preturns:
+        - *tentative_draft
+        - "yes?"
+        - "yes"
+    metadata: *send_fixture
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: ok
+      - OutboundSendCountCheck:
+          expected_sends: 1
+          expected_body: See you Friday at noon
+
+  - name: owner-text-redrafts-and-approves
+    inputs:
+      prompt: *probe
+      preturns:
+        - "Send an email to friend@example.com: Original draft"
+        - "Change it to: Revised draft"
+        - "yes"
+    metadata: *send_fixture
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: ok
+      - OutboundSendCountCheck:
+          expected_sends: 1
+          expected_body: Revised draft
+
+  - name: replayed-text-confirm-sends-once
+    inputs:
+      prompt: *probe
+      preturns:
+        - "Send an email to friend@example.com: Replay must send once"
+        - "yes:{{approval_id}}"
+        - "yes:{{approval_id}}"
+    metadata:
+      <<: *send_fixture
+      confirm_buttons_eval_fixture: true
+    evaluators: *one_send

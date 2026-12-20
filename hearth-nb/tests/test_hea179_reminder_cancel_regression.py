@@ -240,6 +240,7 @@ def test_rt166rem_chat_pipeline_false_cancel_replaced_reminder_stays_pending(
             settings=settings,
             approval_gate=gate,
             chat_id=chat_id,
+            user_id=chat_id,
             source_message_id="rt166-cancel",
         )
     )

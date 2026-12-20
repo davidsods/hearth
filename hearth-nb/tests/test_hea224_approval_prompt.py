@@ -263,6 +263,7 @@ def test_chat_pipeline_shows_tool_args_when_model_reply_is_empty_or_yes(
                 "Send a message to Sam saying Hello there",
                 settings=settings,
                 chat_id="hea224-chat",
+                user_id="hea224-chat",
                 approval_gate=gate,
             )
         )

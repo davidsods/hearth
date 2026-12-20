@@ -38,9 +38,10 @@ from hearth_nb.store.migrate import apply_migrations
 
 PERSISTED_APPROVALS_FLAG = "HEARTH_NB_PERSISTED_APPROVALS_ENABLED"
 
-_APPROVAL_USER_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+# An empty binding means the turn has no verified sender. None means no turn is bound.
+_APPROVAL_USER_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "hearth_nb_approval_user_id",
-    default="",
+    default=None,
 )
 _TELEGRAM_REPLY_IDS: contextvars.ContextVar[tuple[int | None, int | None] | None] = (
     contextvars.ContextVar("hearth_nb_telegram_reply_ids", default=None)
@@ -103,7 +104,7 @@ def persisted_approvals_enabled() -> bool:
     return flag_env_value(PERSISTED_APPROVALS_FLAG)
 
 
-def bind_approval_user_id(user_id: str) -> contextvars.Token[str]:
+def bind_approval_user_id(user_id: str) -> contextvars.Token[str | None]:
     return _APPROVAL_USER_ID.set(str(user_id))
 
 
@@ -694,7 +695,9 @@ class ApprovalGate:
         telegram_forwarded: bool = False,
     ) -> str:
         """Claim a pending approval from a Telegram inline button (never routes to the model)."""
-        uid = str(user_id or current_approval_user_id(chat_id))
+        if not user_id:
+            return _FORGED_MESSAGE
+        uid = str(user_id)
         row = self._approval_row_by_id(str(approval_id))
         if row is None:
             return _FORGED_MESSAGE
@@ -838,6 +841,13 @@ class ApprovalGate:
         user_id: str | None = None,
         private_plan: dict[str, Any] | None = None,
     ) -> str:
+        from hearth_nb.send_turn import in_media_caption_turn
+
+        # Both legacy and persisted requests can supersede an existing approval.
+        if in_media_caption_turn():
+            return "Request this action in a text message. I did not change any approvals."
+        if user_id == "" or _APPROVAL_USER_ID.get() == "":
+            return "Approval requires a verified sender. I did not change the approval."
         if action_type in BROWSER_APPROVAL_TOOLS:
             if not nb_browser_actions_enabled() or not user_id or private_plan is None or self._organize_store is None:
                 return "I can't save a browser approval without a verified plan and sender."

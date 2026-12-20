@@ -68,7 +68,7 @@ def test_eval_cases_through_chat(case: dict, tmp_path: Path) -> None:
 
     for i, turn in enumerate(case["turns"]):
         reply = asyncio.run(
-            chat(turn["say"], settings=settings, approval_gate=gate, chat_id="c", source_message_id=str(i))
+            chat(turn["say"], settings=settings, approval_gate=gate, chat_id="c", user_id="c", source_message_id=str(i))
         )
         assert turn["expect"] in reply, (turn["say"], reply)
 
