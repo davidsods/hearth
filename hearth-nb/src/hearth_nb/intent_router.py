@@ -515,7 +515,9 @@ async def resolve_turn_route(
         return route_from_intent(user_text, reply_target_text=reply_target_text)
     try:
         det = classify_turn_intent(user_text, reply_target_text=reply_target_text)
-        if mode == "hybrid" and det != TurnIntent.QUESTION_NO_TOOLS:
+        # HEA-375: a deterministic web_research route is re-checked by the model so a
+        # private/internal lookup target can be told apart from a public web topic.
+        if mode == "hybrid" and det not in (TurnIntent.QUESTION_NO_TOOLS, TurnIntent.WEB_RESEARCH):
             return build_turn_route(user_text, det)
         if (
             mode == "ollama"

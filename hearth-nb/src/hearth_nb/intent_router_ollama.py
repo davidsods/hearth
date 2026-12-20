@@ -27,6 +27,19 @@ _ROUTER_PROMPT = (
     "search the web, on the web for something). "
     "Use stub_capability for calendar or email. Use reminder for remind/set/cancel/list. "
     "Use question_no_tools for plain facts unless web is explicit. "
+    # HEA-375: private/internal lookup targets vs public web topics.
+    "First decide where the answer lives. "
+    "Private/internal target: the user wants you to look in their own files, notes, chat, "
+    "email, calendar, employee handbook, internal wiki, company docs, or on their Mac. "
+    "Then never answer web_research, even if they say 'look up' or 'not on the web'. "
+    "Public topic: the user wants information from the public web, including topics that "
+    "mention local devices, wikis, or the meaning of a quoted phrase. Then answer "
+    "web_research if they ask to look up, search, or find it, or it needs current information. "
+    "Examples: 'Look it up in the internal wiki.' -> question_no_tools. "
+    "'Look up the score in our chat, not on the web' -> question_no_tools. "
+    "'Look up what \'search our chat\' means' -> web_research. "
+    "'Who wrote Hamlet? Look it up.' -> web_research. "
+    "'Look up reviews of backup apps that run on my Mac' -> web_research. "
     "Respond with JSON only."
 )
 # HEA-97: with calendar writes on, a create/move request the rules missed must not
