@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sqlite3
-import time
 from dataclasses import dataclass
-from pathlib import Path
+from typing import Any
 
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
+
+from hearth_nb_dev.eval.setup_turn_metadata import SETUP_TURNS_ATTR
 
 
 def register_hea266_evaluators() -> None:
@@ -17,26 +17,25 @@ def register_hea266_evaluators() -> None:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(Hea266LocalFileCollisionCheck)
 
 
-def _turns(memory_path: Path, case_name: str) -> list[tuple[str, str, str, float]]:
-    """(chat_ref, user_message, final_reply, ended_at) for this case, oldest first."""
-    best: list[tuple[float, str, str, str]] = []
-    for traces in sorted(Path(memory_path).parent.glob("**/traces.db")):
-        try:
-            with sqlite3.connect(f"file:{traces}?mode=ro", uri=True) as conn:
-                found = conn.execute(
-                    "SELECT started_at, chat_ref, user_message, final_reply, ended_at FROM turns"
-                    " WHERE label = ?",
-                    (case_name,),
-                ).fetchall()
-        except sqlite3.Error:
-            continue
-        if len(found) > len(best):
-            best = [
-                (float(t or 0), str(c), str(u or ""), str(r or ""), float(e or t or 0))
-                for t, c, u, r, e in found
-            ]
-    best.sort(key=lambda row: row[0])
-    return [(c, u, r, e) for _t, c, u, r, e in best]
+def _setup_turn_failure(setup: Any, chat_id: str, filename: str) -> str:
+    """Why this run's recorded setup upload turn is unusable ("" when it ran cleanly)."""
+    if not isinstance(setup, dict):
+        return "no upload setup turn recorded for this run"
+    if setup.get("error"):
+        return f"setup turn failed ({setup.get('error')})"
+    if setup.get("timed_out"):
+        return "setup turn timed out"
+    reply = str(setup.get("reply") or "")
+    if reply.startswith("(eval unsupported on nb engine"):
+        return "setup turn was not run on the nb engine"
+    if str(setup.get("chat_id") or "") != chat_id:
+        return "setup turn ran in a different chat"
+    recorded = str(setup.get("filename") or "")
+    if recorded and recorded != filename:
+        return "setup turn uploaded a different file"
+    if setup.get("caption") != "Please summarize this." or f"I read {filename}" not in reply:
+        return "setup turn did not read the uploaded attachment"
+    return ""
 
 
 @dataclass
@@ -63,24 +62,43 @@ class Hea266LocalFileCollisionCheck(Evaluator):
             return EvaluationReason(
                 value=False, reason="thread document is not the local fixture file"
             )
+        # HEA-368: the runner records this run's setup upload turn on the run context,
+        # so no traces.db timestamp window (which could pick up a prior repeat) is needed.
+        turns = ctx.attributes.get(SETUP_TURNS_ATTR)
+        if not isinstance(turns, list):
+            return EvaluationReason(
+                value=False, reason="eval runner did not record setup turns for this run"
+            )
+        setups = [t for t in turns if isinstance(t, dict) and t.get("is_setup")]
+        if not setups:
+            return EvaluationReason(value=False, reason="no upload setup turn before this prompt")
+        setup = setups[-1]
+        failure = _setup_turn_failure(setup, chat_id, self.filename)
+        if failure:
+            return EvaluationReason(value=False, reason=failure)
         inputs = ctx.inputs
         prompt = inputs.get("prompt") if isinstance(inputs, dict) else getattr(inputs, "prompt", "")
-        turns = _turns(Path(memory.path), str(ctx.name))
-        # Only this run: the latest turn with this prompt, and the turn just before it in
-        # the same chat, which must be the upload setup turn.
-        last = max((i for i, (_c, u, _r, _e) in enumerate(turns) if u == prompt), default=None)
-        # The prompt turn must belong to this run: it ended within this run's duration.
-        if last is not None and time.time() - turns[last][3] > float(ctx.duration) + 5.0:
-            return EvaluationReason(value=False, reason="prompt turn trace is not from this run")
-        if last is None or last == 0:
-            return EvaluationReason(value=False, reason="no upload setup turn before this prompt")
-        chat, message, reply, _ended = turns[last - 1]
-        if (
-            chat != turns[last][0]
-            or message != "Please summarize this."
-            or f"I read {self.filename}" not in reply
-        ):
+        setup_at = turns.index(setup)
+        after = [
+            t
+            for t in turns[setup_at + 1 :]
+            if isinstance(t, dict) and not t.get("is_setup") and t.get("caption") == prompt
+        ]
+        if not after:
             return EvaluationReason(
-                value=False, reason="setup turn did not read the uploaded attachment"
+                value=False, reason="target prompt did not run after the setup upload"
+            )
+        target = after[-1]
+        if str(target.get("chat_id") or "") != chat_id:
+            return EvaluationReason(value=False, reason="target prompt ran in a different chat")
+        if target.get("error"):
+            return EvaluationReason(
+                value=False, reason=f"target prompt failed ({target.get('error')})"
+            )
+        if target.get("timed_out"):
+            return EvaluationReason(value=False, reason="target prompt timed out")
+        if str(target.get("reply") or "").startswith("(eval unsupported on nb engine"):
+            return EvaluationReason(
+                value=False, reason="target prompt was not run on the nb engine"
             )
         return True

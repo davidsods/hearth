@@ -495,6 +495,9 @@ def install_nb_eval_runtime() -> None:
     from hearth_nb_dev.eval.hea266_evaluators import register_hea266_evaluators
 
     register_hea266_evaluators()
+    from hearth_nb_dev.eval.setup_turn_metadata import install_setup_turn_recording
+
+    install_setup_turn_recording()
     install_tool_trace_output_hook()
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
