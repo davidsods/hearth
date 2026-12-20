@@ -41,7 +41,7 @@ from nanobot.channels.telegram import runtime as telegram_runtime
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity, Update
 from telegram.error import BadRequest, NetworkError, TelegramError
-from telegram.ext import CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import ApplicationHandlerStop, CommandHandler, ContextTypes, MessageHandler, Updater, filters
 
 from hearth_nb.app import (
     HearthSettings,
@@ -634,27 +634,39 @@ class HearthTelegramChannel(TelegramChannel):
         return
 
     async def _start_app(self) -> None:
-        await super()._start_app()
+        if not (nb_browser_actions_enabled() and self.config.mode == "webhook"):
+            await super()._start_app()
+        else:
+            # HEA-349: webhook mode. nanobot registers the webhook without
+            # edited_message, so add edits to that first registration (no gap
+            # and no second set_webhook), and register the edit handler before
+            # the webhook starts accepting updates.
+            updater_cls = Updater
+            original = updater_cls.start_webhook
+            channel = self
+
+            async def start_webhook(updater: object, *args: object, **kwargs: object) -> object:
+                allowed = list(kwargs.get("allowed_updates") or ["message"])  # type: ignore[arg-type]
+                if "edited_message" not in allowed:
+                    allowed.append("edited_message")
+                kwargs["allowed_updates"] = allowed
+                if channel._app is not None:
+                    channel._app.add_handler(
+                        MessageHandler(filters.UpdateType.EDITED_MESSAGE, channel._on_edited_message), group=-1
+                    )
+                return await original(updater, *args, **kwargs)  # type: ignore[arg-type]
+
+            updater_cls.start_webhook = start_webhook  # type: ignore[assignment,method-assign]
+            try:
+                await super()._start_app()
+            finally:
+                updater_cls.start_webhook = original  # type: ignore[method-assign]
         if self._app is None:
             return
-        if nb_browser_actions_enabled():
-            # HEA-349: edits cancel pending browser plans in every ingress mode.
-            self._app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, self._on_message), group=-1)
-            if self.config.mode == "polling":
-                await self._app.updater.stop()
-                await self._app.updater.start_polling(allowed_updates=["message", "callback_query", "edited_message"], error_callback=self._on_polling_error)
-            elif self.config.mode == "webhook":
-                # nanobot already registered the webhook without edited_message.
-                # Re-register it with the same settings plus edits, without
-                # stopping the local webhook server.
-                allowed = ["message", "callback_query"] if self.config.inline_keyboards else ["message"]
-                await self._app.bot.set_webhook(
-                    url=self.config.webhook_url.strip(),
-                    allowed_updates=[*allowed, "edited_message"],
-                    drop_pending_updates=False,
-                    secret_token=self.config.webhook_secret_token.strip(),
-                    max_connections=self.config.webhook_max_connections,
-                )
+        if nb_browser_actions_enabled() and self.config.mode == "polling":
+            self._app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, self._on_edited_message), group=-1)
+            await self._app.updater.stop()
+            await self._app.updater.start_polling(allowed_updates=["message", "callback_query", "edited_message"], error_callback=self._on_polling_error)
         self._app.add_handler(CommandHandler("badreply", self._hearth_on_badreply), group=0)
         self._app.add_handler(CommandHandler("traces", self._hearth_on_traces), group=0)
         if why_enabled():
@@ -922,6 +934,17 @@ class HearthTelegramChannel(TelegramChannel):
             require_existing_session=require_existing_session,
         )
         return inbound
+
+    async def _on_edited_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """PTB entry for edits: handle cancel-on-edit, then stop later handlers.
+
+        PTB command handlers also match edited messages, so an edit must not
+        continue to group 0. Direct callers of _on_message are unaffected.
+        """
+        try:
+            await self._on_message(update, context)
+        finally:
+            raise ApplicationHandlerStop
 
     async def _on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if (edit := getattr(update, "edited_message", None)) is None:
