@@ -212,3 +212,33 @@ def test_invalid_ranges_are_not_rolled_into_another_year(topic):
 
 def test_relative_range_end_uses_today():
     assert shortlist("Find a hotel in Austin tomorrow through today", HOTELS) == []
+
+
+@pytest.mark.parametrize(("price_text", "kept"), [
+    ("$" + "155 a night, plus a $" + "10 per night resort fee", False),
+    ("$" + "85 a night plus a $" + "20 a night resort fee", False),
+    ("$" + "80 a night", True),
+    ("$" + "95 per night including a $" + "20 per night resort fee", True),
+    ("$" + "95 per night incl. $" + "20 resort fee", True),
+])
+def test_nightly_budget_counts_a_night_rates_and_not_included_fees(price_text, kept):
+    opts = shortlist("Find a hotel in Austin with a budget of $" + "100 per night", [priced("Rate", "Hotel in downtown Austin", price_text)])
+    assert names(opts) == (["Rate"] if kept else [])
+
+
+def test_existing_under_nightly_cap_does_not_double_count_included_fee():
+    fee = priced("Incl", "Hotel in downtown Austin", "$" + "95 per night including a $" + "20 per night resort fee")
+    assert names(shortlist("Find a hotel in Austin under $" + "100/night", [fee])) == ["Incl"]
+
+
+@pytest.mark.parametrize("tail", [". Free shuttle to downtown Austin", ", shuttle to downtown Austin", ", bus to downtown Austin"])
+def test_shuttle_to_downtown_city_is_not_downtown_evidence(tail):
+    quote = "Airport Inn in Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $" + "70 per night" + tail + "."
+    airport = (quote, "2027-01-07T15:00:00-06:00", "2027-01-10T11:00:00-06:00")
+    assert names(shortlist("Find a hotel in Austin, near downtown", [airport, HOTELS[0]])) == ["Cedar"]
+
+
+def test_downtown_city_phrase_still_counts_as_downtown():
+    quote = "Midtown Hotel in Austin, downtown Austin location, 2027-01-07 15:00 to 2027-01-10 11:00, $" + "80 per night."
+    mid = (quote, "2027-01-07T15:00:00-06:00", "2027-01-10T11:00:00-06:00")
+    assert names(shortlist("Find a hotel in Austin, near downtown", [mid])) == ["Midtown"]

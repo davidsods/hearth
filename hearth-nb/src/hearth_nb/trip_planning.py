@@ -47,7 +47,7 @@ _DATES = re.compile(
     rf"(?P<end>{_DAY}|\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b)(?![\d:/])", re.I
 )
 _PRICE = re.compile(r"([$€£¥]|\b(?:USD|EUR|GBP|CAD|AUD))\s*(\d+(?:,\d{3})*(?:\.\d+)?)"
-                    r"(?:\s*(/\s*night\b|per night\b|nightly\b))?", re.I)
+                    r"(?:\s*(/\s*night\b|per night\b|a night\b|nightly\b))?", re.I)
 _CAP_WORD = r"under|below|max(?:imum)?|up to|at most"
 _CAP = re.compile(rf"\b(?:(total)\s+)?({_CAP_WORD}|budget(?:\s+of)?)\s+{_PRICE.pattern}(?:\s+(total)\b)?", re.I)
 _BUDGET_CAP = re.compile(rf"{_PRICE.pattern}\s+(?:(total)\s+)?budget\b", re.I)
@@ -71,7 +71,7 @@ _STAY = re.compile(
 _EXCLUDE = r"no|avoid|without|excluding|skip|not|except"
 _DOWNTOWN_AT = re.compile(
     r"\b(?:in|near|at|around|close to|within walking distance (?:of|to))\s+(?:the\s+)?(?:downtown|city cent(?:re|er))\b"
-    r"|^\s*(?:the\s+)?downtown\b|\bdowntown\s+(?!(?:shuttle|bus|train|express)\b)[a-z]", re.I
+    r"|^\s*(?:the\s+)?downtown\b|\b(?<!to )(?<!shuttle )downtown\s+(?!(?:shuttle|bus|train|express)\b)[a-z]", re.I
 )
 _NOT_DOWNTOWN = re.compile(rf"\b(?:{_EXCLUDE}|away from|far from|outside)(?:\s+(?:near|in|at|the|to))*\s+(?:downtown|city cent(?:re|er))\b", re.I)
 _NO_RED_EYE = re.compile(rf"\b(?:{_EXCLUDE})\s+(?:any\s+)?(?:red[- ]?eyes?|overnight)\b", re.I)
@@ -204,12 +204,15 @@ def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple
 
 
 _TOTAL_AFTER = re.compile(r"\s*(?:total|in total)\b", re.I)
-_FEE_BEFORE = re.compile(r"\b(?:plus|\+|and|incl(?:uding|udes)?\.?)\s+(?:an?\s+)?$", re.I)
+_FEE_BEFORE = re.compile(r"(?:\b(?:plus|and)|\+)\s+(?:an?\s+)?$", re.I)
+_INCLUDED_BEFORE = re.compile(r"\b(?:incl(?:uding|udes|uded|\.)?|including)\s+(?:an?\s+)?$", re.I)
 
 
 def _nightly_rate(quote: str, currency: str) -> Decimal:
     # Nightly cost = nightly rates plus added per-night fees; a "(... total)" figure is not a nightly price.
     prices = list(_PRICE.finditer(quote))
+    # A fee the rate already includes ("$95 per night including a $20 per night resort fee") is not added again.
+    prices = [m for m in prices if not _INCLUDED_BEFORE.search(quote[:m.start()])]
     nightly = [m for m in prices if m[3]]
     fees = [m for m in prices if not m[3] and _FEE_BEFORE.search(quote[:m.start()])
             and not _TOTAL_AFTER.match(quote[m.end():])]
