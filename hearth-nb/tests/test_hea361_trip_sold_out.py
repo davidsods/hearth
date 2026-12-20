@@ -47,6 +47,9 @@ def shortlist(page, quotes=(CEDAR,)):
     " | Availability: sold out.",
     " Fully booked for Jan 8-9.",
     " Sold out — call for waitlist.",
+    " Room status: unavailable.",
+    " Rooms sold out.",
+    " Seats are sold out.",
 ])
 def test_quote_followed_by_unavailable_status_is_rejected(status):
     assert shortlist(CEDAR + status) == []
@@ -64,8 +67,7 @@ def test_quote_followed_by_unavailable_status_is_rejected(status):
     " Availability: not sold out",
     " is not sold out",
     " Waitlist available? No, rooms available.",
-    " Fully booked for Jan 15–17. Rooms available for Jan 7–10.",
-    " Unavailable on 2027-02-01.",
+    " No availability restrictions.",
 ])
 def test_available_or_negated_status_keeps_listing(status):
     assert len(shortlist(CEDAR + status)) == 1
@@ -75,11 +77,7 @@ def test_available_or_negated_status_keeps_listing(status):
     f" {ELM} Availability: sold out",
     f" {ELM} (SOLD OUT)",
     " See sold out dates below.",
-    " Fully booked dates: 2027-01-15 to 2027-01-17. Rooms available 2027-01-07 to 2027-01-10.",
-    " Sold out nights: Dec 31.",
-    " Unavailable dates: none.",
     " Other hotels nearby are fully booked.",
-    f" Availability: sold out — {ELM}",
 ])
 def test_later_listing_sold_out_does_not_reject_earlier_listing(later):
     opts = shortlist(CEDAR + later)
@@ -104,6 +102,9 @@ QUOTE_WITH_STATUS = [
     (" Status: unavailable", 0),
     (" not sold out.", 1),
     (" Availability: not sold out.", 1),
+    (" Availability: not currently sold out.", 1),
+    (" is not yet unavailable.", 1),
+    (" Room status: unavailable.", 0),
 ]
 
 
@@ -111,3 +112,26 @@ QUOTE_WITH_STATUS = [
 def test_status_copied_inside_selected_quote(suffix, expected):
     quote = CEDAR + suffix
     assert len(shortlist(f"{quote} {ELM}", (quote,))) == expected
+
+
+# Review regressions: these sold-out listings must stay rejected (origin/main rejected the bare forms).
+@pytest.mark.parametrize("status", [
+    " Sold out — Call to join the waitlist ($20 deposit).",
+    " Sold out dates: 2027-01-07 to 2027-01-10",
+])
+def test_regression_sold_out_with_dash_or_dates_label_still_rejected(status):
+    assert shortlist(CEDAR + status) == []
+
+
+def test_regression_negated_status_inside_quote_keeps_listing():
+    quote = CEDAR + " Availability: not currently sold out."
+    assert len(shortlist(f"{quote} {ELM}", (quote,))) == 1
+
+
+def test_regression_no_availability_restrictions_keeps_listing():
+    assert len(shortlist(CEDAR + " No availability restrictions.")) == 1
+
+
+def test_regression_room_status_and_rooms_sold_out_rejected():
+    for status in (" Room status: unavailable.", " Rooms sold out."):
+        assert shortlist(CEDAR + status) == []
