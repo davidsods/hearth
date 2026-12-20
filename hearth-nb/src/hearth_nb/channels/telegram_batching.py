@@ -7,7 +7,6 @@ bots; nanobot-ai 0.4.2 exposes a FIFO bus only (no inbound batching).
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import weakref
 import contextlib
 import os
@@ -59,40 +58,35 @@ def join_inbound_text(messages: Sequence[InboundMessage]) -> str:
 # ``prefetch_eligible`` metadata key (from any caller, channel or copied metadata)
 # is always stripped, and copying an eligible message's metadata onto another
 # message grants nothing. Entries disappear when the message is garbage collected.
-_ADAPTER_PREFETCH_MESSAGES: dict[int, weakref.ReferenceType[InboundMessage]] = {}
-_ADAPTER_PREFETCH_GRANT: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "telegram_adapter_prefetch_grant", default=False
-)
+_ADAPTER_PREFETCH_MESSAGES: dict[
+    int, tuple[weakref.ReferenceType[InboundMessage], str, str]
+] = {}
 
 
-def grant_adapter_prefetch_eligibility(eligible: bool) -> contextvars.Token[bool]:
-    """Called only by the Telegram text adapter, around its ``_handle_message`` call."""
-    return _ADAPTER_PREFETCH_GRANT.set(eligible)
+def _prefetch_fingerprint(message: InboundMessage) -> tuple[str, str]:
+    # The single-message merge strips each part, so compare stripped text.
+    return str(message.content or "").strip(), str(message.chat_id)
 
 
-def reset_adapter_prefetch_eligibility(token: contextvars.Token[bool]) -> None:
-    _ADAPTER_PREFETCH_GRANT.reset(token)
-
-
-def _remember_adapter_prefetch(message: InboundMessage) -> None:
+def mark_adapter_prefetch_eligible(message: InboundMessage) -> None:
+    """Bind eligibility to this exact message object and the text/chat the adapter validated."""
     key = id(message)
 
     def _forget(_ref: weakref.ReferenceType[InboundMessage], key: int = key) -> None:
         _ADAPTER_PREFETCH_MESSAGES.pop(key, None)
 
-    _ADAPTER_PREFETCH_MESSAGES[key] = weakref.ref(message, _forget)
-
-
-def record_published_prefetch_eligibility(message: InboundMessage) -> None:
-    """Record the adapter's grant (if any) for the message it just built."""
-    if _ADAPTER_PREFETCH_GRANT.get():
-        _remember_adapter_prefetch(message)
+    _ADAPTER_PREFETCH_MESSAGES[key] = (weakref.ref(message, _forget), *_prefetch_fingerprint(message))
 
 
 def telegram_prefetch_eligible(message: InboundMessage) -> bool:
-    """True only for the adapter-published message itself (or its single-message merge)."""
-    ref = _ADAPTER_PREFETCH_MESSAGES.get(id(message))
-    return ref is not None and ref() is message and message.channel == "telegram"
+    """True only for the adapter-published message (or its single-message merge), unchanged."""
+    entry = _ADAPTER_PREFETCH_MESSAGES.get(id(message))
+    return (
+        entry is not None
+        and entry[0]() is message
+        and message.channel == "telegram"
+        and entry[1:] == _prefetch_fingerprint(message)
+    )
 
 
 def strip_untrusted_prefetch_eligibility(meta: dict) -> None:
@@ -139,7 +133,7 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     )
     if carry_prefetch:
         # Only a single-message merge keeps the adapter's proof, bound to the new object.
-        _remember_adapter_prefetch(merged)
+        mark_adapter_prefetch_eligible(merged)
     return merged
 
 

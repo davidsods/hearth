@@ -68,9 +68,7 @@ from hearth_nb.channels.telegram_confirm import (
 )
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
-    grant_adapter_prefetch_eligibility,
-    record_published_prefetch_eligibility,
-    reset_adapter_prefetch_eligibility,
+    mark_adapter_prefetch_eligible,
     strip_untrusted_prefetch_eligibility,
     telegram_prefetch_eligible,
     message_batching_enabled,
@@ -845,6 +843,8 @@ class HearthTelegramChannel(TelegramChannel):
         authorization_id: str | None = None,
         require_existing_session: bool = False,
         session_generation: str | None = None,
+        *,
+        adapter_prefetch_eligible: bool = False,
     ) -> bool:
         del sender_id, is_dm, authorization_id
         try:
@@ -871,7 +871,8 @@ class HearthTelegramChannel(TelegramChannel):
             session_generation=session_generation,
             require_existing_session=require_existing_session,
         )
-        record_published_prefetch_eligibility(inbound)
+        if adapter_prefetch_eligible:
+            mark_adapter_prefetch_eligible(inbound)
         await self.bus.publish_inbound(inbound)
         return True
 
@@ -973,18 +974,15 @@ class HearthTelegramChannel(TelegramChannel):
             meta["message_thread_id"] = topic
         if reply_target_text:
             meta["reply_target_text"] = reply_target_text
-        # HEA-333: eligibility is granted out of band and bound to the published message.
-        grant = grant_adapter_prefetch_eligibility(_message_prefetch_eligible(message, user, int(chat_id)))
-        try:
-            await self._handle_message(
-                sender_id=str(getattr(user, "id", chat_id)),
-                chat_id=str(chat_id),
-                content=text,
-                metadata=meta,
-                is_dm=is_private,
-            )
-        finally:
-            reset_adapter_prefetch_eligibility(grant)
+        # HEA-333: eligibility is passed explicitly and bound to the published message.
+        await self._handle_message(
+            sender_id=str(getattr(user, "id", chat_id)),
+            chat_id=str(chat_id),
+            content=text,
+            metadata=meta,
+            is_dm=is_private,
+            adapter_prefetch_eligible=_message_prefetch_eligible(message, user, int(chat_id)),
+        )
 
     async def _process_inbound_voice(
         self, message: object, chat_id: int, voice: object
