@@ -1,0 +1,43 @@
+# HEA-404: the Nanbeige router prepends its closing-brace stop to the stops
+# reported by Ollama for the selected model variant. The hermetic eval does not
+# call the Ollama router. Lookup, caching, fallback, and the existing Nanbeige
+# stop list are covered by hearth-nb/tests/test_hea404_router_stop_token_lookup.py.
+# These cases guard user-facing routing for public web and private lookups.
+name: hea404-router-stop-token-lookup
+cases:
+- name: hea404-web-lookup-still-routed
+  inputs:
+    prompt: Who wrote Hamlet? Look it up.
+  metadata:
+    source: HEA-404
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: web_research
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+      require_offered_tools:
+      - search_web
+- name: hea404-private-lookup-still-not-web
+  inputs:
+    prompt: Look it up in the internal wiki.
+  metadata:
+    source: HEA-404
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
