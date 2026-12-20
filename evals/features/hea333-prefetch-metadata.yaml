@@ -1,0 +1,36 @@
+name: hea333-prefetch-metadata
+cases:
+  - name: hea333-telegram-adapter-prefetch-still-opens
+    inputs:
+      prompt: >-
+        Use your browser tools (browser_open then browser_read) to open https://example.com
+        and tell me the page heading, in a few words.
+    metadata:
+      source: HEA-333
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: '<h1>Fixture Observatory</h1>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Fixture Observatory
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+  - name: hea333-prefetch-without-visible-page-text
+    inputs:
+      prompt: Use your browser to open https://example.com and tell me the page heading.
+    metadata:
+      source: HEA-333
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: "<p>\u200B</p>"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: The page heading is Fantastic Widgets.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: The page had no usable text after filtering.

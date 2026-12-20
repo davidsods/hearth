@@ -52,9 +52,22 @@ def join_inbound_text(messages: Sequence[InboundMessage]) -> str:
     return "\n".join(p for p in parts if p)
 
 
+# HEA-333: trust marker for browser-prefetch eligibility. Only the Telegram text
+# adapter puts this object in metadata, so a caller-supplied or spoofed
+# ``prefetch_eligible`` value (True, "true", 1, ...) is never trusted. The marker
+# cannot survive serialization, which keeps the check fail-closed.
+TELEGRAM_PREFETCH_MARK = object()
+
+
 def telegram_prefetch_eligible(meta: dict) -> bool:
     """Only the Telegram text adapter sets this, and only for one allowlisted message."""
-    return meta.get("prefetch_eligible") is True
+    return meta.get("prefetch_eligible") is TELEGRAM_PREFETCH_MARK
+
+
+def strip_untrusted_prefetch_eligibility(meta: dict) -> None:
+    """Drop a ``prefetch_eligible`` key that the Telegram text adapter did not set."""
+    if "prefetch_eligible" in meta and meta["prefetch_eligible"] is not TELEGRAM_PREFETCH_MARK:
+        del meta["prefetch_eligible"]
 
 
 def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage:
@@ -65,7 +78,12 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     meta = dict(first.metadata or {})
     meta["telegram_batched"] = len(messages) > 1
     # A batched turn is never one allowlisted message, so it never prefetches.
-    meta["prefetch_eligible"] = len(messages) == 1 and telegram_prefetch_eligible(meta)
+    # HEA-333 intended false negatives (fail-closed): batches, bold/formatted text,
+    # groups and protected content stay ineligible under the strict Telegram allowlist.
+    if len(messages) == 1 and telegram_prefetch_eligible(meta):
+        meta["prefetch_eligible"] = TELEGRAM_PREFETCH_MARK
+    else:
+        meta.pop("prefetch_eligible", None)
     ids: list[object] = []
     for msg in messages:
         msg_meta = msg.metadata or {}

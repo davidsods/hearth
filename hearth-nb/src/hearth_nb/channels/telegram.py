@@ -67,7 +67,9 @@ from hearth_nb.channels.telegram_confirm import (
     parse_approval_callback_data,
 )
 from hearth_nb.channels.telegram_batching import (
+    TELEGRAM_PREFETCH_MARK,
     ChatTurnCoordinator,
+    strip_untrusted_prefetch_eligibility,
     telegram_prefetch_eligible,
     message_batching_enabled,
     serve_inbound_batched,
@@ -853,6 +855,9 @@ class HearthTelegramChannel(TelegramChannel):
             logger.info("dropping telegram chat_id=%s", numeric)
             return False
         # streaming stays off, so the bus message does not ask for early deltas.
+        inbound_meta = dict(metadata or {})
+        # HEA-333: only the text adapter below may vouch for prefetch eligibility.
+        strip_untrusted_prefetch_eligibility(inbound_meta)
         await self.bus.publish_inbound(
             InboundMessage(
                 channel=self.name,
@@ -860,7 +865,7 @@ class HearthTelegramChannel(TelegramChannel):
                 chat_id=str(numeric),
                 content=content,
                 media=list(media or []),
-                metadata=dict(metadata or {}),
+                metadata=inbound_meta,
                 session_key_override=session_key,
                 session_generation=session_generation,
                 require_existing_session=require_existing_session,
@@ -961,7 +966,7 @@ class HearthTelegramChannel(TelegramChannel):
         if _is_forwarded_message(message):
             meta["telegram_forwarded"] = True
         if _message_prefetch_eligible(message, user, int(chat_id)):
-            meta["prefetch_eligible"] = True
+            meta["prefetch_eligible"] = TELEGRAM_PREFETCH_MARK
         if reply_to_id is not None:
             meta["reply_to_message_id"] = reply_to_id
         if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
@@ -1334,6 +1339,8 @@ async def deliver_turn(
     chat_id = str(message.chat_id)
     gate = approval_gate_for(settings)
     meta = dict(message.metadata or {})
+    # HEA-333: direct bus callers and other channels cannot vouch for prefetch eligibility.
+    strip_untrusted_prefetch_eligibility(meta)
     # Direct bus callers carry the sender on the message. Telegram updates set
     # the metadata key explicitly, including when the sender is unavailable.
     approval_user_id = str(meta.get("user_id", message.sender_id) or "")
@@ -1569,7 +1576,7 @@ async def _deliver_turn_body(
             integrity_state=integrity_state,
             prior_messages=prior_messages,
             user_id=approval_user_id,
-            prefetch_eligible=telegram_prefetch_eligible(meta),
+            prefetch_eligible=message.channel == "telegram" and telegram_prefetch_eligible(meta),
         )
     except Exception:
         logger.exception("telegram turn failed")
