@@ -234,7 +234,7 @@ def test_browser_page_ledger_finalizes_model_reply(
         )
     elif html == _LONG_PAGE:
         assert state.page_observations[-1] == PageObservation(
-            calls[-1].name, _BROWSER_URL, _BROWSER_URL, "text", visible_char_count(_HEADING) + visible_char_count("Extra")
+            calls[-1].name, _BROWSER_URL, _BROWSER_URL, "text", visible_char_count(_HEADING)  # HEA-332: only the head preview counts
         )
     elif expected == _NO_USABLE_TEXT:
         assert state.page_observations[-1] == PageObservation("browser_open", _BROWSER_URL, _BROWSER_URL, "filtered")

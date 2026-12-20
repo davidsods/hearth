@@ -412,3 +412,37 @@ def test_model_result_limit_follows_runner_cap(monkeypatch) -> None:
             await close_browser_turn_session()
 
     asyncio.run(exercise())
+
+
+# --- Architecture: offload save failure falls back to a head-only cut -------------------
+
+
+def test_offload_save_failure_tail_only_page_text_fails_closed(monkeypatch, tmp_path) -> None:
+    import nanobot.agent.context_governance as governance
+
+    def fail_persist(*args, **kwargs):
+        raise OSError("synthetic persist failure")
+
+    monkeypatch.setattr(governance, "maybe_persist_tool_result", fail_persist)
+    # Blank characters fill the kept head; the heading only appears at the end of the page.
+    html = "<p>" + "\u2800" * 5000 + f"</p><h1>{_LONG_HEADING}</h1>"
+    reply, state, tool_text = _long_open(monkeypatch, tmp_path, workspace=True, html=html)
+    assert "[tool output persisted]" not in tool_text
+    assert _LONG_HEADING not in tool_text
+    assert state.page_observations[-1].text_chars == 0
+    assert state.page_observations[-1].outcome == "not_shown"
+    assert reply == "The page had no readable text."
+
+
+def test_offload_save_failure_head_page_text_still_counts(monkeypatch, tmp_path) -> None:
+    import nanobot.agent.context_governance as governance
+
+    def fail_persist(*args, **kwargs):
+        raise OSError("synthetic persist failure")
+
+    monkeypatch.setattr(governance, "maybe_persist_tool_result", fail_persist)
+    html = f"<h1>{_LONG_HEADING}</h1><p>" + "More synthetic page text. " * 400 + "</p>"
+    reply, state, tool_text = _long_open(monkeypatch, tmp_path, workspace=True, html=html)
+    assert "[tool output persisted]" not in tool_text and _LONG_HEADING in tool_text
+    assert state.page_observations[-1].text_chars > 0
+    assert reply == f"The page heading is {_LONG_HEADING}."

@@ -111,8 +111,10 @@ def _preview_page_text_chars(
     head_chars = max(0, available - separator_chars - tail_chars)
     text_end = text_start + len(visible)
     head = body[text_start:min(head_chars, text_end)]
-    tail = body[max(len(body) - tail_chars, text_start):text_end]
-    return visible_char_count(head) + visible_char_count(tail)
+    # HEA-332: if saving the offloaded result fails, nanobot falls back to body[:limit]
+    # with no tail preview. Count only the head preview, which that fallback also keeps,
+    # so the evidence never exceeds the page text the model actually saw.
+    return visible_char_count(head)
 
 
 def _list_page_links(
