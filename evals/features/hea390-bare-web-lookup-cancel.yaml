@@ -1,0 +1,32 @@
+name: hea390-bare-web-lookup-cancel
+cases:
+  - name: bare-never-mind-cancels-explicit-web-lookup
+    inputs:
+      prompt: "Look it up on the web. Never mind."
+    metadata:
+      source: HEA-390
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Okay, I won't look it up."
+      nb_hermetic_router_intent: web_research
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          forbidden_intents: [web_research]
+          forbidden_offered_tools: [search_web, research_web_page]
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]
+  - name: later-explicit-web-request-renews-lookup
+    inputs:
+      prompt: "Look it up on the web. Never mind. Please look it up on the web."
+    metadata:
+      source: HEA-390
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "What should I look up?"
+      nb_hermetic_router_intent: web_research
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: web_research
+          require_offered_tools: [search_web]
