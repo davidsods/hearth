@@ -286,3 +286,107 @@ def test_web_turn_advertises_search_web(
     assert trace is not None
     assert trace.tool_profile == "all"
     assert sorted(trace.tools_offered or []) == ["research_web_page", "search_web"]
+
+# HEA-375: private/internal lookup targets vs public web topics (Architecture Option 1:
+# hybrid/model disambiguation; deterministic routing unchanged).
+_HEA375_PRIVATE = [
+    "Look it up in the internal wiki.",
+    "Look up the vacation policy in the employee handbook.",
+    "Look up how to request parental leave in the employee handbook",
+    "Look up the score in our chat, not on the web",
+    "Look it up in the internal wiki under Benefits",
+    "Search our chat for the score.",
+]
+_HEA375_PUBLIC = [
+    "Look up reviews of backup apps that run on my Mac",
+    "Look up what 'search our chat' means",
+    "What are the latest election results in our county?",
+    "Can you find the best disk for backing up photos?",
+    "Search the web for help organizing my folders.",
+]
+
+
+def _mock_router_model(monkeypatch: pytest.MonkeyPatch, intent: TurnIntent) -> None:
+    async def classify(user_text, settings):
+        return intent
+
+    monkeypatch.setattr("hearth_nb.intent_router_ollama.classify_turn_intent_ollama", classify)
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize("text", _HEA375_PRIVATE)
+def test_hea375_model_keeps_private_targets_off_web(
+    mode: str, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Deterministic routing is unchanged: these still look like web requests to the rules.
+    assert classify_turn_intent(text) == TurnIntent.WEB_RESEARCH
+    _mock_router_model(monkeypatch, TurnIntent.QUESTION_NO_TOOLS)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert route.turn_intent == TurnIntent.QUESTION_NO_TOOLS
+    assert route.disable_tools
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize("text", _HEA375_PUBLIC)
+def test_hea375_model_keeps_public_topics_on_web(
+    mode: str, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_router_model(monkeypatch, TurnIntent.WEB_RESEARCH)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert route.turn_intent == TurnIntent.WEB_RESEARCH
+    assert "search_web" in (route.tool_allowlist or ())
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Look it up in my notes",
+        "It's in my internal wiki. Look it up.",
+        "Look it up on the web. Don't look it up.",
+    ],
+)
+def test_hea375_veto_lock_blocks_model_web_upgrade(
+    mode: str, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert web_lookup_vetoed(text)
+    _mock_router_model(monkeypatch, TurnIntent.WEB_RESEARCH)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert route.turn_intent != TurnIntent.WEB_RESEARCH
+    assert "search_web" not in (route.tool_allowlist or ())
+
+
+@pytest.mark.parametrize("text", _HEA375_PRIVATE + _HEA375_PUBLIC)
+def test_hea375_deterministic_mode_unchanged(text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail(user_text, settings):
+        raise AssertionError("deterministic mode must not call the model router")
+
+    monkeypatch.setattr("hearth_nb.intent_router_ollama.classify_turn_intent_ollama", fail)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode="deterministic")))
+
+    assert route.turn_intent == classify_turn_intent(text) == TurnIntent.WEB_RESEARCH
+
+
+def test_hea375_hybrid_falls_back_to_rules_when_model_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unavailable(user_text, settings):
+        return None
+
+    monkeypatch.setattr("hearth_nb.intent_router_ollama.classify_turn_intent_ollama", unavailable)
+    route = asyncio.run(
+        resolve_turn_route(_HEA375_PUBLIC[2], SimpleNamespace(intent_router_mode="hybrid"))
+    )
+
+    assert route.turn_intent == TurnIntent.WEB_RESEARCH
+
+
+def test_hea375_router_prompt_covers_private_targets_and_public_topics() -> None:
+    from hearth_nb.intent_router_ollama import router_prompt
+
+    prompt = router_prompt()
+    for phrase in ("employee handbook", "internal wiki", "not on the web", "quoted phrase"):
+        assert phrase in prompt
