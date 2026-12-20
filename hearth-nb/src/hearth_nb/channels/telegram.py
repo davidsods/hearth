@@ -30,6 +30,7 @@ import re
 import shutil
 import signal
 import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -415,7 +416,7 @@ def _mint_text_adapter_prefetch_eligible(inbound: InboundMessage) -> None:
 _WEBHOOK_EDIT_CHANNEL: contextvars.ContextVar[object] = contextvars.ContextVar(
     "hearth_webhook_edit_channel", default=None
 )
-_WEBHOOK_EDIT_START_LOCK = asyncio.Lock()
+_WEBHOOK_EDIT_GUARD_LOCK = threading.Lock()  # guards wrapper install/refcount only
 _WEBHOOK_EDIT_STARTS = 0
 _WEBHOOK_EDIT_ORIGINAL: object = None
 
@@ -423,10 +424,12 @@ _WEBHOOK_EDIT_ORIGINAL: object = None
 async def _start_webhook_with_edits(updater: object, *args: object, **kwargs: object) -> object:
     channel = _WEBHOOK_EDIT_CHANNEL.get()
     if channel is not None:
-        allowed = list(kwargs.get("allowed_updates") or ["message"])
-        if "edited_message" not in allowed:
-            allowed.append("edited_message")
-        kwargs["allowed_updates"] = allowed
+        # Subscription expansion stays gated; the edit guard is always installed.
+        if nb_browser_actions_enabled():
+            allowed = list(kwargs.get("allowed_updates") or ["message"])
+            if "edited_message" not in allowed:
+                allowed.append("edited_message")
+            kwargs["allowed_updates"] = allowed
         if channel._app is not None:
             channel._app.add_handler(
                 MessageHandler(filters.UpdateType.EDITED_MESSAGE, channel._on_edited_message), group=-1
@@ -674,25 +677,30 @@ class HearthTelegramChannel(TelegramChannel):
         return
 
     async def _start_app(self) -> None:
-        if not (nb_browser_actions_enabled() and self.config.mode == "webhook"):
+        if self.config.mode != "webhook":
             await super()._start_app()
         else:
             # HEA-349: webhook mode. nanobot registers the webhook without
             # edited_message, so add edits to that first registration (no gap
             # and no second set_webhook), and register the edit handler before
             # the webhook starts accepting updates.
-            async with _WEBHOOK_EDIT_START_LOCK:
+            with _WEBHOOK_EDIT_GUARD_LOCK:
                 _install_webhook_edit_wrapper()
-                token = _WEBHOOK_EDIT_CHANNEL.set(self)
-                try:
-                    await super()._start_app()
-                finally:
-                    _WEBHOOK_EDIT_CHANNEL.reset(token)
+            token = _WEBHOOK_EDIT_CHANNEL.set(self)
+            try:
+                await super()._start_app()
+            finally:
+                _WEBHOOK_EDIT_CHANNEL.reset(token)
+                with _WEBHOOK_EDIT_GUARD_LOCK:
                     _remove_webhook_edit_wrapper()
         if self._app is None:
             return
-        if nb_browser_actions_enabled() and self.config.mode == "polling":
+        if self.config.mode == "polling":
+            # HEA-349: the edit guard is installed even when browser actions are
+            # off, so edits queued under an earlier subscription cannot reach
+            # command handlers after a flag rollback.
             self._app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, self._on_edited_message), group=-1)
+        if nb_browser_actions_enabled() and self.config.mode == "polling":
             await self._app.updater.stop()
             await self._app.updater.start_polling(allowed_updates=["message", "callback_query", "edited_message"], error_callback=self._on_polling_error)
         self._app.add_handler(CommandHandler("badreply", self._hearth_on_badreply), group=0)

@@ -156,8 +156,11 @@ def test_webhook_mode_without_browser_actions_leaves_webhook_alone(gate, monkeyp
     _simulate_nanobot_start(monkeypatch, app, inline_keyboards=True)
     asyncio.run(channel._start_app())
 
-    assert [c for c in app.add_handler.call_args_list if _is_edit_handler(c.args[0])] == []
+    # The edit guard is installed even with browser actions off, but the
+    # webhook subscription is not expanded to edited_message.
+    assert len([c for c in app.add_handler.call_args_list if _is_edit_handler(c.args[0])]) == 1
     assert start_webhook.await_args.kwargs["allowed_updates"] == ["message", "callback_query"]
+    assert Updater.start_webhook is start_webhook
 
 
 @pytest.mark.parametrize("config", MODES)
@@ -260,6 +263,7 @@ def test_overlapping_webhook_starts_both_subscribe_to_edits(gate, monkeypatch):
     original = Updater.start_webhook
     monkeypatch.setattr(Updater, "start_webhook", slow_start_webhook)
     apps = []
+    overlap = []
 
     async def start(channel):
         app = _fake_app()
@@ -274,11 +278,18 @@ def test_overlapping_webhook_starts_both_subscribe_to_edits(gate, monkeypatch):
         while entered < 1:
             await asyncio.sleep(0)
         second = asyncio.create_task(_channel(**WEBHOOK, inline_keyboards=True)._start_app())
-        await asyncio.sleep(0.01)
+        # The second start must reach start_webhook while the first is still
+        # inside it; otherwise startup is serialized.
+        for _ in range(200):
+            if entered >= 2:
+                break
+            await asyncio.sleep(0.005)
+        overlap.append(entered >= 2)
         release.set()
         await asyncio.gather(first, second)
 
     asyncio.run(flow())
+    assert overlap == [True], "second webhook start did not enter while the first was running"
     assert calls == [["message", "callback_query", "edited_message"]] * 2
     for app in apps:
         assert sum(_is_edit_handler(c.args[0]) for c in app.add_handler.call_args_list) == 1
@@ -310,3 +321,46 @@ async def test_failed_edit_cancellation_is_reported_and_still_stops_handlers(gat
 
     assert [type(e) for e in errors] == [RuntimeError]
     assert hits == []
+
+
+def test_polling_mode_without_browser_actions_installs_edit_guard_without_resubscribing(gate, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+    app = _fake_app()
+    asyncio.run(_start_polling(app, monkeypatch))
+
+    edit_handlers = [c.args[0] for c in app.add_handler.call_args_list if _is_edit_handler(c.args[0])]
+    assert len(edit_handlers) == 1
+    app.updater.stop.assert_not_awaited()
+    app.updater.start_polling.assert_not_awaited()
+
+
+@pytest.mark.parametrize("config", MODES)
+@pytest.mark.parametrize("command", ["badreply", "traces", "why"])
+@_sync
+async def test_flag_off_edited_command_does_not_reach_command_handlers(gate, monkeypatch, config, command):
+    """After a flag rollback, an edit delivered under the earlier subscription is still stopped."""
+    hits = []
+
+    async def record(update, context):
+        hits.append(update.effective_message.text)
+
+    channel = _channel(**config)
+    approval_id, backend = await delivered_plan(gate)
+    # Browser actions are off before startup, as after a flag rollback + restart.
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+    app = await _dispatch_app(channel, monkeypatch, commands=[(command, record)])
+
+    await app.process_update(_edit_update(app, text=f"/{command} x", command=True))
+    await app.process_update(_edit_update(app, message_id=11, text="yes"))
+
+    assert hits == []
+    # Cancellation itself stays gated on the flag.
+    assert gate._approval_row_by_id(approval_id).status == "pending"
+    assert channel.bus.inbound.empty()
+    backend.perform_action.assert_not_awaited()
+
+    fresh = {"message_id": 20, "date": 1700000000, "chat": {"id": int(CHAT), "type": "private"},
+             "from": {"id": int(SENDER), "is_bot": False, "first_name": "A"}, "text": f"/{command} x",
+             "entities": [{"type": "bot_command", "offset": 0, "length": len(command) + 1}]}
+    await app.process_update(Update.de_json({"update_id": 20, "message": fresh}, app.bot))
+    assert hits == [f"/{command} x"]
