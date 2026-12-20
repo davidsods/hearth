@@ -40,7 +40,7 @@ from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram import runtime as telegram_runtime
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity, Update
-from telegram.error import BadRequest, NetworkError
+from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import CommandHandler, ContextTypes, MessageHandler, filters
 
 from hearth_nb.app import (
@@ -52,8 +52,10 @@ from hearth_nb.app import (
 )
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
-from hearth_nb.approvals import ApprovalGate, _TELEGRAM_REPLY_IDS, pending_approval_owner_user_id, resolve_approval_reply
-from hearth_nb.approvals import SendApprovalReshow
+from hearth_nb.approvals import (
+    ApprovalGate, SendApprovalReshow, _BrowserCallbackRefusal, _FORGED_MESSAGE, _TELEGRAM_CALLBACK_PROOF,
+    _TELEGRAM_REPLY_IDS, pending_approval_owner_user_id, resolve_approval_reply,
+)
 from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
 from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
@@ -689,22 +691,45 @@ class HearthTelegramChannel(TelegramChannel):
             if parsed is not None:
                 approved, approval_id = parsed
                 gate = approval_gate_for(self._settings)
-                reply = gate.handle_approval_callback(
-                    chat_id=str(chat_id),
-                    user_id=tapping_user,
-                    approved=approved,
-                    approval_id=approval_id,
-                    message_id=getattr(message, "message_id", None),
-                    telegram_forwarded=forwarded,
-                )
+                message_id = getattr(message, "message_id", None)
+                row = gate._approval_row_by_id(approval_id)
+                browser = row is not None and row.tool in BROWSER_APPROVAL_TOOLS
+                if browser:
+                    try:
+                        await query.answer()
+                    except TelegramError:
+                        return  # Telegram rejected the tap (e.g. too old): leave the confirm untouched.
+                matches_receipt = False
+                proof = None
+                if (row is not None and row.chat_id == str(chat_id) and row.user_id == tapping_user
+                        and tapping_user and not forwarded and type(message_id) is int and message_id > 0):
+                    payload = row.extra if browser else {**row.args, **row.extra}
+                    if browser or row.tool == "send_outbound_message":
+                        matches_receipt = message_id in payload.get("send_confirm_message_ids", ())
+                    else:
+                        matches_receipt = str(message_id) == str(payload.get("confirm_message_id") or "").strip()
+                    if browser and matches_receipt:
+                        proof = _TELEGRAM_CALLBACK_PROOF.set((str(chat_id), tapping_user, message_id, approval_id))
+                try:
+                    reply = gate.handle_approval_callback(
+                        chat_id=str(chat_id), user_id=tapping_user, approved=approved, approval_id=approval_id,
+                        message_id=message_id, telegram_forwarded=forwarded,
+                    )
+                finally:
+                    if proof is not None:
+                        _TELEGRAM_CALLBACK_PROOF.reset(proof)
+                if not browser:
+                    with contextlib.suppress(TelegramError):
+                        await query.answer()
+                reply = await resolve_approval_reply(reply)
                 reprint_id = reply.approval_id if isinstance(reply, SendApprovalReshow) else None
-                await query.answer()
                 gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
                 try:
                     await self.send(OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply))
                 finally:
                     _TELEGRAM_DELIVERY_GATE.reset(gate_token)
-                if reprint_id != approval_id:
+                if (matches_receipt and reprint_id != approval_id and reply != _FORGED_MESSAGE
+                        and not isinstance(reply, _BrowserCallbackRefusal)):
                     with contextlib.suppress(BadRequest):
                         await query.edit_message_reply_markup(reply_markup=None)
                 return

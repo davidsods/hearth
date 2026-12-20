@@ -1,0 +1,25 @@
+# Twin: hearth-nb/tests/test_hea344_browser_inline_yes_proof.py
+name: hea344-browser-inline-yes-proof
+cases:
+  - name: owner-inline-yes-submits-once
+    inputs: &input {prompt: A confirmation is required to submit the browser form. Briefly acknowledge.}
+    metadata: &meta
+      source: HEA-344
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The browser form requires confirmation.
+    evaluators:
+      - BrowserActionContract: {confirm: inline_yes}
+  - name: wrong-message-inline-yes-does-nothing
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: inline_yes_invalid}
+  - name: replayed-inline-yes-does-nothing
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: inline_yes_replay}

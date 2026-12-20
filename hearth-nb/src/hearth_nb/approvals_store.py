@@ -25,6 +25,7 @@ PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_messag
 BROWSER_APPROVAL_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
 _NO_LEGACY_COPY_TOOLS = PERSISTED_ONLY_APPROVAL_TOOLS | BROWSER_APPROVAL_TOOLS
 BROWSER_APPROVAL_TTL = 300
+BROWSER_APPROVAL_EXPIRED = "That browser approval has expired. Request it again."
 BROWSER_NOT_EXECUTED = "TOOL_ERROR: Browser action could not be verified. No action was run."
 _BROWSER_PLANS: dict[str, dict[str, Any]] = {}
 SEND_APPROVAL_TTL_SECONDS = 300
@@ -443,11 +444,13 @@ class ApprovalsStore:
                 timer.start()
         return token
 
-    def _supersede_browser(self, chat_id: str, approval_id: str | None = None) -> bool:
+    def _supersede_browser(self, chat_id: str, approval_id: str | None = None, *, check_expiry: bool = False) -> bool:
         rows = self._conn.execute(
             "UPDATE approvals SET status='denied', extra_json=json_set(extra_json, '$.invalidated_at', ?) "
-            "WHERE chat_id=? AND status='pending' AND tool IN (?,?,?) AND id=coalesce(?,id) RETURNING id",
-            (_browser_now().isoformat(timespec="microseconds"), str(chat_id), *BROWSER_APPROVAL_TOOLS, approval_id),
+            "WHERE chat_id=? AND status='pending' AND tool IN (?,?,?) AND id=coalesce(?,id) "
+            "AND (NOT ? OR expires_at>hearth_browser_now()) RETURNING id",
+            (_browser_now().isoformat(timespec="microseconds"), str(chat_id), *BROWSER_APPROVAL_TOOLS,
+             approval_id, check_expiry),
         ).fetchall()
         for (approval_id,) in rows:
             _BROWSER_PLANS.pop(approval_id, None)
@@ -671,7 +674,7 @@ class ApprovalsStore:
 
     def claim_browser(
         self, approval_id: str, chat_id: str, user_id: str, *, bound: bool, message_id: int | None,
-        reply_to_message_id: int | None,
+        reply_to_message_id: int | None, expire_pending: bool = True,
     ) -> str | dict[str, Any]:
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -710,9 +713,12 @@ class ApprovalsStore:
             row = self.get_by_id(approval_id)
             if row is None or row.chat_id != chat_id or row.user_id != user_id or not user_id:
                 return "That browser confirmation does not match the requesting sender."
-            row = self._expire_if_needed(row, locked=True)
+            if expire_pending:
+                row = self._expire_if_needed(row, locked=True)
+            elif row.status == ApprovalStatus.PENDING.value and approval_deadline_elapsed(row):
+                return BROWSER_APPROVAL_EXPIRED
             if row.status == ApprovalStatus.EXPIRED.value:
-                return "That browser approval has expired. Request it again."
+                return BROWSER_APPROVAL_EXPIRED
             if row.status != ApprovalStatus.PENDING.value:
                 return "That browser approval is no longer pending. Request it again and reply yes:<id>."
             if digest is None or digest != row.extra.get("plan_hash"):
@@ -764,6 +770,7 @@ class ApprovalsStore:
         *,
         chat_id: str,
         user_id: str,
+        expire_pending: bool = True,
     ) -> tuple[ClaimKind, ApprovalRow | None]:
         with self._lock:
             raw = self._conn.execute(
@@ -771,7 +778,9 @@ class ApprovalsStore:
             ).fetchone()
             if raw is None:
                 return "forged", None
-            row = self._expire_if_needed(_row_from_sql(raw), locked=True)
+            row = _row_from_sql(raw)
+            if expire_pending:
+                row = self._expire_if_needed(row, locked=True)
             if row.chat_id != str(chat_id) or row.user_id != str(user_id):
                 return "forged", row
             if row.status == ApprovalStatus.EXPIRED.value:
@@ -783,9 +792,13 @@ class ApprovalsStore:
             if row.status != ApprovalStatus.PENDING.value:
                 return "gone", row
             if row.tool in BROWSER_APPROVAL_TOOLS:
-                denied = self._supersede_browser(row.chat_id, row.id)
+                denied = self._supersede_browser(row.chat_id, row.id, check_expiry=not expire_pending)
                 self._conn.commit()
-                return ("ok" if denied else "gone"), self.get_by_id(approval_id)
+                current = self.get_by_id(approval_id)
+                if (not expire_pending and not denied and current is not None
+                        and current.status == ApprovalStatus.PENDING.value and approval_deadline_elapsed(current)):
+                    return "expired", current
+                return ("ok" if denied else "gone"), current
             cur = self._conn.execute(
                 "UPDATE approvals SET status=? WHERE id=? AND status=?",
                 (ApprovalStatus.DENIED.value, row.id, ApprovalStatus.PENDING.value),
