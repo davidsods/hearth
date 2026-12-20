@@ -1,0 +1,31 @@
+# HEA-381: preserve calendar reply-to delivery and thread validation.
+# The existing contract covers create/update and unmatched replies. The
+# keyboards-off split and reshow paths are covered in the HEA-381 pytest file.
+name: hea381-keyboards-off-calendar-confirm
+cases:
+  - name: calendar-confirm-reply-yes-writes
+    inputs: &input {prompt: A calendar confirmation was delivered on Telegram. Briefly acknowledge.}
+    metadata: &meta
+      source: HEA-381
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      calendar_eval_write: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The calendar confirmation was delivered.
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: delivered}
+  - name: calendar-update-confirm-reply-yes-writes
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: update_delivered}
+  - name: unrelated-calendar-reply-yes-fails-closed
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: wrong_thread}
+  - name: unrelated-calendar-bound-reply-yes-fails-closed
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: bound_wrong_thread}
