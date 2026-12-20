@@ -1,0 +1,25 @@
+# HEA-377: bundled venv-nb stale action_fixture cleanup and AST alias check (installer/test-only;
+# these hermetic turns record that the HEA-348 approval-proof behavior is unchanged).
+name: hea377-bundled-venv-stale-action-fixture-cleanup
+cases:
+  - name: hea377-approval-proof-helper-still-confirms-delivered-submit
+    inputs: &input {prompt: A confirmation is required to submit the browser form. Briefly acknowledge.}
+    metadata: &meta
+      source: HEA-377
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The browser form requires confirmation.
+    evaluators:
+      - BrowserActionContract: {confirm: delivered}
+  - name: hea377-approval-proof-helper-keeps-live-recheck-refusal
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: checked}
+  - name: hea377-approval-proof-helper-keeps-short-value-confirm-prompt
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: short_on}
