@@ -42,6 +42,11 @@ def shortlist(page, quotes=(CEDAR,)):
     " Status: no longer available",
     " is not currently available",
     " Fully booked",
+    " Availability: no rooms are available.",
+    " Rooms are sold out.",
+    " | Availability: sold out.",
+    " Fully booked for Jan 8-9.",
+    " Sold out — call for waitlist.",
 ])
 def test_quote_followed_by_unavailable_status_is_rejected(status):
     assert shortlist(CEDAR + status) == []
@@ -59,6 +64,8 @@ def test_quote_followed_by_unavailable_status_is_rejected(status):
     " Availability: not sold out",
     " is not sold out",
     " Waitlist available? No, rooms available.",
+    " Fully booked for Jan 15–17. Rooms available for Jan 7–10.",
+    " Unavailable on 2027-02-01.",
 ])
 def test_available_or_negated_status_keeps_listing(status):
     assert len(shortlist(CEDAR + status)) == 1
@@ -72,6 +79,7 @@ def test_available_or_negated_status_keeps_listing(status):
     " Sold out nights: Dec 31.",
     " Unavailable dates: none.",
     " Other hotels nearby are fully booked.",
+    f" Availability: sold out — {ELM}",
 ])
 def test_later_listing_sold_out_does_not_reject_earlier_listing(later):
     opts = shortlist(CEDAR + later)
@@ -89,3 +97,17 @@ def test_change_is_inert_when_trip_planning_flag_off(monkeypatch):
     monkeypatch.delenv("HEARTH_NB_TRIP_PLANNING_ENABLED")
     assert not research_turn.user_message_requests_research_turn("Find a hotel near downtown Austin")
 
+
+
+QUOTE_WITH_STATUS = [
+    (" Availability: sold out.", 0),
+    (" Status: unavailable", 0),
+    (" not sold out.", 1),
+    (" Availability: not sold out.", 1),
+]
+
+
+@pytest.mark.parametrize(("suffix", "expected"), QUOTE_WITH_STATUS)
+def test_status_copied_inside_selected_quote(suffix, expected):
+    quote = CEDAR + suffix
+    assert len(shortlist(f"{quote} {ELM}", (quote,))) == expected

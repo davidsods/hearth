@@ -184,17 +184,41 @@ def _clock_matches(match: re.Match[str], value: datetime, place: str) -> bool:
 # HEA-361: an unavailable status right after the quote, bare ("(SOLD OUT)") or labeled/worded
 # ("Availability: sold out", "Status: unavailable"). Only separators, a status label, and linking words may
 # sit between the quote and the status, so a later listing's status or "not sold out" never counts.
-# "Fully booked dates: ..." describes particular dates, not this listing, so it is not a status.
 _UNAVAILABLE_AFTER = re.compile(
-    r"[\s:;,.\[\]()–—-]*"
+    r"[\s:;,.|\[\]()–—-]*"
     r"(?:(?:availability|status|booking\s+status)\s*[:\-–—]?\s*[\[(]?\s*)?"
-    r"(?:(?:is|are|currently|now)\s+)*"
+    r"(?:(?:rooms?|seats?)\s+(?:are|is)\s+)?(?:(?:is|are|currently|now)\s+)*"
     r"(?:not\s+(?:currently\s+)?available\b"
     r"|(?:sold[\s-]+out|unavailable|booked[\s-]+out|fully\s+booked|no\s+(?:longer\s+)?availability"
-    r"|no\s+(?:rooms?|seats?)\s+(?:available|left)|wait[\s-]?listed|no\s+longer\s+available)\b)"
-    r"(?!\s*(?:dates?|days?|nights?)\s*[:\-–—])",
+    r"|no\s+(?:rooms?|seats?)\s+(?:are\s+|is\s+)?(?:available|left)|wait[\s-]?listed|no\s+longer\s+available)\b)"
+    r"(?P<dates_label>\s*(?:dates?|days?|nights?)\s*[:\-–—])?"
+    r"(?:\s+(?:for|on|during|from)\s+(?P<from>" + _DAY + r")(?:\s*(?:to|through|until|[-–—])\s*(?P<to>" + _DAY + r"))?)?",
     re.I,
 )
+# "Availability: sold out — Elm Hotel ..." is a badge in front of the next listing, not this one's status.
+_NEXT_LISTING_BADGE = re.compile(r"\s+[–—-]\s+(?=[A-Z])")
+
+
+def _marked_unavailable(listing: Listing, text: str, *, to_end: bool = False) -> bool:
+    """True when text starts with an unavailable status for this listing (or, to_end, ends with one)."""
+    if to_end:  # Status copied inside the selected quote: check the quote's own trailing status.
+        starts = [m.end() for m in re.finditer(r"[\s:;,.|\[\]()–—-]+", text)]
+        return any(_marked_unavailable(listing, text[i:]) and not text[i + m.end():].strip(" .)]!")
+                   and not re.search(r"\b(?:not|never)\s*$", text[:i], re.I)
+                   for i in starts if (m := _UNAVAILABLE_AFTER.match(text[i:])))
+    match = _UNAVAILABLE_AFTER.match(text)
+    if not match:
+        return False
+    rest = text[match.end():]
+    if match["dates_label"] or _NEXT_LISTING_BADGE.match(rest) and _PRICE.search(rest):
+        return False  # date-specific note ("Fully booked dates: ...") or the next listing's leading badge
+    if match["from"]:
+        first = _resolve_date(match["from"], listing.start.date())
+        last = _resolve_date(match["to"], first) if match["to"] and first else first
+        # "Fully booked for Jan 15-17" only matters when those dates overlap this listing's stay.
+        if first and last and (last < listing.start.date() or first > listing.end.date()):
+            return False
+    return True
 
 
 def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple[str, ...] = ()) -> bool:
@@ -204,7 +228,8 @@ def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple
     page = f" {pages.get(listing.url, '')} "
     if (listing.start >= listing.end or not _PRICE.search(quote) or not _claim_body_allowed_in_report(quote)
             or f" {quote} " not in page
-            or any(_UNAVAILABLE_AFTER.match(page, m.end()) for m in re.finditer(rf"(?<!\S){re.escape(quote)}", page))):
+            or _marked_unavailable(listing, quote, to_end=True)
+            or any(_marked_unavailable(listing, page[m.end():]) for m in re.finditer(rf"(?<!\S){re.escape(quote)}", page))):
         return False
     if endpoints:
         clocks = list(_CLOCK.finditer(quote))
