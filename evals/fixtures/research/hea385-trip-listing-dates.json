@@ -1,0 +1,32 @@
+{
+  "questions": [
+    "Hotels in Austin prices",
+    "Downtown Austin hotels",
+    "Austin hotel locations"
+  ],
+  "pages": {
+    "https://cedar-hotel.example/austin": {
+      "html": "Today through tomorrow promo: Elm Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-09 11:00, $80 per night.\nBark Hotel in Austin, today through tomorrow, $90 per night."
+    }
+  },
+  "trip_options": [
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Today through tomorrow promo: Elm Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-09 11:00, $80 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-09T11:00:00-06:00"
+      }
+    },
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Bark Hotel in Austin, today through tomorrow, $90 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-08T11:00:00-06:00"
+      }
+    }
+  ]
+}
