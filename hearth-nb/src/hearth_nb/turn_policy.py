@@ -464,43 +464,30 @@ def web_lookup_vetoed(text: str) -> bool:
     return False
 
 
-# HEA-372: URL prefetch shares the text-routing vetoes, plus private URLs and open cancellations.
-_QUOTED_BARE_URL = re.compile(r"<?https?://\S+>?", re.IGNORECASE)
-_RESULT_FORMAT_NOTES = re.compile(r"\b(?:as|into)\s+(?:\w+\s+)?notes\b", re.IGNORECASE)
-_URL_TOKEN = re.compile(r"<?https?://\S+", re.IGNORECASE)
-_PRIVATE_SOURCE_URL = re.compile(
-    r"\b(?:in|on|from)\s+(?:(?:my|our|the)\s+)?(?:internal|private|company|team|shared)\s+"
-    r"(?:[\w-]+\s+){0,2}(?:wikis?|intranet|handbooks?|knowledge\s+base)\s*:\s*(?:[-*\u2022]\s+)?(?:\[[^\]\n]*\]\(\s*)?[\"'<(\[]?\s*<?https?://"
-    r"|\b(?:in|on|from)\s+(?:my|our)\s+(?:[\w-]+\s+){0,2}(?:wikis?|intranet|handbooks?)\s*:\s*(?:[-*\u2022]\s+)?(?:\[[^\]\n]*\]\(\s*)?[\"'<(\[]?\s*<?https?://"
-    r"|\bemployee\s+handbook\s*:\s*(?:[-*\u2022]\s+)?(?:\[[^\]\n]*\]\(\s*)?[\"'<(\[]?\s*<?https?://",
-    re.IGNORECASE,
+# HEA-372: URL prefetch shares main's text-routing lookup veto; URL-open cancellations stay sticky.
+_WIKI_SOURCE_URL = re.compile(
+    r"\b(?:in|on|from)\s+(?:my|our)\s+wiki\s*:\s*[\"'<(\[]?\s*<?https?://", re.IGNORECASE
 )
-_URL_NEG = (
-    r"(?:(?:don'?t|do\s+not|no\s+need\s+to|never|stop)\s+"
-    r"|(?:you\s+)?(?:(?:don'?t|do\s+not)\s+(?:need|have)\s+to|needn'?t)\s+)"
-    r"(?:(?:even|actually|just|really|bother\s+(?:to\s+)?)(?:\s+|$))*"
+_PRIVATE_SOURCE_CUE = re.compile(
+    r"\b(?:my|our|saved|in|on|from|through)\s+(?:\w+\s+){0,2}$", re.IGNORECASE
 )
 _URL_OPEN_CANCEL = re.compile(
-    r"(?<!\bI )(?<!\bwe )\b" + _URL_NEG
-    + r"(?:open(?:ing)?|read(?:ing)?|visit(?:ing)?|fetch(?:ing)?|click(?:ing)?)\s+(?:on\s+)?"
-    r"(?:<?https?://|(?:it|that|this|them|(?:the|that|this)\s+(?:link|url|page|article|site|website))\b"
-    r"(?!\s+(?:attachment|file|document|pdf|photo|image|email|note)s?\b))",
+    r"(?:^|[.!?;,\n]\s*|\bbut\s+)"
+    r"(?:(?:please|just|actually|and|so|but|you),?\s+)*"
+    r"(?:(?:you\s+)?(?:don'?t|do\s+not)\s+(?:need|have)\s+to|don'?t|do\s+not|no\s+need\s+to|never)\s+"
+    r"(?:(?:even|actually|just|really|bother\s+to)\s+)*"
+    r"(?:open|fetch|visit|load)(?:ing)?\s+(?:on\s+)?"
+    r"(?:[\"'<]?<?https?://|[\"']?(?:it|that|them|(?:the|that)\s+(?:link|url|page|article|site|website))\b"
+    r"(?!\s+(?:yourself|myself)\b))",
     re.IGNORECASE,
 )
-_URL_LOOKUP_CANCEL = re.compile(
-    r"(?<!\bI )(?<!\bwe )\b(?:stop|" + _URL_NEG + r")"
-    r"(?:look(?:ing)?\s+(?:it|that|this|them)\s+up|(?:search|check|browse)(?:ing)?\s+the\s+(?:web|internet))\b",
-    re.IGNORECASE,
-)
-_CHAT_REDIRECT_TAIL = re.compile(
-    r"\b(?:search|check|look\w*|find)\s+(?:in\s+|through\s+)?(?:our|the|this)\s+(?:chat|conversation)\b",
-    re.IGNORECASE,
-)
-_URL_REAFFIRM = re.compile(
-    r"\b(?:actually|instead)\b[^.!?\n]*?\b(?:look\s+(?:it|that|this|them\s+)?up|fetch|open|read|visit|check)\b"
-    r"|\blook\s+(?:it|that|this|them)\s+up\s+on\s+the\s+(?:web|internet)\b",
-    re.IGNORECASE,
-)
+
+
+def _lookup_cancel_clause(text: str) -> bool:
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    unquoted = _mask_lookup_quotes(fold_typographic_quotes(text))
+    return any(_LOOKUP_CANCEL.match(c.strip()) for c in _LOOKUP_CLAUSE_BREAK.split(unquoted))
 
 
 def url_prefetch_vetoed(text: str) -> bool:
@@ -508,38 +495,21 @@ def url_prefetch_vetoed(text: str) -> bool:
     from hearth_nb.reply_sanitize import fold_typographic_quotes
     from hearth_nb.trip_planning import private_trip_lookup
 
+    if private_trip_lookup(text) or _lookup_cancel_clause(text):
+        return True
     folded = fold_typographic_quotes(text)
-    unquoted = _mask_lookup_quotes(folded)
-    quoted_urls = _LOOK_UP_QUOTED_SPAN.sub(
-        lambda m: m[0] if _QUOTED_BARE_URL.fullmatch(m[0].strip("\"'`«» ")) else "#" * len(m[0]),
-        folded,
-    )
-    if private_trip_lookup(text) or _PRIVATE_SOURCE_URL.search(quoted_urls):
+    if _WIKI_SOURCE_URL.search(folded) or _URL_OPEN_CANCEL.search(folded):
         return True
-    no_urls = _URL_TOKEN.sub(lambda m: "#" * len(m[0]), unquoted)
-    if (
-        web_lookup_vetoed(text)
-        and _LOOK_UP_PRIVATE_TARGET.search(text)
-        and _LOOK_UP_PRIVATE_TARGET.search(_RESULT_FORMAT_NOTES.sub("#", no_urls))
-    ):
-        return True
-    unmasked_quotes = _LOOK_UP_QUOTED_SPAN.sub(
-        lambda m: (
-            " " + m[0][1:-1] + " "
-            if len(m[0]) > 1 and _QUOTED_BARE_URL.fullmatch(m[0][1:-1].strip())
-            else "#" * len(m[0])
-        ),
-        folded,
-    )
-    cancels = list(_URL_OPEN_CANCEL.finditer(unmasked_quotes)) + list(
-        _URL_LOOKUP_CANCEL.finditer(unmasked_quotes)
-    )
-    if not cancels:
+    # Private-source half of main's veto, ignoring private words that only occur inside a URL.
+    if not web_lookup_vetoed(text):
         return False
-    tail = unmasked_quotes[max(c.end() for c in cancels):]
-    if _CHAT_REDIRECT_TAIL.search(tail):
-        return True
-    return _URL_REAFFIRM.search(tail) is None
+    unquoted = _mask_lookup_quotes(re.sub(r"<?https?://\S+", "#", folded))
+    # A bare "notes"/"lists" can be the requested output ("give me notes"), not a private source.
+    return any(
+        m[0].lower() not in ("note", "notes", "list", "lists")
+        or _PRIVATE_SOURCE_CUE.search(unquoted[max(0, m.start() - 24): m.start()])
+        for m in _LOOK_UP_PRIVATE_TARGET.finditer(unquoted)
+    )
 
 
 def user_message_implies_web_research(text: str) -> bool:
