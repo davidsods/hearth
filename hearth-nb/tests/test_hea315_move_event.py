@@ -660,3 +660,80 @@ def test_move_shorter_stored_title_does_not_match_longer_reference(
 ) -> None:
     _create(gate, backend, "Trip")
     assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
+
+
+
+@pytest.mark.parametrize("text", [
+    # (a) "or" ends the destination only when the alternative is itself a time.
+    "Move Trip to Mars to Jan. 19 at noon or Friday Night Lights to 5pm",
+    "Move Trip to Mars to noon or Friday Night Lights to 5pm",
+    "Move Trip to Mars to noon, or Friday Night Lights to 5pm",
+    "Move Trip to Mars to noon,or Friday Night Lights to 5pm",
+    "Move Trip to Mars to Friday or Monday Night Football to 5pm",
+    "Move Trip to Mars to noon or to Friday Night Lights",
+    "Move Trip to Mars to noon or Friday Night Lights",
+    # (c) with no further " to ", trailing words after the time are not the destination.
+    "Move Trip to Mars to noon, the sequel",
+    "Move Trip to Mars to noon, the sequel.",
+    "Move Trip to Mars to noon the sequel",
+    "Move Trip to Mars to noon - the sequel",
+    "Move Trip to Mars to noon and the sequel",
+    "Move Trip to Mars to noon or to midnight, the sequel",
+    "Move Trip to Mars to tomorrow afternoon, the sequel",
+    "Move Trip to Mars to noon, the end",
+    "Move Trip to Mars to noon,or Friday or Monday Night Football to 5pm",
+    "Move Trip to Mars to noon, or Friday or Monday Night Football to 5pm",
+    "Move Trip to Mars to noon or Friday or Monday Night Football to 5pm",
+    "Move Trip to Mars to noon or to 4 Sequels to 5pm",
+    "Move Trip to Mars to noon or to Eastern Promises to 5pm",
+])
+def test_hea324_move_clause_boundary_asks_for_exact_title(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str,
+) -> None:
+    _create(gate, backend, "Trip to Mars")
+    assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
+
+
+@pytest.mark.parametrize("text", [
+    # (b) a comma or semicolon with no following space still ends the clause.
+    "Move Trip to Mars to noon,or to midnight",
+    "Move Trip to Mars to noon,or to midnight,or to Friday",
+    "Move Trip to Mars to noon;book Lunch to Friday at 3pm",
+    # Alternatives that are times, and unsupported destinations made of time words, still fall through.
+    "Move Trip to Mars to noon, or to midnight",
+    "Move Trip to Mars to noon or Friday afternoon",
+    "Move Trip to Mars to noon or later",
+    "Move Trip to Mars to noon,or later",
+    "Move Trip to Mars to noon,or Friday or Monday",
+    "Move Trip to Mars to tomorrow after 5 p.m.",
+    "Move Trip to Mars to tomorrow midday",
+    "Move Trip to Mars to first thing tomorrow",
+    "Move Trip to Mars to noon;",
+    "Move Trip to Mars to 6/15 in the afternoon",
+    "Move Trip to Mars to the 5th in the afternoon",
+    "Move Trip to Mars to noon or to Friday at noon or to 4",
+    "Move Trip to Mars to noon or to 4",
+    "Move Trip to Mars to noon,or to 4",
+    "Move Trip to Mars to Friday at 4pm Eastern",
+    "Move Trip to Mars to Friday at 4pm PST",
+    "Move Trip to Mars to noon Pacific",
+    "Move Trip to Mars to noon PT",
+    "Move Trip to Mars to 4pm UTC",
+    "Move Trip to Mars to Friday at noon GMT",
+    "Move Trip to Mars to noon, Eastern Standard Time",
+    "Move Trip to Mars to noon Eastern Time",
+    "Move Trip to Mars to tomorrow afternoon",
+    "Move Trip to Mars to tonight",
+    "Move Trip to Mars to 4",
+    "Move Trip to Mars to noon, please",
+    'Move Trip to Mars to noon, then book "Lunch" to Friday at 3pm',
+])
+def test_hea324_named_move_still_falls_through(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str,
+) -> None:
+    _create(gate, backend, "Trip to Mars")
+    ctx = _ctx(text, gate)
+    assert ctx.turn_route.turn_intent == TurnIntent.CALENDAR_WRITE
+    assert not CalendarWriteEarlyHandler().match(ctx)
+    assert asyncio.run(CalendarWriteEarlyHandler().handle(ctx)) is None
+    assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
