@@ -75,3 +75,35 @@ def test_plain_url_turns_still_prefetch(text: str) -> None:
     assert out is not None
     assert len(urls) == 1
     assert classify_turn_intent(text) == TurnIntent.WEB_RESEARCH
+
+
+_HEA372_VETOED_REVIEW = [
+    'Look it up in our wiki:\n"https://wiki.example.com/secret"\nAlso check the weather.',
+    "Look it up in our wiki:\n<https://wiki.example.com/secret>",
+    "Look up the vacation policy in the employee handbook: https://example.com/h",
+    "Don't open https://example.com/a",
+    "You don't need to look it up: https://example.com/a",
+    "Summarize https://example.com/a. Stop looking it up.",
+]
+
+_HEA372_ALLOWED_REVIEW = [
+    "Plan dinners from this recipe https://example.com/recipe. I don't have to open it myself.",
+    "Use your browser to open https://example.com/a. Don't open this attachment.",
+    "Don't look it up. Actually, please look it up on the web at https://example.com/a",
+    "Look it up at https://example.com/notes",
+]
+
+
+@pytest.mark.parametrize("text", _HEA372_VETOED_REVIEW)
+def test_review_private_links_and_cancellations_veto_url_prefetch(text: str) -> None:
+    out, urls = _prefetch(text)
+    assert out is None
+    assert urls == []
+
+
+@pytest.mark.parametrize("text", _HEA372_ALLOWED_REVIEW)
+def test_review_unrelated_notes_and_later_requests_still_prefetch(text: str) -> None:
+    out, urls = _prefetch(text)
+    assert out is not None
+    assert len(urls) == 1
+    assert classify_turn_intent(text) == TurnIntent.WEB_RESEARCH
