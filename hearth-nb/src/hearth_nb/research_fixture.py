@@ -131,7 +131,16 @@ def _within(resolved: Path, root: Path) -> bool:
 
 
 def _lexical(path: Path | str, *, label: str) -> Path:
-    """Expand ``~`` and make absolute without following symlinks."""
+    """Expand ``~`` and make absolute without following symlinks.
+
+    ``..`` is refused: abspath() collapses it lexically before symlinks are
+    followed, so ``link/..`` could validate as one directory while runtime
+    resolution (which follows ``link`` first) reaches another (HEA-330).
+    """
+    if ".." in Path(os.path.expanduser(str(path))).parts:
+        raise ValueError(
+            f"{RESEARCH_FIXTURE_ENV} {label} {path} contains a '..' segment. Refusing to start."
+        )
     try:
         return Path(os.path.abspath(os.path.expanduser(str(path))))
     except (OSError, RuntimeError, ValueError) as exc:

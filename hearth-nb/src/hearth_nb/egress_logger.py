@@ -77,10 +77,12 @@ def clear_egress_audit_session() -> None:
 def maybe_install_egress_logger() -> bool:
     """Enable audit logging when HEARTH_EGRESS_LOG is set. No-op when unset."""
     global _log_path, _hook_installed
-    from hearth_nb.research_fixture import check_research_fixture_before_token_lookup
-
     # HEA-330: contain (and pin) the log path before creating dirs or logging.
-    check_research_fixture_before_token_lookup()
+    # Import only when the fixture is configured so non-fixture startup stays stdlib-only.
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import check_research_fixture_before_token_lookup
+
+        check_research_fixture_before_token_lookup()
     raw = os.environ.get(_ENV, "").strip()
     if _hook_installed:
         if _log_path is not None:

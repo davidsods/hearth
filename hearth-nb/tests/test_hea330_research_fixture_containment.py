@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -295,3 +296,79 @@ def test_token_read_rechecks_symlink_swapped_after_startup(lane):
     vault.symlink_to(prod_token)
     with pytest.raises(ValueError, match="Telegram token file .* now resolves to"):
         read_token_file(vault)
+
+
+def test_dotdot_after_symlinked_parent_refused(lane, monkeypatch):
+    from hearth_nb.app import load_settings
+
+    # Lexically "outside-prod/link/../data" collapses to "outside-prod/data",
+    # but resolving follows the symlink first and lands elsewhere.
+    real = lane.tmp / "real" / "sub"
+    real.mkdir(parents=True)
+    (lane.outside / "data").mkdir()
+    (lane.outside / "link").symlink_to(real, target_is_directory=True)
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(lane.outside / "link" / ".." / "data"))
+    with pytest.raises(ValueError, match="contains a '..' segment"):
+        load_settings()
+
+
+def test_dotdot_in_egress_log_refused(lane, monkeypatch):
+    from hearth_nb.app import load_settings
+
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(lane.scratch / "nb" / ".." / "egress.jsonl"))
+    with pytest.raises(ValueError, match="contains a '..' segment"):
+        load_settings()
+
+
+def test_bootstrap_guard_does_not_import_research_fixture_without_fixture(tmp_path):
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    code = (
+        "import sys, runpy\n"
+        "try:\n    runpy.run_module('hearth_nb.bootstrap_guard', run_name='__main__')\n"
+        "except SystemExit:\n    pass\n"
+        "print('hearth_nb.research_fixture' in sys.modules, 'pydantic' in sys.modules)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != RESEARCH_FIXTURE_ENV}
+    env.update(PYTHONPATH=str(src), HOME=str(tmp_path))
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert out.stdout.split()[-2:] == ["False", "False"], out.stdout + out.stderr
+
+
+def test_token_lookup_does_not_import_research_fixture_without_fixture(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    code = (
+        "import sys\n"
+        "from hearth_nb.telegram_token_source import resolve_nb_telegram_token_source\n"
+        "from hearth_nb import telegram_token_vault as v\n"
+        "try:\n    resolve_nb_telegram_token_source()\n"
+        "except Exception:\n    pass\n"
+        "v.read_token_file(__import__('pathlib').Path('missing'))\n"
+        "print('hearth_nb.research_fixture' in sys.modules, 'pydantic' in sys.modules)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != RESEARCH_FIXTURE_ENV}
+    env.update(PYTHONPATH=str(src), HOME=str(tmp_path))
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert out.stdout.split()[-2:] == ["False", "False"], out.stdout + out.stderr
+
+
+def test_research_eval_main_sets_fixture_flag_before_egress_logging(monkeypatch):
+    pytest.importorskip("hearth_nb_dev")
+    from hearth_nb_dev.eval import __main__ as ev
+
+    order: list[str] = []
+    monkeypatch.setattr(ev, "_maybe_enable_research_eval", lambda raw: order.append("flag"))
+    monkeypatch.setattr(ev, "install_nb_eval_runtime", lambda: order.append("logging"))
+    monkeypatch.setattr(ev, "_maybe_enable_everyday_eval", lambda raw: None)
+    monkeypatch.setattr(sys, "argv", ["eval", "capture"])
+    import hearth_nb_dev.eval.capture as cap
+
+    monkeypatch.setattr(cap, "run_capture", lambda raw: 0)
+    with pytest.raises(SystemExit):
+        ev.main()
+    assert order == ["flag", "logging"]

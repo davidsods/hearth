@@ -85,9 +85,10 @@ def production_caller_opted_in() -> bool:
 
 
 def _token_file_configured(path: Path) -> bool:
-    from hearth_nb.research_fixture import recheck_research_fixture_path
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import recheck_research_fixture_path
 
-    recheck_research_fixture_path(path, label="Telegram token file")
+        recheck_research_fixture_path(path, label="Telegram token file")
     if not path.is_file():
         return False
     try:
@@ -97,9 +98,10 @@ def _token_file_configured(path: Path) -> bool:
 
 
 def _env_file_has_token_key(path: Path) -> bool:
-    from hearth_nb.research_fixture import recheck_research_fixture_path
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import recheck_research_fixture_path
 
-    recheck_research_fixture_path(path, label="Telegram token file")
+        recheck_research_fixture_path(path, label="Telegram token file")
     if not path.is_file():
         return False
     try:

@@ -550,10 +550,12 @@ def install_nb_eval_runtime() -> None:
 
 
 def main() -> None:
-    install_nb_eval_runtime()
     raw = list(sys.argv[1:])
-    _maybe_enable_everyday_eval(raw)
+    # HEA-330: set the research fixture flag before egress logging starts so the
+    # logger's startup containment check runs before any log path is used.
     _maybe_enable_research_eval(raw)
+    install_nb_eval_runtime()
+    _maybe_enable_everyday_eval(raw)
     if raw and raw[0] == "capture":
         from hearth_nb_dev.eval.capture import run_capture
 

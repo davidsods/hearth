@@ -223,10 +223,11 @@ def load_settings() -> HearthSettings:
     )
     data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
     validate_mail_fixture_env(data_dir=data_dir)
-    validate_research_fixture_env(data_dir=data_dir)
-    from hearth_nb.research_fixture import research_fixture_configured
+    fixture_configured = bool(os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip())
+    if fixture_configured:
+        validate_research_fixture_env(data_dir=data_dir)
 
-    if research_fixture_configured():
+    if fixture_configured:
         # HEA-330: use only the resolved path that was validated.
         data_dir = data_dir.resolve()
     return HearthSettings(
@@ -529,11 +530,10 @@ def bootstrap_hearth_nb(settings: HearthSettings | None = None) -> tuple[HearthS
     modules_before = frozenset(sys.modules)
     settings = settings or load_settings()
     # Explicit settings skip load_settings(); validate the data dir actually used.
-    from hearth_nb.research_fixture import validate_research_fixture_env
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import resolve_research_fixture_settings
 
-    from hearth_nb.research_fixture import resolve_research_fixture_settings
-
-    settings = resolve_research_fixture_settings(settings)
+        settings = resolve_research_fixture_settings(settings)
     config = build_config(settings)
     blocked = _forbidden_modules_loaded_since(modules_before)
     if blocked:
