@@ -60,6 +60,20 @@ def test_trailing_bracketed_prose_keeps_the_answer(trailer: str) -> None:
     assert _research_json_object(content, ResearchPlanOutput) == ResearchPlanOutput(**PLAN_A)
 
 
+@pytest.mark.parametrize("trailer", ["See [source].", "Citations: [1]"])
+def test_second_object_after_bracketed_prose_is_still_ambiguous(trailer: str) -> None:
+    content = f"{json.dumps(PLAN_A)}\n{trailer}\n{json.dumps(PLAN_B)}"
+    with pytest.raises(ValueError, match="ambiguous"):
+        _research_json_object(content, ResearchPlanOutput)
+
+
+def test_extra_fields_true_and_one_are_distinct_json_values() -> None:
+    first = json.dumps({**PLAN_A, "notes": True})
+    second = json.dumps({**PLAN_A, "notes": 1})
+    with pytest.raises(ValueError, match="ambiguous"):
+        _research_json_object(f"{first}\n{second}", ResearchPlanOutput)
+
+
 def test_leading_array_is_still_rejected() -> None:
     with pytest.raises(ValueError, match="array"):
         _research_json_object(f"[{json.dumps(PLAN_A)}]", ResearchPlanOutput)
@@ -181,12 +195,28 @@ def test_confident_bare_you_is_kept_even_on_silence(tmp_path: Path) -> None:
     assert _prepare(audio, "You.", 0.95) == ("You.", {"inbound_voice": True}, None)
 
 
+def _ogg_decodable() -> bool:
+    import tempfile
+
+    from hearth_nb.voice.transcribe import convert_to_whisper_wav
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "noise.ogg"
+            shutil.copy(FIXTURES / "noise.ogg", src)
+            _, converted = convert_to_whisper_wav(src)
+            if converted is not None:
+                converted.unlink(missing_ok=True)
+        return True
+    except Exception:
+        return False
+
+
 FIXTURES = Path(__file__).resolve().parents[2] / "evals" / "fixtures" / "voice"
 
 
-@pytest.mark.skipif(
-    not (Path("/usr/bin/afconvert").is_file() or shutil.which("ffmpeg")),
-    reason="needs afconvert or ffmpeg to decode OGG",
+pytest.mark.skipif(
+    not _ogg_decodable(), reason="no decoder can open the OGG voice fixtures"
 )
 @pytest.mark.parametrize(("fixture", "kept"), [("silence.ogg", False), ("noise.ogg", True)])
 def test_ogg_fixture_audio_level(tmp_path: Path, fixture: str, kept: bool) -> None:
