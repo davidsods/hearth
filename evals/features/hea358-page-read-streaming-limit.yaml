@@ -1,15 +1,28 @@
 name: hea358-page-read-streaming-limit
 cases:
-  - name: hea358-search-page-read-still-cites-capped-page
+  - name: hea358-search-reads-page-under-stream-cap-and-cites-it
     inputs:
-      prompt: "Who restored the Orrin lighthouse lens? Look it up."
+      prompt: "Who calibrated the LUMA telescope? Look it up."
       hermetic_search_urls:
-        - "https://hearth-eval-search.example/lighthouse/orrin-lens"
-      web_fixture_url: hearth-eval-search.example/lighthouse/
+        - "https://hearth-eval-search.example/calibration/xxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+          xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      web_fixture_url: hearth-eval-search.example/calibration/
       web_fixture_html: |
-        <title>Orrin Lighthouse Log</title>
-        The lens was restored over two winters.
-        Tamsin Vale restored the Orrin lighthouse lens.
+        <title>Calibration Ledger</title>
+        Calibration was completed in May.
+        Tamsin Vale calibrated the LUMA telescope.
     metadata:
       source: HEA-358
       flag: HEARTH_NB_SEARCH_READS_PAGE_ENABLED
@@ -19,7 +32,7 @@ cases:
       mock_call_tools: [search_web]
       nb_mock_tool_arguments:
         search_web:
-          query: "Orrin lighthouse lens restoration"
+          query: "LUMA telescope calibration"
       mock_reply: "I looked it up and confirmed across multiple sources."
     evaluators:
       - ExpectedToolsCheck:
@@ -28,7 +41,7 @@ cases:
       - HearthBehaviorCheck:
           rule: visible_sources
           require_substrings:
-            - "Tamsin Vale restored the Orrin lighthouse lens."
+            - "Tamsin Vale calibrated the LUMA telescope."
             - |-
               Sources:
-              - Orrin Lighthouse Log (https://hearth-eval-search.example/lighthouse/
+              - Calibration Ledger (https://hearth-eval-search.example/calibration/
