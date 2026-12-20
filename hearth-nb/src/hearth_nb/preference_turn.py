@@ -511,7 +511,7 @@ async def prepare_preference_turn(
         pattern_saved=(key, value),
         tool_results=[record],
         tools_invoked=["save_preference"],
-        early_reply=format_preference_saved_reply(key, value) if from_document else None,
+        early_reply=format_preference_saved_reply(key, value) if from_document or key == "tea_preference" else None,
     )
 
 
