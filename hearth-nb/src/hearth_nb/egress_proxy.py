@@ -9,7 +9,7 @@ import argparse
 import json
 import logging
 import os
-import select
+import selectors
 import socket
 import socketserver
 import threading
@@ -311,13 +311,100 @@ def _upstream_connect(hostname: str, port: int, token: str = "") -> socket.socke
     try:
         remote.setblocking(False)
         if (not _get_registry().bind_action_socket(token, normalize_egress_host(hostname), remote, peer)
-                or not select.select([], [remote], [], 15)[1] or remote.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)):
+                or not _selector_ready(remote, selectors.EVENT_WRITE, 15.0)
+                or remote.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)):
             raise OSError("browser upstream unavailable")
         remote.settimeout(15)
         return remote
     except BaseException:
         remote.close()
         raise
+
+
+_RELAY_CHECK_INTERVAL = 0.25
+_RELAY_IDLE_TIMEOUT = 60.0
+
+
+def _selector_ready(sock: socket.socket, events: int, timeout: float) -> bool:
+    """Like select.select() on one socket, but without select()'s 1024 FD limit (HEA-352)."""
+    deadline = time.monotonic() + timeout
+    with selectors.DefaultSelector() as sel:
+        sel.register(sock, events)
+        while True:
+            if sock.fileno() < 0:
+                return False  # closed by another thread (e.g. grant revocation); select() failed with EBADF
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            # Wake periodically so a socket closed by another thread is noticed promptly.
+            if sel.select(min(remaining, _RELAY_CHECK_INTERVAL)):
+                return sock.fileno() >= 0
+
+
+def _tcp_urgent_pending(sock: socket.socket) -> bool:
+    """TCP urgent (out-of-band) data pending, which select() reported in its error list.
+
+    Uses a non-blocking peek: MSG_DONTWAIT is ignored for MSG_OOB on a socket with a timeout, which would
+    otherwise block the relay for that timeout."""
+    timeout = sock.gettimeout()
+    try:
+        sock.setblocking(False)
+        try:
+            sock.recv(1, socket.MSG_OOB | socket.MSG_PEEK)
+        except OSError:
+            return False
+        return True
+    finally:
+        sock.settimeout(timeout)
+
+
+def _relay_interrupted(pair: list[socket.socket]) -> bool:
+    """True if another thread closed a relay socket (e.g. browser grant revocation) or TCP urgent data is pending.
+
+    kqueue/poll drop closed descriptors silently and do not report urgent data, unlike select()'s error list;
+    select() failed with EBADF as soon as a watched socket was closed, ending the relay."""
+    for sock in pair:
+        try:
+            if sock.fileno() < 0:
+                return True
+            if sock.family in (socket.AF_INET, socket.AF_INET6) and _tcp_urgent_pending(sock):
+                return True
+        except OSError:
+            return True  # socket unusable
+    return False
+
+
+def _relay_ready(
+    sel: selectors.BaseSelector,
+    pair: list[socket.socket],
+    timeout: float,
+) -> list[socket.socket] | None:
+    """Readable relay sockets in ``pair`` order; [] on idle timeout; None if the relay must stop."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if _relay_interrupted(pair):
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return []
+        # Wake periodically so a socket closed by another thread is noticed promptly.
+        events = sel.select(min(remaining, _RELAY_CHECK_INTERVAL))
+        if not events:
+            continue  # slice elapsed or interrupted by a signal; re-check until the idle deadline
+        readable: list[socket.socket] = []
+        errored = False
+        for key, mask in events:
+            if mask & selectors.EVENT_READ:
+                readable.append(key.fileobj)
+            else:
+                errored = True
+        if _relay_interrupted(pair):
+            return None
+        ordered = [sock for sock in pair if sock in readable]
+        if ordered:
+            return ordered
+        if errored:
+            return None
 
 
 def _relay_sockets(
@@ -330,16 +417,19 @@ def _relay_sockets(
         right.sendall(left_prefetch)
     pair = [left, right]
     try:
-        while True:
-            readable, _, errors = select.select(pair, [], pair, 60.0)
-            if errors or not readable:
-                break
-            for sock in readable:
-                other = right if sock is left else left
-                chunk = sock.recv(_READ_CHUNK)
-                if not chunk:
-                    return
-                other.sendall(chunk)
+        with selectors.DefaultSelector() as sel:
+            for registered in pair:
+                sel.register(registered, selectors.EVENT_READ)
+            while True:
+                ready = _relay_ready(sel, pair, _RELAY_IDLE_TIMEOUT)
+                if ready is None or not ready:
+                    break
+                for sock in ready:
+                    other = right if sock is left else left
+                    chunk = sock.recv(_READ_CHUNK)
+                    if not chunk:
+                        return
+                    other.sendall(chunk)
     finally:
         for sock in pair:
             try:

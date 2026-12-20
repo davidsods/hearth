@@ -434,3 +434,260 @@ runpy.run_path(sys.argv[1])["_assert_connect_relay"]()
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+# HEA-352: the relay and browser upstream connect must not use select.select(), which
+# fails with "filedescriptor out of range in select()" once FDs exceed 1024.
+import select
+import selectors
+import threading
+
+from hearth_nb import egress_proxy as _egress_proxy_mod
+from hearth_nb.egress_proxy import _relay_sockets
+
+
+def _raise_select_fd_limit(*_args: object, **_kwargs: object) -> None:
+    raise ValueError("filedescriptor out of range in select()")
+
+
+def _closed(sock: socket.socket) -> bool:
+    return sock.fileno() == -1
+
+
+def _run_relay(left: socket.socket, right: socket.socket, prefetch: bytes = b"") -> threading.Thread:
+    thread = threading.Thread(target=_relay_sockets, args=(left, right), kwargs={"left_prefetch": prefetch}, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_relay_sockets_uses_selectors_and_relays_both_directions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    assert not hasattr(_egress_proxy_mod, "select")
+    client_end, left = socket.socketpair()
+    right, upstream_end = socket.socketpair()
+    with client_end, upstream_end:
+        client_end.settimeout(5.0)
+        upstream_end.settimeout(5.0)
+        thread = _run_relay(left, right, prefetch=b"PRE")
+        assert upstream_end.recv(3) == b"PRE"
+        client_end.sendall(b"hello upstream")
+        assert upstream_end.recv(64) == b"hello upstream"
+        upstream_end.sendall(b"hello client")
+        assert client_end.recv(64) == b"hello client"
+        # EOF from the client closes the tunnel on both sides.
+        client_end.shutdown(socket.SHUT_WR)
+        assert upstream_end.recv(64) == b""
+        thread.join(5.0)
+        assert not thread.is_alive()
+        assert _closed(left) and _closed(right)
+
+
+def test_relay_sockets_closes_both_sides_on_idle_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    assert _egress_proxy_mod._RELAY_IDLE_TIMEOUT == 60.0
+    monkeypatch.setattr(_egress_proxy_mod, "_RELAY_IDLE_TIMEOUT", 0.3)
+    client_end, left = socket.socketpair()
+    right, upstream_end = socket.socketpair()
+    with client_end, upstream_end:
+        upstream_end.settimeout(5.0)
+        started = time.monotonic()
+        thread = _run_relay(left, right)
+        thread.join(5.0)
+        assert not thread.is_alive()
+        assert time.monotonic() - started >= 0.3
+        assert upstream_end.recv(16) == b""
+        assert _closed(left) and _closed(right)
+
+
+def test_relay_sockets_closes_selector_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    created: list[selectors.BaseSelector] = []
+    real_selector = selectors.DefaultSelector
+
+    def _tracking_selector() -> selectors.BaseSelector:
+        sel = real_selector()
+        created.append(sel)
+        return sel
+
+    monkeypatch.setattr(selectors, "DefaultSelector", _tracking_selector)
+
+    def _closed_left_ready(
+        sel: selectors.BaseSelector,
+        pair: list[socket.socket],
+        timeout: float,
+    ) -> list[socket.socket]:
+        del pair
+        del sel, timeout
+        left.close()  # registered socket closed underneath the relay: recv raises OSError.
+        return [left]
+
+    monkeypatch.setattr(_egress_proxy_mod, "_relay_ready", _closed_left_ready)
+    client_end, left = socket.socketpair()
+    right, upstream_end = socket.socketpair()
+    with client_end, upstream_end, pytest.raises(OSError):
+        _relay_sockets(left, right)
+    assert _closed(left) and _closed(right)
+    assert len(created) == 1 and created[0].get_map() is None
+
+
+def test_relay_selector_closed_after_normal_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[selectors.BaseSelector] = []
+    real_selector = selectors.DefaultSelector
+
+    def _tracking_selector() -> selectors.BaseSelector:
+        sel = real_selector()
+        created.append(sel)
+        return sel
+
+    monkeypatch.setattr(selectors, "DefaultSelector", _tracking_selector)
+    client_end, left = socket.socketpair()
+    right, upstream_end = socket.socketpair()
+    with client_end, upstream_end:
+        thread = _run_relay(left, right)
+        client_end.close()
+        thread.join(5.0)
+        assert not thread.is_alive()
+    assert len(created) == 1 and created[0].get_map() is None
+
+
+def test_relay_sockets_works_above_select_fd_limit() -> None:
+    import fcntl
+
+    ballast: list[socket.socket] = []
+    dups: list[socket.socket] = []
+
+    def _high_fd_socketpair() -> tuple[socket.socket, socket.socket]:
+        a, b = socket.socketpair()
+        ballast.extend((a, b))
+        try:
+            pair = tuple(socket.socket(fileno=fcntl.fcntl(x.fileno(), fcntl.F_DUPFD, 1100)) for x in (a, b))
+        except OSError:
+            pytest.skip("cannot allocate FDs above 1024 under this process FD limit")
+        dups.extend(pair)
+        return pair  # type: ignore[return-value]
+
+    try:
+        client_end, left = _high_fd_socketpair()
+        right, upstream_end = _high_fd_socketpair()
+        assert min(left.fileno(), right.fileno()) > 1024
+        with pytest.raises(ValueError):
+            select.select([left], [], [], 0)
+        with client_end, upstream_end:
+            client_end.settimeout(5.0)
+            upstream_end.settimeout(5.0)
+            thread = _run_relay(left, right)
+            client_end.sendall(b"ping")
+            assert upstream_end.recv(16) == b"ping"
+            upstream_end.sendall(b"pong")
+            assert client_end.recv(16) == b"pong"
+            # Close both descriptors of the upstream end so the relay sees EOF.
+            upstream_end.close()
+            ballast[-1].close()
+            assert client_end.recv(16) == b""
+            thread.join(5.0)
+            assert not thread.is_alive()
+    finally:
+        for sock in dups + ballast:
+            sock.close()
+
+
+def test_selector_ready_replaces_select_for_upstream_connect(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    a, b = socket.socketpair()
+    with a, b:
+        assert _egress_proxy_mod._selector_ready(a, selectors.EVENT_WRITE, 1.0) is True
+        a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        a.setblocking(False)
+        try:
+            while True:
+                a.send(b"x" * 65536)
+        except (BlockingIOError, OSError):
+            pass
+        started = time.monotonic()
+        assert _egress_proxy_mod._selector_ready(a, selectors.EVENT_READ, 0.2) is False
+        assert time.monotonic() - started >= 0.2
+
+
+def test_selector_ready_returns_promptly_when_socket_closed_by_another_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    remote = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    remote.setblocking(False)
+    remote.connect_ex(listener.getsockname())
+    peer, _ = listener.accept()
+    results: list[tuple[bool, float]] = []
+
+    def _wait() -> None:
+        started = time.monotonic()
+        # Not writable until the peer reads; here the grant is revoked (socket closed) instead.
+        results.append((_egress_proxy_mod._selector_ready(remote, selectors.EVENT_READ, 5.0), time.monotonic() - started))
+
+    with listener, peer:
+        thread = threading.Thread(target=_wait, daemon=True)
+        thread.start()
+        time.sleep(0.2)
+        remote.shutdown(socket.SHUT_RDWR)
+        remote.close()  # as PermitRegistry._revoke does
+        thread.join(5.0)
+        assert not thread.is_alive()
+    assert results and results[0][0] is False
+    assert results[0][1] < 2.0
+
+
+def _tcp_pair() -> tuple[socket.socket, socket.socket, socket.socket]:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    client = socket.create_connection(listener.getsockname())
+    server, _ = listener.accept()
+    return listener, server, client
+
+
+def test_relay_closes_tunnel_on_tcp_urgent_data_like_select(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    l1, left, client_end = _tcp_pair()
+    l2, right, upstream_end = _tcp_pair()
+    with l1, l2, client_end, upstream_end:
+        client_end.settimeout(5.0)
+        upstream_end.settimeout(5.0)
+        thread = _run_relay(left, right)
+        client_end.sendall(b"before")
+        assert upstream_end.recv(16) == b"before"
+        upstream_end.sendall(b"U", socket.MSG_OOB)
+        thread.join(5.0)
+        assert not thread.is_alive()
+        assert client_end.recv(16) == b""
+        assert _closed(left) and _closed(right)
+
+
+def test_relay_processes_client_side_before_upstream_when_both_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    # origin/main iterated select()'s readable list, which is ordered like the input pair [left, right].
+    monkeypatch.setattr(select, "select", _raise_select_fd_limit)
+    client_end, left = socket.socketpair()
+    right, upstream_end = socket.socketpair()
+    with client_end, upstream_end:
+        client_end.settimeout(5.0)
+        upstream_end.settimeout(5.0)
+        upstream_end.sendall(b"from-upstream")
+        client_end.sendall(b"from-client")
+        time.sleep(0.1)
+        ready = _egress_proxy_mod._relay_ready
+        seen: list[list[int]] = []
+
+        def _record(sel: selectors.BaseSelector, pair: list[socket.socket], timeout: float) -> list[socket.socket] | None:
+            result = ready(sel, pair, timeout)
+            if isinstance(result, list):
+                seen.append([pair.index(sock) for sock in result])
+            return result
+
+        monkeypatch.setattr(_egress_proxy_mod, "_relay_ready", _record)
+        thread = _run_relay(left, right)
+        assert upstream_end.recv(16) == b"from-client"
+        assert client_end.recv(16) == b"from-upstream"
+        client_end.close()
+        thread.join(5.0)
+        assert seen and seen[0] == [0, 1]
