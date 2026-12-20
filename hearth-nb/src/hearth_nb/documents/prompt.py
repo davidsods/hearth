@@ -11,7 +11,7 @@ from hearth_nb.document_memory import DocumentMemoryStore
 from hearth_nb.documents.limits import DOCUMENT_ANSWER_TEMPERATURE
 from hearth_nb.documents.sheets import user_message_requests_sheet_aggregate
 from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
-from hearth_nb.documents.retrieve import bm25_best_segment_index, section_bounds
+from hearth_nb.documents.retrieve import bm25_best_segment_index, section_bounds, tokenize
 from hearth_nb.turn_policy import (
     user_message_is_standalone,
     user_message_requests_preference_save,
@@ -612,6 +612,13 @@ def _passage_end(text: str, passage: re.Match[str]) -> int:
     return passage.end()
 
 
+def _prefix_match_covers_compacted(passage: str, compact: str, query: str) -> bool:
+    """Keep the prefix only if its match covers every query term the compacted passage matched."""
+    terms = set(tokenize(query))
+    compacted_passage = compact.rsplit("[... omitted ...]", 1)[-1]
+    return (terms & set(tokenize(compacted_passage))) <= (terms & set(tokenize(passage)))
+
+
 def _compact_section_excerpt(
     section: str, query: str, max_chars: int
 ) -> tuple[str, int] | None:
@@ -670,7 +677,9 @@ def _select_section_excerpt(
             )
             if best is not None:
                 passage = section[best.start() : _passage_end(section, best)].rstrip()
-                if passage not in excerpt:
+                if passage not in excerpt and _prefix_match_covers_compacted(
+                    passage, compact[0], query
+                ):
                     excerpt, excerpt_end = section_prefix, len(section_prefix)
                     compact = None
     start = _segment_index_for_offset(segments, offset, separator_length=len(separator))

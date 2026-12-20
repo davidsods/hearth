@@ -17,12 +17,18 @@ _SECTION_HEADING = re.compile(
     r"^[ \t]*(?P<markdown>#{1,6}[ \t]+)?" + _SECTION_LABEL + r"(?P<title>[^\r\n]*)",
     re.IGNORECASE | re.MULTILINE,
 )
-_TOC_SUFFIX = re.compile(r"(?:\.[ \t]*){2,}(?:\d+[ \t]*)?$|[ \t]+\d+[ \t]*$")
+_TOC_LEADERS = re.compile(r"(?:\.[ \t]*){2,}(?:\d+[ \t]*)?$")
+_PAGE_NUMBER_SUFFIX = re.compile(r"[ \t]+\d+[ \t]*$")
 
 
-def _looks_like_heading(heading: re.Match[str]) -> bool:
+def _looks_like_heading(heading: re.Match[str], *, repeated_later: bool = False) -> bool:
     suffix = heading["title"]
-    if _TOC_SUFFIX.search(suffix):
+    # Dot leaders mark a contents entry. A bare trailing number is a page number only
+    # when the same section heading appears again later; otherwise it is part of the
+    # title, as in "Section 3: Phase 2".
+    if _TOC_LEADERS.search(suffix) or (
+        repeated_later and _PAGE_NUMBER_SUFFIX.search(suffix)
+    ):
         return False
     title = suffix.strip()
     if not title or heading["markdown"] or re.match(r"^(?:[:–—-]|\.(?:\s|$))", title):
@@ -40,23 +46,35 @@ def section_bounds(
     (number,) = requested
     top_level = number.split(".", 1)[0]
     first_match = None
-    headings = _SECTION_HEADING.finditer(document)
-    for heading in headings:
-        if heading["number"].casefold() != number:
+    found = list(_SECTION_HEADING.finditer(document))
+    numbers = [heading["number"].casefold() for heading in found]
+    later_numbers: set[str] = set()
+    repeated = [False] * len(found)
+    for index in range(len(found) - 1, -1, -1):
+        repeated[index] = numbers[index] in later_numbers
+        # Only a later line that reads as a heading (dots aside) repeats this section.
+        if _looks_like_heading(found[index]):
+            later_numbers.add(numbers[index])
+    is_heading = [
+        _looks_like_heading(heading, repeated_later=repeated[index])
+        for index, heading in enumerate(found)
+    ]
+    for index, heading in enumerate(found):
+        if numbers[index] != number:
             continue
         if not bounded:
             return heading.start(), len(document)
         if first_match is None:
             first_match = heading.start()
-        if _looks_like_heading(heading):
-            for following in headings:
-                following_number = following["number"].casefold()
+        if is_heading[index]:
+            for following_index in range(index + 1, len(found)):
+                following_number = numbers[following_index]
                 if (
                     following_number != top_level
                     and "." not in following_number
-                    and _looks_like_heading(following)
+                    and is_heading[following_index]
                 ):
-                    return heading.start(), following.start()
+                    return heading.start(), found[following_index].start()
             return heading.start(), len(document)
     if first_match is not None:
         return first_match, len(document)
