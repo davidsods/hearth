@@ -329,7 +329,10 @@ def _selector_ready(sock: socket.socket, events: int, timeout: float) -> bool:
     """Like select.select() on one socket, but without select()'s 1024 FD limit (HEA-352)."""
     deadline = time.monotonic() + timeout
     with selectors.DefaultSelector() as sel:
-        sel.register(sock, events)
+        try:
+            sel.register(sock, events)
+        except ValueError:
+            return False  # already closed before registration (e.g. grant revocation); treat as interrupted
         while True:
             if sock.fileno() < 0:
                 return False  # closed by another thread (e.g. grant revocation); select() failed with EBADF
@@ -418,8 +421,11 @@ def _relay_sockets(
     pair = [left, right]
     try:
         with selectors.DefaultSelector() as sel:
-            for registered in pair:
-                sel.register(registered, selectors.EVENT_READ)
+            try:
+                for registered in pair:
+                    sel.register(registered, selectors.EVENT_READ)
+            except ValueError:
+                return  # a relay socket was already closed before registration; treat as interrupted
             while True:
                 ready = _relay_ready(sel, pair, _RELAY_IDLE_TIMEOUT)
                 if ready is None or not ready:
