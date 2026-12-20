@@ -48,6 +48,23 @@ def test_object_inside_reasoning_does_not_count_as_second_object() -> None:
     assert _research_json_object(content, ResearchPlanOutput) == ResearchPlanOutput(**PLAN_A)
 
 
+def test_objects_differing_only_in_extra_fields_are_ambiguous() -> None:
+    first = {**PLAN_A, "notes": "draft"}
+    with pytest.raises(ValueError, match="ambiguous"):
+        _research_json_object(f"{json.dumps(first)}\n{json.dumps(PLAN_A)}", ResearchPlanOutput)
+
+
+@pytest.mark.parametrize("trailer", ["See [source].", "Citations: [1]"])
+def test_trailing_bracketed_prose_keeps_the_answer(trailer: str) -> None:
+    content = f"{json.dumps(PLAN_A)}\n{trailer}"
+    assert _research_json_object(content, ResearchPlanOutput) == ResearchPlanOutput(**PLAN_A)
+
+
+def test_leading_array_is_still_rejected() -> None:
+    with pytest.raises(ValueError, match="array"):
+        _research_json_object(f"[{json.dumps(PLAN_A)}]", ResearchPlanOutput)
+
+
 def test_ambiguous_reply_makes_chat_return_none() -> None:
     reply = f"{json.dumps(PLAN_A)}\n{json.dumps(PLAN_B)}"
 

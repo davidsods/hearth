@@ -74,6 +74,9 @@ printf '\nexport HEARTH_NB_VOICE_ENABLED=1\n'
 # Printing a model export would pin it and override the RAM-tier preference at runtime.
 if [[ -n "${HEARTH_NB_WHISPER_MODEL:-}" ]]; then
   printf 'export HEARTH_NB_WHISPER_MODEL=%q\n' "$MODEL_FILE"
+elif [[ "$MODEL_DIR" != "$HOME/.hearth/models" ]]; then
+  # Runtime discovery only searches ~/.hearth/models, so a custom directory must be pinned.
+  printf 'export HEARTH_NB_WHISPER_MODEL=%q\n' "$MODEL_FILE"
 else
   printf '# Leave HEARTH_NB_WHISPER_MODEL unset so the RAM-tier model preference applies.\n'
 fi

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import shutil
@@ -99,13 +100,17 @@ def _audio_is_silent(path: Path) -> bool | None:
             converted.unlink(missing_ok=True)
 
 
-def _has_no_speech(transcript: str, result: TranscriptionResult, audio_path: Path | None = None) -> bool:
+async def _has_no_speech(
+    transcript: str, result: TranscriptionResult, audio_path: Path | None = None
+) -> bool:
     if not transcript:
         return True
     if _WHISPER_SILENCE_HALLUCINATION.fullmatch(transcript) and (
         result.confidence is None or is_low_confidence(result)
     ):
-        return audio_path is None or _audio_is_silent(audio_path) is not False
+        if audio_path is None:
+            return True
+        return await asyncio.to_thread(_audio_is_silent, audio_path) is not False
     remainder, annotation_count = _WHISPER_ANNOTATION.subn("", transcript)
     return annotation_count > 0 and re.fullmatch(r"[\W_]*", remainder) is not None
 
@@ -148,7 +153,7 @@ async def prepare_voice_turn(
         logger.warning("Telegram voice transcription failed", exc_info=True)
         return None, {}, VOICE_TRANSCRIBE_FAILED_REPLY
     transcript = sanitize_document_text(result.text)
-    if _has_no_speech(transcript, result, download_path):
+    if await _has_no_speech(transcript, result, download_path):
         return None, {}, VOICE_EMPTY_TRANSCRIPT_REPLY
     meta: dict = {"inbound_voice": True}
     if result.confidence is None:

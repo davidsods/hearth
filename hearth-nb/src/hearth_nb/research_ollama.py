@@ -56,8 +56,11 @@ def _research_json_object(content: str, model_cls: type[T]) -> T:
     decoder = json.JSONDecoder()
     json_start = re.compile(r"[{\[]")
     found: T | None = None
+    found_raw: Any = None
     while match := json_start.search(content, start):
         if match.group() == "[":
+            if found is not None:
+                break  # trailing bracketed text after the answer, e.g. "See [source]."
             raise ValueError("expected a research JSON object, got an array")
         try:
             candidate, start = decoder.raw_decode(content, match.start())
@@ -70,9 +73,9 @@ def _research_json_object(content: str, model_cls: type[T]) -> T:
             parsed = model_cls.model_validate(candidate)
         except ValidationError:
             continue
-        if found is not None and parsed != found:
+        if found is not None and candidate != found_raw:
             raise ValueError("ambiguous research JSON objects")
-        found = parsed
+        found, found_raw = parsed, candidate
     if found is None:
         raise ValueError("no valid research JSON object")
     return found
