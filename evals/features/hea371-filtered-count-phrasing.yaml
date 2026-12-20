@@ -1,0 +1,65 @@
+name: hea371-filtered-count-phrasing
+cases:
+  - name: later-count-clause-still-works
+    inputs:
+      prompt: "Skip counting gadgets. How many rows are there?"
+      pre_document:
+        filename: inventory.csv
+        kind: csv
+        caption: "Here is the inventory spreadsheet."
+        text: |
+          Item,Qty
+          Bolt,3
+          Gadget,2
+          Box,1
+    metadata:
+      source: HEA-371
+      flag: HEARTH_NB_SHEETS_ENABLED
+      require_tools: [query_spreadsheet]
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["row count is 3."]
+          forbid_substrings: ["count of gadgets is"]
+  - name: named-apostrophe-column-is-counted-precisely
+    inputs:
+      prompt: "How many gadgets are listed in the \"Buyer's Notes\" column?"
+      pre_document:
+        filename: products.csv
+        kind: csv
+        caption: "Here is the product spreadsheet."
+        text: |
+          Name,Buyer's Notes
+          Basket,gadget
+          Gadget,None
+          Box,None
+    metadata:
+      source: HEA-371
+      flag: HEARTH_NB_SHEETS_ENABLED
+      require_tools: [query_spreadsheet]
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["count of gadgets in buyer's notes is 1."]
+  - name: negated-total-column-does-not-trigger-count-or-sum
+    inputs:
+      prompt: "Don't count the gadgets listed in the \"Total\" column."
+      pre_document:
+        filename: inventory.csv
+        kind: csv
+        caption: "Here is the inventory spreadsheet."
+        text: |
+          Item,Total
+          Bolt,3
+          Gadget,2
+          Box,1
+    metadata:
+      source: HEA-371
+      flag: HEARTH_NB_SHEETS_ENABLED
+      mock_reply: "Okay, I won't count them."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["count of gadgets", "sum of total", "query_spreadsheet"]
