@@ -40,11 +40,17 @@ _MONTH_DAY = (
     r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?"
     r"|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?"
 )
-_DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}(?:/\d{{4}}|/\d{{2}})?(?!/)|{_MONTH_DAY}(?:,?\s+\d{{4}})?)\b"
+_NUMERIC_DATE = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{4}|/\d{2})?(?!/))"
+_DATE = rf"(?:{_NUMERIC_DATE}|{_MONTH_DAY}(?:,?\s+\d{{4}})?)\b"
 _DAY = rf"(?:{_DATE}|(?:next\s+)?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b|today\b|tomorrow\b)"
 _DATES = re.compile(
     rf"\b(?P<start>{_DAY})\s*(?:\b(?:to|through|until|and)\b|[-–—])\s*"
     rf"(?P<end>{_DAY}|\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b)(?![\d:/])", re.I
+)
+# Request-only: an explicit checkout label is not an arbitrary second date in a listing.
+_CHECKOUT_DATES = re.compile(
+    rf"\b(?P<start>{_DAY})(?:\s*[,;]\s*|\s+)(?:and\s+)?"
+    rf"check(?:ing)?[ -]?out\s+(?:on\s+)?(?P<end>{_NUMERIC_DATE})\b(?![\d:/])", re.I
 )
 _PRICE = re.compile(r"([$€£¥]|\b(?:USD|EUR|GBP|CAD|AUD))\s*(\d+(?:,\d{3})*(?:\.\d+)?)"
                     r"(?:\s*(/\s*night\b|per night\b|a night\b|nightly\b))?", re.I)
@@ -148,15 +154,17 @@ def _resolve_date(phrase: str, reference: date, year: int | None = None) -> date
         return None
 
 
-def _date_range(match: re.Match[str], reference: date) -> tuple[date, date] | None:
+def _date_range(
+    match: re.Match[str], reference: date, *, relative_checkin: bool = False
+) -> tuple[date, date] | None:
     first, last = match["start"], match["end"]
     year = _year(last)
     if re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?", last, re.I):
         last = f"{first.split()[0]} {last}"
-    start = _resolve_date(first, reference, year)
+    start = _resolve_date(first, reference, None if relative_checkin else year)
     relative_end = re.search(r"\b(?:today|tomorrow)\b", last, re.I)
     end = _resolve_date(last, reference if relative_end else start) if start else None
-    if (start and end and start > end and year and _year(first) is None and start.month > end.month
+    if (start and end and start > end and year and not relative_checkin and _year(first) is None and start.month > end.month
             and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", first) and not re.search(r"\b(?:today|tomorrow)\b", first, re.I)):
         try:
             start = start.replace(year=start.year - 1)
@@ -269,13 +277,16 @@ def _within_budget(topic: str, listings: list[Listing], hotel: Listing | None) -
 
 
 def _shortlist(topic: str, selected: TripSelection, pages: dict[str, str]) -> list[dict[str, str]]:
-    date_match = _DATES.search(topic)
-    dates = _date_range(date_match, date.today()) if date_match else None
-    day = re.search(rf"\b{_DAY}", topic, re.I)
-    start_day = dates[0] if dates else _resolve_date(day[0], date.today()) if day else None
-    if (date_match and not dates) or (day and not start_day):
-        return []
     mode, hotel_request = _TRANSPORT.search(topic), _HOTEL.search(topic)
+    checkout = _CHECKOUT_DATES.search(topic) if hotel_request else None
+    date_match = checkout or _DATES.search(topic)
+    reference = date.today()
+    relative_checkin = checkout is not None and not re.fullmatch(_DATE, checkout["start"], re.I)
+    dates = _date_range(date_match, reference, relative_checkin=relative_checkin) if date_match else None
+    day = re.search(rf"\b{_DAY}", topic, re.I)
+    start_day = dates[0] if dates else _resolve_date(day[0], reference) if day else None
+    if (date_match and not dates) or (day and not start_day) or (checkout and dates and dates[0] == dates[1]):
+        return []
     stay = _STAY.search(topic, hotel_request.end()) if hotel_request else None
     area = _hotel_place(topic[stay.end():]) if stay else ""
     origin, destination = _route(topic[mode.end():]) if mode else ("", area)
