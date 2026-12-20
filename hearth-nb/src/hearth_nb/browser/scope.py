@@ -215,6 +215,14 @@ class BrowserHostScope:
     ) -> None:
         self.page_observations = [] if page_observations is None else page_observations
         self.tool_result_bucket: Path | None = None
+        # HEA-332: True once the runner ran without a workspace, so nanobot cannot offload
+        # oversized results and shows the model the plain body[:4000] truncation instead.
+        self.tool_results_truncated_inline = False
+        # HEA-332: the runner's max_tool_result_chars, recorded alongside the bucket.
+        self.tool_result_char_limit: int | None = None
+        # HEA-332: acquisition observations, parallel to the tool observations appended by
+        # the calling tool. Prefetch reads the filtering signal acquisition recorded.
+        self.page_acquisitions: list[PageObservation] = []
         self._user_hosts = hosts_named_in_user_turn(user_turn_text)
         self._follow_intent = user_turn_requests_link_follow(user_turn_text)
         self._opened_hosts: set[str] = set()

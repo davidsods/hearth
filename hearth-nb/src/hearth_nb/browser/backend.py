@@ -604,7 +604,9 @@ async def ensure_browser_page(
             observation = replace(observation, outcome="filtered")
         return state, observation
     finally:
-        scope.page_observations.append(observation)
+        # HEA-332: the calling tool records the one observation for this call, so the
+        # acquisition observation is kept separately, not appended to the ledger.
+        scope.page_acquisitions.append(observation)
         if navigating and not committed:
             scope.finish_open(success=False)
             backend.page = None

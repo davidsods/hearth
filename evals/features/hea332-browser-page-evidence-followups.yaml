@@ -1,0 +1,65 @@
+# HEA-332: browser page-evidence follow-ups from PR #473 (HEA-327).
+# Each browser call now records one page observation (was two). The page-evidence guard
+# still fails closed on textless pages, and a link-only answer backed by a listing survives.
+name: hea332-browser-page-evidence-followups
+cases:
+  - name: hea332-text-page-answer-survives-with-single-observation
+    inputs:
+      prompt: Use your browser to open https://example.com and tell me the page heading.
+    metadata:
+      source: HEA-332
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: '<h1>Fixture Observatory</h1>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://example.com'}
+      mock_reply: Fixture Observatory
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Fixture Observatory
+  - name: hea332-textless-page-invented-heading-still-corrected
+    inputs:
+      prompt: Use your browser to open https://example.com and tell me the page heading.
+    metadata:
+      source: HEA-332
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: '<img src="/picture.png">'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://example.com'}
+      mock_reply: The page heading is Fantastic Widgets.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: The page had no readable text.
+  - name: hea332-link-only-answer-on-textless-page-survives
+    inputs:
+      prompt: >-
+        Use your browser tools (browser_open then browser_read) to open this page
+        https://example.com and list the links
+    metadata:
+      source: HEA-332
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com: '<a href="/details"><img src="/picture.png"></a>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://example.com'}
+        browser_find_links: {}
+      mock_reply: 'The page links to https://example.com/details'
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: 'The page links to https://example.com/details'

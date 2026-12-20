@@ -224,7 +224,7 @@ def test_browser_page_ledger_finalizes_model_reply(
     assert tool_message in state.tool_results[0].content
     assert state.tool_results[0].status == ("error" if html is None else "ok")
     assert backend.page is None
-    assert len(state.page_observations) == 2 * len(calls)
+    assert len(state.page_observations) == len(calls)  # HEA-332: one per call
     if redirect:
         has_text = expected == _HEADING_CLAIM
         outcome = "not_shown" if html == _HIDDEN_PAGE else ("text" if has_text else "no_text")
@@ -234,7 +234,7 @@ def test_browser_page_ledger_finalizes_model_reply(
         )
     elif html == _LONG_PAGE:
         assert state.page_observations[-1] == PageObservation(
-            calls[-1].name, _BROWSER_URL, _BROWSER_URL, "text", visible_char_count(_HEADING) + visible_char_count("Extra")
+            calls[-1].name, _BROWSER_URL, _BROWSER_URL, "text", visible_char_count(_HEADING)  # HEA-332: only the head preview counts
         )
     elif expected == _NO_USABLE_TEXT:
         assert state.page_observations[-1] == PageObservation("browser_open", _BROWSER_URL, _BROWSER_URL, "filtered")
@@ -704,7 +704,7 @@ def _run_invisible_page_case(
     assert tool_message in state.tool_results[0].content
     assert state.tool_results[0].status == ("error" if html is None else "ok")
     assert backend.page is None
-    assert len(state.page_observations) == 2 * len(calls)
+    assert len(state.page_observations) == len(calls)  # HEA-332: one per call
     shown = [o for o in state.page_observations if o.tool != "browser_open" or o.outcome != "not_shown"]
     assert all(o.text_chars == 0 for o in state.page_observations)
     assert any(o.outcome == "filtered" for o in state.page_observations)
