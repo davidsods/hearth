@@ -177,29 +177,34 @@ def _register_nanobot_handlers(channel: Any) -> None:
         app.add_handler(CallbackQueryHandler(channel._on_callback_query))
 
 
-# Serializes the brief parent-startup swap below across concurrent eval turns.
-_OFFLINE_START_LOCK: Any = None
+# Loop-safe locks: one asyncio.Lock per running event loop (HEA-275 review).
+_EVAL_HOME_LOCKS: Any = None
+_OFFLINE_START_LOCKS: Any = None
 
 
-_EVAL_HOME_LOCK: Any = None
+def _loop_lock(kind: str) -> Any:
+    import asyncio
+    import weakref
+
+    global _EVAL_HOME_LOCKS, _OFFLINE_START_LOCKS
+    if _EVAL_HOME_LOCKS is None:
+        _EVAL_HOME_LOCKS = weakref.WeakKeyDictionary()
+        _OFFLINE_START_LOCKS = weakref.WeakKeyDictionary()
+    locks = _EVAL_HOME_LOCKS if kind == "home" else _OFFLINE_START_LOCKS
+    loop = asyncio.get_running_loop()
+    lock = locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[loop] = lock
+    return lock
 
 
 def _eval_home_lock() -> Any:
-    global _EVAL_HOME_LOCK
-    import asyncio
-
-    if _EVAL_HOME_LOCK is None:
-        _EVAL_HOME_LOCK = asyncio.Lock()
-    return _EVAL_HOME_LOCK
+    return _loop_lock("home")
 
 
 def _offline_start_lock() -> Any:
-    global _OFFLINE_START_LOCK
-    import asyncio
-
-    if _OFFLINE_START_LOCK is None:
-        _OFFLINE_START_LOCK = asyncio.Lock()
-    return _OFFLINE_START_LOCK
+    return _loop_lock("start")
 
 
 async def _start_offline_application(channel: Any, sent: list[str]) -> Any:
