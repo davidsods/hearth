@@ -69,8 +69,9 @@ _PRIVATE_SOURCE_REF = re.compile(
 # HEA-380: a private place named as the lookup location ("in the internal wiki"), as
 # opposed to a private-sounding topic ("internal wiki software").
 _PRIVATE_SOURCE_LOCATION = re.compile(
-    r"\b(?:in|on|from|through|inside|within)\s+(?:(?:the|our|my|your|this)\s+)?"
-    r"(?:(?:internal|company|employee|staff|team)\s+)?(?:wiki|intranet|handbook)\b"
+    r"\b(?:in|on|from|through|inside|within)\s+(?:"
+    r"(?:the|our|my|your|this)\s+(?:(?:internal|company|employee|staff|team)\s+)?(?:wiki|intranet|handbook)"
+    r"|(?:internal|company|employee|staff|team)\s+(?:wiki|intranet|handbook))\b"
     r"|\b(?:in|on|from|through|inside|within)\s+(?:(?:the|our|my|your)\s+)?"
     r"(?:internal|company)\s+(?:docs?|documents?|portal|site)\b"
     r"|\b(?:search|check|look\w*|find)\s+(?:in\s+|through\s+)?(?:our|the|this|my)\s+(?:chat|conversation)\b"

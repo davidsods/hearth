@@ -140,3 +140,42 @@ def test_codex_public_topic_mentioning_chat_keeps_web_fallback(
     _router(monkeypatch, None)
 
     assert _route(text) == classify_turn_intent(text)
+
+
+# Architecture Option A: bare "in wiki" is a public topic ("in wiki markup"), not a private source.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Look it up on the web for how to format tables in wiki markup",
+        "Look it up on the web for how to edit pages in wiki software",
+    ],
+)
+def test_bare_in_wiki_topic_keeps_explicit_web_bypass(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _router(monkeypatch, TurnIntent.QUESTION_NO_TOOLS)
+    assert _route(text) == TurnIntent.WEB_RESEARCH
+    assert calls == []
+
+    _router(monkeypatch, None)
+    assert _route(text) == TurnIntent.WEB_RESEARCH
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Look it up on the web in the wiki",
+        "Look it up on the web in our wiki",
+        "Look it up on the web in my wiki",
+        "Look it up on the web in the internal wiki",
+    ],
+)
+def test_qualified_wiki_location_is_private(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _router(monkeypatch, TurnIntent.QUESTION_NO_TOOLS)
+    assert _route(text) == TurnIntent.QUESTION_NO_TOOLS
+    assert calls == [text]
+
+    _router(monkeypatch, None)
+    assert _route(text) == TurnIntent.QUESTION_NO_TOOLS
