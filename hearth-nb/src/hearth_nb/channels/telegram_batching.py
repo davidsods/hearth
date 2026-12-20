@@ -68,14 +68,25 @@ def _prefetch_fingerprint(message: InboundMessage) -> tuple[str, str]:
     return str(message.content or "").strip(), str(message.chat_id)
 
 
-def mark_adapter_prefetch_eligible(message: InboundMessage) -> None:
-    """Bind eligibility to this exact message object and the text/chat the adapter validated."""
+def _store_adapter_prefetch_eligible(message: InboundMessage) -> None:
+    """Internal: bind eligibility to this exact message object and its text/chat.
+
+    Fresh grants are minted only by the strict Telegram text handler
+    (``telegram._mint_text_adapter_prefetch_eligible``); batching may only transfer
+    an existing grant via ``transfer_adapter_prefetch_eligible``.
+    """
     key = id(message)
 
     def _forget(_ref: weakref.ReferenceType[InboundMessage], key: int = key) -> None:
         _ADAPTER_PREFETCH_MESSAGES.pop(key, None)
 
     _ADAPTER_PREFETCH_MESSAGES[key] = (weakref.ref(message, _forget), *_prefetch_fingerprint(message))
+
+
+def transfer_adapter_prefetch_eligible(source: InboundMessage, target: InboundMessage) -> None:
+    """Carry an existing adapter grant from ``source`` to ``target``; never mints a new one."""
+    if telegram_prefetch_eligible(source):
+        _store_adapter_prefetch_eligible(target)
 
 
 def telegram_prefetch_eligible(message: InboundMessage) -> bool:
@@ -133,7 +144,7 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     )
     if carry_prefetch:
         # Only a single-message merge keeps the adapter's proof, bound to the new object.
-        mark_adapter_prefetch_eligible(merged)
+        transfer_adapter_prefetch_eligible(first, merged)
     return merged
 
 

@@ -68,7 +68,7 @@ from hearth_nb.channels.telegram_confirm import (
 )
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
-    mark_adapter_prefetch_eligible,
+    _store_adapter_prefetch_eligible,
     strip_untrusted_prefetch_eligibility,
     telegram_prefetch_eligible,
     message_batching_enabled,
@@ -396,6 +396,11 @@ _SEND_CONFIRM_DELIVERY: contextvars.ContextVar[_SendConfirmDelivery | None] = co
     "hearth_send_confirm_delivery", default=None
 )
 _BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
+
+
+def _mint_text_adapter_prefetch_eligible(inbound: InboundMessage) -> None:
+    """HEA-333: the only place a fresh prefetch grant is minted (strict Telegram text handler)."""
+    _store_adapter_prefetch_eligible(inbound)
 
 
 class HearthTelegramChannel(TelegramChannel):
@@ -1002,7 +1007,7 @@ class HearthTelegramChannel(TelegramChannel):
         if inbound is None:
             return
         if _message_prefetch_eligible(message, user, int(chat_id)):
-            mark_adapter_prefetch_eligible(inbound)
+            _mint_text_adapter_prefetch_eligible(inbound)
         await self.bus.publish_inbound(inbound)
 
     async def _process_inbound_voice(

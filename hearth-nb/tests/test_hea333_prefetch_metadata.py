@@ -87,7 +87,7 @@ def test_handle_message_strips_caller_supplied_prefetch_eligibility(telegram_tur
 
     async def run() -> InboundMessage:
         assert await channel._handle_message(sender_id="42", chat_id="42", content=_ROUND_TRIP_PROMPT, metadata=spoofed)
-        return await channel.bus.consume_inbound()
+        return await asyncio.wait_for(channel.bus.consume_inbound(), 5)
 
     inbound = asyncio.run(run())
     assert "prefetch_eligible" not in inbound.metadata
@@ -142,6 +142,14 @@ def test_adapter_prefetch_through_bus_consumer(
     channel = telegram_turn[0]
     monkeypatch.setenv("HEARTH_NB_MESSAGE_BATCHING_ENABLED", batching)
     settings = load_settings()
+    delivered: list[InboundMessage] = []
+    original_deliver = telegram.deliver_turn
+
+    async def recording_deliver(ch, st, tk, message, **kwargs):
+        delivered.append(message)
+        return await original_deliver(ch, st, tk, message, **kwargs)
+
+    monkeypatch.setattr(telegram, "deliver_turn", recording_deliver)
 
     async def run() -> None:
         # Production selector picks the consumer from HEARTH_NB_MESSAGE_BATCHING_ENABLED.
@@ -156,6 +164,11 @@ def test_adapter_prefetch_through_bus_consumer(
 
     asyncio.run(run())
     assert turn_calls.events == [f"browser_open {_URL}", "model"]
+    assert len(delivered) == 1
+    # Only the batched coordinator merges, which stamps ``telegram_batched`` on the delivered message.
+    assert ("telegram_batched" in (delivered[0].metadata or {})) is (batching == "1")
+    if batching == "1":
+        assert delivered[0].metadata["telegram_batched"] is False
 
 
 def test_copied_metadata_cannot_authorize_a_new_message(turn_calls: TurnCalls, telegram_turn) -> None:
@@ -183,7 +196,7 @@ def test_grant_does_not_leak_to_later_messages(telegram_turn) -> None:
     async def run() -> tuple[InboundMessage, InboundMessage]:
         eligible = await _accept(channel)
         assert await channel._handle_message(sender_id="42", chat_id="42", content=_ROUND_TRIP_PROMPT, metadata={})
-        return eligible, await channel.bus.consume_inbound()
+        return eligible, await asyncio.wait_for(channel.bus.consume_inbound(), 5)
 
     eligible, later = asyncio.run(run())
     assert telegram_prefetch_eligible(eligible)
