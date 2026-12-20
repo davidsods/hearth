@@ -85,6 +85,9 @@ _MODEL_SHOW_MAX_BYTES = 4 * 1024 * 1024
 # HEA-404: failed lookups are retried after a short cooldown so a router that ran
 # while Ollama was still starting picks up the model's real stops once it recovers.
 _MODEL_SHOW_FAILURE_TTL_SEC = 45.0
+# Successful lookups are refreshed after ten minutes so a model recreated or pulled
+# under the same tag while Hearth runs gets its new stops without a restart.
+_MODEL_SHOW_SUCCESS_TTL_SEC = 600.0
 _MODEL_SHOW_CACHE_MAX = 32
 
 
@@ -131,7 +134,7 @@ def _parse_stop_lines(text: object, prefix: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(stops)
 
 
-_MODEL_SHOW_STOPS: OrderedDict[tuple[str, str], tuple[str, ...]] = OrderedDict()
+_MODEL_SHOW_STOPS: OrderedDict[tuple[str, str], tuple[tuple[str, ...], float]] = OrderedDict()
 _MODEL_SHOW_FAILURES: OrderedDict[tuple[str, str], float] = OrderedDict()
 
 
@@ -149,9 +152,13 @@ def _remember_model_show(cache: OrderedDict, key: tuple[str, str], value: object
 
 def _cached_model_stops(key: tuple[str, str]) -> tuple[str, ...] | None:
     """Cached stops, () while a recent failure is cooling down, or None to look up."""
-    if key in _MODEL_SHOW_STOPS:
-        _MODEL_SHOW_STOPS.move_to_end(key)
-        return _MODEL_SHOW_STOPS[key]
+    entry = _MODEL_SHOW_STOPS.get(key)
+    if entry is not None:
+        stops, stored_at = entry
+        if time.monotonic() - stored_at < _MODEL_SHOW_SUCCESS_TTL_SEC:
+            _MODEL_SHOW_STOPS.move_to_end(key)
+            return stops
+        del _MODEL_SHOW_STOPS[key]
     failed_at = _MODEL_SHOW_FAILURES.get(key)
     if failed_at is not None:
         if time.monotonic() - failed_at < _MODEL_SHOW_FAILURE_TTL_SEC:
@@ -221,14 +228,14 @@ async def _resolve_model_stops(native_base: str, model: str) -> tuple[str, ...]:
     if cached is not None:
         return cached
     if not _model_show_host_is_loopback(native_base):
-        _remember_model_show(_MODEL_SHOW_STOPS, key, ())
+        _remember_model_show(_MODEL_SHOW_STOPS, key, ((), time.monotonic()))
         return ()
     stops = await _fetch_model_stops(native_base, model)
     if stops is None:
         _remember_model_show(_MODEL_SHOW_FAILURES, key, time.monotonic())
         return ()
     _MODEL_SHOW_FAILURES.pop(key, None)
-    _remember_model_show(_MODEL_SHOW_STOPS, key, stops)
+    _remember_model_show(_MODEL_SHOW_STOPS, key, (stops, time.monotonic()))
     return stops
 
 

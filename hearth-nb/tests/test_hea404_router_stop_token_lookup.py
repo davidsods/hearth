@@ -327,6 +327,33 @@ def test_failed_lookup_retries_after_short_ttl_and_recovers(
     assert len(show.calls) == 2
 
 
+def test_successful_lookup_refreshes_after_ten_minutes(
+    show: FakeShow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(router.time, "monotonic", lambda: clock[0])
+    show.default = ("<old-stops>",)
+    assert _classify(_OTHER_MODEL)["stop"] == ["}", "<old-stops>"]
+
+    # The tag is recreated with different stops while Hearth keeps running.
+    show.default = ("<new-stops>",)
+    clock[0] += router._MODEL_SHOW_SUCCESS_TTL_SEC - 1
+    assert _classify(_OTHER_MODEL)["stop"] == ["}", "<old-stops>"]
+    assert len(show.calls) == 1
+
+    clock[0] += 1.01
+    assert _classify(_OTHER_MODEL)["stop"] == ["}", "<new-stops>"]
+    assert len(show.calls) == 2
+    # The refreshed entry is cached again for another ten minutes.
+    clock[0] += router._MODEL_SHOW_SUCCESS_TTL_SEC - 1
+    assert _classify(_OTHER_MODEL)["stop"] == ["}", "<new-stops>"]
+    assert len(show.calls) == 2
+
+
+def test_success_ttl_is_ten_minutes() -> None:
+    assert router._MODEL_SHOW_SUCCESS_TTL_SEC == 600.0
+
+
 def test_failure_ttl_is_short() -> None:
     assert 30.0 <= router._MODEL_SHOW_FAILURE_TTL_SEC <= 60.0
 
