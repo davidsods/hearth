@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import logging
 import re
+
+_EXPLICIT_WEB_LOOKUP = re.compile(
+    r"\blook\s+(?:it|that|this|them)\s+up\s+on\s+the\s+(?:web|internet)\b", re.IGNORECASE
+)
 from enum import Enum
 from typing import Any
 
@@ -519,8 +523,27 @@ async def resolve_turn_route(
         # private/internal lookup target can be told apart from a public web topic.
         if mode == "hybrid" and det not in (TurnIntent.QUESTION_NO_TOOLS, TurnIntent.WEB_RESEARCH):
             return build_turn_route(user_text, det)
+        if mode == "hybrid" and det == TurnIntent.WEB_RESEARCH:
+            from hearth_nb.browser.flags import nb_browser_enabled
+            from hearth_nb.turn_policy import user_message_wants_browser_read_turn_no_url
+
+            # Browser-read routes keep origin/main behavior; the model re-check is for lookups.
+            if nb_browser_enabled() and (
+                user_message_asks_page_links(stripped)
+                or user_message_wants_browser_read_turn_no_url(stripped)
+            ):
+                return build_turn_route(user_text, det)
+        # HEA-375: hybrid keeps an explicit "look it up on the internet/web" on web_research,
+        # but an override inferred from a negation is still re-checked by the model.
         if (
-            mode in ("ollama", "hybrid")
+            mode == "hybrid"
+            and det == TurnIntent.WEB_RESEARCH
+            and web_lookup_override(stripped) is True
+            and _EXPLICIT_WEB_LOOKUP.search(stripped)
+        ):
+            return build_turn_route(user_text, det)
+        if (
+            mode == "ollama"
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
         ):
