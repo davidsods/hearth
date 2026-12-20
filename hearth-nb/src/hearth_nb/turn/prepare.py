@@ -329,7 +329,7 @@ async def prepare_turn_context(
 
             from hearth_nb.reply_sanitize import sanitize_assistant_reply
             from hearth_nb.secret_redaction import redact_secrets
-            from hearth_nb.turn.completion import complete_handler_path, finish_despite_cancellation
+            from hearth_nb.turn.completion import complete_handler_path
             from hearth_nb.turn.protocol import HandlerResult
             from hearth_nb.turn.trace_scope import trace_chat_turn
             from hearth_nb.turn_trace import start_turn
@@ -362,11 +362,9 @@ async def prepare_turn_context(
                 raise
             finally:
                 if not ctx.turn_torn_down:
-                    pending = await finish_despite_cancellation(
-                        teardown_turn(ctx, cancellation=cancellation)
-                    )
-                    if cancellation is None and pending is not None:
-                        raise pending
+                    # Run in this task so ContextVar resets apply to the task that ran chat.
+                    # teardown_turn already drains the browser and provider closes under cancellation.
+                    await teardown_turn(ctx, cancellation=cancellation)
             return ctx, None, False, reply
 
     from hearth_nb import app as hearth_app

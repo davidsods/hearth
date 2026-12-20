@@ -566,22 +566,28 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return None, cancellation
 
     async def close(self) -> None:
+        cancellation: asyncio.CancelledError | None = None
         try:
             if self._context is not None:
-                await self._context.close()
-            cancellation: asyncio.CancelledError | None = None
+                closing = asyncio.ensure_future(self._context.close())
+                _, cancellation = await self._wait_despite_cancellation(closing)
+        except asyncio.CancelledError as exc:
+            cancellation = cancellation or exc
+        except Exception:
+            if cancellation is None:
+                raise
+        finally:
+            # HEA-331: stop the driver even if closing the context failed or was cancelled.
             if self._playwright is None and self._playwright_start is not None:
                 # Cancelled during startup: wait for the shielded start so the driver is stopped.
-                self._playwright, cancellation = await self._wait_despite_cancellation(
+                self._playwright, start_cancellation = await self._wait_despite_cancellation(
                     self._playwright_start
                 )
+                cancellation = cancellation or start_cancellation
             if self._playwright is not None:
                 stopping = asyncio.ensure_future(self._playwright.stop())
                 _, stop_cancellation = await self._wait_despite_cancellation(stopping)
                 cancellation = cancellation or stop_cancellation
-            if cancellation is not None:
-                raise cancellation
-        finally:
             remove_ephemeral_browser_profile_dir(self._profile_dir)
             self._profile_dir = None
             self._context = None
@@ -593,6 +599,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._route_policy_installed = False
             self._popup_handler_installed = False
             self._primary_adopt_next_page = False
+        if cancellation is not None:
+            raise cancellation
 
 
 async def get_browser_backend() -> BrowserBackend:
