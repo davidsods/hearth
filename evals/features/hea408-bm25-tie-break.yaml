@@ -1,0 +1,82 @@
+# Padding places the definition beyond the default document excerpt budget.
+# Assert the captured provider input, not a scripted claim about the answer.
+name: hearth-hea408-bm25-tie-break
+cases:
+  - name: section-excerpt-selects-definition-over-repeated-reference
+    inputs:
+      prompt: "What is the marker word in section 2?"
+      pre_document:
+        filename: garden-handbook.txt
+        kind: text
+        caption: Garden handbook
+        text: |
+          Section 2: Gardening
+          For the marker word, see FAQ-12 for marker word policy in the handbook.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          Watering schedules and volunteer placements for the spring plot are posted near the greenhouse every weekday.
+          The marker word is PELICAN-7731 for the gardening training handout and printed workshop notes.
+    metadata:
+      source: HEA-408
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      HEARTH_NB_DOC_FOLLOWUP_ENABLED: "1"
+      channel: telegram
+      nb_mock_quote_document: true
+    evaluators:
+      - DocumentTextInProviderPromptCheck:
+          document_text: "The marker word is PELICAN-7731 for the gardening training handout and printed workshop notes."

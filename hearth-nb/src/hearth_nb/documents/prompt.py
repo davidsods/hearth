@@ -11,7 +11,12 @@ from hearth_nb.document_memory import DocumentMemoryStore
 from hearth_nb.documents.limits import DOCUMENT_ANSWER_TEMPERATURE
 from hearth_nb.documents.sheets import user_message_requests_sheet_aggregate
 from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
-from hearth_nb.documents.retrieve import bm25_best_segment_index, section_bounds, tokenize, _bm25_scores
+from hearth_nb.documents.retrieve import (
+    bm25_best_segment_index,
+    section_bounds,
+    section_passage_rank_keys,
+    tokenize,
+)
 from hearth_nb.turn_policy import (
     user_message_is_standalone,
     user_message_requests_preference_save,
@@ -599,8 +604,10 @@ def _best_query_passage(
         if match.end() - match.start() <= max_length
         and (max_end is None or _passage_end(text, match) <= max_end)
     ]
-    best = bm25_best_segment_index(query, [passage.group() for passage in passages])
-    return passages[best] if best is not None else None
+    keys = section_passage_rank_keys(query, [passage.group() for passage in passages])
+    # max preserves the first passage in document order on equal keys.
+    best = max(range(len(keys)), key=keys.__getitem__, default=None)
+    return passages[best] if best is not None and keys[best][1] > 0 else None
 
 
 def _passage_end(text: str, passage: re.Match[str]) -> int:
@@ -626,6 +633,9 @@ def _prefix_match_covers_compacted(passage: str, compact: str, query: str) -> bo
     terms = set(tokenize(query))
     marker = "\n\n[... omitted ...]\n\n"
     compacted_passage = compact.split(marker, 1)[1] if marker in compact else compact
+    prefix_key, compacted_key = section_passage_rank_keys(query, [passage, compacted_passage])
+    if prefix_key[0] != compacted_key[0]:
+        return prefix_key[0]
     compacted_terms = terms & set(tokenize(compacted_passage))
     prefix_terms = terms & set(tokenize(passage))
     if not compacted_terms <= prefix_terms:
@@ -635,8 +645,7 @@ def _prefix_match_covers_compacted(passage: str, compact: str, query: str) -> bo
         if _ends_with_label_value(passage) and not _ends_with_label_value(compacted_passage):
             # A label with its value on the next line answers better than a repeated mention.
             return True
-        prefix_score, compacted_score = _bm25_scores(query, [passage, compacted_passage])
-        return prefix_score >= compacted_score
+        return prefix_key >= compacted_key
     return True
 
 
