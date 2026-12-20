@@ -228,3 +228,44 @@ def test_fallback_keeps_compacted_answer_over_label_followed_by_prose() -> None:
     excerpt = excerpt_for(document)
     assert "[... omitted ...]" in excerpt
     assert "PELICAN-7731" in excerpt
+
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Section 3: Facilities 14\n",
+        "# Contents\nSection 3: Facilities 14\n",
+        "## Table of Contents\nSection 3: Facilities 14\n",
+    ],
+)
+def test_bare_page_number_contents_line_without_later_heading_keeps_base_behavior(prefix: str) -> None:
+    answer = "The marker word for this part (Gardening) is PELICAN-7731."
+    document = HEADING + prefix + answer + "\n" + FILLER * 550
+    assert answer in excerpt_for(document)
+
+
+def test_numbered_heading_bounds_section_when_later_heading_shares_its_title_word() -> None:
+    document = (
+        HEADING
+        + FILLER * 550
+        + MARKER
+        + "\n## Section 3: Phase 2\nHandbook marker word: COBALT-2082\n"
+        + FILLER * 100
+        + "Section 3: Phase 3\n"
+    )
+    assert section_bounds(QUESTION, document) == (0, document.index("## Section 3"))
+    excerpt = excerpt_for(document)
+    assert MARKER in excerpt
+    assert "COBALT-2082" not in excerpt
+
+
+def test_contents_block_detection_scales_linearly() -> None:
+    import time
+
+    document = "Contents\n" + "Section 3: Facilities 14\n" * 8000
+    start = time.perf_counter()
+    section_bounds(QUESTION, document)
+    elapsed = time.perf_counter() - start
+    # The previous backward rescan per heading took about 12 s for 4,000 entries.
+    assert elapsed < 2.0

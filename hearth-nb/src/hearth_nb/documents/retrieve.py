@@ -19,10 +19,13 @@ _SECTION_HEADING = re.compile(
 )
 _TOC_LEADERS = re.compile(r"(?:\.[ \t]*){2,}(?:\d+[ \t]*)?$")
 _PAGE_NUMBER_SUFFIX = re.compile(r"[ \t]+\d+[ \t]*$")
-_CONTENTS_HEADER = re.compile(r"^[ \t]*(?:table[ \t]+of[ \t]+)?contents[ \t]*:?[ \t]*$", re.IGNORECASE)
+_CONTENTS_HEADER = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]*)?(?:table[ \t]+of[ \t]+)?contents[ \t]*:?[ \t]*$", re.IGNORECASE
+)
 # A title number followed by a page number, as in "Section 3: Phase 2 9".
 _NUMBERED_TITLE_PAGE = re.compile(r"\d[ \t]+\d+[ \t]*$")
 _TRAILING_PAGE = re.compile(r"(?:(?:\.[ \t]*){2,}\d*|[ \t]+\d+)[ \t]*$")
+_WORD_BEFORE_NUMBER = re.compile(r"([A-Za-z]+)[ \t]+\d+[ \t]*$")
 
 
 def _is_contents_entry(line: str) -> bool:
@@ -32,34 +35,42 @@ def _is_contents_entry(line: str) -> bool:
     )
 
 
-def _in_contents_block(document: str, position: int) -> bool:
-    """Whether the line at position follows a Contents header, past only contents entries."""
-    for line in reversed(document[:position].splitlines()):
-        if not line.strip():
-            continue
-        if _CONTENTS_HEADER.match(line):
-            return True
-        if not _is_contents_entry(line):
-            return False
-    return False
+def _contents_block_starts(document: str) -> set[int]:
+    """Start offsets of lines inside a Contents block, found in one forward pass."""
+    listed: set[int] = set()
+    in_contents = False
+    offset = 0
+    for line in document.splitlines(keepends=True):
+        text = line.rstrip("\r\n")
+        if _CONTENTS_HEADER.match(text):
+            in_contents = True
+        elif in_contents and text.strip():
+            if _is_contents_entry(text):
+                listed.add(offset)
+            else:
+                in_contents = False
+        offset += len(line)
+    return listed
 
 
-def _title_key(heading: re.Match[str]) -> str:
-    title = _TRAILING_PAGE.sub("", heading["title"])
+def _names_page_number(heading: re.Match[str]) -> bool:
+    """A plural word before a trailing number reads as a contents entry, as in "Facilities 14"."""
+    word = _WORD_BEFORE_NUMBER.search(heading["title"])
+    return word is not None and word[1].casefold().endswith("s") and not word[1].casefold().endswith("ss")
+
+
+def _title_words(title: str) -> str:
     return " ".join(re.findall(r"\w+", title.casefold()))
 
 
-def _looks_like_heading(
-    heading: re.Match[str], *, listed_in_contents: bool = False, repeated_title: bool = False
-) -> bool:
+def _looks_like_heading(heading: re.Match[str], *, toc_entry: bool = False) -> bool:
     suffix = heading["title"]
     # Dot leaders mark a contents entry. A bare trailing number is a page number when the
-    # line sits in a contents block or repeats a later heading's title; otherwise it is
-    # part of the title, as in "Section 3: Phase 2".
+    # line is a contents entry; otherwise it is part of the title, as in "Section 3: Phase 2".
     if (
         _TOC_LEADERS.search(suffix)
         or _NUMBERED_TITLE_PAGE.search(suffix)
-        or (_PAGE_NUMBER_SUFFIX.search(suffix) and (listed_in_contents or repeated_title))
+        or (_PAGE_NUMBER_SUFFIX.search(suffix) and toc_entry)
     ):
         return False
     title = suffix.strip()
@@ -79,18 +90,23 @@ def section_bounds(
     top_level = number.split(".", 1)[0]
     first_match = None
     found = list(_SECTION_HEADING.finditer(document))
+    listed = _contents_block_starts(document)
     later_titles: set[tuple[str, str]] = set()
     repeated = [False] * len(found)
     for index in range(len(found) - 1, -1, -1):
-        key = (found[index]["number"].casefold(), _title_key(found[index]))
-        repeated[index] = key in later_titles
-        if _looks_like_heading(found[index]):
+        heading = found[index]
+        # Compare against the later heading's full title, so "Phase 2" does not match "Phase 3".
+        without_page = _title_words(_TRAILING_PAGE.sub("", heading["title"]))
+        repeated[index] = (heading["number"].casefold(), without_page) in later_titles
+        if _looks_like_heading(heading):
+            key = (heading["number"].casefold(), _title_words(heading["title"]))
             later_titles.add(key)
     is_heading = [
         _looks_like_heading(
             heading,
-            listed_in_contents=_in_contents_block(document, heading.start()),
-            repeated_title=repeated[index],
+            toc_entry=(
+                heading.start() in listed or repeated[index] or _names_page_number(heading)
+            ),
         )
         for index, heading in enumerate(found)
     ]
