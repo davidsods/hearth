@@ -219,16 +219,41 @@ def test_byte_cap_binds_when_bytes_decode_to_nothing(monkeypatch: pytest.MonkeyP
     result = runtime.fetch_https_page_sync_result(START, max_bytes=1_000)
     assert time.monotonic() - started < 2.0
     assert result.text == "(empty page)"
-    assert body.pulled <= 1_000 * runtime._PAGE_BYTES_PER_CHAR + 2 * len(body.chunk)
+    cap = 1_000 * runtime._PAGE_BYTES_PER_CHAR
+    # Stops on the chunk that reaches the cap; never pulls another one.
+    assert body.pulled == -(-cap // len(body.chunk)) * len(body.chunk)
     assert body.closed.is_set()
 
 
-def test_whole_body_at_byte_cap_is_finalized(monkeypatch: pytest.MonkeyPatch) -> None:
+class _PrefixedEndlessBody(_EndlessBody):
+    def __init__(self, prefix: bytes, chunk: bytes) -> None:
+        super().__init__(chunk=chunk)
+        self.prefix = prefix
+
+    def __iter__(self):
+        self.pulled += len(self.prefix)
+        yield self.prefix
+        yield from super().__iter__()
+
+
+def test_cap_inside_a_codepoint_is_not_flushed_as_replacement(monkeypatch: pytest.MonkeyPatch) -> None:
+    # UTF-16 BOM (2 bytes, 0 chars) then 4-byte chars: the cap lands mid-codepoint.
+    emoji = "\N{GRINNING FACE}"
+    body = _PrefixedEndlessBody(prefix=b"\xff\xfe", chunk=emoji.encode("utf-16-le") * 4)
     _mock_client(
         monkeypatch,
-        lambda request: httpx.Response(200, content=b"+AKM", headers={"Content-Type": "text/plain; charset=utf-7"}),
+        lambda request: httpx.Response(200, stream=body, headers={"Content-Type": "text/plain; charset=utf-16"}),
     )
-    assert runtime.fetch_https_page_sync_result(START, max_bytes=1).text == "£"
+    result = runtime.fetch_https_page_sync_result(START, max_bytes=3)
+    assert result.text == emoji * 2
+    assert "\ufffd" not in result.text
+    assert body.pulled == 2 + 16  # prefix plus the one chunk that crossed the 12-byte cap
+    assert body.closed.is_set()
+
+
+def test_body_ending_on_partial_codepoint_flushes_at_eof(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_client(monkeypatch, lambda request: httpx.Response(200, content=b"ok\xe2\x82"))
+    assert runtime.fetch_https_page_sync_result(START).text == "ok\ufffd"
 
 
 def test_proxy_permit_span_closes_after_deadline_abort(monkeypatch: pytest.MonkeyPatch) -> None:

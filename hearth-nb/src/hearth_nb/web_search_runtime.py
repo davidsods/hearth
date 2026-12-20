@@ -562,17 +562,14 @@ def _read_page_text(response: httpx.Response, max_chars: int) -> str:
     parts: list[str] = []
     chars = read = 0
     for chunk in response.iter_bytes():
-        # Past the cap, one more chunk only tells us the body did not end there.
-        if read >= cap:
-            break
         chunk = chunk[: cap - read]
         read += len(chunk)
         parts.append(decoder.decode(chunk))
         chars += len(parts[-1])
-        if chars >= max_chars:
-            break
+        if chars >= max_chars or read >= cap:
+            break  # Truncated: no extra read, and no final flush of a cut codepoint.
     else:
-        parts.append(decoder.decode(b"", final=True))
+        parts.append(decoder.decode(b"", final=True))  # Real end of body.
     return "".join(parts)[:max_chars]
 
 
