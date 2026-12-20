@@ -54,13 +54,21 @@ _BROWSER_TOOL_NAMES = frozenset({
 _MODEL_RESULT_LIMIT = 4_000
 
 
+def _model_result_limit(scope: BrowserHostScope) -> int:
+    """The runner's tool-result cap; never above the 4,000 chars Hearth configures."""
+    limit = scope.tool_result_char_limit
+    if limit is None or limit <= 0:
+        return _MODEL_RESULT_LIMIT
+    return min(limit, _MODEL_RESULT_LIMIT)
+
+
 def _preview_page_text_chars(
     body: str, visible: str, *, url: str, opened_prefix: str, bucket: Path | None
 ) -> int:
     if not visible:
         return 0
+    scope = browser_host_scope()
     if bucket is None:
-        scope = browser_host_scope()
         if scope is None or not scope.tool_results_truncated_inline:
             # Unknown whether or where the result was offloaded: fail closed.
             return 0
@@ -76,7 +84,8 @@ def _preview_page_text_chars(
     # and the filesystem's maximum filename length, including the .txt suffix.
     if bucket is None:
         # No workspace: nanobot returns body[:4000] plus a truncation suffix, with no tail.
-        return visible_char_count(body[text_start:min(_MODEL_RESULT_LIMIT, text_start + len(visible))])
+        limit = _MODEL_RESULT_LIMIT if scope is None else _model_result_limit(scope)
+        return visible_char_count(body[text_start:min(limit, text_start + len(visible))])
     try:
         bucket = bucket.resolve()
         existing_dir = next(path for path in (bucket, *bucket.parents) if path.is_dir())
@@ -89,7 +98,8 @@ def _preview_page_text_chars(
         return 0
     reference_overhead = tool_result_reference_overhead(len(body))
     path_chars = len(str(bucket)) + 1 + name_max
-    available = _MODEL_RESULT_LIMIT - reference_overhead - path_chars
+    limit = _MODEL_RESULT_LIMIT if scope is None else _model_result_limit(scope)
+    available = limit - reference_overhead - path_chars
     if available <= 0:
         # The reference may collapse to a path with no preview.
         return 0
@@ -176,7 +186,10 @@ async def _execute_page_tool(
         if tool == "browser_extract":
             raw_text, source_text = _extract_fragment(state.html, raw_text, query=query, selector=selector)
             if not raw_text:
-                observation = replace(observation, outcome="failed")
+                # HEA-332: one observation per call, so keep acquisition's filtered outcome.
+                observation = replace(
+                    observation, outcome="filtered" if acquired.outcome == "filtered" else "failed"
+                )
                 return ToolResult("TOOL_ERROR: browser_extract found no matching text.")
 
         body, link_count = None, 0
@@ -193,8 +206,9 @@ async def _execute_page_tool(
         visible = sanitize_browser_text(source_text)
         shown_chars = visible_char_count(visible)
         outcome: PageOutcome = "text" if shown_chars else ("filtered" if raw_text else "no_text")
-        text_chars = min(shown_chars, _MODEL_RESULT_LIMIT)
-        if len(body) > _MODEL_RESULT_LIMIT:
+        limit = _model_result_limit(scope)
+        text_chars = min(shown_chars, limit)
+        if len(body) > limit:
             text_chars = _preview_page_text_chars(
                 body, visible, url=state.url, opened_prefix=opened_prefix, bucket=scope.tool_result_bucket,
             )
@@ -208,7 +222,12 @@ async def _execute_page_tool(
         )
         return ToolResult(body)
     except BaseException:
-        observation = replace(observation, outcome="failed", text_chars=0, link_count=0)
+        observation = replace(
+            observation,
+            outcome="filtered" if observation.outcome == "filtered" else "failed",
+            text_chars=0,
+            link_count=0,
+        )
         raise
     finally:
         if scope is not None:

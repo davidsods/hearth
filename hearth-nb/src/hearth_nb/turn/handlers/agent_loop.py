@@ -45,6 +45,7 @@ class HearthAgentRunner(AgentRunner):
                 if spec.workspace is not None else None
             )
             scope.tool_results_truncated_inline = spec.workspace is None
+            scope.tool_result_char_limit = spec.max_tool_result_chars
         return await super().run(spec)
 
     async def _invoke_model(
