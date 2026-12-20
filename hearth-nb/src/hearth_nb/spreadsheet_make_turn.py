@@ -61,10 +61,18 @@ _TOTAL_COLUMN = re.compile(
 )
 _REFERS_BACK = re.compile(
     r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|about|turn|convert|put)\s+it\b"
-    # Lowercase "with it" refers back only at the end of the request ("a spreadsheet with it");
-    # "with it support expenses" or "with it laid out by month" use "it" as a noun or adverb.
-    r"|\b(?i:with)\s+it\b(?=\s*(?:$|[.!?,;:]|(?i:please|pls|thanks|thank you)\b))"
+    # Match an anaphoric "with it", but not "with it support costs" or "with IT expenses".
+    r"|\b(?i:with)\s+it\b(?:[ \t]+(?i:as the only data source)\b)?"
+    r"(?=\s*(?:$|[.!?,;:]|(?i:please|pls|thanks|thank you)\b))"
 )
+_TRAILING_COMMA_COURTESY = re.compile(r",[ \t]*(?:please|pls|thanks|thank you)[.!?]*$", re.IGNORECASE)
+
+
+def _has_inline_data_marker(text: str) -> bool:
+    # A terminal courtesy comma isn't a row delimiter. Keep all other markers
+    # so actual inline data continues to reach the spreadsheet generator.
+    return bool(re.search(r"[\n:,]", _TRAILING_COMMA_COURTESY.sub("", text)))
+
 
 _PROMPT = (
     "You fill a JSON schema for a spreadsheet. Use only data from the user's message; "
@@ -605,7 +613,7 @@ async def try_make_spreadsheet_turn(
                     return None
             except ValueError:
                 return _finish(state, tracing_hook, f"{FAILED} I couldn't load the sheet to edit.", ok=False)
-        elif _REFERS_BACK.search(text) and not reply_target_text and not re.search(r"[\n:,]", text):
+        elif _REFERS_BACK.search(text) and not reply_target_text and not _has_inline_data_marker(text):
             return _finish(
                 state, tracing_hook,
                 "What should go in the spreadsheet? Send me the items in the same message "

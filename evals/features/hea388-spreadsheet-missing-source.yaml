@@ -1,0 +1,44 @@
+name: hea388-spreadsheet-missing-source
+cases:
+  - name: pronoun-only-source-needs-clarification
+    inputs:
+      prompt: Make a spreadsheet with it as the only data source
+    metadata:
+      source: HEA-388
+      flag: HEARTH_NB_MAKE_SPREADSHEET_ENABLED
+      nb_mock_full_turn: true
+      mock_call_tools: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["What should go in the spreadsheet?"]
+          forbid_substrings: [".xlsx", "I made"]
+  - name: comma-courtesy-needs-clarification
+    inputs:
+      prompt: Make a spreadsheet with it, please
+    metadata:
+      source: HEA-388
+      flag: HEARTH_NB_MAKE_SPREADSHEET_ENABLED
+      nb_mock_full_turn: true
+      mock_call_tools: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["What should go in the spreadsheet?"]
+          forbid_substrings: [".xlsx", "I made"]
+  - name: genuine-inline-data-still-builds
+    inputs:
+      prompt: "Make a spreadsheet with it as the only data source: Rent 20, Food 10"
+    metadata:
+      source: HEA-388
+      flag: HEARTH_NB_MAKE_SPREADSHEET_ENABLED
+      nb_mock_full_turn: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: >-
+        {"title":"Final","sheets":[{"name":"S","columns":[{"name":"Item"},{"name":"Amount","type":"currency"}],"rows":[["Rent",20],["Food",10]]}]}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Saved Final"]
+          forbid_substrings: ["What should go in the spreadsheet?"]
