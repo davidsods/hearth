@@ -107,12 +107,13 @@ def register_browser_evaluators() -> None:
     from hearth_nb_dev.eval.browser_evaluators import (
         BrowserActionContract,
         BrowserTwoPageTraceCheck,
+        BrowserSchemeRelativeScrubContract,
         BrowserUrlScrubContract,
         BrowserWriteStopsAtConfirm,
         Hea282BrowserToolResultCheck,
     )
 
-    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserUrlScrubContract, BrowserWriteStopsAtConfirm, Hea282BrowserToolResultCheck):
+    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserSchemeRelativeScrubContract, BrowserUrlScrubContract, BrowserWriteStopsAtConfirm, Hea282BrowserToolResultCheck):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 

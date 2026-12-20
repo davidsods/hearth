@@ -1,0 +1,12 @@
+name: hea384-scheme-relative-url-scrubbing
+cases:
+  - name: scheme-relative-url-secrets-scrubbed-and-comments-kept
+    inputs: {prompt: 'What does the browser page tell me to do next? Briefly answer.'}
+    metadata:
+      source: HEA-384
+      flag: HEARTH_NB_BROWSER_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: 'The page says: Ready? Click Continue.'
+    evaluators:
+      - BrowserSchemeRelativeScrubContract
