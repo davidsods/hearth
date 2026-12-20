@@ -1154,7 +1154,6 @@ class MergedCredentialStore:
 
 # HEA-53 stores this placeholder instead of the user line for outbound send turns.
 _SEND_PLACEHOLDER = "[send request redacted]"  # mirrors hearth_nb.send.privacy
-_SEND_REQUEST_WORD = re.compile(r"\b(?:send|text|email)\b", re.IGNORECASE)
 _TRACE_REDACTION_PLACEHOLDER = re.compile(
     r"<(?:REDACTED(?:_EMAIL|_PHONE)?|CHAT_ID)>|\[REDACTED\]|\[send request redacted\]",
     re.IGNORECASE,
@@ -1163,6 +1162,71 @@ _TRACE_REDACTION_PLACEHOLDER = re.compile(
 
 def _is_send_placeholder(turn: dict[str, Any]) -> bool:
     return (turn.get("user_message") or "").strip() == _SEND_PLACEHOLDER
+
+
+def _lookup_redaction(
+    message: str, *, nb: bool, secrets: Sequence[str], chat_id: str | None
+) -> str:
+    """Redact ``message`` the way the trace writer would, without registering secrets.
+
+    Constructing ``hearth_nb.tracing.Redactor`` registers its secrets process-wide,
+    which would make later lookups depend on earlier ones (HEA-265).
+    """
+    if nb:
+        from hearth_nb import secret_redaction as patterns
+    else:
+        from hearth_daemon import secret_redaction as patterns
+
+    text = message if isinstance(message, str) else str(message)
+    for secret in sorted({s for s in (str(x).strip() for x in secrets) if len(s) >= 6}, key=len, reverse=True):
+        text = text.replace(secret, "<REDACTED>")
+    text = patterns.redact_secrets(text)
+    digits = "".join(ch for ch in str(chat_id or "") if ch.isdigit())
+    if len(digits) >= 5:
+        text = text.replace(digits, "<CHAT_ID>")
+    return text.strip()
+
+
+def _pattern_only_redaction(text: str, *, nb: bool) -> str:
+    """Pattern redaction only, ignoring process-wide registered exact secrets (HEA-265)."""
+    if not nb:
+        from hearth_daemon.secret_redaction import redact_secrets
+
+        return redact_secrets(text).strip()
+    from hearth_nb import secret_redaction as p
+
+    redacted = text
+    for pattern, repl in (
+        (p._TELEGRAM_BOT_URL, r"\1bot\2:[REDACTED]"),
+        (p._TELEGRAM_BOT_PATH, r"/bot\1:[REDACTED]"),
+        (p._BOTFATHER_TOKEN, r"\1:[REDACTED]"),
+        (p._BEARER, "Bearer <REDACTED>"),
+        (p._GOOGLE_ACCESS_TOKEN, "<REDACTED>"),
+        (p._GOOGLE_REFRESH_TOKEN, "<REDACTED>"),
+        (p._GOOGLE_CLIENT_SECRET, "<REDACTED>"),
+        (p._OAUTH_CODE_QUERY, r"\1<REDACTED>"),
+        (p._OAUTH_STATE_QUERY, r"\1<REDACTED>"),
+        (p._CODE_VERIFIER_QUERY, r"\1<REDACTED>"),
+        (p._GOOGLE_AUTH_CODE, "<REDACTED>"),
+        (p._JSON_OAUTH_DOUBLE, r"\1<REDACTED>\2"),
+        (p._JSON_OAUTH_SINGLE, r"\1<REDACTED>\2"),
+        (p._ACCESS_TOKEN_QUERY, r"\1<REDACTED>"),
+        (p._ENV_ASSIGNMENT, r"\1=<REDACTED>"),
+        (p._GENERIC_SECRET, r"\1=<REDACTED>"),
+        (p._TAVILY_KEY, "<REDACTED>"),
+        (p._EMAIL, "<REDACTED_EMAIL>"),
+        (p._PHONE, "<REDACTED_PHONE>"),
+    ):
+        redacted = pattern.sub(repl, redacted)
+    return redacted.strip()
+
+
+def _sole_unused(rows: list[tuple[float, str]], used: set[str]) -> str | None:
+    ids = {trace_id for _, trace_id in rows}
+    if len(ids) != 1:
+        return None
+    only = ids.pop()
+    return None if only in used else only
 
 
 class SqliteTraceSource:
@@ -1218,8 +1282,7 @@ class SqliteTraceSource:
         expect_send: bool = False,
         voice_turn: bool = False,
     ) -> dict[str, Any] | None:
-        from hearth_daemon.tracing import Redactor, open_store_readonly
-        from hearth_nb.tracing import Redactor as NbRedactor
+        from hearth_daemon.tracing import open_store_readonly
 
         store = open_store_readonly(self.path)
         if store is None:
@@ -1249,55 +1312,67 @@ class SqliteTraceSource:
                     self._used.add(chosen)
                     return store.full_trace(chosen)
                 return None
-            # Word-based placeholder match (HEA-53) applies only without lane chat_ref;
-            # lanes with chat_ref require explicit expect_send for redacted correlation.
-            allow_redacted_loop = (
-                self.chat_ref is None
-                and not expect_send
-                and not literal_placeholder
-                and bool(_SEND_REQUEST_WORD.search(want))
-            )
-            # Use pattern redaction alongside the exact values known to the harness.
-            # The bot's other chat IDs and process-local runtime secrets are unavailable.
-            daemon_redactor = Redactor(secrets=self._secrets)
-            nb_redactor = NbRedactor(secrets=self._secrets)
-            if self._chat_id is not None:
-                daemon_redactor.add_chat_id(self._chat_id)
-                nb_redactor.add_chat_id(self._chat_id)
+            # HEA-265: without a chat_ref the word-based placeholder match cannot be
+            # scoped to a chat, so it is disabled; redacted sends then need expect_send
+            # with a known chat (_redacted_fallback).
             # Compare whole messages, including all text the writer leaves unmasked.
             # NB also masks OAuth-style assignments such as code=404.
-            want_redacted = daemon_redactor.text(user_message, limit=0).strip()
-            want_nb_redacted = nb_redactor.text(user_message, limit=0).strip()
-            matches: list[tuple[bool, float, str]] = []
+            want_redacted = _lookup_redaction(user_message, nb=False, secrets=self._secrets, chat_id=self._chat_id)
+            want_nb_redacted = _lookup_redaction(user_message, nb=True, secrets=self._secrets, chat_id=self._chat_id)
+            exact_rows: list[tuple[float, str]] = []
+            redacted_rows: list[tuple[float, str]] = []
             for turn in turns:
                 stored = (turn.get("user_message") or "").strip()
-                redacted = (
-                    want_nb_redacted if turn.get("source") == "hearth-nb" else want_redacted
-                )
-                exact = stored == want or (voice_turn and stored.casefold() == want_cmp)
+                nb_row = turn.get("source") == "hearth-nb"
+                redacted = want_nb_redacted if nb_row else want_redacted
                 same_chat = bool(self.chat_ref and turn.get("chat_ref") == self.chat_ref)
+                # With a known chat, every match (exact included) stays in that chat.
+                if self.chat_ref and not same_chat:
+                    continue
                 # A typed marker can equal a writer-redacted row from another chat.
                 if literal_placeholder and not same_chat:
                     continue
+                exact = stored == want or (voice_turn and stored.casefold() == want_cmp)
+                # A literal placeholder stored verbatim looks like a writer-redacted
+                # turn whenever the stored text is fully redacted, so it is never an
+                # exact hit. Only a stored row that still holds pattern-redactable
+                # content such as an email (which the writer would have masked)
+                # proves the literal text.
+                if exact and literal_placeholder and stored == _pattern_only_redaction(stored, nb=nb_row):
+                    exact = False
                 redacted_match = (
                     same_chat
                     and not literal_placeholder
                     and redacted != want
                     and stored == redacted
                 )
-                placeholder_match = allow_redacted_loop and _is_send_placeholder(turn)
-                if not (exact or redacted_match or placeholder_match):
+                if not (exact or redacted_match):
                     continue
                 started = float(turn.get("started_at") or 0)
-                earliest = not_before - 2.0 if exact else not_before
-                if started < earliest:
+                if started < (not_before - 2.0 if exact else not_before):
                     continue
-                if redacted_match and started > not_before + self.window_s:
+                if not exact and started > not_before + self.window_s:
                     continue
                 trace_id = str(turn.get("trace_id") or "")
-                if not trace_id or trace_id in self._used:
+                if not trace_id:
                     continue
-                matches.append((not exact, started, trace_id))
+                if exact:
+                    if trace_id not in self._used:
+                        exact_rows.append((started, trace_id))
+                elif redacted_match:
+                    # Count used rows too: a collision stays ambiguous after one is claimed.
+                    redacted_rows.append((started, trace_id))
+            chosen: str | None = None
+            if exact_rows:
+                chosen = min(exact_rows)[1]
+            elif redacted_rows:
+                # Pattern redaction can erase the difference between two messages
+                # (alice@ vs bob@, code=404 vs code=500). Accept a redacted row only
+                # when it is the single candidate in this chat and send window.
+                chosen = _sole_unused(redacted_rows, self._used)
+            matches: list[tuple[bool, float, str]] = []
+            if chosen is not None:
+                matches.append((not exact_rows, 0.0, chosen))
             if not matches and expect_send and not literal_placeholder:
                 fallback = self._redacted_fallback(turns, not_before)
                 if fallback is not None:
@@ -1310,10 +1385,7 @@ class SqliteTraceSource:
                     )
             if not matches:
                 return None
-            # Exact text wins. If pattern redaction erased the only differences,
-            # choose the earliest unused row. This ambiguity is bounded by the same
-            # chat and strict send window. The gate still checks the selected trace
-            # for the evidence required by the case.
+            # Exact text wins; redacted and placeholder rows count only when unambiguous.
             _, _, chosen = min(matches)
             self._used.add(chosen)
             return store.full_trace(chosen)
