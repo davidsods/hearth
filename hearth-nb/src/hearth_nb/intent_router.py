@@ -19,18 +19,21 @@ _LOOKUP_NEGATED = re.compile(
     re.IGNORECASE,
 )
 
+_LOOKUP_REQUEST_CUE = re.compile(r"\b(?:look|search|google|brows|check|find)\w*", re.IGNORECASE)
+
 
 def _negated_lookup_left_to_model(text: str) -> bool:
-    from hearth_nb.turn_policy import (
-        _LOOK_UP_PRIVATE_TARGET,
-        _LOOKUP_CANCEL,
-        _LOOKUP_CLAUSE_BREAK,
-    )
+    from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET, _LOOKUP_CANCEL, _LOOKUP_CLAUSE_BREAK
 
     if web_lookup_override(text) is not False or _LOOK_UP_PRIVATE_TARGET.search(text):
         return False
-    clauses = [c.strip() for c in _LOOKUP_CLAUSE_BREAK.split(text) if c.strip()]
-    return len(clauses) > 1 and _LOOKUP_CANCEL.match(clauses[0]) is None
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    clauses = [c.strip() for c in _LOOKUP_CLAUSE_BREAK.split(fold_typographic_quotes(text)) if c.strip()]
+    cancels = [i for i, c in enumerate(clauses) if _LOOKUP_CANCEL.match(c)]
+    if len(clauses) < 2 or not cancels or cancels[0] == 0:
+        return False
+    return any(_LOOKUP_REQUEST_CUE.search(c) for c in clauses[: cancels[0]])
 from enum import Enum
 from typing import Any
 
@@ -574,7 +577,6 @@ async def resolve_turn_route(
 
             ollama_intent = await classify_turn_intent_ollama(user_text, settings)
             if ollama_intent == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
-                from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET
                 if not _negated_lookup_left_to_model(stripped):
                     ollama_intent = det
             if (ollama_intent or det) == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
