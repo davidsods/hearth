@@ -23,9 +23,10 @@ class ChatScript:
     hang_forever: bool = False
 
 
-DEFAULT_INTENT_ROUTER_JSON = json.dumps(
-    {"intent": "question_no_tools", "confidence": 0.9}
-)
+# HEA-375: hybrid re-checks deterministic web_research routes with the model router.
+# An empty reply is "no model answer", so routing falls back to the deterministic
+# rules exactly as before, instead of a canned question_no_tools downgrading web turns.
+DEFAULT_INTENT_ROUTER_JSON = ""
 
 _DOCUMENT_EXCERPT = re.compile(
     r"^DOCUMENT_START_([0-9a-f]+)\nfilename: [^\n]*\npart: [^\n]*\n\n"
@@ -141,6 +142,18 @@ class FakeOllamaServer:
                         raw = body.get("content")
                         state.recorded_reply = str(raw) if raw is not None else None
                         state.quote_document = body.get("quote_document") is True
+                    self._send_json({"ok": True})
+                    return
+                if path == "/hermetic/router-intent":
+                    # HEA-375: script the fake model router's answer for the next case.
+                    body = self._read_json()
+                    intent = body.get("intent")
+                    with state._lock:
+                        state.intent_router_json = (
+                            json.dumps({"intent": str(intent), "confidence": 0.9})
+                            if intent
+                            else DEFAULT_INTENT_ROUTER_JSON
+                        )
                     self._send_json({"ok": True})
                     return
                 if path == "/api/chat":

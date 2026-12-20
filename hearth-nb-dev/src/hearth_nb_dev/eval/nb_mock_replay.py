@@ -79,6 +79,27 @@ def push_fake_ollama_recorded_reply(
         pass
 
 
+def push_fake_ollama_router_intent(intent: str | None) -> None:
+    """HEA-375: script the loopback fake Ollama model-router answer (None resets)."""
+    base = (os.environ.get("HEARTH_OLLAMA_BASE_URL") or "").strip().rstrip("/")
+    if not base:
+        return
+    if base.endswith("/v1"):
+        base = base[:-3]
+    payload = json.dumps({"intent": intent}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/hermetic/router-intent",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2):
+            pass
+    except (OSError, urllib.error.URLError, TimeoutError):
+        pass
+
+
 def clear_fake_ollama_recorded_reply() -> None:
     push_fake_ollama_recorded_reply(None)
 
