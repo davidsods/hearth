@@ -24,10 +24,18 @@ fi
 
 if [[ -x "$OUT" ]] && [[ "$OUT" -nt "$main_src" ]] && [[ "$OUT" -nt "$contract_src" ]]; then
   echo "mapkit-directions up-to-date: $OUT"
-  exit 0
+else
+  echo "building $OUT"
+  swiftc -O "$contract_src" "$main_src" -o "$OUT" -framework MapKit -framework CoreLocation
+  chmod +x "$OUT"
+  echo "built $OUT"
 fi
 
-echo "building $OUT"
-swiftc -O "$contract_src" "$main_src" -o "$OUT" -framework MapKit -framework CoreLocation
-chmod +x "$OUT"
-echo "built $OUT"
+# HEA-270: run the MapKit fallback matcher unit tests (standalone swiftc binary, no XCTest).
+tests_src="$SRC_DIR/MapKitFallbackMatchTests.swift"
+if [[ -f "$tests_src" ]]; then
+  TEST_BIN="$(mktemp -d)/mapkit-fallback-match-tests"
+  swiftc -D HEA270_MATCH_TESTS "$contract_src" "$main_src" "$tests_src" -o "$TEST_BIN" -framework MapKit -framework CoreLocation
+  "$TEST_BIN"
+  rm -rf "$(dirname "$TEST_BIN")"
+fi
