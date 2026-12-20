@@ -170,3 +170,33 @@ def test_upgrade_skips_symlinked_package_dir(bootstrap_upgrade, tmp_path: Path, 
     result = bootstrap()
     assert result.returncode == 0, result.stdout + result.stderr
     assert external_stale.read_bytes() == b"outside venv"
+
+
+def test_checkout_dispatch_tolerates_older_checkout_without_cleanup_helper(tmp_path: Path) -> None:
+    """An existing checkout kept by clone_repo may predate the cleanup helper; install must not fail."""
+    home = tmp_path / "fake home"
+    venv_dir = home / "Library" / "Application Support" / "Hearth" / "venv-nb"
+    venv.create(venv_dir, with_pip=False, symlinks=True)
+    stale = Path(subprocess.check_output(
+        [venv_dir / "bin" / "python", "-IB", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True,
+    ).strip()) / "hearth_nb" / "browser" / "action_fixture.py"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"stale")
+
+    checkout_lib = tmp_path / "older checkout" / "scripts" / "lib"
+    checkout_lib.mkdir(parents=True)
+    old_lib = subprocess.check_output(
+        ["git", "-C", str(_SCRIPTS.parent), "show", "origin/main:scripts/lib/hearth-nb-python.sh"],
+    )
+    assert b"hearth_nb_remove_stale_action_fixture" not in old_lib
+    (checkout_lib / "hearth-nb-python.sh").write_bytes(old_lib)
+
+    result = subprocess.run(
+        _install_dev_dispatch_command(),
+        env={"PATH": os.defpath, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1",
+             "BUNDLED_NB_ROOT": str(tmp_path / "missing bundle"), "CLONE_DIR": str(checkout_lib.parents[1])},
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "command not found" not in result.stderr

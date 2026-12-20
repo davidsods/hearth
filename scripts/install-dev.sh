@@ -380,7 +380,9 @@ bootstrap_nb_venv_if_selected() {
     if [[ -f "${CLONE_DIR}/scripts/lib/hearth-nb-python.sh" ]]; then
       # shellcheck source=lib/hearth-nb-python.sh
       source "${CLONE_DIR}/scripts/lib/hearth-nb-python.sh"
-      hearth_nb_remove_stale_action_fixture "${venv}" || return $?
+      if declare -F hearth_nb_remove_stale_action_fixture >/dev/null 2>&1; then
+        hearth_nb_remove_stale_action_fixture "${venv}" || return $?
+      fi
     fi
     return 0
   fi
