@@ -1,0 +1,41 @@
+{
+  "questions": [
+    "Hotels in Austin prices",
+    "Downtown Austin hotels",
+    "Austin hotel locations"
+  ],
+  "pages": {
+    "https://cedar-hotel.example/austin": {
+      "html": "Cedar Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $155 per night.\nElm Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-09 11:00, $80 per night.\nAirport Inn in Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $70 per night. Near the airport.\n"
+    }
+  },
+  "trip_options": [
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Cedar Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $155 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-10T11:00:00-06:00"
+      }
+    },
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Elm Hotel in downtown Austin, 2027-01-07 15:00 to 2027-01-09 11:00, $80 per night.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-09T11:00:00-06:00"
+      }
+    },
+    {
+      "transport": [],
+      "hotel": {
+        "url": "https://cedar-hotel.example/austin",
+        "quote": "Airport Inn in Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $70 per night. Near the airport.",
+        "start": "2027-01-07T15:00:00-06:00",
+        "end": "2027-01-10T11:00:00-06:00"
+      }
+    }
+  ]
+}
