@@ -132,3 +132,28 @@ def test_wrapped_page_hides_scheme_relative_secrets() -> None:
 )
 def test_codex_review_spellings_are_scrubbed_without_markup_loss(text: str, scrubbed: str) -> None:
     assert sanitize_browser_text(text) == scrubbed
+
+
+@pytest.mark.parametrize(
+    ("text", "scrubbed"),
+    [
+        ("//alice:secret384@cdn-assets.example/a", "//cdn-assets.example/a"),
+        ("//cdn%2eexample/a%3Ftoken=secret384", "//cdn%2eexample/a"),
+        ("//alice:secret384@cdn.example:/a", "//cdn.example:/a"),
+        ("//alice:secret384@cdn.example/a?token=alpha\tbeta", "//cdn.example/a"),
+        ("//alice:pa\nss384@cdn.example/a", "//cdn.example/a"),
+        ("/\t/alice:secret384@cdn.example/a", "//cdn.example/a"),
+        ("//alice:pa]ss384@cdn.example/a", "//cdn.example/a"),
+        ("//alice:pa@ss384@[::1]/a", "//[::1]/a"),
+        ("//alice:pa)ss384@cdn.example/a", "//cdn.example/a"),
+        ("//cdn.example/a;sid=alpha,beta384", "//cdn.example/a"),
+        ("//cdn.example/a%23alpha]beta384", "//cdn.example/a"),
+        ("\x60//alice:secret384@cdn.example\x60", "\x60//cdn.example\x60"),
+        ("\x60//cdn.example/a%3Ftoken=secret384\x60", "\x60//cdn.example/a\x60"),
+        ("[app](//intranet/a%3Ftoken=secret384)", "[app](//intranet/a)"),
+        ("[app](//alice@intranet)", "[app](//intranet)"),
+        ("//\tuser@domain.com", "//\tuser@domain.com"),
+    ],
+)
+def test_codex_review_round2_spellings(text: str, scrubbed: str) -> None:
+    assert sanitize_browser_text(text) == scrubbed
