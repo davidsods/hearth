@@ -18,10 +18,10 @@ from telegram import MessageEntity
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.channels import telegram
+from hearth_nb.app import chat as _app_chat
 from hearth_nb.app import load_settings
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
-    serve_inbound_batched,
     merge_inbound_messages,
     telegram_prefetch_eligible,
 )
@@ -47,7 +47,10 @@ async def _accept(channel, **fields: Any) -> InboundMessage:
     await telegram.accept_telegram_update(
         channel, SimpleNamespace(message=message, effective_user=message.from_user)
     )
-    return await channel.bus.consume_inbound()
+    # Fail immediately if the adapter dropped the update instead of hanging on an empty queue.
+    await asyncio.sleep(0)
+    assert not channel.bus.inbound.empty(), "Telegram adapter did not publish the update"
+    return channel.bus.inbound.get_nowait()
 
 
 def _adapter_inbound(telegram_turn, **fields: Any) -> InboundMessage:
@@ -141,15 +144,10 @@ def test_adapter_prefetch_through_bus_consumer(
     settings = load_settings()
 
     async def run() -> None:
-        if batching == "1":
-            coordinator = ChatTurnCoordinator(
-                telegram.approval_gate_for(settings),
-                deliver=lambda m, ib: telegram.deliver_turn(channel, settings, "123:fixture", m, integrity_out=ib),
-                window_ms=5,
-            )
-            task = asyncio.create_task(serve_inbound_batched(channel.bus.consume_inbound, coordinator))
-        else:
-            task = asyncio.create_task(telegram.serve_inbound(channel, settings, "123:fixture"))
+        # Production selector picks the consumer from HEARTH_NB_MESSAGE_BATCHING_ENABLED.
+        task = telegram.start_inbound_worker(
+            channel, settings, "123:fixture", telegram.approval_gate_for(settings)
+        )
         try:
             await _accept_without_consuming(channel)
             await _until(lambda: "model" in turn_calls.events)
@@ -283,7 +281,14 @@ def test_interrupt_remerge_never_prefetches(
 # --- Item 2: iMessage and other channels stay ineligible --------------------------
 
 
-def test_imessage_stays_ineligible_until_it_opts_in(turn_calls: TurnCalls, telegram_turn) -> None:
+def test_imessage_stays_ineligible_until_it_opts_in(turn_calls: TurnCalls) -> None:
+    """The non-Telegram turn entry point (chat) never prefetches unless a channel opts in."""
+    asyncio.run(_app_chat(_ROUND_TRIP_PROMPT, trace_channel="imessage"))
+    assert "browser_open" in turn_calls.offered_tools
+    assert turn_calls.events == ["model"]
+
+
+def test_imessage_channel_label_through_telegram_delivery_stays_ineligible(turn_calls: TurnCalls, telegram_turn) -> None:
     eligible = _adapter_inbound(telegram_turn)
     assert telegram_prefetch_eligible(eligible)
     imessage = InboundMessage(

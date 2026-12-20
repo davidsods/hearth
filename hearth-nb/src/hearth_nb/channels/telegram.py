@@ -843,19 +843,43 @@ class HearthTelegramChannel(TelegramChannel):
         authorization_id: str | None = None,
         require_existing_session: bool = False,
         session_generation: str | None = None,
-        *,
-        adapter_prefetch_eligible: bool = False,
     ) -> bool:
         del sender_id, is_dm, authorization_id
+        inbound = self._build_inbound_message(
+            chat_id,
+            content,
+            media=media,
+            metadata=metadata,
+            session_key=session_key,
+            session_generation=session_generation,
+            require_existing_session=require_existing_session,
+        )
+        if inbound is None:
+            return False
+        await self.bus.publish_inbound(inbound)
+        return True
+
+    def _build_inbound_message(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        media: list[str] | None = None,
+        metadata: dict | None = None,
+        session_key: str | None = None,
+        session_generation: str | None = None,
+        require_existing_session: bool = False,
+    ) -> InboundMessage | None:
+        """Apply the chat allowlist and build the bus message; None when the chat is dropped."""
         try:
             numeric = int(str(chat_id))
         except ValueError:
-            return False
+            return None
         if not telegram_chat_allowed(
             numeric, allowed=self._allowed, unrestricted=self._unrestricted
         ):
             logger.info("dropping telegram chat_id=%s", numeric)
-            return False
+            return None
         # streaming stays off, so the bus message does not ask for early deltas.
         inbound_meta = dict(metadata or {})
         # HEA-333: only the text adapter below may vouch for prefetch eligibility.
@@ -871,10 +895,7 @@ class HearthTelegramChannel(TelegramChannel):
             session_generation=session_generation,
             require_existing_session=require_existing_session,
         )
-        if adapter_prefetch_eligible:
-            mark_adapter_prefetch_eligible(inbound)
-        await self.bus.publish_inbound(inbound)
-        return True
+        return inbound
 
     async def _on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if (edit := getattr(update, "edited_message", None)) is None:
@@ -974,15 +995,15 @@ class HearthTelegramChannel(TelegramChannel):
             meta["message_thread_id"] = topic
         if reply_target_text:
             meta["reply_target_text"] = reply_target_text
-        # HEA-333: eligibility is passed explicitly and bound to the published message.
-        await self._handle_message(
-            sender_id=str(getattr(user, "id", chat_id)),
-            chat_id=str(chat_id),
-            content=text,
-            metadata=meta,
-            is_dm=is_private,
-            adapter_prefetch_eligible=_message_prefetch_eligible(message, user, int(chat_id)),
-        )
+        # HEA-333: only this text handler grants prefetch eligibility, and only for a
+        # message that passes the strict allowlist here. The shared _handle_message
+        # path (voice, callbacks, other callers) can never grant it.
+        inbound = self._build_inbound_message(str(chat_id), text, metadata=meta)
+        if inbound is None:
+            return
+        if _message_prefetch_eligible(message, user, int(chat_id)):
+            mark_adapter_prefetch_eligible(inbound)
+        await self.bus.publish_inbound(inbound)
 
     async def _process_inbound_voice(
         self, message: object, chat_id: int, voice: object
@@ -1688,6 +1709,34 @@ def _resolve_telegram_token() -> str:
     return token
 
 
+def start_inbound_worker(
+    channel: HearthTelegramChannel,
+    settings: HearthSettings,
+    token: str,
+    gate: ApprovalGate,
+) -> asyncio.Task[None]:
+    """Start the production inbound consumer: batched coordinator when batching is on."""
+
+    async def _deliver_batched(
+        message: InboundMessage,
+        integrity_out: list | None,
+    ) -> None:
+        await deliver_turn(
+            channel,
+            settings,
+            token,
+            message,
+            integrity_out=integrity_out,
+        )
+
+    if message_batching_enabled():
+        coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched)
+        return asyncio.create_task(
+            serve_inbound_batched(channel.bus.consume_inbound, coordinator)
+        )
+    return asyncio.create_task(serve_inbound(channel, settings, token))
+
+
 async def run_telegram_bot() -> None:
     token = _resolve_telegram_token()
     install_log_redaction(token)
@@ -1723,25 +1772,7 @@ async def run_telegram_bot() -> None:
         raise RuntimeError("telegram streaming must stay off until after finalize")
     gate = approval_gate_for(settings)
 
-    async def _deliver_batched(
-        message: InboundMessage,
-        integrity_out: list | None,
-    ) -> None:
-        await deliver_turn(
-            channel,
-            settings,
-            token,
-            message,
-            integrity_out=integrity_out,
-        )
-
-    if message_batching_enabled():
-        coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched)
-        worker = asyncio.create_task(
-            serve_inbound_batched(channel.bus.consume_inbound, coordinator)
-        )
-    else:
-        worker = asyncio.create_task(serve_inbound(channel, settings, token))
+    worker = start_inbound_worker(channel, settings, token, gate)
     loop = asyncio.get_running_loop()
 
     def _request_stop() -> None:
