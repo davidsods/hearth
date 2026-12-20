@@ -1,7 +1,8 @@
 {
   "questions": [
     "Hotels in downtown Austin prices",
-    "Downtown Austin hotels"
+    "Downtown Austin hotels",
+    "Austin hotel availability"
   ],
   "pages": {
     "https://cedar-hotel.example/austin": {
