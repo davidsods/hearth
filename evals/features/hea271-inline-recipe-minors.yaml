@@ -1,0 +1,17 @@
+# HEA-271 (HEA-235 follow-up): "2 slices bread" is an ingredient, not a preparation note, so the
+# inline Toast recipe is read as three ingredients. The mock eval has no grocery-list store, so
+# ingredient assertions live in hearth-nb/tests/test_hea271_meal_planning.py.
+name: hearth-hea271-inline-recipe-minors
+cases:
+  - name: hea271-inline-recipe-slices-are-ingredients
+    metadata:
+      source: HEA-271
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Grocery list for Toast:\n- Eggs (2)\n- Bread (2 slices)\n- Butter (1 tbsp)"
+    inputs:
+      prompt: "Turn this recipe into a grocery list: Toast. 2 eggs, 2 slices bread, 1 tbsp butter."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [eggs, bread, butter]
