@@ -257,21 +257,13 @@ _CALENDAR_CONFIRM_IDS: contextvars.ContextVar[list[tuple[str, int]] | None] = co
 )
 
 
-def _collect_calendar_confirm_chunk(
-    ids: list[tuple[str, int]], gate: ApprovalGate, chat_id: int, text: str, reply_markup: object, message_id: int,
-) -> None:
-    """A chunk binds only if it holds the full stored prompt, or ends in the instruction under this approval's keyboard."""
+def _collect_calendar_confirm_chunk(ids: list[tuple[str, int]], gate: ApprovalGate, chat_id: int, text: str, message_id: int) -> None:
+    """A chunk binds only if it holds the full stored prompt (keyboard reshows keep ``confirm_message_id``)."""
     pending = gate.get_pending(str(chat_id))
     if pending is None or pending.action_type not in CALENDAR_APPROVAL_TOOLS or not pending.action_id:
         return
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
-    keyed = any(
-        (parsed := parse_approval_callback_data(str(getattr(button, "callback_data", "") or "")))
-        and parsed[1] == pending.action_id
-        for row in getattr(reply_markup, "inline_keyboard", None) or () for button in row
-    )
-    lines = text.strip().splitlines()
-    if (prompt and prompt in text) or (keyed and lines and lines[-1].startswith("Reply **yes")):
+    if prompt and prompt in text:
         ids.append((str(pending.action_id), message_id))
 
 
@@ -532,7 +524,7 @@ class HearthTelegramChannel(TelegramChannel):
             if (calendar_ids is not None and gate is not None and type(message_id) is int and message_id > 0
                     and "Reply **yes" in text):
                 try:
-                    _collect_calendar_confirm_chunk(calendar_ids, gate, chat_id, text, reply_markup, message_id)
+                    _collect_calendar_confirm_chunk(calendar_ids, gate, chat_id, text, message_id)
                 except Exception:
                     logger.exception("calendar confirm receipt skipped")
             if draft_id and isinstance(message_id, int):

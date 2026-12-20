@@ -135,8 +135,9 @@ def test_reply_to_original_prompt_after_reshow_writes(send_setup, telegram_turn)
         await turn(50, "show it")
         reshow = sent[-1]
         assert reshow.message_id != prompt.message_id
-        ids = gate.get_pending(CHAT_ID).payload["send_confirm_message_ids"]
-        assert ids == [prompt.message_id, reshow.message_id]
+        current = gate.get_pending(CHAT_ID).payload
+        assert current["send_confirm_message_ids"] == [prompt.message_id]
+        assert current["confirm_message_id"] == str(reshow.message_id)
         await turn(101, reply_to=prompt)
         assert len(backend.events) == 1
 
