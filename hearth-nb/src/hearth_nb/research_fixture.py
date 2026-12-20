@@ -53,6 +53,10 @@ def production_caller_active() -> bool:
     return (os.environ.get(_PRODUCTION_OPT_IN_ENV) or "").strip().lower() in _TRUTHY
 
 
+def research_fixture_configured() -> bool:
+    return bool(_configured_fixture())
+
+
 def research_fixture_active() -> bool:
     return (
         bool(_configured_fixture())
@@ -67,20 +71,194 @@ def _fixture_path(raw: str) -> Path:
     return _REPO_ROOT / Path(raw).expanduser()
 
 
-def _assert_outside_production(path: Path, *, label: str) -> None:
+def _resolve_expanded(path: Path | str, *, label: str) -> Path:
+    """Expand a leading ``~`` first, then realpath (HEA-330)."""
     try:
-        resolved = path.resolve()
-    except (OSError, RuntimeError) as exc:
+        return Path(os.path.realpath(os.path.expanduser(str(path))))
+    except (OSError, RuntimeError, ValueError) as exc:
         raise ValueError(f"cannot resolve {label} for {RESEARCH_FIXTURE_ENV}") from exc
-    # Only reached when the research fixture is configured.
-    from hearth_nb.mail.fixture import _fixture_data_dir_hits_prod, prod_hearth_app_support_dirs
 
-    for prod in prod_hearth_app_support_dirs():
-        if _fixture_data_dir_hits_prod(resolved, prod):
+
+def _prod_dirs() -> tuple[Path, ...]:
+    from hearth_nb.mail.fixture import prod_hearth_app_support_dirs
+
+    return prod_hearth_app_support_dirs()
+
+
+def _hits_prod(resolved: Path) -> bool:
+    from hearth_nb.mail.fixture import _fixture_data_dir_hits_prod
+
+    return any(_fixture_data_dir_hits_prod(resolved, prod) for prod in _prod_dirs())
+
+
+def _within(resolved: Path, root: Path) -> bool:
+    # Case-insensitive like the mail fixture's production comparison (macOS default).
+    child = str(resolved).replace("\\", "/").lower().rstrip("/")
+    base = str(root).replace("\\", "/").lower().rstrip("/")
+    return child == base or child.startswith(base + "/")
+
+
+def _assert_outside_production(path: Path, *, label: str) -> None:
+    resolved = _resolve_expanded(path, label=label)
+    if _hits_prod(resolved):
+        raise ValueError(
+            f"{RESEARCH_FIXTURE_ENV} cannot use {label} in production "
+            "Application Support Hearth."
+        )
+
+
+def _assert_contained(path: Path, root: Path, *, label: str, roots_note: str) -> Path:
+    resolved = _resolve_expanded(path, label=label)
+    if _hits_prod(resolved):
+        raise ValueError(
+            f"{RESEARCH_FIXTURE_ENV} cannot use {label} in production "
+            "Application Support Hearth."
+        )
+    if not _within(resolved, root):
+        raise ValueError(
+            f"{RESEARCH_FIXTURE_ENV} {label} resolves to {resolved}, outside {roots_note} "
+            f"{root}. Refusing to start."
+        )
+    return resolved
+
+
+def _scratch_root(data_dir: Path) -> Path:
+    """Resolved data dir, widened to its parent when that parent is a private temp dir.
+
+    The eval harness puts HEARTH_EGRESS_LOG (and sibling scratch files) next to
+    the per-case data dir inside one mkdtemp directory, so that directory is the
+    lane's scratch root. A parent that is the home dir, ``/`` or the shared temp
+    root itself never widens the scratch root.
+    """
+    import tempfile
+
+    root = _resolve_expanded(data_dir, label="HEARTH_DATA_DIR")
+    parent = root.parent
+    if parent == root:
+        return root
+    shared = {_resolve_expanded(Path(tempfile.gettempdir()), label="temp dir")}
+    for home in (Path.home(),):
+        shared.add(_resolve_expanded(home, label="home"))
+    if parent in shared or _hits_prod(root):
+        return root
+    if any(_within(parent, s) and parent != s for s in shared if s.name.lower() in {"t", "tmp", "temp"}):
+        return parent
+    # Non-temp scratch (e.g. a dedicated directory under the repo or home): allow
+    # siblings only when the parent is not a shared location.
+    if parent.name and not any(parent == s for s in shared):
+        return parent
+    return root
+
+
+def _token_candidate_paths() -> list[tuple[str, Path]]:
+    """Test-vault and token files the Telegram lane may read. Paths only; never reads content."""
+    out: list[tuple[str, Path]] = []
+    explicit = os.environ.get("HEARTH_NB_TOKEN_FILE", "").strip()
+    if explicit:
+        out.append(("HEARTH_NB_TOKEN_FILE", Path(explicit)))
+    try:
+        from hearth_nb.test_bot_token import test_bot_env_path, test_bot_vault_path
+
+        out.append(("the test-bot vault", test_bot_vault_path()))
+        out.append(("the test-bot env file", test_bot_env_path()))
+    except Exception:
+        home = Path.home()
+        out.append(("the test-bot vault", home / ".hearth/nb-test/secrets/telegram-bot-token"))
+        out.append(("the test-bot env file", home / ".hearth/test-bot.env"))
+    return out
+
+
+def _assert_token_paths_contained(scratch_root: Path) -> None:
+    """Refuse token files that resolve into production or escape their own directory via symlink."""
+    for label, path in _token_candidate_paths():
+        expanded = Path(os.path.expanduser(str(path)))
+        if not expanded.is_absolute():
+            expanded = Path.cwd() / expanded
+        resolved = _resolve_expanded(expanded, label=label)
+        if _hits_prod(resolved):
             raise ValueError(
-                f"{RESEARCH_FIXTURE_ENV} cannot use {label} in production "
-                "Application Support Hearth."
+                f"{RESEARCH_FIXTURE_ENV} {label} resolves into production Application Support "
+                "Hearth. Refusing to start."
             )
+        lexical_parent = _resolve_expanded(expanded.parent, label=label)
+        if resolved.parent != lexical_parent and not _within(resolved, scratch_root):
+            raise ValueError(
+                f"{RESEARCH_FIXTURE_ENV} {label} {expanded} is redirected by a symlink to "
+                f"{resolved}. Refusing to start."
+            )
+
+
+def _pin_env_path(key: str, resolved: Path) -> None:
+    os.environ[key] = str(resolved)
+
+
+def contain_research_fixture_paths(data_dir: Path) -> Path:
+    """Resolve and contain every runtime path of the fixture lane; return the resolved data dir.
+
+    After this returns, HEARTH_DATA_DIR, HEARTH_HEARTH_DB and HEARTH_EGRESS_LOG
+    hold only resolved paths, so later use matches what was validated.
+    """
+    scratch = _resolve_expanded(data_dir, label="HEARTH_DATA_DIR")
+    if _hits_prod(scratch):
+        raise ValueError(
+            f"{RESEARCH_FIXTURE_ENV} cannot use HEARTH_DATA_DIR in production "
+            "Application Support Hearth."
+        )
+    root = _scratch_root(data_dir)
+    note = "the scratch root"
+    from hearth_nb.settings import get_settings
+    from hearth_nb.store.db import resolve_hearth_db_path
+
+    db_override = ""
+    try:
+        db_override = (get_settings().hearth_db or "").strip()
+    except Exception:
+        for key, value in os.environ.items():
+            if key.upper() == "HEARTH_HEARTH_DB" and value.strip():
+                db_override = value.strip()
+                break
+    if db_override:
+        db = _assert_contained(Path(db_override), root, label="HEARTH_HEARTH_DB", roots_note=note)
+        _pin_env_path("HEARTH_HEARTH_DB", db)
+    # Without an override the default hearth.db is checked before the nb
+    # workspace so an ``nb`` symlink keeps its HEA-320 "hearth.db" message.
+    children = [("traces.db", "traces.db")]
+    if not db_override:
+        children.append(("hearth.db", "nb/hearth.db"))
+    children += [("nb workspace", "nb"), ("nb/skills", "nb/skills")]
+    for label, rel in children:
+        _assert_contained(scratch / rel, scratch, label=label, roots_note="the scratch data dir")
+    egress = os.environ.get("HEARTH_EGRESS_LOG", "").strip()
+    if egress:
+        log = _assert_contained(Path(egress), root, label="HEARTH_EGRESS_LOG", roots_note=note)
+        _pin_env_path("HEARTH_EGRESS_LOG", log)
+    _assert_token_paths_contained(root)
+    if os.environ.get("HEARTH_DATA_DIR") is not None:
+        _pin_env_path("HEARTH_DATA_DIR", scratch)
+    return scratch
+
+
+def resolve_research_fixture_settings(settings):
+    """Validate explicit settings and return them with the resolved data dir (HEA-330)."""
+    if not _configured_fixture():
+        return settings
+    import dataclasses
+
+    validate_research_fixture_env(data_dir=settings.data_dir)
+    if not research_fixture_active():
+        return settings
+    return dataclasses.replace(
+        settings, data_dir=_resolve_expanded(settings.data_dir, label="settings data_dir")
+    )
+
+
+def check_research_fixture_before_token_lookup() -> None:
+    """Run the containment check before any Telegram token source lookup (HEA-330)."""
+    if not _configured_fixture():
+        return
+    validate_research_fixture_env(
+        data_dir=Path(os.environ.get("HEARTH_DATA_DIR", "data"))
+    )
 
 
 def validate_research_fixture_env(*, data_dir: Path | None = None) -> None:
@@ -100,24 +278,11 @@ def validate_research_fixture_env(*, data_dir: Path | None = None) -> None:
     if data_dir is not None:
         _assert_outside_production(data_dir.expanduser(), label="HEARTH_DATA_DIR")
     from hearth_nb.settings import get_settings
-    from hearth_nb.store.db import resolve_hearth_db_path
 
-    # Use the store's case-insensitive settings for the override check.
-    # Fall back to an environment scan if settings cannot be loaded.
-    db_override = ""
-    try:
-        db_override = (get_settings().hearth_db or "").strip()
-    except Exception:
-        for key, value in os.environ.items():
-            if key.upper() == "HEARTH_HEARTH_DB" and value.strip():
-                db_override = value.strip()
-                break
-    if db_override:
-        _assert_outside_production(Path(db_override).expanduser(), label="HEARTH_HEARTH_DB")
     if data_dir is None:
-        data_dir = get_settings().data_dir
-    _assert_outside_production(resolve_hearth_db_path(data_dir), label="hearth.db")
-    _assert_outside_production(data_dir.expanduser() / "nb", label="nb workspace")
+        env_dir = os.environ.get("HEARTH_DATA_DIR")
+        data_dir = Path(env_dir) if env_dir else get_settings().data_dir
+    contain_research_fixture_paths(Path(data_dir))
     _assert_outside_production(_fixture_path(raw), label="the research fixture file")
 
 

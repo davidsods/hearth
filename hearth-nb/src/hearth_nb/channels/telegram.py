@@ -1839,6 +1839,10 @@ def start_inbound_worker(
 
 
 async def run_telegram_bot() -> None:
+    from hearth_nb.research_fixture import check_research_fixture_before_token_lookup
+
+    # HEA-330: contain fixture runtime paths before any token file is read.
+    check_research_fixture_before_token_lookup()
     token = _resolve_telegram_token()
     install_log_redaction(token)
     logging.basicConfig(level=os.environ.get("HEARTH_LOG_LEVEL", "INFO"))
