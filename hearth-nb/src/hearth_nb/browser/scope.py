@@ -235,6 +235,8 @@ class BrowserHostScope:
         self._page_links: frozenset[str] = frozenset()
         self._shown: set[str] = set()
         self._pending_listings: dict[str, frozenset[str]] = {}
+        # None until provider input has been checked. Keep the results across page opens.
+        self.shown_listing_results: set[tuple[str, str]] | None = None
 
     def note_page(self, url: str, hrefs: Iterable[str]) -> None:
         self._page_url = url
@@ -248,12 +250,14 @@ class BrowserHostScope:
 
     def confirm_link_listings(self, messages: Iterable[Mapping[str, object]]) -> None:
         """Match complete listing results by their nonce-bearing content."""
-        if not self._pending_listings:
-            return
+        if self.shown_listing_results is None:
+            self.shown_listing_results = set()
         for message in messages:
-            if message.get("role") == "tool" and message.get("name") in ("browser_read", "browser_find_links"):
+            name = message.get("name")
+            if message.get("role") == "tool" and name in ("browser_read", "browser_find_links"):
                 content = message.get("content")
-                if isinstance(content, str):
+                if isinstance(name, str) and isinstance(content, str):
+                    self.shown_listing_results.add((name, content))
                     self._shown.update(self._pending_listings.get(content, ()))
         self._pending_listings.clear()
 

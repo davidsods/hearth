@@ -273,6 +273,7 @@ class ToolResultRecord:
     source: str = "pydantic"
     cause: str = ""
     research_url: str = ""
+    link_listing_unconfirmed: bool = False
 
 
 def _catalog_real(name: str) -> bool:
@@ -1260,7 +1261,7 @@ def _link_only_answer_backed(
     )
     listed: dict[str, str] = {}
     for rec in tool_results[last_open + 1 :]:
-        if rec.name not in _LINK_TOOLS or rec.status != "ok":
+        if rec.name not in _LINK_TOOLS or rec.status != "ok" or rec.link_listing_unconfirmed:
             continue
         block = _listed_link_block(rec.content or "")
         if block is None or block[0] != shown_page:

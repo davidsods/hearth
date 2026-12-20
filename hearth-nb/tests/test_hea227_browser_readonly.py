@@ -392,15 +392,15 @@ def test_p3_omits_links_that_cannot_fit_in_the_tool_result(browser_flag_on, incl
 
 def test_p3_browser_read_preserves_page_text_when_links_do_not_fit(browser_flag_on):
     async def run():
-        marker = "Tail marker"
-        html = f'<a href="{_P3_LINK}">Docs</a><p>{"x" * 4500} {marker}</p>'
+        marker = "Page heading"
+        html = f'<a href="{_P3_LINK}">Docs</a><p>{marker} {"x" * 4500}</p>'
         set_browser_backend_for_tests(FakeBrowserBackend(fixtures={_P3_START: html}))
         begin_browser_turn(_P3_CASE["inputs"]["prompt"])
         await BrowserOpenTool().execute(_P3_START)
 
         result = await _show_listing(BrowserReadTool())
+        assert len(result) <= 4000
         assert marker in result
-        assert "(1 more links omitted)" in result
         assert _P3_LINK not in result
         assert not browser_host_scope().may_open_url(_P3_LINK)[0]
 
