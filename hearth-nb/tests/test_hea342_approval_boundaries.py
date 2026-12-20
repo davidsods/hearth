@@ -1,4 +1,4 @@
-"""Only an authenticated Telegram text reply may claim a browser plan."""
+"""Only authenticated Telegram confirmations may claim a browser plan."""
 
 import asyncio
 from types import SimpleNamespace
@@ -52,11 +52,12 @@ async def delivered_plan(gate, *, receipt=10, path="apply", outcome=True, link=F
     await close_browser_turn_session()
     assert "I need your approval" in result
     approval_id = gate.get_pending(CHAT).action_id
-    assert gate.mark_confirm_delivered(approval_id, chat_id=CHAT, user_id=SENDER, message_ids=[receipt])
+    if receipt is not None:
+        assert gate.mark_confirm_delivered(approval_id, chat_id=CHAT, user_id=SENDER, message_ids=[receipt])
     return approval_id, backend
 
 
-def test_inline_callback_never_installs_proof(gate, monkeypatch):
+def test_inline_callback_never_installs_text_reply_proof(gate, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
     settings = SimpleNamespace(telegram_allowed_chat_ids=(int(CHAT),), telegram_allow_unrestricted=False)
     channel = telegram.HearthTelegramChannel(telegram.TelegramConfig(), telegram.MessageBus(), settings)
@@ -80,9 +81,8 @@ def test_inline_callback_never_installs_proof(gate, monkeypatch):
         await channel._on_callback_query(SimpleNamespace(
             callback_query=query, effective_user=SimpleNamespace(id=SENDER),
         ), None)
-        assert approval_id in _BROWSER_PLANS
-        backend.perform_action.assert_not_awaited()
-        await deliver(f"yes:{approval_id}", channel)
+        assert approval_id not in _BROWSER_PLANS
+        assert channel.send.await_args.args[0].content == "Browser action completed."
         backend.perform_action.assert_awaited_once()
 
     asyncio.run(flow())

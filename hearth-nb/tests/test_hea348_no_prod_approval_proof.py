@@ -18,6 +18,7 @@ _FORBIDDEN_NAMES = {"telegram_approval_proof"}
 _PROOF_SETTERS = {
     "_APPROVAL_USER_ID": {"hearth_nb.approvals"},
     "_TELEGRAM_REPLY_IDS": {"hearth_nb.channels.telegram"},
+    "_TELEGRAM_CALLBACK_PROOF": {"hearth_nb.channels.telegram"},
 }
 
 
@@ -75,19 +76,41 @@ def _module_name(path: Path) -> str:
 
 
 def test_only_real_telegram_path_binds_sender_proof_contextvars() -> None:
-    """No prod module outside the real approval path may set the proof context vars."""
+    """Keep proof binders on their production paths, with callback proof local to its handler."""
     unexpected = set()
     seen = {var: set() for var in _PROOF_SETTERS}
     for path in sorted(_SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        module = _module_name(path)
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        aliases = {
+            node.asname: node.name for node in ast.walk(tree)
+            if isinstance(node, ast.alias) and node.asname and node.name in _PROOF_SETTERS
+        }
         for node in ast.walk(tree):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "set" and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id in _PROOF_SETTERS):
-                var = node.func.value.id
-                seen[var].add(_module_name(path))
-                if _module_name(path) not in _PROOF_SETTERS[var]:
-                    unexpected.add(f"{_module_name(path)} sets {var}")
+            if not isinstance(node, ast.Attribute) or node.attr != "set":
+                continue
+            receiver = node.value
+            if isinstance(receiver, ast.Name):
+                var = aliases.get(receiver.id, receiver.id)
+            elif isinstance(receiver, ast.Attribute):
+                var = receiver.attr
+            else:
+                continue
+            if var not in _PROOF_SETTERS:
+                continue
+            seen[var].add(module)
+            if module not in _PROOF_SETTERS[var]:
+                unexpected.add(f"{module}:{node.lineno} sets {var}")
+            if var == "_TELEGRAM_CALLBACK_PROOF":
+                child, scope = node, parents[node]
+                while not isinstance(scope, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    child, scope = scope, parents[scope]
+                owner = parents.get(scope)
+                if not (isinstance(scope, ast.AsyncFunctionDef) and scope.name == "_on_callback_query"
+                        and child in scope.body and isinstance(owner, ast.ClassDef)
+                        and owner.name == "HearthTelegramChannel" and parents.get(owner) is tree):
+                    unexpected.add(f"{module}:{node.lineno} sets {var} outside the callback handler")
     assert unexpected == set(), sorted(unexpected)
     # Sanity: the scan actually finds the real binders (guards against a vacuous pass).
     assert all(seen[var] for var in _PROOF_SETTERS), seen

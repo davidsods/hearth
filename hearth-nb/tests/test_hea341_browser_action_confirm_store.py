@@ -693,8 +693,8 @@ def test_direct_chat_cannot_spoof_telegram_ids_after_receipt(setup, monkeypatch,
     asyncio.run(flow())
 
 
-@pytest.mark.parametrize(("message_id", "sender"), [(10, USER), (9, USER), (10, None)])
-def test_telegram_browser_callback_cannot_claim_even_with_delivered_message_and_sender(
+@pytest.mark.parametrize(("message_id", "sender"), [(9, USER), (10, None)])
+def test_telegram_browser_callback_requires_matching_message_and_sender(
     setup, monkeypatch, message_id, sender,
 ):
     settings, _, gate = setup

@@ -14,13 +14,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from hearth_nb.approval_prompt import (
     approval_summary_for_gated_tool,
     format_gate_approval_prompt,
 )
 from hearth_nb.approvals_store import (
+    BROWSER_APPROVAL_EXPIRED,
     BROWSER_APPROVAL_TOOLS,
     CALENDAR_APPROVAL_TOOLS,
     PERSISTED_ONLY_APPROVAL_TOOLS,
@@ -45,6 +46,9 @@ _APPROVAL_USER_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 _TELEGRAM_REPLY_IDS: contextvars.ContextVar[tuple[int | None, int | None] | None] = (
     contextvars.ContextVar("hearth_nb_telegram_reply_ids", default=None)
+)
+_TELEGRAM_CALLBACK_PROOF: contextvars.ContextVar[tuple[str, str, int, str] | None] = (
+    contextvars.ContextVar("hearth_nb_telegram_callback_proof", default=None)
 )
 
 
@@ -96,6 +100,7 @@ _BOUND_CONFIRMATION_PERSISTED = re.compile(
 _EXPIRED_MESSAGE = "That approval has expired. I did not run the action."
 _TELEGRAM_EXPIRED_MESSAGE = "That request expired, ask me again."
 _FORGED_MESSAGE = "That confirmation does not match a pending approval. I did not run anything."
+_BROWSER_CANCELLED_MESSAGE = "Cancelled. Request the browser action again for a new confirmation."
 _IN_FLIGHT_MESSAGE = "That action is already running."
 _APPROVAL_CHANGED_MESSAGE = "That approval changed. Please review the current request and confirm again."
 
@@ -315,6 +320,10 @@ def _stale_approval_reply(pending: "PendingAction") -> str:
         lead = "The previous approval is no longer valid. I did not run it."
         prompt = f"{lead}\n\n{prompt}" if prompt else lead
     return SendApprovalReshow(prompt, pending.action_id) if pending.action_type == "send_outbound_message" else prompt
+
+
+class _BrowserCallbackRefusal(str):
+    """A browser callback response that leaves the confirmation keyboard intact."""
 
 
 class SendApprovalReshow(str):
@@ -693,22 +702,29 @@ class ApprovalGate:
         approval_id: str,
         message_id: int | None,
         telegram_forwarded: bool = False,
-    ) -> str:
+    ) -> str | Awaitable[str]:
         """Claim a pending approval from a Telegram inline button (never routes to the model)."""
-        if not user_id:
-            return _FORGED_MESSAGE
-        uid = str(user_id)
+        uid = str(user_id or "")
         row = self._approval_row_by_id(str(approval_id))
-        if row is None:
-            return _FORGED_MESSAGE
-        if row.tool in BROWSER_APPROVAL_TOOLS:
-            if not nb_browser_actions_enabled() or telegram_forwarded or message_id not in row.extra.get("send_confirm_message_ids", ()):
-                return _FORGED_MESSAGE
-            return self.handle_user_reply(
+        if row is not None and row.tool in BROWSER_APPROVAL_TOOLS:
+            if (not nb_browser_actions_enabled() or telegram_forwarded or row.chat_id != str(chat_id)
+                    or not uid or row.user_id != uid or type(message_id) is not int or message_id <= 0
+                    or message_id not in row.extra.get("send_confirm_message_ids", ())):
+                return _BrowserCallbackRefusal(_FORGED_MESSAGE)
+            reply = self.handle_user_reply(
                 chat_id, f"{'yes' if approved else 'no'}:{approval_id}", user_id=user_id,
                 telegram_message_ids=(message_id, message_id), telegram_callback=True,
             ) or _FORGED_MESSAGE
-        if str(row.chat_id) != str(chat_id) or str(row.user_id) != uid:
+            if isinstance(reply, str) and reply != _BROWSER_CANCELLED_MESSAGE:
+                return _BrowserCallbackRefusal(reply)
+            return reply
+        if _TELEGRAM_CALLBACK_PROOF.get() is not None:
+            return _BrowserCallbackRefusal(_FORGED_MESSAGE)
+        # A browser confirm receipt cannot be used with another tool's approval ID.
+        if (message_id is not None and self._organize_store is not None
+                and self._organize_store.browser_confirmation_id(str(chat_id), message_id)):
+            return _BrowserCallbackRefusal(_FORGED_MESSAGE)
+        if not uid or row is None or str(row.chat_id) != str(chat_id) or str(row.user_id) != uid:
             return _FORGED_MESSAGE
         pending = self._pending_from_row(row)
         send = pending.action_type == "send_outbound_message"
@@ -1345,10 +1361,12 @@ class ApprovalGate:
         expected_approval_id: str | None = None,
         telegram_message_ids: tuple[int | None, int | None] | None = None,
         telegram_callback: bool = False,
-    ) -> str | None:
+    ) -> str | Awaitable[str] | None:
         pending = self.get_pending(chat_id)
         message_id, reply_to = telegram_message_ids or (None, None)
         browser_id = self.browser_reply_id(chat_id, text, pending, reply_to)
+        if telegram_callback and not browser_id and _TELEGRAM_CALLBACK_PROOF.get() is not None:
+            return _FORGED_MESSAGE
         if browser_id and not nb_browser_actions_enabled():
             return "TOOL_ERROR: Browser actions are disabled. No action was run."
         if browser_id and reply_to is not None and (pending is None or browser_id != pending.action_id):
@@ -1367,24 +1385,39 @@ class ApprovalGate:
             store = self._organize_store
             assert store is not None
             decision = parse_bound_confirmation(text)
-            verified = (not telegram_callback and type(message_id) is int and message_id > 0
-                        and telegram_message_ids == _TELEGRAM_REPLY_IDS.get() and str(user_id) == _APPROVAL_USER_ID.get())
             approved, bound_id = decision or (False, None)
+            if telegram_callback:
+                verified = (type(message_id) is int and message_id > 0
+                            and telegram_message_ids == (message_id, message_id) and bound_id == browser_id
+                            and _TELEGRAM_CALLBACK_PROOF.get() == (str(chat_id), str(user_id), message_id, browser_id))
+                if not verified:
+                    return _FORGED_MESSAGE
+            else:
+                verified = (type(message_id) is int and message_id > 0
+                            and telegram_message_ids == _TELEGRAM_REPLY_IDS.get() and str(user_id) == _APPROVAL_USER_ID.get())
             if (decision is None and not verified) or (bound_id and bound_id != browser_id):
                 return _shortcut_confirm_reply(pending) if pending else _FORGED_MESSAGE
+            if telegram_callback:
+                row = store.get_by_id(browser_id)
+                if row and row.status == ApprovalStatus.PENDING.value and approval_deadline_elapsed(row):
+                    return BROWSER_APPROVAL_EXPIRED
             if approved:
                 if not verified:
                     return "Browser approval requires a text reply from the requesting sender through Telegram."
                 from hearth_nb.browser.actions import execute_claimed_action
                 claim = store.claim_browser(
                     browser_id, str(chat_id), str(user_id), bound=bound_id is not None,
-                    message_id=message_id, reply_to_message_id=reply_to,
+                    message_id=message_id, reply_to_message_id=reply_to, expire_pending=not telegram_callback,
                 )
                 return execute_claimed_action(store, browser_id, (str(chat_id), str(user_id)), claim) if isinstance(claim, dict) else claim
             if decision and reply_to is not None and (pending is None or reply_to not in pending.payload.get("send_confirm_message_ids", ())):
                 return _FORGED_MESSAGE
-            kind, row = store.claim_for_deny(browser_id, chat_id=chat_id, user_id=user_id)
-            return "Cancelled. Request the browser action again for a new confirmation." if kind == "ok" and row else _FORGED_MESSAGE
+            kind, row = store.claim_for_deny(
+                browser_id, chat_id=chat_id, user_id=user_id, expire_pending=not telegram_callback,
+            )
+            if telegram_callback and kind == "expired":
+                return BROWSER_APPROVAL_EXPIRED
+            return _BROWSER_CANCELLED_MESSAGE if kind == "ok" and row else _FORGED_MESSAGE
         if reply_to is not None and pending and pending.action_type != "send_outbound_message" and parse_bound_confirmation(text) is not None:
             if reply_to not in pending.payload.get("send_confirm_message_ids", ()) and str(reply_to) != str(pending.payload.get("confirm_message_id")):
                 return _APPROVAL_CHANGED_MESSAGE

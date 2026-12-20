@@ -40,12 +40,14 @@ def action_fixture_snapshot(
 async def probe_action_confirm(mode: str) -> dict[str, bool]:
     import os
     from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
     from urllib.parse import urlsplit
-    from unittest.mock import Mock, patch
+    from unittest.mock import AsyncMock, Mock, patch
 
     from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, resolve_approval_reply
     from hearth_nb.browser.actions import BrowserSubmitTool
     from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
+    from hearth_nb.channels import telegram
     from hearth_nb.egress_proxy import PermitRegistry, _handle_permit_request
     from hearth_nb.egress_proxy_client import browser_action_proxy
     from hearth_nb.tools.gated import ApprovalGatedTool
@@ -87,6 +89,19 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
                 chat, text, user_id=sender, telegram_message_ids=(50, None),
             ))
 
+    async def tap_inline_yes(approval_id, message_id):
+        settings = SimpleNamespace(telegram_allowed_chat_ids=(int(chat),), telegram_allow_unrestricted=False)
+        channel = telegram.HearthTelegramChannel(telegram.TelegramConfig(), telegram.MessageBus(), settings)
+        channel.send = AsyncMock()
+        query = SimpleNamespace(
+            data=f"yes:{approval_id}", answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
+            message=SimpleNamespace(chat_id=int(chat), message_id=message_id),
+        )
+        update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=int(sender)))
+        with patch.object(telegram, "approval_gate_for", return_value=gate):
+            await channel._on_callback_query(update, None)
+        return channel.send.await_args.args[0].content
+
     flags = {"HEARTH_NB_BROWSER_ENABLED": "1", "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "1",
              "HEARTH_NB_EGRESS_PROXY_PORT": "18443"}
     with (patch.dict(os.environ, flags), patch("hearth_nb.egress_proxy._registry", registry),
@@ -113,6 +128,19 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
             element = initial.elements[0]
             live = replace(initial, elements=(replace(element, form=replace(element.form, action_url=f"https://{host}/changed")),))
         before_yes = len(actions)
+        if mode in {"inline_yes", "inline_yes_invalid", "inline_yes_replay"}:
+            invalid = mode == "inline_yes_invalid"
+            with patch.dict(os.environ, {"HEARTH_NB_CONFIRM_BUTTONS_ENABLED": "1"}):
+                answer = await tap_inline_yes(pending.action_id, 11 if invalid else 10)
+                replay = await tap_inline_yes(pending.action_id, 10) if mode == "inline_yes_replay" else ""
+            current = gate.get_pending(chat)
+            take_browser_session((chat, sender))
+            gate.handle_user_reply(chat, "no", user_id=sender)
+            return {"approval_requested": "APPROVAL_REQUIRED" in result,
+                    "decision_correct": ("does not match" if invalid else "completed") in answer,
+                    "action_count": before_yes == 0 and len(actions) == int(not invalid),
+                    "replay_refused": mode != "inline_yes_replay" or "approval changed" in replay,
+                    "plan_retained_on_invalid_tap": not invalid or bool(current and current.action_id == pending.action_id)}
         now = datetime.now(UTC) + (timedelta(minutes=6) if mode == "expired" else timedelta())
         with patch("hearth_nb.approvals_store._browser_now", return_value=now):
             answer = await reply("yes")
