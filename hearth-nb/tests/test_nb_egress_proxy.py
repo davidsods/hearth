@@ -787,18 +787,39 @@ def test_upstream_connect_with_browser_token_refuses_connection_refused_peer(
             assert new and all(_closed(sock) for sock in new)
             break
         remote.close()
+        if so_errors and so_errors != [0]:
+            pytest.fail(f"upstream connect returned a socket after SO_ERROR={so_errors}")
         continue  # another process accepted on the released ephemeral port; retry with a fresh one
     else:
         pytest.fail("could not obtain a refused loopback port")
 
 
 def test_upstream_connect_refuses_when_browser_grant_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    registry = _egress_proxy_mod.PermitRegistry()
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    registry = _egress_proxy_mod.PermitRegistry()  # browser actions enabled, but no grant for the token
     monkeypatch.setattr(_egress_proxy_mod, "_registry", registry)
-    monkeypatch.setattr(_egress_proxy_mod, "vetted_upstream_peer", lambda hostname, p: ("127.0.0.1", 9))
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(0.5)
+    port = listener.getsockname()[1]
+    monkeypatch.setattr(_egress_proxy_mod, "vetted_upstream_peer", lambda hostname, p: ("127.0.0.1", port))
+    connects: list[object] = []
+    real_connect = socket.socket.connect
+
+    def _record_connect(self: socket.socket, address: object) -> object:
+        connects.append(address)
+        return real_connect(self, address)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(socket.socket, "connect", _record_connect)
     created = _hea378_track_sockets(monkeypatch)
-    with pytest.raises(OSError, match="browser upstream unavailable"):
-        _egress_proxy_mod._upstream_connect(_HEA378_HOST, 443, _HEA378_TOKEN)
+    with listener:
+        with pytest.raises(OSError, match="browser upstream unavailable"):
+            _egress_proxy_mod._upstream_connect(_HEA378_HOST, 443, _HEA378_TOKEN)
+        with pytest.raises(TimeoutError):
+            listener.accept()  # the listener is reachable, so no dial means the grant check refused
+    assert connects == []
     assert created and all(_closed(sock) for sock in created)
 
 
