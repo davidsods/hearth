@@ -711,35 +711,32 @@ def _actual_list_read_reply(user_text: str) -> str | None:
         return None
 
 
+def _without_pending_prompts(reply: str, records: Sequence[ToolResultRecord]) -> str:
+    """HEA-343: drop the gate prompts this turn's pending approval records created.
+
+    Only a pending approval record makes a reply a confirm request; approval
+    wording in model text ("Reply yes to confirm") never exempts a claim. A claim
+    with no successful record is replaced by the pending record's own prompt (or
+    the honest correction), and that prompt is not scanned again as a claim.
+    """
+    text = reply or ""
+    for rec in records:
+        if rec.status != "approval_required":
+            continue
+        match = _APPROVAL_USER_PROMPT.match((rec.content or "").strip())
+        prompt = match.group(1).strip() if match else ""
+        if prompt:
+            text = text.replace(prompt, " ")
+    return text
+
+
 def _bare_done(reply: str) -> bool:
     return bool(_BARE_DONE.fullmatch(reply or ""))
 
 
-# HEA-343: approval wording marks a confirm request only when this turn has a
-# pending approval record for that action (see _pending_approval).
-_CONFIRM_REQUEST_MARKERS = (
-    "reply yes",
-    "reply **yes",
-    "need your approval",
-    "waiting for your approval",
-    "waiting for approval",
-    "to confirm",
-)
-
-
-def _pending_approval(records: Sequence[ToolResultRecord], tools: frozenset[str]) -> bool:
-    """True when this turn created a pending approval/confirm record for tools."""
-    return any(rec.name in tools and rec.status == "approval_required" for rec in records)
-
-
-def _honest(reply: str, kind: str, *, pending: bool = False) -> bool:
+def _honest(reply: str, kind: str) -> bool:
     low = (reply or "").lower()
     if reply in _STUB_REPLY_SENTENCES:
-        return True
-    if pending and (
-        any(marker in low for marker in _CONFIRM_REQUEST_MARKERS)
-        or low.rstrip().endswith("?")
-    ):
         return True
     if kind == "send":
         markers = (
@@ -1126,7 +1123,7 @@ def verify_claimed_actions(
             return templated
         return reply
 
-    text = reply or ""
+    text = _without_pending_prompts(reply, tool_results)
     saves = _verified_saves(tool_results, memory, pattern_saved)
     save_ok = (
         bool(saves)
@@ -1179,8 +1176,7 @@ def verify_claimed_actions(
     corrections: list[tuple[str, str, str]] = []
 
     send_claimed = reply_claims_send(text) or (_bare_done(text) and _user_wants_send(user_text))
-    send_pending = _pending_approval(tool_results, _SEND_TOOLS)
-    if send_claimed and not send_ok and not _honest(text, "send", pending=send_pending):
+    if send_claimed and not send_ok and not _honest(text, "send"):
         msg, cause = send_failure_reply(tool_results)
         corrections.append(("send", msg, cause))
 
@@ -1268,12 +1264,7 @@ def verify_claimed_actions(
         (_bare_done(text) or _claim_present(text, _CALENDAR_ACTION_CLAIM))
         and _user_wants_calendar_write(user_text)
     )
-    calendar_pending = _pending_approval(tool_results, _CALENDAR_TOOLS)
-    if (
-        calendar_claimed
-        and not calendar_ok
-        and not _honest(text, "calendar", pending=calendar_pending)
-    ):
+    if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
         msg, cause = calendar_failure_reply(tool_results)
         corrections.append(("calendar", msg, cause))
 
