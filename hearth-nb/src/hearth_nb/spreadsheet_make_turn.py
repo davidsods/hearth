@@ -60,7 +60,10 @@ _TOTAL_COLUMN = re.compile(
     _LEAD + r"add (?:a |the )?(?:totals? column|column (?:for|with) (?:the )?totals?)[.!]?\s*$", re.IGNORECASE
 )
 _REFERS_BACK = re.compile(
-    r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|with|about|turn|convert|put)\s+it\b"
+    r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|about|turn|convert|put)\s+it\b"
+    # Lowercase "with it" refers back only at the end of the request ("a spreadsheet with it");
+    # "with it support expenses" or "with it laid out by month" use "it" as a noun or adverb.
+    r"|\b(?i:with)\s+it\b(?=\s*(?:$|[.!?,;:]|(?i:please|pls|thanks|thank you)\b))"
 )
 
 _PROMPT = (
@@ -83,29 +86,142 @@ _EDIT_CORRECTION = (
 )
 
 
+_REASONING_OPEN = re.compile(r"<\s*(think|redacted_thinking)\s*>", re.IGNORECASE)
+_REASONING_CLOSE = re.compile(r"</\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
+_REASONING_TAG = re.compile(r"<\s*(/?)\s*(think|redacted_thinking)\s*>", re.IGNORECASE)
+_LEADING_FENCE = re.compile(r"```(?:json)?", re.IGNORECASE)
+
+
+def _json_object_spanning(content: str, pos: int, target: int) -> int:
+    """End of a JSON object starting in [pos, target) that extends past target, else 0.
+
+    Braces that do not start a JSON object (prose such as "{category}") are skipped.
+    """
+    brace = content.find("{", pos, target)
+    while brace >= 0:
+        try:
+            obj, end = json.JSONDecoder().raw_decode(content, brace)
+        except (ValueError, RecursionError):
+            obj, end = None, brace
+        if isinstance(obj, dict) and end > target:
+            return end
+        brace = content.find("{", brace + 1, target)
+    return 0
+
+
+def _strip_leading_reasoning(content: str) -> str | None:
+    """Drop leading fences and reasoning blocks (nested ones included); None if a block never closes."""
+    while True:
+        content = content.lstrip()
+        if fence := _LEADING_FENCE.match(content):
+            content = content[fence.end():]
+        elif opening := _REASONING_OPEN.match(content):
+            stack, pos = [opening.group(1).lower()], opening.end()
+            while stack:
+                tag = _REASONING_TAG.search(content, pos)
+                if tag is None:
+                    return None
+                # Tags inside a JSON object in the reasoning text are data, not nesting.
+                if (skipped := _json_object_spanning(content, pos, tag.start())):
+                    pos = skipped
+                    continue
+                if not tag.group(1):
+                    stack.append(tag.group(2).lower())
+                elif len(stack) > 1 and stack[-1] != tag.group(2).lower():
+                    return None  # Mismatched nesting: do not guess where reasoning ends.
+                else:
+                    stack.pop()
+                pos = tag.end()
+            content = content[pos:]
+        else:
+            return content
+
+
+def _reasoning_step(stack: list[str], tag: re.Match[str]) -> bool:
+    """Apply one reasoning tag to the open-tag stack; False if it closes no open block."""
+    name = tag.group(2).lower()
+    if not tag.group(1):
+        stack.append(name)
+    elif stack and stack[-1] == name:
+        stack.pop()
+    else:
+        return False
+    return True
+
+
+def _stray_reasoning_close(rest: str) -> tuple[int, list[str]] | None:
+    """End offset of a closing tag that closes no block opened after the object, plus blocks still open."""
+    stack: list[str] = []
+    pos = 0
+    while tag := _REASONING_TAG.search(rest, pos):
+        if (skipped := _json_object_spanning(rest, pos, tag.start())):
+            pos = skipped
+            continue
+        if not _reasoning_step(stack, tag):
+            # A mismatched close ends a single open block, but nested blocks stay open.
+            if len(stack) == 1:
+                stack.pop()
+            return tag.end(), stack
+        pos = tag.end()
+    return None
+
+
+def _skip_open_reasoning(content: str, stack: list[str]) -> str | None:
+    """Drop text until every block in stack is closed; None if they never close."""
+    pos = 0
+    while stack:
+        tag = _REASONING_TAG.search(content, pos)
+        if tag is None:
+            return None
+        if (skipped := _json_object_spanning(content, pos, tag.start())):
+            pos = skipped
+            continue
+        if not tag.group(1):
+            stack.append(tag.group(2).lower())
+        elif stack[-1] == tag.group(2).lower() or len(stack) == 1:
+            stack.pop()
+        else:
+            return None  # Mismatched nesting: do not guess where reasoning ends.
+        pos = tag.end()
+    return content[pos:]
+
+
 def _spreadsheet_json(content: str) -> str:
     """Unwrap model output and preserve the JSON object's original text."""
     # Drop leading reasoning blocks only (including <redacted_thinking>) so a draft inside them is never used,
     # while markup inside a JSON string is preserved.
-    content = re.sub(
-        r"\A(?:\s*(?:<\s*(?:think|redacted_thinking)\s*>.*?</\s*(?:think|redacted_thinking)\s*>|```(?:json)?))+",
-        "",
-        content,
-        flags=re.IGNORECASE | re.DOTALL,
-    ).lstrip()
-    start = content.find("{")
-    if start < 0 or content.startswith("["):
-        return content
-    # A reasoning tag before the JSON means the first object may be a draft inside reasoning
-    # (a preamble before the block, or an unclosed block). Do not use it.
-    if re.search(r"<\s*/?\s*(?:think|redacted_thinking)\b", content[:start], re.IGNORECASE):
+    stripped = _strip_leading_reasoning(content)
+    if stripped is None:
         return ""
-    try:
-        _, end = json.JSONDecoder().raw_decode(content, start)
-    except (ValueError, RecursionError):
-        # Let Pydantic report malformed JSON and handle its own accepted syntax.
-        return content
-    return content[start:end]
+    content = stripped
+    while True:
+        start = content.find("{")
+        if start < 0 or content.startswith("["):
+            return content
+        # A reasoning tag before the JSON means the first object may be a draft inside reasoning
+        # (a preamble before the block, or an unclosed block). Do not use it.
+        if re.search(r"<\s*/?\s*(?:think|redacted_thinking)\b", content[:start], re.IGNORECASE):
+            return ""
+        try:
+            _, end = json.JSONDecoder().raw_decode(content, start)
+        except (ValueError, RecursionError):
+            # Let Pydantic report malformed JSON and handle its own accepted syntax.
+            return content
+        # A stray closing reasoning tag after the object means this object was a draft written
+        # before reasoning ended. Skip it and look after the tag.
+        stray = _stray_reasoning_close(content[end:])
+        if stray is None:
+            return content[start:end]
+        close_end, still_open = stray
+        content = content[end + close_end:]
+        # Keep tracking blocks that were still open at the stray close, so a later
+        # object inside them is not accepted.
+        if still_open:
+            content = _skip_open_reasoning(content, still_open)
+        if content is not None:
+            content = _strip_leading_reasoning(content)
+        if content is None:
+            return ""
 
 
 def _json_object(content: str) -> dict | None:
@@ -114,6 +230,11 @@ def _json_object(content: str) -> dict | None:
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _same_cells(a: object, b: object) -> bool:
+    """Compare JSON cells by value and type, so true and 1 are different."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
 def _wrap_edit_rows(content: str) -> str:
@@ -139,16 +260,50 @@ def _wrap_edit_rows(content: str) -> str:
                 op["rows"] = values
                 op["values"] = []
                 changed = True
-            elif "rows" in op and values == rows:
+            elif "rows" in op and _same_cells(values, rows):
                 # Drop the duplicate only when it repeats rows; conflicting data stays and fails validation.
                 op["values"] = []
                 changed = True
         if isinstance(rows, list) and rows and all(
             cell is None or isinstance(cell, (bool, int, float, str)) for cell in rows
         ):
+            # A flat scalar "values" that differs from "rows" is conflicting data; keep the flat
+            # row so validation fails and the retry asks again, instead of silently dropping it.
+            if isinstance(values, list) and values and not _same_cells(values, rows):
+                continue
             op["rows"] = [rows]
             changed = True
     return json.dumps(data) if changed else content
+
+
+_TOTAL_LABELS = frozenset({"total", "totals", "grand total", "grand totals"})
+
+
+def _is_total_label(cell: object) -> bool:
+    return isinstance(cell, str) and " ".join(cell.split()).lower().rstrip(":").strip() in _TOTAL_LABELS
+
+
+def _is_populated_total_row(row: object, columns: list, numeric_index: int) -> bool:
+    """A row labelled as a totals row (label in a text column) with a value in the numeric column.
+
+    Grouping labels alone (for example ["FY26", "Grand Total", null]) do not make it populated.
+    """
+    if not isinstance(row, list) or numeric_index >= len(row):
+        return False
+    value = row[numeric_index]
+    if value is None or not str(value).strip():
+        return False
+
+    def is_text_column(i: int) -> bool:
+        col = columns[i] if i < len(columns) else None
+        return not isinstance(col, dict) or (col.get("type", "text") == "text" and not col.get("formula"))
+
+    labels = [
+        cell for i, cell in enumerate(row)
+        if i != numeric_index and cell is not None and str(cell).strip() and is_text_column(i)
+    ]
+    filled = [cell for i, cell in enumerate(row) if cell is not None and str(cell).strip()]
+    return bool(labels) and (_is_total_label(filled[0]) or any(_is_total_label(cell) for cell in labels))
 
 
 def _repair_spec_totals(content: str) -> str | None:
@@ -176,12 +331,8 @@ def _repair_spec_totals(content: str) -> str | None:
         # trailing Total row or Formula column may be something the user asked for.
         # If the model already wrote a totals row with values, adding totals would count it twice.
         rows = sheet.get("rows", [])
-        if isinstance(rows, list) and any(
-            isinstance(row, list) and row and isinstance(row[0], str)
-            and row[0].strip().lower() in ("total", "totals")
-            and any(cell is not None for cell in row[1:])
-            for row in rows
-        ):
+        numeric_index = columns.index(numeric[0])
+        if isinstance(rows, list) and any(_is_populated_total_row(row, columns, numeric_index) for row in rows):
             continue
         sheet["totals"] = [numeric[0]["name"]]
         changed = True
