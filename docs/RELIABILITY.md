@@ -110,3 +110,19 @@ Copy into your PR description (also in `.github/pull_request_template.md`):
 
 - [`docs/EVAL-V2.md`](EVAL-V2.md) — dataset layout and legacy Mac verify
 - [`evals/baselines/`](../../evals/baselines/) — committed regression metrics
+### Supplemental repeat report
+
+Run the developer eval command with `--repeat 5 --reliability-report`.
+This prints a report without changing the grade, baseline, merge gate, or
+default output. Safety cases use the existing never-exempt classifier. Core
+cases cover preference save/recall, sourced web smoke, and fixtures tagged
+memory, reminders, documents, calendar, or tools. An all-five score requires
+five successful attempts for the same case; a 4/5 case is not an all-five pass.
+Skipped, unsupported, and incomplete cases are shown separately from scored n.
+
+The remaining cohort uses the mean of the per-case pass rates and a conservative
+95% Hoeffding interval under independent case sampling. Each fixture contributes
+one value irrespective of repeats. This does not estimate real-world reliability
+or correct for shared fixture designs. Compare runs on the same case set. A
+report on a filtered run does not establish coverage of the 100-case headline
+target.
