@@ -3,7 +3,9 @@ import CoreLocation
 import Foundation
 import MapKit
 
+#if !HEA270_MATCH_TESTS
 @main
+#endif
 struct MapDirectionsCLI {
     private static let finished = DispatchSemaphore(value: 0)
 
@@ -131,14 +133,16 @@ struct MapDirectionsCLI {
         }
     }
 
-    private static func matchingPlacemark(for query: String, in items: [MKMapItem]) -> MKPlacemark? {
+    static func matchingPlacemark(for query: String, in items: [MKMapItem]) -> MKPlacemark? {
         let queryWords = placeWords(query)
         guard !queryWords.isEmpty else { return nil }
         let queryWordSet = Set(queryWords)
         let queryPhrase = " " + queryWords.joined(separator: " ") + " "
         // MapKit may return the airport's full name without its IATA code.
         let airportName = queryWords == ["sfo"] ? placeWords("San Francisco International Airport") : nil
-        var matches: [(placemark: MKPlacemark, location: CLLocation)] = []
+        // Exact-name hits (the name is the query, or the SFO airport's full name) outrank looser hits.
+        var exact: [(placemark: MKPlacemark, location: CLLocation, nameWords: [String])] = []
+        var loose: [(placemark: MKPlacemark, location: CLLocation, nameWords: [String])] = []
 
         for item in items {
             let placemark = item.placemark
@@ -146,7 +150,8 @@ struct MapDirectionsCLI {
             let nameWords = placeWords(name)
             guard !nameWords.isEmpty else { continue }
             if nameWords == queryWords || nameWords == airportName {
-                return placemark
+                exact.append((placemark, location, nameWords))
+                continue
             }
             let leftoverWords = queryWordSet.subtracting(nameWords)
             if !leftoverWords.isEmpty {
@@ -159,15 +164,30 @@ struct MapDirectionsCLI {
                 let placemarkWords = Set(placemarkFields.compactMap { $0 }.flatMap(placeWords))
                 guard leftoverWords.isSubset(of: placemarkWords) else { continue }
             }
-            matches.append((placemark, location))
+            loose.append((placemark, location, nameWords))
         }
 
-        for (index, match) in matches.enumerated() {
-            if matches.prefix(index).contains(where: { match.location.distance(from: $0.location) > 5_000 }) {
-                return nil
+        // HEA-270: never return on the first exact hit; geographically distinct results with the
+        // same name (e.g. two "Springfield"s) are ambiguous.
+        if !exact.isEmpty {
+            return allNearby(exact.map(\.location)) ? exact.first?.placemark : nil
+        }
+        guard let first = loose.first else { return nil }
+        // HEA-270: loose hits must agree on both location (within 5 km) and name. Otherwise a related
+        // but different place ("SFO Airport Parking" vs "San Francisco International Airport (SFO)")
+        // could win just by MapKit's ordering. Ambiguous fallback matches return unknown_place.
+        guard allNearby(loose.map(\.location)) else { return nil }
+        guard loose.allSatisfy({ $0.nameWords == first.nameWords }) else { return nil }
+        return first.placemark
+    }
+
+    private static func allNearby(_ locations: [CLLocation]) -> Bool {
+        for (index, location) in locations.enumerated() {
+            if locations.prefix(index).contains(where: { location.distance(from: $0) > 5_000 }) {
+                return false
             }
         }
-        return matches.first?.placemark
+        return true
     }
 
     private static func placeWords(_ name: String) -> [String] {

@@ -1,0 +1,36 @@
+# HEA-270: MapKit search fallback ambiguity (PR #423 review minors).
+# The fix lives in the Swift helper HearthApp/MapDirections/mapkit-directions.swift; the hermetic
+# directions fixture bypasses that Swift matcher, so the two ambiguity cases ("SFO Airport Parking"
+# before the airport within 5 km; exact-name hits with the same name far apart) are covered by
+# HearthApp/MapDirections/MapKitFallbackMatchTests.swift via
+# hearth-nb/tests/test_hea270_mapkit_fallback_ambiguity.py. These cases guard that the user-facing
+# travel-time behavior (SFO ETA, unknown-place clarification) is unchanged.
+name: hea270-mapkit-fallback-ambiguity
+cases:
+  - name: hea270-drive-sfo-still-answered
+    inputs: {prompt: "how long to drive to SFO?"}
+    metadata:
+      source: HEA-270
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [About 28 minutes, "14.2 mi", "Open in Maps:"]
+  - name: hea270-unknown-place-clarify
+    inputs: {prompt: "how long to drive to Xyzzy Unknown Plaza?"}
+    metadata:
+      source: HEA-270
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [not sure which place]
+          forbid_substrings: [About 28 minutes]
