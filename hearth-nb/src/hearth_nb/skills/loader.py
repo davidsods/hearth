@@ -66,6 +66,10 @@ _RUNTIMES: dict[str, SkillRuntime] = {}
 
 
 def skill_runtime_for_data_dir(data_dir: Path) -> SkillRuntime:
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import recheck_research_fixture_path
+
+        recheck_research_fixture_path(data_dir / "nb" / "skills", label="nb/skills")
     key = str(data_dir.resolve())
     cached = _RUNTIMES.get(key)
     if cached is not None:
@@ -73,6 +77,10 @@ def skill_runtime_for_data_dir(data_dir: Path) -> SkillRuntime:
     from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
     nb = data_dir / "nb"
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import recheck_research_fixture_path
+
+        recheck_research_fixture_path(nb / "skills", label="nb/skills")
     nb.mkdir(parents=True, exist_ok=True)
     get_hearth_db(data_dir)
     runtime = SkillRuntime(

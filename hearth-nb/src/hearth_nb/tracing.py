@@ -213,6 +213,9 @@ class TraceStore:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+            from hearth_nb.research_fixture import recheck_research_fixture_path
+            recheck_research_fixture_path(self.path, label="traces.db")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=5.0)
@@ -1083,6 +1086,9 @@ def get_tracing(settings: Any) -> TracingRuntime | None:
     """Shared runtime for ``settings.data_dir`` (None when disabled or broken)."""
     if settings is None or not tracing_enabled(settings):
         return None
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import recheck_research_fixture_path
+        recheck_research_fixture_path(traces_db_path(settings), label="traces.db")
     path = traces_db_path(settings).resolve()
     key = str(path)
     with _RUNTIMES_LOCK:

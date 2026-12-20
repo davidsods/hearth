@@ -36,6 +36,10 @@ def env_file_path(home: Path | None = None) -> Path:
 
 
 def extract_token_from_env_file(path: Path) -> str | None:
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import recheck_research_fixture_path
+
+        recheck_research_fixture_path(Path(path), label="Telegram token file")
     if not path.is_file():
         return None
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -49,6 +53,10 @@ def extract_token_from_env_file(path: Path) -> str | None:
 
 
 def read_token_file(path: Path) -> str | None:
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import recheck_research_fixture_path
+
+        recheck_research_fixture_path(Path(path), label="Telegram token file")
     if not path.is_file():
         return None
     raw = path.read_text(encoding="utf-8").strip()

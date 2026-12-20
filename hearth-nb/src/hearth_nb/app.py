@@ -223,7 +223,13 @@ def load_settings() -> HearthSettings:
     )
     data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
     validate_mail_fixture_env(data_dir=data_dir)
-    validate_research_fixture_env(data_dir=data_dir)
+    fixture_configured = bool(os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip())
+    if fixture_configured:
+        validate_research_fixture_env(data_dir=data_dir)
+
+    if fixture_configured:
+        # HEA-330: use only the resolved path that was validated.
+        data_dir = data_dir.resolve()
     return HearthSettings(
         ollama_base_url=require_loopback_ollama_url(raw_base_url),
         ollama_model=ollama_model,
@@ -524,9 +530,10 @@ def bootstrap_hearth_nb(settings: HearthSettings | None = None) -> tuple[HearthS
     modules_before = frozenset(sys.modules)
     settings = settings or load_settings()
     # Explicit settings skip load_settings(); validate the data dir actually used.
-    from hearth_nb.research_fixture import validate_research_fixture_env
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import resolve_research_fixture_settings
 
-    validate_research_fixture_env(data_dir=settings.data_dir)
+        settings = resolve_research_fixture_settings(settings)
     config = build_config(settings)
     blocked = _forbidden_modules_loaded_since(modules_before)
     if blocked:
