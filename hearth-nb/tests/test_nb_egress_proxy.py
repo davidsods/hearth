@@ -707,6 +707,7 @@ def _hea378_browser_grant(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
     monkeypatch.delenv("HEARTH_EGRESS_EVAL_MODE", raising=False)
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_SPAN_TTL_SEC", raising=False)
     monkeypatch.setattr(_egress_proxy_mod, "_registry", registry)
     assert registry.open_browser_action(_HEA378_TOKEN, _HEA378_HOST)
     return registry
@@ -762,41 +763,51 @@ def test_upstream_connect_with_browser_token_connects_to_vetted_peer(monkeypatch
     assert so_errors == [0]
 
 
-def test_upstream_connect_with_browser_token_refuses_connection_refused_peer(
+def test_upstream_connect_with_browser_token_refuses_so_error_econnrefused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Deterministic refused upstream: the dial stays pending (EINPROGRESS), the socket becomes
+    # writable, and SO_ERROR reports ECONNREFUSED.
     _hea378_browser_grant(monkeypatch)
-    so_errors = _hea378_spy_so_error(monkeypatch)
+    peer = ("192.0.2.1", 443)  # TEST-NET-1; never dialed because connect is stubbed
+    monkeypatch.setattr(_egress_proxy_mod, "vetted_upstream_peer", lambda hostname, p: peer)
+    connects: list[object] = []
+
+    def _pending_connect(self: socket.socket, address: object) -> None:
+        connects.append(address)
+        raise BlockingIOError(errno.EINPROGRESS, "operation now in progress")
+
+    monkeypatch.setattr(socket.socket, "connect", _pending_connect)
+    waits: list[tuple[int, float]] = []
+
+    def _write_ready(sock: socket.socket, events: int, timeout: float) -> bool:
+        waits.append((events, timeout))
+        return True
+
+    monkeypatch.setattr(_egress_proxy_mod, "_selector_ready", _write_ready)
+    so_errors: list[int] = []
+    real_getsockopt = socket.socket.getsockopt
+
+    def _refused_getsockopt(self: socket.socket, level: int, optname: int, *args: Any) -> Any:
+        if (level, optname) == (socket.SOL_SOCKET, socket.SO_ERROR):
+            so_errors.append(errno.ECONNREFUSED)
+            return errno.ECONNREFUSED
+        return real_getsockopt(self, level, optname, *args)
+
+    monkeypatch.setattr(socket.socket, "getsockopt", _refused_getsockopt)
     created = _hea378_track_sockets(monkeypatch)
-    for _attempt in range(5):
-        closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        closed.bind(("127.0.0.1", 0))
-        port = closed.getsockname()[1]
-        closed.close()  # nothing listens on this port: the upstream dial is refused
-        monkeypatch.setattr(_egress_proxy_mod, "vetted_upstream_peer", lambda hostname, p: ("127.0.0.1", port))
-        so_errors.clear()
-        first_new = len(created)
-        try:
-            remote = _egress_proxy_mod._upstream_connect(_HEA378_HOST, 443, _HEA378_TOKEN)
-        except OSError as exc:
-            assert "browser upstream unavailable" in str(exc)
-            if so_errors == [0]:
-                continue  # another process took the released ephemeral port; retry with a fresh one
-            assert so_errors == [errno.ECONNREFUSED]
-            new = created[first_new:]
-            assert new and all(_closed(sock) for sock in new)
-            break
-        remote.close()
-        if so_errors and so_errors != [0]:
-            pytest.fail(f"upstream connect returned a socket after SO_ERROR={so_errors}")
-        continue  # another process accepted on the released ephemeral port; retry with a fresh one
-    else:
-        pytest.fail("could not obtain a refused loopback port")
+    with pytest.raises(OSError, match="browser upstream unavailable"):
+        _egress_proxy_mod._upstream_connect(_HEA378_HOST, 443, _HEA378_TOKEN)
+    assert connects == [peer]
+    assert waits == [(selectors.EVENT_WRITE, 15.0)]
+    assert so_errors == [errno.ECONNREFUSED]
+    assert created and all(_closed(sock) for sock in created)
 
 
 def test_upstream_connect_refuses_when_browser_grant_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_SPAN_TTL_SEC", raising=False)
     registry = _egress_proxy_mod.PermitRegistry()  # browser actions enabled, but no grant for the token
     monkeypatch.setattr(_egress_proxy_mod, "_registry", registry)
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
