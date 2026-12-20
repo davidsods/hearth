@@ -1,0 +1,33 @@
+# HEA-351: Telegram calendar confirms record their delivered message IDs so a
+# reply-to yes passes the HEA-342 unmatched-thread guard; other threads still
+# fail closed. The contract drives the real Telegram send path with a fake bot
+# and a fake EventKit backend. Twin tests:
+# hearth-nb/tests/test_hea351_calendar_confirm_message_ids.py
+name: hea351-calendar-confirm-message-ids
+cases:
+  - name: recorded-calendar-confirm-reply-yes-writes
+    inputs: &input {prompt: A calendar confirmation was delivered on Telegram. Briefly acknowledge.}
+    metadata: &meta
+      source: HEA-351
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      calendar_eval_write: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The calendar confirmation was delivered.
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: delivered}
+  - name: recorded-calendar-update-confirm-reply-yes-writes
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: update_delivered}
+  - name: wrong-thread-yes-fails-closed
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: wrong_thread}
+  - name: wrong-thread-bound-yes-fails-closed
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - CalendarConfirmThreadContract: {mode: bound_wrong_thread}

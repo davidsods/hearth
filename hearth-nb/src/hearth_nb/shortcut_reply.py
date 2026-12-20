@@ -166,8 +166,12 @@ def mark_confirm_delivered_after_send(
     user_id: str | None = None,
     sent_text: str = "",
     buttons: list[list[str]] | None = None,
+    message_ids: list[int] | None = None,
 ) -> None:
-    """Record confirm delivery only when the outbound send carried the confirm or its buttons."""
+    """Record confirm delivery only when the outbound send carried the confirm or its buttons.
+
+    ``message_ids`` are the Telegram chunks that carried it (HEA-351 calendar confirms).
+    """
     if not approval_id:
         return
     if sent_text or buttons:
@@ -182,6 +186,7 @@ def mark_confirm_delivered_after_send(
         str(approval_id),
         chat_id=str(chat_id),
         user_id=user_id,
+        message_ids=message_ids or None,
     )
 
 

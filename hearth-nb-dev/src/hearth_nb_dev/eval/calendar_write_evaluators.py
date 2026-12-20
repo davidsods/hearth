@@ -109,3 +109,15 @@ class CalendarWriteRoutingCheck(Evaluator):
                 reason=f"{self.tool} not offered (intent={route.turn_intent}, offered={offered})",
             )
         return True
+
+
+@dataclass
+class CalendarConfirmThreadContract(Evaluator):
+    """HEA-351: a reply-to yes on a delivered calendar confirm writes once; other threads fail closed."""
+
+    mode: str = "delivered"
+
+    async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        from hearth_nb_dev.eval.calendar_confirm_fixture import probe_calendar_confirm_thread
+
+        return await probe_calendar_confirm_thread(self.mode)
