@@ -51,11 +51,18 @@ def take_browser_session(key: tuple[str, str]) -> object | None:
         return held[0]
 
 
+def _expire_held_browser_session(key: tuple[str, str]) -> None:
+    # HEA-350: a hold may store no session (browser_session() can be None), and teardown may have
+    # already taken it, so expiry must tolerate None instead of raising in the timer callback.
+    if (session := take_browser_session(key)) is not None:
+        asyncio.get_running_loop().create_task(session.close())
+
+
 def hold_browser_session(key: tuple[str, str], session: object) -> None:
     loop = asyncio.get_running_loop()
     if (previous := take_browser_session(key)) and previous is not session:
         loop.create_task(previous.close())
-    _HELD[loop, key] = session, loop.call_later(300, lambda: loop.create_task(take_browser_session(key).close()))
+    _HELD[loop, key] = session, loop.call_later(300, _expire_held_browser_session, key)
 
 
 async def close_browser_turn_session() -> None:
