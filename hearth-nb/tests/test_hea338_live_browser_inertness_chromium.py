@@ -1,0 +1,300 @@
+"""Verify that unapproved browser actions leave live Chromium and the server idle."""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import os
+from collections import Counter
+from contextlib import ExitStack, asynccontextmanager
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from unittest.mock import Mock
+
+import pytest
+
+from hearth_nb.approvals import ApprovalGate, bind_approval_user_id
+from hearth_nb.approvals_store import ApprovalsStore
+from hearth_nb.browser.actions import (
+    ACTION_REFUSAL,
+    BrowserClickTool,
+    BrowserFillTool,
+    BrowserSubmitTool,
+    classify_action,
+)
+from hearth_nb.browser.backend import PlaywrightBrowserBackend
+from hearth_nb.browser.runtime import begin_browser_turn, set_browser_session, take_browser_session
+from hearth_nb.browser.tools import BrowserOpenTool
+
+_CHAT, _SENDER = "1001", "1002"
+_FRAGMENT = {"target": "#jump"}
+_PAGE = """
+<!doctype html><title>Action fixture</title><link rel="icon" href="data:,">
+<a id="jump" href="#section">Jump to section</a>
+<h2 id="section">Section</h2>
+<form id="form" action="/submitted" method="post">
+  <a id="in-form" href="#section">Jump from form</a>
+  <input id="field" name="note" value="initial">
+  <button id="send" type="submit">Send</button>
+</form>
+"""
+_INSTALL_SPIES = """() => {
+    const counts = window.actionCounts = {click: 0, hashchange: 0, mutations: 0, submit: 0};
+    document.addEventListener('click', () => counts.click++, true);
+    document.addEventListener('submit', () => counts.submit++, true);
+    window.addEventListener('hashchange', () => {
+        counts.hashchange++;
+        document.querySelector('#section').setAttribute('data-visited', 'true');
+    });
+    const observer = new MutationObserver(records => counts.mutations += records.length);
+    observer.observe(document.documentElement, {
+        subtree: true, attributes: true, childList: true, characterData: true,
+    });
+    window.actionState = () => {
+        counts.mutations += observer.takeRecords().length;
+        return {counts, url: location.href, html: document.documentElement.outerHTML,
+                value: document.querySelector('#field').value};
+    };
+}"""
+_NO_EVENTS = {"click": 0, "hashchange": 0, "mutations": 0, "submit": 0}
+
+
+class _Server(ThreadingHTTPServer):
+    def __init__(self, address):
+        super().__init__((address, 0), _Handler)
+        self.url = f"http://{address}:{self.server_port}"
+        self.hits = Counter()
+        self.pages = {}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        self.server.hits[self.command, self.path] += 1
+        return True
+
+    def do_GET(self):
+        status, body = self.server.pages.get(self.path, (404, ""))
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    do_POST = do_GET
+
+    def log_message(self, *args):
+        pass
+
+
+@asynccontextmanager
+async def _browser(*, inert=True):
+    unavailable = pytest.fail if os.environ.get("HEARTH_REQUIRE_CHROMIUM") == "1" else pytest.skip
+    try:
+        from playwright.async_api import Error, async_playwright
+    except ImportError as exc:
+        unavailable(f"Playwright is unavailable: {exc}")
+    async with async_playwright() as playwright:
+        try:
+            chromium = await playwright.chromium.launch()
+        except Error as exc:
+            unavailable(f"Chromium cannot launch: {exc}")
+        backend = PlaywrightBrowserBackend()
+        # Supply the context on both platforms, with the actions-mode JS setting.
+        backend._playwright = playwright
+        backend._inert = inert
+        backend._context = await chromium.new_context(
+            ignore_https_errors=True, accept_downloads=False, service_workers="block",
+            java_script_enabled=not inert,
+        )
+        try:
+            await backend._install_route_policy()
+            yield backend
+        finally:
+            await backend.close()
+
+
+@pytest.fixture
+def action_site():
+    try:
+        server = _Server("127.0.0.2")
+    except OSError as exc:
+        if exc.errno != errno.EADDRNOTAVAIL:
+            raise
+        # macOS often has only one IPv4 loopback address.
+        server = _Server("127.0.0.1")
+    server.pages["/actions"] = (200, _PAGE)
+    server.pages["/other"] = (200, "Other page")
+    # A native submit reaches the server and leaves the spy document in place.
+    server.pages["/submitted"] = (204, "")
+    with ExitStack() as stack:
+        stack.callback(server.server_close)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(server.shutdown)
+        yield server
+
+
+@pytest.fixture
+def gate(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "approvals.db"))
+    yield gate
+    gate.clear(_CHAT)
+
+
+async def _open_action_page(backend, server):
+    start = f"{server.url}/actions"
+    begin_browser_turn(f"Open {start}")
+    set_browser_session(backend)
+    bind_approval_user_id(_SENDER)
+    assert str(await BrowserOpenTool().execute(start)).startswith(f"Opened {start}")
+    page = backend._page
+    await page.wait_for_load_state("load")
+    assert page.url == start
+    assert server.hits == {("GET", "/actions"): 1}
+    return page
+
+
+async def _observe(page):
+    requests, navigations = [], []
+    page.on("request", lambda request: requests.append((request.method, request.url)))
+    page.on("framenavigated", lambda frame: navigations.append(frame.url))
+    await page.evaluate(_INSTALL_SPIES)
+    state = await page.evaluate("actionState()")
+    assert state["counts"] == _NO_EVENTS
+    return state, requests, navigations
+
+
+def test_read_fragment_path_dispatches_no_dom_or_network_action(action_site, gate, monkeypatch):
+    async def run():
+        async with _browser() as backend:
+            page = await _open_action_page(backend, action_site)
+            before, requests, navigations = await _observe(page)
+            snapshot = await backend.action_snapshot(**_FRAGMENT)
+            assert snapshot is not None and not snapshot.inert_document
+            assert await page.locator("#section").count() == 1
+
+            # Chromium supplies the element facts. Production does not attest
+            # inertness, so attest this fixture only to reach the read branch.
+            attested = replace(snapshot, inert_document=True)
+            assert classify_action(attested, "click", _FRAGMENT["target"]) == "read"
+            live_snapshot = backend.action_snapshot
+
+            async def attest_fragment(target):
+                assert target == _FRAGMENT["target"]
+                return replace(await live_snapshot(target), inert_document=True)
+
+            monkeypatch.setattr(backend, "action_snapshot", attest_fragment)
+            request_approval = Mock(wraps=gate.request)
+            monkeypatch.setattr(gate, "request", request_approval)
+            result = await BrowserClickTool().execute_with_gate(gate, _CHAT, _FRAGMENT)
+
+            assert result.is_error
+            assert str(result) == "TOOL_ERROR: Browser action execution is not available yet. No action was run."
+            request_approval.assert_not_called()
+            assert await page.evaluate("actionState()") == before
+            assert not navigations
+            assert not requests
+            assert action_site.hits == {("GET", "/actions"): 1}
+
+            # A native click on this same JS-disabled page still changes the fragment.
+            fragment_url = f"{action_site.url}/actions#section"
+            await page.locator("#jump").click()
+            await page.wait_for_url(fragment_url, timeout=5000)
+            assert navigations == [fragment_url]
+            assert not requests
+            assert action_site.hits == {("GET", "/actions"): 1}
+
+    asyncio.run(run())
+
+
+def test_live_actions_require_confirmation_or_refuse_before_dispatch(action_site, gate):
+    action_site.pages["/actions"] = (200, _PAGE + """
+        <a id="handler" href="#section" onclick="throw new Error('inline click')">Handler</a>
+        <a id="dead" href="#absent">Missing fragment</a>
+        <a id="other" href="/other">Other page</a>
+    """)
+    cases = [
+        (BrowserClickTool(), _FRAGMENT),
+        (BrowserClickTool(), {"target": "#in-form"}),
+        (BrowserClickTool(), {"target": "#handler"}),
+        (BrowserClickTool(), {"target": "#dead"}),
+        (BrowserClickTool(), {"target": "#other"}),
+        (BrowserFillTool(), {"target": "#field", "value": "violet draft"}),
+        (BrowserSubmitTool(), {"target": "#send"}),
+    ]
+
+    async def run():
+        async with _browser() as backend:
+            page = await _open_action_page(backend, action_site)
+            before, requests, navigations = await _observe(page)
+            try:
+                for tool, args in cases:
+                    target = args["target"]
+                    snapshot = await backend.action_snapshot(target)
+                    assert snapshot is not None and not snapshot.inert_document, target
+                    assert classify_action(snapshot, tool.kind, target) == "needs_confirm", target
+                    result = await tool.execute_with_gate(gate, _CHAT, args)
+                    assert str(result).startswith("APPROVAL_REQUIRED"), (target, result)
+                    assert gate.get_pending(_CHAT) is not None, target
+                    assert await page.evaluate("actionState()") == before, target
+                    assert not navigations and not requests, target
+                    assert action_site.hits == {("GET", "/actions"): 1}, target
+                    gate.clear(_CHAT)
+
+                missing = await BrowserClickTool().execute_with_gate(gate, _CHAT, {"target": "#unknown"})
+                assert missing.is_error and str(missing) == ACTION_REFUSAL
+                assert not gate.has_pending(_CHAT)
+                assert await page.evaluate("actionState()") == before
+                assert not navigations and not requests
+                assert action_site.hits == {("GET", "/actions"): 1}
+            finally:
+                take_browser_session((_CHAT, _SENDER))
+
+    asyncio.run(run())
+
+
+def test_script_enabled_page_refuses_action_and_spies_detect_real_dispatch(action_site, gate):
+    async def run():
+        async with _browser(inert=False) as backend:
+            page = await _open_action_page(backend, action_site)
+            before, requests, navigations = await _observe(page)
+            assert await backend.action_snapshot(**_FRAGMENT) is None
+            refused = await BrowserClickTool().execute_with_gate(gate, _CHAT, _FRAGMENT)
+            assert refused.is_error and str(refused) == ACTION_REFUSAL
+            assert not gate.has_pending(_CHAT)
+            assert await page.evaluate("actionState()") == before
+            assert not navigations and not requests
+            assert action_site.hits == {("GET", "/actions"): 1}
+
+            # Let Chromium deliver the control submission to loopback. The
+            # browser policy above intercepts page-initiated navigations.
+            await backend._context.unroute("**/*")
+            await page.locator("#jump").click()
+            await page.wait_for_function("actionCounts.mutations > 0", timeout=5000)
+            fragment_url = f"{action_site.url}/actions#section"
+            assert navigations == [fragment_url]
+            assert await page.locator("#section").get_attribute("data-visited") == "true"
+            assert (await page.evaluate("actionState()"))["counts"] == {
+                "click": 1, "hashchange": 1, "mutations": 1, "submit": 0,
+            }
+            assert not requests
+            assert action_site.hits == {("GET", "/actions"): 1}
+
+            submitted = f"{action_site.url}/submitted"
+            async with page.expect_response(submitted, timeout=5000) as response:
+                await page.locator("#send").click()
+            response = await response.value
+            assert response.status == 204
+            assert response.request.post_data == "note=initial"
+            assert (await page.evaluate("actionState()"))["counts"] == {
+                "click": 2, "hashchange": 1, "mutations": 1, "submit": 1,
+            }
+            assert requests == [("POST", submitted)]
+            assert action_site.hits == {("GET", "/actions"): 1, ("POST", "/submitted"): 1}
+
+    asyncio.run(run())

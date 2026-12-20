@@ -269,7 +269,9 @@ jobs:
         run: |
           .venv-hearth-nb/bin/python -m pip install --no-deps playwright==1.49.1
           .venv-hearth-nb/bin/python -m playwright install --with-deps chromium
-          .venv-hearth-nb/bin/python -m pytest hearth-nb/tests/test_hea285_p1_redirect_chromium.py -v -rs
+          .venv-hearth-nb/bin/python -m pytest \
+            hearth-nb/tests/test_hea285_p1_redirect_chromium.py \
+            hearth-nb/tests/test_hea338_live_browser_inertness_chromium.py -v -rs
 
   supply-chain-licenses:
     name: Python dependency licenses (supply chain)
