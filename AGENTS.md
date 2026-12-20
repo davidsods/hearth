@@ -44,6 +44,8 @@ Mac-only live checks: `docs/test-on-your-mac.md`, `make roundtrip CASES=smoke` â
 
 ## Open-source dependency policy
 
+Review proposed nanobot changes using the [monthly upgrade checklist](docs/nanobot-upgrades.md).
+
 When adding libraries or vendoring tools:
 
 1. **Search for MIT, Apache-2.0, or BSD options first** (`docs/LICENSES.md`, `docs/build-vs-buy.md`, `pip-licenses`).

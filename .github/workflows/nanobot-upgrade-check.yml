@@ -1,0 +1,37 @@
+name: Nanobot upgrade preflight
+on:
+  pull_request:
+    paths:
+      - .github/workflows/nanobot-upgrade-check.yml
+      - scripts/nanobot-upgrade-check.sh
+      - hearth-nb/pyproject.toml
+      - hearth-nb/requirements.hashes.lock
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nanobot-upgrade-check.yml
+      - scripts/nanobot-upgrade-check.sh
+      - hearth-nb/pyproject.toml
+      - hearth-nb/requirements.hashes.lock
+permissions:
+  contents: read
+jobs:
+  pinned-noop:
+    name: Isolated pinned-version smoke
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Shell syntax and reject mismatch
+        run: |
+          bash -n scripts/nanobot-upgrade-check.sh
+          shellcheck scripts/nanobot-upgrade-check.sh
+          if bash scripts/nanobot-upgrade-check.sh 999.999.999; then exit 1; fi
+      - name: Verify current pin without upgrading
+        run: |
+          pin="$(sed -n 's/^nanobot-ai==\([0-9.]*\) .*$/\1/p' hearth-nb/requirements.hashes.lock)"
+          bash scripts/nanobot-upgrade-check.sh "$pin"

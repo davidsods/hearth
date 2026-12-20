@@ -106,6 +106,8 @@ Telethon harness: `make roundtrip CASES=…` / `scripts/telegram_roundtrip.py ru
 
 ## See also
 
+- [Monthly nanobot upgrade checklist](nanobot-upgrades.md)
+
 - [AGENTS.md](../AGENTS.md) — agent orientation and hot files  
 - [ci-notes.md](./ci-notes.md) — what each CI job does  
 - [pending-evals.md](./pending-evals.md) — post-merge tracking  
