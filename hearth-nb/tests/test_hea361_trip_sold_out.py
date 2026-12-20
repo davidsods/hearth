@@ -37,6 +37,11 @@ def shortlist(page, quotes=(CEDAR,)):
     " No availability",
     " Waitlisted",
     " (Availability: sold out)",
+    " Availability: (sold out)",
+    " Availability: not available",
+    " Status: no longer available",
+    " is not currently available",
+    " Fully booked",
 ])
 def test_quote_followed_by_unavailable_status_is_rejected(status):
     assert shortlist(CEDAR + status) == []
@@ -63,6 +68,9 @@ def test_available_or_negated_status_keeps_listing(status):
     f" {ELM} Availability: sold out",
     f" {ELM} (SOLD OUT)",
     " See sold out dates below.",
+    " Fully booked dates: 2027-01-15 to 2027-01-17. Rooms available 2027-01-07 to 2027-01-10.",
+    " Sold out nights: Dec 31.",
+    " Unavailable dates: none.",
     " Other hotels nearby are fully booked.",
 ])
 def test_later_listing_sold_out_does_not_reject_earlier_listing(later):

@@ -184,12 +184,15 @@ def _clock_matches(match: re.Match[str], value: datetime, place: str) -> bool:
 # HEA-361: an unavailable status right after the quote, bare ("(SOLD OUT)") or labeled/worded
 # ("Availability: sold out", "Status: unavailable"). Only separators, a status label, and linking words may
 # sit between the quote and the status, so a later listing's status or "not sold out" never counts.
+# "Fully booked dates: ..." describes particular dates, not this listing, so it is not a status.
 _UNAVAILABLE_AFTER = re.compile(
     r"[\s:;,.\[\]()–—-]*"
-    r"(?:(?:availability|status|booking\s+status)\s*[:\-–—]?\s*)?"
+    r"(?:(?:availability|status|booking\s+status)\s*[:\-–—]?\s*[\[(]?\s*)?"
     r"(?:(?:is|are|currently|now)\s+)*"
-    r"(?:sold[\s-]+out|unavailable|booked[\s-]+out|fully\s+booked|no\s+(?:longer\s+)?availability"
-    r"|no\s+(?:rooms?|seats?)\s+(?:available|left)|wait[\s-]?listed)\b",
+    r"(?:not\s+(?:currently\s+)?available\b"
+    r"|(?:sold[\s-]+out|unavailable|booked[\s-]+out|fully\s+booked|no\s+(?:longer\s+)?availability"
+    r"|no\s+(?:rooms?|seats?)\s+(?:available|left)|wait[\s-]?listed|no\s+longer\s+available)\b)"
+    r"(?!\s*(?:dates?|days?|nights?)\s*[:\-–—])",
     re.I,
 )
 
