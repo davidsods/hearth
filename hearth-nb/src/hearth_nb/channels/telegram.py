@@ -54,7 +54,7 @@ from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.approvals import ApprovalGate, _TELEGRAM_REPLY_IDS, pending_approval_owner_user_id, resolve_approval_reply
 from hearth_nb.approvals import SendApprovalReshow
-from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
+from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
 from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_confirm import (
@@ -250,6 +250,21 @@ _TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextva
     "hearth_telegram_delivery_gate",
     default=None,
 )
+# HEA-351: (approval_id, message_id) for calendar confirm chunks sent this turn.
+_CALENDAR_CONFIRM_IDS: contextvars.ContextVar[list[tuple[str, int]] | None] = contextvars.ContextVar(
+    "hearth_calendar_confirm_ids",
+    default=None,
+)
+
+
+async def _send_recording_calendar_confirms(channel: TelegramChannel, msg: OutboundMessage, approval_id: str) -> list[int]:
+    """Send ``msg``; return IDs of chunks that carried this calendar confirm."""
+    token = _CALENDAR_CONFIRM_IDS.set([])
+    try:
+        await channel.send(msg)
+        return [mid for aid, mid in _CALENDAR_CONFIRM_IDS.get() or () if aid and aid == approval_id]
+    finally:
+        _CALENDAR_CONFIRM_IDS.reset(token)
 
 
 def _send_prompt_chunks(content: str, prompt: str) -> tuple[tuple[str, ...], tuple[tuple[str, bool], ...]]:
@@ -495,6 +510,16 @@ class HearthTelegramChannel(TelegramChannel):
                 **(thread_kwargs or {}),
             )
             message_id = getattr(sent, "message_id", None)
+            calendar_ids = _CALENDAR_CONFIRM_IDS.get()
+            if calendar_ids is not None and gate is not None and type(message_id) is int:
+                pending = gate.get_pending(str(chat_id))
+                prompt = str(pending.payload.get("confirm_prompt") or "").strip() if pending else ""
+                keyboard = [parse_approval_callback_data(str(getattr(b, "callback_data", "") or ""))
+                            for row in getattr(reply_markup, "inline_keyboard", None) or () for b in row]
+                if pending and pending.action_type in CALENDAR_APPROVAL_TOOLS and (
+                    (prompt and prompt in text) or any(k and k[1] == pending.action_id for k in keyboard)
+                ):
+                    calendar_ids.append((str(pending.action_id), message_id))
             if draft_id and isinstance(message_id, int):
                 await asyncio.to_thread(
                     record_draft_confirmation, str(chat_id), self._settings.data_dir, draft_id, message_id,
@@ -1409,7 +1434,8 @@ async def _deliver_turn_body(
                 and pending_for_confirm.action_type in BROWSER_APPROVAL_TOOLS | {"send_outbound_message"}
             )
             try:
-                await channel.send(
+                calendar_ids = await _send_recording_calendar_confirms(
+                    channel,
                     OutboundMessage(
                         channel="telegram",
                         chat_id=chat_id,
@@ -1417,7 +1443,8 @@ async def _deliver_turn_body(
                         buttons=buttons,
                         metadata={"send_confirm_approval_id": confirm_approval_id}
                         if send_confirm else {},
-                    )
+                    ),
+                    confirm_approval_id,
                 )
             except Exception:
                 logger.exception("telegram approval reply send failed")
@@ -1432,6 +1459,7 @@ async def _deliver_turn_body(
                     user_id=approval_user_id,
                     sent_text=decision,
                     buttons=buttons,
+                    message_ids=calendar_ids,
                 )
             remember_channel_turn(
                 settings,
@@ -1543,7 +1571,8 @@ async def _deliver_turn_body(
         reply = low_confidence_prefix(heard) + reply
     # ``chat`` returns only after HearthIntegrityHook.finalize_content.
     try:
-        await channel.send(
+        calendar_ids = await _send_recording_calendar_confirms(
+            channel,
             OutboundMessage(
                 channel="telegram",
                 chat_id=chat_id,
@@ -1551,7 +1580,8 @@ async def _deliver_turn_body(
                 buttons=approval_reply_buttons(gate, chat_id),
                 metadata={"send_confirm_approval_id": confirm_approval_id}
                 if send_confirm else {},
-            )
+            ),
+            confirm_approval_id,
         )
     except Exception:
         logger.exception("telegram turn reply send failed")
@@ -1564,6 +1594,7 @@ async def _deliver_turn_body(
             user_id=approval_user_id,
             sent_text=reply,
             buttons=approval_reply_buttons(gate, chat_id),
+            message_ids=calendar_ids,
         )
 
 
