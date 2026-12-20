@@ -34,6 +34,12 @@ def _format_schema_request_failed(resp: httpx.Response) -> bool:
     return "sampler" in text or "failed to initialize" in text
 
 
+def _has_declared_key(candidate: dict, model_cls: type[BaseModel]) -> bool:
+    names = set(model_cls.model_fields)
+    names.update(f.alias for f in model_cls.model_fields.values() if isinstance(f.alias, str))
+    return bool(names & candidate.keys())
+
+
 def _research_json_object(content: str, model_cls: type[T]) -> T:
     """Validate the usable JSON object after the last reasoning tag.
 
@@ -59,10 +65,14 @@ def _research_json_object(content: str, model_cls: type[T]) -> T:
     found_raw: Any = None
     while match := json_start.search(content, start):
         if match.group() == "[":
-            if found is not None:
+            if found is None:
+                raise ValueError("expected a research JSON object, got an array")
+            # Skip a whole trailing array so objects quoted inside it are not scanned.
+            try:
+                _, start = decoder.raw_decode(content, match.start())
+            except json.JSONDecodeError:
                 start = match.end()  # trailing bracketed text, e.g. "See [source]."
-                continue
-            raise ValueError("expected a research JSON object, got an array")
+            continue
         try:
             candidate, start = decoder.raw_decode(content, match.start())
         except json.JSONDecodeError:
@@ -74,6 +84,8 @@ def _research_json_object(content: str, model_cls: type[T]) -> T:
             parsed = model_cls.model_validate(candidate)
         except ValidationError:
             continue
+        if found is not None and not _has_declared_key(candidate, model_cls):
+            continue  # e.g. trailing {"status": "done"} validating as empty facts
         if found is not None and json.dumps(candidate, sort_keys=True) != json.dumps(
             found_raw, sort_keys=True
         ):

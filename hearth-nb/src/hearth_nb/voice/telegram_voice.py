@@ -68,7 +68,7 @@ _WHISPER_SILENCE_HALLUCINATION = re.compile(r"you[.!?]*", re.IGNORECASE)
 # unscored or low-confidence bare "You" is no speech only when the decoded audio is
 # (near) silent, i.e. peak 16-bit amplitude below ~-42 dBFS. Audible audio keeps "You"
 # as speech, flagged low confidence when whisper left it unscored. If the audio cannot
-# be measured, it stays no speech. A scored "You" at or above the low-confidence
+# be measured (e.g. the second decode fails), it is kept as speech. A scored "You" at or above the low-confidence
 # threshold is always kept.
 SILENCE_PEAK_AMPLITUDE = 256
 
@@ -100,6 +100,13 @@ def _audio_is_silent(path: Path) -> bool | None:
             converted.unlink(missing_ok=True)
 
 
+def _has_audio_bytes(path: Path) -> bool:
+    try:
+        return path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 async def _has_no_speech(
     transcript: str, result: TranscriptionResult, audio_path: Path | None = None
 ) -> bool:
@@ -110,7 +117,11 @@ async def _has_no_speech(
     ):
         if audio_path is None:
             return True
-        return await asyncio.to_thread(_audio_is_silent, audio_path) is not False
+        # Fail open: keep "You" (flagged low confidence) unless the audio is measurably silent.
+        if await asyncio.to_thread(_audio_is_silent, audio_path) is not True:
+            # Fail open unless the note is empty: an empty file cannot hold a spoken "You".
+            return not await asyncio.to_thread(_has_audio_bytes, audio_path)
+        return True
     remainder, annotation_count = _WHISPER_ANNOTATION.subn("", transcript)
     return annotation_count > 0 and re.fullmatch(r"[\W_]*", remainder) is not None
 
