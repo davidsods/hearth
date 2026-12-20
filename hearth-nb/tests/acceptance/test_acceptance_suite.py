@@ -78,3 +78,35 @@ def test_suite_reports_pass_fail_and_gap(tmp_path: Path) -> None:
     assert "PASS" in report.text
     assert "GAP" in report.text
     assert "totals:" in report.text
+
+
+def test_document_scenario_runs_from_cli_without_pytest_import_paths(tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[3]
+    fixture = repo / "hearth-nb" / "acceptance" / "fixtures" / "brief.pdf.b64"
+    before = fixture.read_bytes()
+    env = dict(
+        os.environ,
+        PYTHONPATH=str(repo / "hearth-nb" / "src"),
+        TMPDIR=str(tmp_path),
+        HEARTH_EVAL_HERMETIC_ONLY="1",
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "hearth_nb.acceptance", "--scenario", "doc-needle-followup"],
+        cwd=repo,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "totals: pass=1 fail=0 gap=0" in result.stdout, result.stdout
+    assert fixture.read_bytes() == before
+
+
+@pytest.mark.parametrize("selection", [{"typo"}, {"doc-needle-followup", "typo"}])
+def test_filtered_run_rejects_unknown_scenarios(tmp_path: Path, selection: set[str]) -> None:
+    with pytest.raises(ValueError, match="unknown acceptance scenarios: typo"):
+        asyncio.run(run_registry(tmp_path, only=selection))
