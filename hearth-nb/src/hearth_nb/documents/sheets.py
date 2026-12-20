@@ -565,10 +565,16 @@ def _extract_aggregate_column_token(text: str, table: TableData) -> str:
 
 def column_clarification_reply(user_text: str, table: TableData) -> str | None:
     """Ask which column to use when the request only partially matches headers."""
-    text = (user_text or "").strip()
+    text = _sheet_request_text(user_text)
     if not text or not user_message_requests_sheet_aggregate(text):
         return None
-    token = _extract_aggregate_column_token(text, table)
+    spec = _filtered_count_item(text)
+    if spec is not None:
+        if not filtered_count_relevant_to_table(text, table):
+            return None
+        _, token = _split_count_item(spec)
+    else:
+        token = _extract_aggregate_column_token(text, table)
     if not token:
         return None
     if resolve_column_index(table, token) is not None:
@@ -661,6 +667,21 @@ def _filtered_count_relevant(table: TableData, item: str, columns: list[int]) ->
         for i in columns
         if i < len(row)
     )
+
+
+def filtered_count_relevant_to_table(user_text: str, table: TableData) -> bool:
+    """Allow other sheet operations; a filtered count must match eligible sheet cells or headers."""
+    spec = _filtered_count_item(_sheet_request_text(user_text))
+    if spec is None:
+        return True
+    item, column = _split_count_item(spec)
+    if not column:
+        return _filtered_count_relevant(table, item, _count_columns(table, ""))
+    norm = _normalize_column_header(column)
+    exact = [i for i, header in enumerate(table.headers) if _normalize_column_header(header) == norm]
+    # A partial header can still be clarified, but only if one of those columns
+    # actually relates to the item. Do not search unrelated columns as fallback.
+    return _filtered_count_relevant(table, item, exact or _partial_header_matches(table, column))
 
 
 def count_rows_matching_item(table: TableData, spec: str) -> int:

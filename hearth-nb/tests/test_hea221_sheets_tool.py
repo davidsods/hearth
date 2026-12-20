@@ -403,3 +403,28 @@ def test_malformed_stored_table_still_returns_document(tmp_path: Path) -> None:
     assert stored is not None
     assert stored.table is None
     assert stored.segments == ("SPREADSHEET_HANDLE=thread",)
+
+
+def test_hea370_unrelated_count_does_not_advertise_sheet_tool_on_wire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ollama: FakeOllamaServer,
+) -> None:
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "stock.csv"
+    _write_csv(path, [["Item", "Eastern Stock", "Western Stock"], ["Gadget", "Gadget", "Widget"]])
+    memory = document_memory_store(settings.data_dir)
+    chat_id = "synthetic-hea370"
+    inbound = InboundDocument(filename=path.name, file_key="stock-csv", path=path, mime_type="text/csv")
+    outcome = asyncio.run(ingest_inbound_document(settings, memory, chat_id, "Here is the sheet.", inbound))
+    assert outcome.ok
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Please share the senators list."}]))
+
+    reply = asyncio.run(chat('How many senators are listed in the "Stock" column?',
+                             settings=settings, chat_id=chat_id, trace_channel="telegram"))
+    assert "Please share the senators list." in reply
+    requests = fake_ollama.state.chat_requests + fake_ollama.state.native_chat_requests
+    assert requests
+    assert all(
+        tool.get("function", {}).get("name") != QUERY_SPREADSHEET_TOOL_NAME
+        for req in requests for tool in req.get("tools", []) or []
+    )

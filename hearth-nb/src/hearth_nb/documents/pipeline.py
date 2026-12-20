@@ -17,6 +17,7 @@ from hearth_nb.documents.prompt import (
     user_message_requests_non_document_action,
 )
 from hearth_nb.documents.sheets import (
+    filtered_count_relevant_to_table,
     try_parse_before_ingest,
     user_message_requests_sheet_aggregate,
 )
@@ -67,7 +68,6 @@ def spreadsheet_document_tool_route(
     """Offer query_spreadsheet when a tabular file is stored and the user wants aggregates."""
     if not settings.sheets_enabled or not settings.document_qa_enabled:
         return None
-    from hearth_nb.documents.sheets import user_message_requests_sheet_aggregate
     from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
     from hearth_nb.tools.sheets_tool import QUERY_SPREADSHEET_TOOL_NAME
 
@@ -81,7 +81,8 @@ def spreadsheet_document_tool_route(
     stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
     if stored is None or not is_tabular_document_kind(stored.kind):
         return None
-    if not isinstance(getattr(stored, "table", None), TableData):
+    table = getattr(stored, "table", None)
+    if not isinstance(table, TableData) or not filtered_count_relevant_to_table(user_text, table):
         return None
     return TurnRoute(
         tool_profile="no_web",
