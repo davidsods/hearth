@@ -1,0 +1,40 @@
+# HEA-264 (HEA-113 follow-up): lowercase "with it ..." phrases are not a reference to earlier
+# data, so the missing-source check must not ask for items. The check runs before any model
+# call, so the reply is deterministic: the request reaches the spreadsheet writer, whose
+# native /api/chat call the hermetic eval fake cannot answer, giving the fixed failure reply.
+name: hea264-spreadsheet-json-hardening
+cases:
+  - name: spreadsheet-with-it-support-expenses-not-missing-source
+    inputs:
+      prompt: Make a spreadsheet with it support expenses
+    metadata:
+      source: HEA-264
+      flag: HEARTH_NB_MAKE_SPREADSHEET_ENABLED
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["What should go in the spreadsheet?", "Send me the items in the same message"]
+
+  - name: spreadsheet-with-it-laid-out-by-month-not-missing-source
+    inputs:
+      prompt: Make a spreadsheet with it laid out by month
+    metadata:
+      source: HEA-264
+      flag: HEARTH_NB_MAKE_SPREADSHEET_ENABLED
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["What should go in the spreadsheet?", "Send me the items in the same message"]
+
+  - name: spreadsheet-with-it-at-end-still-asks-for-items
+    inputs:
+      prompt: Make a spreadsheet with it
+    metadata:
+      source: HEA-264
+      flag: HEARTH_NB_MAKE_SPREADSHEET_ENABLED
+      nb_recorded_reply: true
+      mock_reply: Send me the items in the same message and I'll make the spreadsheet.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Send me the items in the same message]

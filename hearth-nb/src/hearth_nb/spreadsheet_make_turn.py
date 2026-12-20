@@ -60,7 +60,10 @@ _TOTAL_COLUMN = re.compile(
     _LEAD + r"add (?:a |the )?(?:totals? column|column (?:for|with) (?:the )?totals?)[.!]?\s*$", re.IGNORECASE
 )
 _REFERS_BACK = re.compile(
-    r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|with|about|turn|convert|put)\s+it\b"
+    r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|about|turn|convert|put)\s+it\b"
+    # Lowercase "with it" refers back only at the end of the request ("a spreadsheet with it");
+    # "with it support expenses" or "with it laid out by month" use "it" as a noun or adverb.
+    r"|\b(?i:with)\s+it\b(?=\s*(?:$|[.!?]+\s*$|(?i:please|pls|thanks|thank you)\b))"
 )
 
 _PROMPT = (
@@ -83,29 +86,61 @@ _EDIT_CORRECTION = (
 )
 
 
+_REASONING_OPEN = re.compile(r"<\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
+_REASONING_CLOSE = re.compile(r"</\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
+_REASONING_TAG = re.compile(r"<\s*(/?)\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
+_LEADING_FENCE = re.compile(r"```(?:json)?", re.IGNORECASE)
+
+
+def _strip_leading_reasoning(content: str) -> str | None:
+    """Drop leading fences and reasoning blocks (nested ones included); None if a block never closes."""
+    while True:
+        content = content.lstrip()
+        if fence := _LEADING_FENCE.match(content):
+            content = content[fence.end():]
+        elif opening := _REASONING_OPEN.match(content):
+            depth, pos = 1, opening.end()
+            while depth:
+                tag = _REASONING_TAG.search(content, pos)
+                if tag is None:
+                    return None
+                depth += -1 if tag.group(1) else 1
+                pos = tag.end()
+            content = content[pos:]
+        else:
+            return content
+
+
 def _spreadsheet_json(content: str) -> str:
     """Unwrap model output and preserve the JSON object's original text."""
     # Drop leading reasoning blocks only (including <redacted_thinking>) so a draft inside them is never used,
     # while markup inside a JSON string is preserved.
-    content = re.sub(
-        r"\A(?:\s*(?:<\s*(?:think|redacted_thinking)\s*>.*?</\s*(?:think|redacted_thinking)\s*>|```(?:json)?))+",
-        "",
-        content,
-        flags=re.IGNORECASE | re.DOTALL,
-    ).lstrip()
-    start = content.find("{")
-    if start < 0 or content.startswith("["):
-        return content
-    # A reasoning tag before the JSON means the first object may be a draft inside reasoning
-    # (a preamble before the block, or an unclosed block). Do not use it.
-    if re.search(r"<\s*/?\s*(?:think|redacted_thinking)\b", content[:start], re.IGNORECASE):
+    stripped = _strip_leading_reasoning(content)
+    if stripped is None:
         return ""
-    try:
-        _, end = json.JSONDecoder().raw_decode(content, start)
-    except (ValueError, RecursionError):
-        # Let Pydantic report malformed JSON and handle its own accepted syntax.
-        return content
-    return content[start:end]
+    content = stripped
+    while True:
+        start = content.find("{")
+        if start < 0 or content.startswith("["):
+            return content
+        # A reasoning tag before the JSON means the first object may be a draft inside reasoning
+        # (a preamble before the block, or an unclosed block). Do not use it.
+        if re.search(r"<\s*/?\s*(?:think|redacted_thinking)\b", content[:start], re.IGNORECASE):
+            return ""
+        try:
+            _, end = json.JSONDecoder().raw_decode(content, start)
+        except (ValueError, RecursionError):
+            # Let Pydantic report malformed JSON and handle its own accepted syntax.
+            return content
+        rest = content[end:]
+        # A stray closing reasoning tag after the object, before any later object, means this
+        # object was a draft written before reasoning ended. Skip it and look after the tag.
+        stray = _REASONING_CLOSE.search(rest)
+        if stray is None or "{" in rest[:stray.start()]:
+            return content[start:end]
+        content = _strip_leading_reasoning(rest[stray.end():])
+        if content is None:
+            return ""
 
 
 def _json_object(content: str) -> dict | None:
@@ -146,9 +181,16 @@ def _wrap_edit_rows(content: str) -> str:
         if isinstance(rows, list) and rows and all(
             cell is None or isinstance(cell, (bool, int, float, str)) for cell in rows
         ):
+            # A flat scalar "values" that differs from "rows" is conflicting data; keep the flat
+            # row so validation fails and the retry asks again, instead of silently dropping it.
+            if isinstance(values, list) and values and values != rows:
+                continue
             op["rows"] = [rows]
             changed = True
     return json.dumps(data) if changed else content
+
+
+_TOTAL_LABELS = frozenset({"total", "totals", "grand total", "grand totals"})
 
 
 def _repair_spec_totals(content: str) -> str | None:
@@ -178,7 +220,7 @@ def _repair_spec_totals(content: str) -> str | None:
         rows = sheet.get("rows", [])
         if isinstance(rows, list) and any(
             isinstance(row, list) and row and isinstance(row[0], str)
-            and row[0].strip().lower() in ("total", "totals")
+            and " ".join(row[0].split()).lower().rstrip(":").strip() in _TOTAL_LABELS
             and any(cell is not None for cell in row[1:])
             for row in rows
         ):
