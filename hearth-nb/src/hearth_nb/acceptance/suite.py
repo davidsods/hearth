@@ -360,6 +360,13 @@ async def run_registry(
     cases = load_registry(registry)
     handlers = load_handlers(registry)
     validate_use_cases(cases, handlers)
+    if only is not None:
+        available = {str(scenario["id"]) for case in cases for scenario in case["scenarios"]}
+        unknown = only - available
+        if not only or unknown:
+            raise ValueError(
+                f"unknown acceptance scenarios: {', '.join(sorted(unknown)) or '(none selected)'}"
+            )
     report = Report()
     runs = repeat if real_model else 1
     for case in cases:

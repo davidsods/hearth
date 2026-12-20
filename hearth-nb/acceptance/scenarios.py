@@ -334,9 +334,8 @@ def _doc_false_miss(reply: str, prompt: str, needle: str) -> None:
 
 
 async def doc_needle_followup(session: AcceptanceSession) -> None:
+    from base64 import b64decode
     from pathlib import Path
-
-    from document_fixtures import build_text_pdf
 
     from hearth_nb.acceptance.suite import _CHAT
 
@@ -347,8 +346,10 @@ async def doc_needle_followup(session: AcceptanceSession) -> None:
 
     txt = work / "brief.txt"
     txt.write_text(good_body, encoding="utf-8")
+    # Use a checked-in synthetic sample so the CLI works without pytest's import paths.
+    fixture = Path(__file__).resolve().parent / "fixtures" / "brief.pdf.b64"
     pdf = work / "brief.pdf"
-    pdf.write_bytes(build_text_pdf([good_body]))
+    pdf.write_bytes(b64decode(fixture.read_bytes().strip(), validate=True))
 
     caption = "What token does this document mention? Quote it."
     model_line = f"The document mentions {needle}."
