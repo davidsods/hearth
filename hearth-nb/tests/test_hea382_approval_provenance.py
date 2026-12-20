@@ -306,7 +306,7 @@ def test_mcp_collision_between_two_gated_tools_still_trusted(tmp_path, monkeypat
         monkeypatch,
         [
             {"name": "a", "command": "/usr/bin/true", "allowed_tools": ["b_lookup"], "side_effect_tools": ["b_lookup"]},
-            {"name": "a_b", "command": "/usr/bin/true", "allowed_tools": ["create"], "side_effect_tools": ["create"]},
+            {"name": "a_b", "command": "/usr/bin/true", "allowed_tools": ["lookup"], "side_effect_tools": ["lookup"]},
         ],
     )
     assert is_genuine_approval_record(_mcp_rec("mcp_a_b_lookup"))
