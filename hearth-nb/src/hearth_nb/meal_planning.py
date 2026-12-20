@@ -191,7 +191,14 @@ def _text(value: object, limit: int) -> str:
 
 _Key = tuple[Fraction | None, str, str]
 _CAN = re.compile(r"\(([^()]{1,30})\) (cans?|jars?|packages?|packets?) (.+)")
-_RANGE = re.compile(r"[0-9]{1,5}(?:[./][0-9]{1,5})? ?(?:[-–—]|to) ?[0-9]{1,5}(?:[./][0-9]{1,5})? (.+)")
+_GROUP_HEAD = r"[1-9][0-9]{0,2}"
+_RANGE_AMOUNT = rf"(?:{_GROUP_HEAD}(?:, ?[0-9]{{3}})+|{_AMOUNT})"
+_RANGE_SEPARATOR = r" ?(?:[-–—]|to) ?"
+_RANGE = re.compile(rf"{_RANGE_AMOUNT}{_RANGE_SEPARATOR}{_RANGE_AMOUNT} (.+)")
+# At a spaced comma, the fragment must be just a quantity or the start of a range.
+_GROUP_PREFIX = re.compile(
+    rf"\s*(?:{_RANGE_AMOUNT}{_RANGE_SEPARATOR})?{_GROUP_HEAD}(?:,\s*[0-9]{{3}})*"
+)
 _CUT_DESCRIPTOR = re.compile(r"(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b")
 # A cut note is only size words ("2 inch pieces", "2 large chunks"); a food after it ("2 slices bread") is an ingredient.
 _SIZE = r"(?:large|small|medium|big|thick|thin|long|short|wide|fine|coarse|roughly|rough)"
@@ -225,6 +232,11 @@ def _looks_like_ingredient(fragment: str) -> bool:
     return (rest[0].isalnum() or rest.startswith("(")) and not dimension_note and not _CUT_NOTE.fullmatch(rest)
 
 
+def _is_recipe_title(text: str) -> bool:
+    title = text.strip().casefold()
+    return bool(title and not any(char.isnumeric() for char in title) and not _NAME_QUANTITY.search(title))
+
+
 def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[str]:
     fragments: list[str] = []
     separators: list[str] = []
@@ -232,9 +244,10 @@ def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[s
     title_end = None
     for match in re.finditer(r"(?<!\d),|,(?!\d)|[();]|\.(?=\s)", line):
         punctuation = match[0]
+        quantity_start = title_end + 1 if start == 0 and title_end is not None else start
         if (
             punctuation == ","
-            and re.fullmatch(r"\s*[1-9]\d{0,2}", line[start:match.start()])
+            and _GROUP_PREFIX.fullmatch(line[quantity_start:match.start()].casefold())
             and _SPACED_THOUSANDS.match(line, match.start())
         ):
             continue
@@ -247,18 +260,16 @@ def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[s
                 separators.append(punctuation)
                 fragments.append(line[start:match.start()])
                 start = match.end()
-            elif punctuation == "." and allow_title_and_semicolons and start == 0 and title_end is None:
+            elif (
+                punctuation == "." and allow_title_and_semicolons and start == 0 and title_end is None
+                and _is_recipe_title(line[:match.start()])
+            ):
                 title_end = match.start()
     fragments.append(line[start:])
 
     if title_end is not None:
-        title = line[:title_end].strip().casefold()
         first_ingredient = fragments[0][title_end + 1:]
-        if (
-            title and not any(char.isnumeric() for char in title)
-            and not _NAME_QUANTITY.search(title)
-            and _looks_like_ingredient(first_ingredient)
-        ):
+        if _looks_like_ingredient(first_ingredient):
             fragments[0] = first_ingredient
     if fragments == [line]:
         return [line]
@@ -330,6 +341,32 @@ def _recipe_ingredients(source: str) -> tuple[list[tuple[tuple[_Key, ...], str, 
             continue
         groups.append((((amount, unit, name),), line, amount is not None, False))
     return groups, skipped
+
+
+def _verified_grouped_inline_recipe(source: str) -> str | None:
+    """Use only verified recipe rows for grouped ranges and titled grouped amounts."""
+    groups, skipped = _recipe_ingredients(source)
+    if not groups or any(not quantified for _, _, quantified, _ in groups):
+        return None
+
+    grouped = re.compile(
+        rf"(?:{_RANGE_AMOUNT}{_RANGE_SEPARATOR})?{_GROUP_HEAD}, +[0-9]{{3}}(?![0-9])"
+    )
+    grouped_range = any(is_range and grouped.match(line) for _, line, _, is_range in groups)
+    title_end = re.search(r"\.(?=\s)", source)
+    titled_grouped_amount = (
+        title_end is not None
+        and _is_recipe_title(source[:title_end.start()])
+        and any(grouped.match(line) for line in skipped)
+    )
+    if not grouped_range and not titled_grouped_amount:
+        return None
+
+    rows = []
+    for keys, _, _, _ in groups:
+        amount, unit, name = keys[0]
+        rows.append([str(amount) if amount is not None else "", unit, name])
+    return json.dumps({"dinners": [], "ingredients": rows})
 
 
 def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[str], list[str], list[str]]:
@@ -450,23 +487,26 @@ async def run_meal_turn(
             if not serves or not int(serves[1] or serves[2]) or not 1 <= request.servings <= 100:
                 return "Please include the recipe's original serving count and a target of 1 to 100 servings."
             scale = Fraction(request.servings, int(serves[1] or serves[2]))
-        task = (
-            f"Suggest exactly {request.dinners} distinct dinners and combine their grocery ingredients."
-            if request.dinners else
-            "Extract only ingredients from separate lines or an inline ingredient list. "
-            "Copy ingredient names and units verbatim "
-            "and use original quantities (convert mixed numbers to improper fractions). "
-            "Return an empty dinners array."
-        )
-        response = await asyncio.wait_for(provider.chat(messages=[
-            {"role": "system", "content": _RULES + task},
-            {"role": "user", "content": json.dumps({
-                "source_data": source, "saved_preferences": redact_secrets(memory.format_preferences_block())[:2500],
-            }, ensure_ascii=False)},
-        ]), timeout=60)
-        if response.finish_reason != "stop" or response.tool_calls:
-            return _FAILURE
-        names, items, notes = _decode(response.content or "", request.dinners or 0, scale, source)
+        raw = _verified_grouped_inline_recipe(source) if request.inline and not request.dinners else None
+        if raw is None:
+            task = (
+                f"Suggest exactly {request.dinners} distinct dinners and combine their grocery ingredients."
+                if request.dinners else
+                "Extract only ingredients from separate lines or an inline ingredient list. "
+                "Copy ingredient names and units verbatim "
+                "and use original quantities (convert mixed numbers to improper fractions). "
+                "Return an empty dinners array."
+            )
+            response = await asyncio.wait_for(provider.chat(messages=[
+                {"role": "system", "content": _RULES + task},
+                {"role": "user", "content": json.dumps({
+                    "source_data": source, "saved_preferences": redact_secrets(memory.format_preferences_block())[:2500],
+                }, ensure_ascii=False)},
+            ]), timeout=60)
+            if response.finish_reason != "stop" or response.tool_calls:
+                return _FAILURE
+            raw = response.content or ""
+        names, items, notes = _decode(raw, request.dinners or 0, scale, source)
         lines = [f"{i}. {name}" for i, name in enumerate(names, 1)]
         if items:
             heading = f"Ingredients for {request.servings} servings" if request.servings else "Ingredients"
