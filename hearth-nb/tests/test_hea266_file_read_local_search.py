@@ -421,3 +421,57 @@ def test_dotted_title_does_not_weaken_exact_matching(folders: Path, request_name
     turn = _turn(f"Open my local file named {request_name}")
     assert turn is not None and turn.view is None
     assert f"couldn't find a file called {request_name}" in turn.reply
+
+
+# HEA-367: recognize explicit Open... filenames without changing what can be read.
+
+
+@pytest.mark.parametrize("name", ["quarterly report.rtf", "report.webarchive"])
+def test_bare_open_looks_up_an_exact_but_unsupported_filename(folders: Path, name: str) -> None:
+    (folders / name).write_text("Synthetic unsupported file.")
+    turn = _turn(f"Open {name}")
+    assert turn is not None and turn.searched and turn.view is None
+    assert turn.reply == "I couldn't read that."
+
+
+@pytest.mark.parametrize(("name", "other"), [
+    ("quarterly report.rtf", "quarterly report.rtf.md"),
+    ("report.webarchive", "report-webarchive.md"),
+    ("release notes.md", "release additional notes.md"),
+])
+def test_bare_open_filename_never_selects_a_near_match(folders: Path, name: str, other: str) -> None:
+    (folders / other).write_text("Synthetic irrelevant file.")
+    turn = _turn(f"Open {name}")
+    assert turn is not None and turn.searched and turn.view is None
+    assert f"couldn't find a file called {name}" in turn.reply
+
+
+def test_bare_open_multiword_supported_filename(folders: Path) -> None:
+    (folders / "release notes.md").write_text("Synthetic release notes.")
+    turn = _turn("Open release notes.md")
+    assert turn is not None and turn.searched
+    assert "I found release notes.md" in turn.reply and "and opened it" in turn.reply
+
+
+def test_open_local_file_without_named_still_prefers_local(folders: Path, tmp_path: Path) -> None:
+    (folders / "report.md").write_text("Synthetic local report.")
+    _upload("c", "report.md", "Synthetic upload.", tmp_path)
+    turn = _turn("Open my local file report.md")
+    assert turn is not None and turn.searched
+    assert "I found report.md" in turn.reply
+    assert _stored_key().startswith("localfile-")
+
+
+@pytest.mark.parametrize("prompt", [
+    "Open https://example.test/report.md", "Open example.com", "Open example.test/report.md",
+    "Open settings", "Open my calendar", "Open my email",
+])
+def test_bare_open_non_file_prompts_are_unchanged(folders: Path, prompt: str) -> None:
+    assert _turn(prompt) is None
+
+
+@pytest.mark.parametrize("prompt", ["Open my report.md", "Open the report.md"])
+def test_old_determiner_shortcut_still_works(folders: Path, prompt: str) -> None:
+    (folders / "report.md").write_text("Synthetic report.")
+    turn = _turn(prompt)
+    assert turn is not None and "I found report.md" in turn.reply

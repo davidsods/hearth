@@ -1,0 +1,20 @@
+name: hea367-explicit-open-local-file
+cases:
+  - name: explicitly-local-bare-open
+    metadata: {source: HEA-367}
+    inputs:
+      prompt: "Open my local file Quasar.Final.md"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I found Quasar.Final.md", "and opened it"]
+          forbid_substrings: ["couldn't find"]
+  - name: bare-open-known-unsupported-extension-stays-exact
+    metadata: {source: HEA-367}
+    inputs:
+      prompt: "Open Quasar.rtf"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["couldn't find a file called Quasar.rtf"]
+          forbid_substrings: ["I found Quasar.rtf.txt"]
