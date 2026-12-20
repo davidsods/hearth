@@ -34,8 +34,18 @@ def _format_schema_request_failed(resp: httpx.Response) -> bool:
     return "sampler" in text or "failed to initialize" in text
 
 
+def _has_declared_key(candidate: dict, model_cls: type[BaseModel]) -> bool:
+    names = set(model_cls.model_fields)
+    names.update(f.alias for f in model_cls.model_fields.values() if isinstance(f.alias, str))
+    return bool(names & candidate.keys())
+
+
 def _research_json_object(content: str, model_cls: type[T]) -> T:
-    """Validate the first usable JSON object after the last reasoning tag."""
+    """Validate the usable JSON object after the last reasoning tag.
+
+    HEA-283: if more than one distinct object validates, the reply is ambiguous and
+    raises ValueError instead of silently returning the first one.
+    """
     start = 0
     open_tags: list[str] = []
     for tag in re.finditer(r"<\s*(/?)\s*(think|redacted_thinking)\s*>", content, re.IGNORECASE):
@@ -51,9 +61,18 @@ def _research_json_object(content: str, model_cls: type[T]) -> T:
 
     decoder = json.JSONDecoder()
     json_start = re.compile(r"[{\[]")
+    found: T | None = None
+    found_raw: Any = None
     while match := json_start.search(content, start):
         if match.group() == "[":
-            raise ValueError("expected a research JSON object, got an array")
+            if found is None:
+                raise ValueError("expected a research JSON object, got an array")
+            # Skip a whole trailing array so objects quoted inside it are not scanned.
+            try:
+                _, start = decoder.raw_decode(content, match.start())
+            except json.JSONDecodeError:
+                start = match.end()  # trailing bracketed text, e.g. "See [source]."
+            continue
         try:
             candidate, start = decoder.raw_decode(content, match.start())
         except json.JSONDecodeError:
@@ -62,10 +81,19 @@ def _research_json_object(content: str, model_cls: type[T]) -> T:
         if "$defs" in candidate or ("properties" in candidate and candidate.get("type") == "object"):
             continue
         try:
-            return model_cls.model_validate(candidate)
+            parsed = model_cls.model_validate(candidate)
         except ValidationError:
             continue
-    raise ValueError("no valid research JSON object")
+        if found is not None and not _has_declared_key(candidate, model_cls):
+            continue  # e.g. trailing {"status": "done"} validating as empty facts
+        if found is not None and json.dumps(candidate, sort_keys=True) != json.dumps(
+            found_raw, sort_keys=True
+        ):
+            raise ValueError("ambiguous research JSON objects")
+        found, found_raw = parsed, candidate
+    if found is None:
+        raise ValueError("no valid research JSON object")
+    return found
 
 
 async def ollama_json_chat(
