@@ -12,10 +12,25 @@ import re
 _EXPLICIT_WEB_LOOKUP = re.compile(
     r"\blook\s+(?:it|that|this|them)\s+up\s+on\s+the\s+(?:web|internet)\b", re.IGNORECASE
 )
-# HEA-376: a negation or a later clause means a multi-clause lookup may be revised.
-_LOOKUP_REVISED = re.compile(
-    r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|stop)\b|[.;!?]\s*\S", re.IGNORECASE
+_LOOKUP_NEGATED = re.compile(
+    r"\b(?:don['\u2019]?t|do\s+not|never(?:\s+mind)?|no\s+need\s+to|stop)\s+"
+    r"(?:(?:even|actually|just|really|bother\s+to)\s+)*"
+    r"(?:look(?:ing)?|search(?:ing)?|google|googling|brows(?:e|ing))",
+    re.IGNORECASE,
 )
+
+
+def _negated_lookup_left_to_model(text: str) -> bool:
+    from hearth_nb.turn_policy import (
+        _LOOK_UP_PRIVATE_TARGET,
+        _LOOKUP_CANCEL,
+        _LOOKUP_CLAUSE_BREAK,
+    )
+
+    if web_lookup_override(text) is not False or _LOOK_UP_PRIVATE_TARGET.search(text):
+        return False
+    clauses = [c.strip() for c in _LOOKUP_CLAUSE_BREAK.split(text) if c.strip()]
+    return len(clauses) > 1 and _LOOKUP_CANCEL.match(clauses[0]) is None
 from enum import Enum
 from typing import Any
 
@@ -544,14 +559,14 @@ async def resolve_turn_route(
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
             and _EXPLICIT_WEB_LOOKUP.search(stripped)
-            and not _LOOKUP_REVISED.search(stripped)
+            and not _LOOKUP_NEGATED.search(stripped)
         ):
             return build_turn_route(user_text, det)
         if (
             mode == "ollama"
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
-            and not _LOOKUP_REVISED.search(stripped)
+            and not _LOOKUP_NEGATED.search(stripped)
         ):
             return build_turn_route(user_text, det)
         if mode in ("ollama", "hybrid"):
@@ -560,11 +575,13 @@ async def resolve_turn_route(
             ollama_intent = await classify_turn_intent_ollama(user_text, settings)
             if ollama_intent == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
                 from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET
-
-                # HEA-376: a negated lookup with no private source is left to the model
-                # (narrowing vs cancel); the private-source veto stays inviolable.
-                if web_lookup_override(stripped) is not False or _LOOK_UP_PRIVATE_TARGET.search(stripped):
+                if not _negated_lookup_left_to_model(stripped):
                     ollama_intent = det
+            if (ollama_intent or det) == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
+                from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET
+
+                if _LOOK_UP_PRIVATE_TARGET.search(stripped):
+                    ollama_intent = TurnIntent.QUESTION_NO_TOOLS
             if ollama_intent is not None:
                 return build_turn_route(user_text, ollama_intent)
         if mode == "hybrid":
