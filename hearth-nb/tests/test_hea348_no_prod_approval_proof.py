@@ -6,7 +6,9 @@ import ast
 import importlib
 import importlib.util
 import pkgutil
+from collections import ChainMap, defaultdict
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -75,45 +77,174 @@ def _module_name(path: Path) -> str:
     return ".".join(["hearth_nb", *parts])
 
 
-def test_only_real_telegram_path_binds_sender_proof_contextvars() -> None:
-    """Keep proof binders on their production paths, with callback proof local to its handler."""
+def _enclosing_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> tuple[ast.AST, ast.AST]:
+    child, scope = node, parents[node]
+    while not isinstance(scope, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        child, scope = scope, parents[scope]
+    return child, scope
+
+
+def _proof_vars(receiver: ast.expr, aliases: ChainMap[str, set[str]]) -> set[str]:
+    if isinstance(receiver, ast.Name):
+        if receiver.id in _PROOF_SETTERS:
+            return {receiver.id}
+        return aliases.get(receiver.id, set())
+    if isinstance(receiver, ast.Attribute) and receiver.attr in _PROOF_SETTERS:
+        return {receiver.attr}
+    if isinstance(receiver, ast.NamedExpr):
+        return _proof_vars(receiver.value, aliases)
+    if (
+        isinstance(receiver, ast.Call)
+        and isinstance(receiver.func, ast.Name)
+        and receiver.func.id == "getattr"
+        and len(receiver.args) >= 2
+        and isinstance(name := receiver.args[1], ast.Constant)
+        and isinstance(name.value, str)
+        and name.value in _PROOF_SETTERS
+    ):
+        return {name.value}
+    return set()
+
+
+def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]]:
+    """Return proof variables with setter references and any policy violations."""
+    tree = ast.parse(source, filename=module)
+    nodes = list(ast.walk(tree))
+    parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+    aliases: dict[ast.AST, dict[str, set[str]]] = defaultdict(dict)
+
+    def visible_aliases(scope: ast.AST) -> ChainMap[str, set[str]]:
+        bindings = [aliases[scope]]
+        while scope is not tree:
+            _, scope = _enclosing_scope(scope, parents)
+            # A method or nested class does not close over a class namespace.
+            if not isinstance(scope, ast.ClassDef):
+                bindings.append(aliases[scope])
+        return ChainMap(*bindings)
+
+    assignments = []
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.asname and alias.name in _PROOF_SETTERS:
+                    _, scope = _enclosing_scope(node, parents)
+                    aliases[scope].setdefault(alias.asname, set()).add(alias.name)
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    _, scope = _enclosing_scope(node, parents)
+                    assignments.append((scope, target.id, node.value))
+
+    # Resolve simple assignment chains in each lexical scope. Keep possible proof
+    # bindings across branches so a later assignment cannot hide a setter.
+    changed = True
+    while changed:
+        changed = False
+        for scope, name, value in assignments:
+            found = _proof_vars(value, visible_aliases(scope))
+            if found:
+                bound = aliases[scope].setdefault(name, set())
+                if not found.issubset(bound):
+                    bound.update(found)
+                    changed = True
+
+    seen = set()
     unexpected = set()
-    seen = {var: set() for var in _PROOF_SETTERS}
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        module = _module_name(path)
-        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-        aliases = {
-            node.asname: node.name for node in ast.walk(tree)
-            if isinstance(node, ast.alias) and node.asname and node.name in _PROOF_SETTERS
-        }
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Attribute) or node.attr != "set":
-                continue
-            receiver = node.value
-            if isinstance(receiver, ast.Name):
-                var = aliases.get(receiver.id, receiver.id)
-            elif isinstance(receiver, ast.Attribute):
-                var = receiver.attr
-            else:
-                continue
-            if var not in _PROOF_SETTERS:
-                continue
-            seen[var].add(module)
+    for node in nodes:
+        if not isinstance(node, ast.Attribute) or node.attr != "set":
+            continue
+        child, scope = _enclosing_scope(node, parents)
+        for var in _proof_vars(node.value, visible_aliases(scope)):
+            seen.add(var)
             if module not in _PROOF_SETTERS[var]:
                 unexpected.add(f"{module}:{node.lineno} sets {var}")
             if var == "_TELEGRAM_CALLBACK_PROOF":
-                child, scope = node, parents[node]
-                while not isinstance(scope, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                    child, scope = scope, parents[scope]
                 owner = parents.get(scope)
                 if not (isinstance(scope, ast.AsyncFunctionDef) and scope.name == "_on_callback_query"
                         and child in scope.body and isinstance(owner, ast.ClassDef)
                         and owner.name == "HearthTelegramChannel" and parents.get(owner) is tree):
                     unexpected.add(f"{module}:{node.lineno} sets {var} outside the callback handler")
+    return seen, unexpected
+
+
+def test_only_real_telegram_path_binds_sender_proof_contextvars() -> None:
+    """Keep proof binders on their production paths, with callback proof local to its handler."""
+    unexpected = set()
+    seen = {var: set() for var in _PROOF_SETTERS}
+    for path in sorted(_SRC.rglob("*.py")):
+        module = _module_name(path)
+        bound, violations = _proof_setter_findings(path.read_text(encoding="utf-8"), module)
+        for var in bound:
+            seen[var].add(module)
+        unexpected.update(violations)
     assert unexpected == set(), sorted(unexpected)
     # Sanity: the scan actually finds the real binders (guards against a vacuous pass).
     assert all(seen[var] for var in _PROOF_SETTERS), seen
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "_APPROVAL_USER_ID.set(user)",
+        "approvals._APPROVAL_USER_ID.set(user)",
+        "hearth_nb.approvals._APPROVAL_USER_ID.set(user)",
+        "from hearth_nb.approvals import _APPROVAL_USER_ID as x\nx.set(user)",
+        "from .approvals import _APPROVAL_USER_ID as x\nx.set(user)",
+        "import hearth_nb.approvals as m\nm._APPROVAL_USER_ID.set(user)",
+        "def bind():\n    x = _APPROVAL_USER_ID\n    x.set(user)",
+        "first: ContextVar = approvals._APPROVAL_USER_ID\nsecond = first\nsecond.set(user)",
+        "((_APPROVAL_USER_ID)).set(user)",
+        "getattr(approvals, '_APPROVAL_USER_ID').set(user)",
+        "x = getattr(approvals, '_APPROVAL_USER_ID')\nx.set(user)",
+        "(x := _APPROVAL_USER_ID).set(user)",
+        "setter = _APPROVAL_USER_ID.set",
+    ],
+)
+def test_proof_setter_findings_detect_aliases(source: str) -> None:
+    module = "hearth_nb.other"
+    seen, violations = _proof_setter_findings(source, module)
+    assert seen == {"_APPROVAL_USER_ID"}
+    assert violations == {f"{module}:{len(source.splitlines())} sets _APPROVAL_USER_ID"}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "other_var.set(user)",
+        "some_set.add(user)",
+        "values['_APPROVAL_USER_ID'] = user",
+        "getattr(approvals, 'other_var').set(user)",
+        "from somewhere import other_var as x\nx.set(user)",
+        "x = other_var\nx.set(user)",
+        "def first():\n    x = _APPROVAL_USER_ID\ndef second():\n    x = other_var\n    x.set(user)",
+    ],
+)
+def test_proof_setter_findings_ignore_unrelated_calls_and_writes(source: str) -> None:
+    assert _proof_setter_findings(source, "hearth_nb.other") == (set(), set())
+
+
+def test_proof_setter_findings_preserve_callback_scope() -> None:
+    source = dedent("""\
+        from hearth_nb.approvals import _TELEGRAM_CALLBACK_PROOF as callback_proof
+
+        class HearthTelegramChannel:
+            async def _on_callback_query(self):
+                x = callback_proof
+                x.set(proof)
+
+                def nested():
+                    x.set(proof)
+
+            async def other_handler(self):
+                callback_proof.set(proof)
+        """)
+    seen, violations = _proof_setter_findings(source, "hearth_nb.channels.telegram")
+    assert seen == {"_TELEGRAM_CALLBACK_PROOF"}
+    assert violations == {
+        "hearth_nb.channels.telegram:9 sets _TELEGRAM_CALLBACK_PROOF outside the callback handler",
+        "hearth_nb.channels.telegram:12 sets _TELEGRAM_CALLBACK_PROOF outside the callback handler",
+    }
 
 
 def test_eval_helper_lives_in_hearth_nb_dev() -> None:

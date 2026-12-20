@@ -82,6 +82,26 @@ export PIP_DISABLE_PIP_VERSION_CHECK=1
 "${VENV}/bin/python" -m pip install --no-index --find-links "${WHEELS}" --require-hashes -r "${LOCK}"
 "${VENV}/bin/python" -m pip install --no-index --find-links "${WHEELS}" --only-binary=:all: --no-deps hearth-nb
 
+# HEA-348 removed this module without bumping the wheel version. Pip can reuse the old install.
+"${VENV}/bin/python" -IB - "${VENV}" <<'PY'
+from pathlib import Path
+import sys
+import sysconfig
+
+venv = Path(sys.argv[1]).resolve()
+site_packages = Path(sysconfig.get_path("purelib")).resolve()
+if Path(sys.prefix).resolve() != venv or not site_packages.is_relative_to(venv):
+    raise SystemExit("error: refusing stale module cleanup outside venv-nb")
+
+browser = site_packages / "hearth_nb" / "browser"
+if browser.resolve() == browser:
+    (browser / "action_fixture.py").unlink(missing_ok=True)
+    cache = browser / "__pycache__"
+    if not cache.is_symlink():
+        for bytecode in cache.glob("action_fixture.*.pyc"):
+            bytecode.unlink(missing_ok=True)
+PY
+
 # shellcheck source=lib/hearth-nb-cutover-env.sh
 source "${SCRIPT_DIR}/lib/hearth-nb-cutover-env.sh"
 set +e

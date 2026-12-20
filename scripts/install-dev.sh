@@ -368,14 +368,14 @@ select_python_for_legacy_venv() {
 bootstrap_nb_venv_if_selected() {
   nb_engine_explicitly_selected || return 0
   local sup="${HOME}/Library/Application Support/Hearth"
-  local nb_py="${sup}/venv-nb/bin/python"
-  if [[ -x "${nb_py}" ]]; then
-    return 0
-  fi
+  # Run the bundled bootstrap on upgrades so it can migrate an existing venv-nb.
   if [[ -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
     log "Bootstrapping hearth-nb venv-nb (hearthEngine=nb)"
     bash "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${BUNDLED_NB_ROOT}" "${sup}"
     install_hearth_nb_dev_editable
+    return 0
+  fi
+  if [[ -x "${sup}/venv-nb/bin/python" ]]; then
     return 0
   fi
   if [[ -f "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" ]]; then
