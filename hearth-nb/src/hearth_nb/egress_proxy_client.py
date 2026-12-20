@@ -54,21 +54,26 @@ def dup_permit_socket_to_fd(target_fd: int) -> None:
 def send_permit_ipc_line(sock: socket.socket, payload: dict[str, object]) -> dict[str, object]:
     line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
     sock.sendall(line)
+    req = payload.get("req")
     data = b""
-    while b"\n" not in data and len(data) < 65_536:
-        chunk = sock.recv(4096)
-        if not chunk:
-            break
-        data += chunk
-    if not data:
-        return {"ok": False}
-    try:
-        response = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return {"ok": False}
-    if not isinstance(response, dict):
-        return {"ok": False}
-    return response
+    while True:
+        while b"\n" not in data and len(data) < 65_536:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        if not data:
+            return {"ok": False}
+        raw, _, data = data.partition(b"\n")
+        try:
+            response = json.loads(raw.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return {"ok": False}
+        if not isinstance(response, dict):
+            return {"ok": False}
+        # HEA-357: skip a late reply to an earlier timed-out request on this stream.
+        if req is None or response.get("req", req) == req:
+            return response
 
 
 def perform_permit_ipc_handoff(sock: socket.socket, token: str) -> bool:
@@ -171,7 +176,7 @@ def _send(payload: dict[str, object]) -> bool:
             return False
         try:
             sock.settimeout(2.0)
-            response = send_permit_ipc_line(sock, payload)
+            response = send_permit_ipc_line(sock, {**payload, "req": os.urandom(8).hex()})
         except OSError:
             return False
         finally:

@@ -236,3 +236,114 @@ def test_real_permit_server_drops_span_after_redirect_timeout(
         registry.clear()
         reset_permit_ipc_client_for_tests()
     _assert_context_reset()
+
+
+def _start_real_permit_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hearth_nb.egress_proxy import _get_registry
+    from hearth_nb.egress_proxy import _start_permit_server
+    from hearth_nb.egress_proxy_client import reset_permit_ipc_client_for_tests
+    from hearth_nb.egress_proxy_handoff import handoff_secret
+
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_SOCKET", str(tmp_path / "permit.sock"))
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_FD", raising=False)
+    _get_registry().clear()
+    reset_permit_ipc_client_for_tests()
+    server = _start_permit_server()
+    token = handoff_secret()
+    assert token
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN", token)
+    return server, token, _get_registry()
+
+
+def _stop_real_permit_server(server) -> None:
+    from hearth_nb.egress_proxy import _get_registry
+    from hearth_nb.egress_proxy_client import reset_permit_ipc_client_for_tests
+
+    reset_permit_ipc_client_for_tests()
+    server.close()
+    _get_registry().clear()
+
+
+def test_ipc_reply_skips_stale_reply_from_timed_out_request() -> None:
+    import socket
+
+    from hearth_nb.egress_proxy_client import send_permit_ipc_line
+
+    client, peer = socket.socketpair()
+    try:
+        peer.sendall(b'{"ok":true,"req":"stale"}\n{"ok":false,"req":"mine"}\n')
+        assert send_permit_ipc_line(client, {"op": "close", "req": "mine"}) == {
+            "ok": False,
+            "req": "mine",
+        }
+        peer.sendall(b'{"ok":false,"error":"bad request"}\n')
+        assert send_permit_ipc_line(client, {"op": "close", "req": "x"})["ok"] is False
+    finally:
+        client.close()
+        peer.close()
+
+
+def test_permit_server_echoes_request_id_and_revokes_spans_on_disconnect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+
+    from hearth_nb.egress_proxy_client import send_permit_ipc_line
+
+    server, token, registry = _start_real_permit_server(tmp_path, monkeypatch)
+    try:
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(2.0)
+        conn.connect(str(tmp_path / "permit.sock"))
+        assert send_permit_ipc_line(conn, {"op": "handoff", "token": token})["ok"] is True
+        reply = send_permit_ipc_line(
+            conn, {"op": "open_tool", "span_id": "s1", "tool": _TOOL, "hosts": [], "req": "r1"}
+        )
+        assert reply == {"ok": True, "req": "r1"}
+        assert send_permit_ipc_line(
+            conn, {"op": "open_tool", "span_id": "s2", "tool": _TOOL, "hosts": [], "req": "r2"}
+        )["ok"]
+        assert send_permit_ipc_line(conn, {"op": "close", "span_id": "s2", "req": "r3"})["ok"]
+        assert registry.active_tool_names() == frozenset({_TOOL})
+        conn.close()
+        for _ in range(100):
+            if not registry.has_active_span():
+                break
+            __import__("time").sleep(0.02)
+        assert registry.has_active_span() is False
+    finally:
+        _stop_real_permit_server(server)
+
+
+def test_real_redirect_timeout_after_one_host_registered_closes_permit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from hearth_nb.egress_proxy import PermitRegistry
+
+    server, _token, registry = _start_real_permit_server(tmp_path, monkeypatch)
+    monkeypatch.setattr(enforce, "egress_enforce_enabled", lambda: True)
+    monkeypatch.setattr(enforce, "_pin_hosts", lambda hosts: frozenset())
+    real_redirect = PermitRegistry.redirect
+
+    def _slow_redirect(self, span_id, host):
+        if host == "b.example":
+            time.sleep(2.6)  # past the client's 2.0s IPC timeout; reply arrives late
+        return real_redirect(self, span_id, host)
+
+    monkeypatch.setattr(PermitRegistry, "redirect", _slow_redirect)
+    try:
+        with pytest.raises(RuntimeError, match="egress proxy refused redirect host"):
+            with enforce.tool_enforce_context(_TOOL, declared_hosts=("a.example", "b.example")):
+                pass
+        assert registry.has_active_span() is False
+        assert registry.active_redirect_hosts(frozenset({_TOOL})) == frozenset()
+    finally:
+        _stop_real_permit_server(server)
+    _assert_context_reset()
