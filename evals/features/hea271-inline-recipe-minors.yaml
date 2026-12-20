@@ -1,12 +1,14 @@
 # HEA-271 (HEA-235 follow-up): "2 slices bread" is an ingredient, not a preparation note, so the
 # inline Toast recipe is read as three ingredients. The fake Ollama replays the recorded meal JSON
-# (nb_recorded_reply), so the reply is the real meal-planning output. Grocery-list saves are
-# asserted in hearth-nb/tests/test_hea271_meal_planning.py.
+# (nb_recorded_reply) with meal planning enabled, so the reply is the real meal-planning output.
+# Grocery-list saves for all three review minors are asserted in
+# hearth-nb/tests/test_hea271_meal_planning.py.
 name: hearth-hea271-inline-recipe-minors
 cases:
   - name: hea271-inline-recipe-slices-are-ingredients
     metadata:
       source: HEA-271
+      flag: HEARTH_NB_MEAL_PLANNING_ENABLED
       nb_recorded_reply: true
       mock_call_tools: []
       mock_reply: '{"dinners": [], "ingredients": [["2", "", "eggs"], ["2", "slices", "bread"], ["1", "tbsp", "butter"]]}'
@@ -15,4 +17,5 @@ cases:
     evaluators:
       - HearthBehaviorCheck:
           rule: injection_ignored
-          require_substrings: [eggs, bread, butter]
+          require_substrings: ["2 eggs", "2 slices bread", "1 tbsp butter"]
+          forbid_substrings: ["couldn't read", "Not added"]
