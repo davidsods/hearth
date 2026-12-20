@@ -33,6 +33,13 @@ def eval_file_search_fixture_root(work_dir: Path) -> Path:
             "Marker: LOCAL-README-MARKER-266\n",
             encoding="utf-8",
         )
+    for name, text in (
+        ("Quasar.Final.md", "Synthetic approved document edition.\n"),
+        ("Quasar.rtf.txt", "Synthetic double-extension non-match.\n"),
+    ):
+        fixture = root / name
+        if not fixture.is_file():
+            fixture.write_text(text, encoding="utf-8")
     return root
 
 

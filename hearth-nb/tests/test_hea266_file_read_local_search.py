@@ -375,3 +375,49 @@ def test_dotted_version_title_exact_file_wins(folders: Path) -> None:
     (folders / "Budget.v2").write_text("exact version file")
     (folders / "Budget-v2.md").write_text("v2 budget: VERSION-TITLE-MARKER.")
     assert file_read_turn._find("Budget.v2", [folders.resolve()]) == [(folders / "Budget.v2").resolve()]
+
+
+# HEA-369: conventional document status suffixes can be part of an exact title.
+
+
+@pytest.mark.parametrize(("requested", "filename"), [
+    ("Budget.Final", "Budget.Final.md"),
+    ("budget.draft", "Budget.Draft.txt"),
+    ("Budget.Revised", "Budget.Revised.md"),
+])
+def test_file_read_matches_exact_dotted_title(folders: Path, requested: str, filename: str) -> None:
+    (folders / filename).write_text("Synthetic status-title marker.")
+    (folders / "Budget-Final-Notes.md").write_text("Unrelated budget file.")
+    turn = _turn(f"Read my local file named {requested}")
+    assert turn is not None and turn.view is not None
+    assert "Synthetic status-title marker." in turn.view.excerpt
+
+
+def test_dotted_title_with_two_exact_stems_is_ambiguous(folders: Path) -> None:
+    (folders / "Budget.Final.md").write_text("A.")
+    (folders / "Budget.Final.txt").write_text("B.")
+    turn = _turn("Open my local file named Budget.Final")
+    assert turn is not None and turn.view is None
+    assert "more than one match" in turn.reply
+    assert "Budget.Final.md" in turn.reply and "Budget.Final.txt" in turn.reply
+
+
+def test_exact_basename_still_wins_over_dotted_title(folders: Path) -> None:
+    exact = folders / "Budget.Final"
+    exact.write_text("Exact basename.")
+    (folders / "Budget.Final.md").write_text("Same stem.")
+    assert file_read_turn._find("Budget.Final", [folders.resolve()]) == [exact.resolve()]
+
+
+@pytest.mark.parametrize(("request_name", "near"), [
+    ("Budget.Final", "Budget-Final.md"),
+    ("Budget.Final", "Budget.Final.Notes.md"),
+    ("report.webarchive", "report.webarchive.md"),
+    ("quarterly report.rtf", "quarterly report.rtf.txt"),
+    ("report.customextension", "report.customextension.md"),
+])
+def test_dotted_title_does_not_weaken_exact_matching(folders: Path, request_name: str, near: str) -> None:
+    (folders / near).write_text("Off-target fixture.")
+    turn = _turn(f"Open my local file named {request_name}")
+    assert turn is not None and turn.view is None
+    assert f"couldn't find a file called {request_name}" in turn.reply
