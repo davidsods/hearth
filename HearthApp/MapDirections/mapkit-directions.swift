@@ -48,9 +48,13 @@ struct MapDirectionsCLI {
         request.transportType = transport(mode: mode)
         if let origin, !origin.isEmpty {
             geocode(origin) { originItem in
-                if let originItem {
-                    request.source = MKMapItem(placemark: MKPlacemark(placemark: originItem))
+                guard let originItem else {
+                    // HEA-270: an explicit origin that cannot be resolved (including an ambiguous
+                    // MapKit fallback match) must not silently fall back to the current location.
+                    emit(MapDirectionsResponse(status: "unknown_place"))
+                    return
                 }
+                request.source = MKMapItem(placemark: MKPlacemark(placemark: originItem))
                 calculate(request: request, destLabel: destLabel)
             }
         } else {
@@ -177,7 +181,16 @@ struct MapDirectionsCLI {
         // but different place ("SFO Airport Parking" vs "San Francisco International Airport (SFO)")
         // could win just by MapKit's ordering. Ambiguous fallback matches return unknown_place.
         guard allNearby(loose.map(\.location)) else { return nil }
-        guard loose.allSatisfy({ $0.nameWords == first.nameWords }) else { return nil }
+        // Same place under different labels (e.g. "San Francisco International Airport (SFO)" and
+        // "SFO - San Francisco International Airport") differ only by query words; anything else
+        // (e.g. "parking") names a different place.
+        let firstNameSet = Set(first.nameWords)
+        for match in loose.dropFirst() {
+            let nameSet = Set(match.nameWords)
+            guard nameSet == firstNameSet
+                || nameSet.symmetricDifference(firstNameSet).isSubset(of: queryWordSet)
+            else { return nil }
+        }
         return first.placemark
     }
 

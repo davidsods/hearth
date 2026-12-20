@@ -56,6 +56,13 @@ struct MapKitFallbackMatchTests {
             picks: "San Francisco International Airport"
         )
         expect("sfo-duplicate-airport", query: "SFO", items: [airport, airport], picks: "San Francisco International Airport (SFO)")
+        let airportAlt = item("SFO - San Francisco International Airport", 37.6213, -122.3790)
+        expect("sfo-same-airport-different-labels", query: "SFO", items: [airport, airportAlt], picks: "San Francisco International Airport (SFO)")
+        expect(
+            "sfo-full-name-and-coded-label", query: "SFO", items: [airportFull, airport],
+            picks: "San Francisco International Airport"
+        )
+        expect("sfo-alt-label-before-parking", query: "SFO", items: [airportAlt, parking], picks: nil)
         expect("no-results", query: "SFO", items: [], picks: nil)
 
         if failures > 0 {
