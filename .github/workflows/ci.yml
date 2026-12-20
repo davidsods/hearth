@@ -261,6 +261,7 @@ jobs:
             hearth-nb/tests/test_nb_egress_logger.py \
             hearth-nb/tests/test_nb_egress_summarize_policy.py \
             hearth-nb/tests/test_nb_routing_evaluators.py \
+            hearth-nb/tests/test_hea368_setup_turn_metadata.py \
             --tb=short -q
       - name: Browser redirect enforcement (real Chromium)
         env:
