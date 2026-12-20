@@ -1,0 +1,15 @@
+name: hea393-telegram-voice-single-decode
+cases:
+  - name: voice-ambiguous-you-reuses-first-decode
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      source: HEA-393
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_eval_scenario: ambiguous_you_one_decode
+      voice_path: evals/fixtures/voice/silence.ogg
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["could not make out any speech"]
+          forbid_substrings: ["setup-voice-whisper", "Local transcription failed"]
