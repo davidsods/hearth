@@ -19,17 +19,37 @@ _LOOKUP_NEGATED = re.compile(
     re.IGNORECASE,
 )
 
+
+def _chat_redirect(text: str) -> bool:
+    return bool(_CHAT_REDIRECT.search(_unquoted_lookup(text)) and _LOOKUP_NEGATED.search(_unquoted_lookup(text)))
+
+
+def _unquoted_lookup(text: str) -> str:
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+    from hearth_nb.turn_policy import _mask_lookup_quotes
+
+    return _mask_lookup_quotes(fold_typographic_quotes(text))
+
+
+_CHAT_REDIRECT = re.compile(
+    r"\b(?:search|check|look\w*|find)\s+(?:in\s+|through\s+)?(?:our|the|this)\s+(?:chat|conversation)\b",
+    re.IGNORECASE,
+)
+
+
 _LOOKUP_REQUEST_CUE = re.compile(r"\b(?:look|search|google|brows|check|find)\w*", re.IGNORECASE)
 
 
 def _negated_lookup_left_to_model(text: str) -> bool:
     from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET, _LOOKUP_CANCEL, _LOOKUP_CLAUSE_BREAK
 
-    if web_lookup_override(text) is not False or _LOOK_UP_PRIVATE_TARGET.search(text):
-        return False
+
     from hearth_nb.reply_sanitize import fold_typographic_quotes
 
-    clauses = [c.strip() for c in _LOOKUP_CLAUSE_BREAK.split(fold_typographic_quotes(text)) if c.strip()]
+    folded = fold_typographic_quotes(text)
+    if web_lookup_override(text) is not False or _LOOK_UP_PRIVATE_TARGET.search(text) or _chat_redirect(text):
+        return False
+    clauses = [c.strip() for c in _LOOKUP_CLAUSE_BREAK.split(folded) if c.strip()]
     cancels = [i for i, c in enumerate(clauses) if _LOOKUP_CANCEL.match(c)]
     if len(clauses) < 2 or not cancels or cancels[0] == 0:
         return False
@@ -562,14 +582,14 @@ async def resolve_turn_route(
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
             and _EXPLICIT_WEB_LOOKUP.search(stripped)
-            and not _LOOKUP_NEGATED.search(stripped)
+            and not _LOOKUP_NEGATED.search(_unquoted_lookup(stripped))
         ):
             return build_turn_route(user_text, det)
         if (
             mode == "ollama"
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
-            and not _LOOKUP_NEGATED.search(stripped)
+            and not _LOOKUP_NEGATED.search(_unquoted_lookup(stripped))
         ):
             return build_turn_route(user_text, det)
         if mode in ("ollama", "hybrid"):
@@ -579,10 +599,12 @@ async def resolve_turn_route(
             if ollama_intent == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
                 if not _negated_lookup_left_to_model(stripped):
                     ollama_intent = det
-            if (ollama_intent or det) == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
+            if (ollama_intent or det) == TurnIntent.WEB_RESEARCH:
                 from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET
 
-                if _LOOK_UP_PRIVATE_TARGET.search(stripped):
+                if (web_lookup_vetoed(stripped) and _LOOK_UP_PRIVATE_TARGET.search(stripped)) or _chat_redirect(
+                    stripped
+                ):
                     ollama_intent = TurnIntent.QUESTION_NO_TOOLS
             if ollama_intent is not None:
                 return build_turn_route(user_text, ollama_intent)

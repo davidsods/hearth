@@ -40,7 +40,6 @@ _ROUTER_PROMPT = (
     "'Look up what \'search our chat\' means' -> web_research. "
     "'Who wrote Hamlet? Look it up.' -> web_research. "
     "'Look up reviews of backup apps that run on my Mac' -> web_research. "
-    # HEA-376: multi-clause narrowing vs cancellation.
     "Multi-part messages: read every sentence and follow the user's final instruction. "
     "A later 'Don't search for X' that excludes only part of the topic still wants the web "
     "search: answer web_research. A later 'Don't look it up' or 'Don't search for' the same "

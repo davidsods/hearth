@@ -504,6 +504,36 @@ def test_hea376_deterministic_mode_unchanged(
     assert route.turn_intent == classify_turn_intent(text)
 
 
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Look it up on the web. Don't look it up. Search our chat instead.",
+        "Look it up on the web. Don't look it up. Search our chat for the score instead.",
+        "Look it up on the web. Don't look it up. Check our conversation instead.",
+    ],
+)
+def test_hea376_chat_redirect_keeps_veto(mode: str, text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_router_model(monkeypatch, TurnIntent.WEB_RESEARCH)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert route.turn_intent != TurnIntent.WEB_RESEARCH
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize("text", ["Look it up on the web. The quote is \"Don't search for perfection.\".", "Look it up on the web for the phrase 'don't search'."])
+def test_hea376_quoted_negation_keeps_explicit_web_bypass(
+    mode: str, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(user_text, settings):
+        raise AssertionError("quoted negation must not skip the explicit-web bypass")
+
+    monkeypatch.setattr("hearth_nb.intent_router_ollama.classify_turn_intent_ollama", fail)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert route.turn_intent == TurnIntent.WEB_RESEARCH
+
+
 def test_hea376_router_prompt_covers_narrowing_and_cancel() -> None:
     from hearth_nb.intent_router_ollama import router_prompt
 
