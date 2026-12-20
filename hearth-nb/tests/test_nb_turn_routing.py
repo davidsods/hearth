@@ -68,6 +68,11 @@ def test_classify_turn_intent_lookup_phrasing(
     [
         ("Look it up on the internet for me.", TurnIntent.WEB_RESEARCH),
         ("Look it up on the web. Don't look it up.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Look it up on the web. Never mind.", TurnIntent.QUESTION_NO_TOOLS),
+        ("Look it up on the internet; Actually, never mind!", TurnIntent.QUESTION_NO_TOOLS),
+        ("Look it up on the web. Never mind. Please look it up on the web.", TurnIntent.WEB_RESEARCH),
+        ('Look it up on the web. "Never mind."', TurnIntent.WEB_RESEARCH),
+        ("Look it up on the web. Never mind the formatting.", TurnIntent.WEB_RESEARCH),
         ("Look it up on the web. Don't worry about citations.", TurnIntent.WEB_RESEARCH),
         ("Don't worry about citations. Look it up.", TurnIntent.WEB_RESEARCH),
         ("Search the web, but don’t even bother to search.", TurnIntent.QUESTION_NO_TOOLS),
@@ -110,6 +115,7 @@ def test_web_lookup_keeps_main_routing(text: str, intent: TurnIntent) -> None:
 @pytest.mark.parametrize(
     ("text", "intent"),
     [
+        ("Look it up on the web. Never mind.", TurnIntent.QUESTION_NO_TOOLS),
         ("Look it up in my notes", TurnIntent.QUESTION_NO_TOOLS),
         ("Don't worry about formatting. Look it up in my notes.", TurnIntent.QUESTION_NO_TOOLS),
         ("It's in my notes. Look it up.", TurnIntent.QUESTION_NO_TOOLS),

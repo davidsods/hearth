@@ -434,6 +434,7 @@ _LOOKUP_CANCEL = re.compile(
     rf"(?:(?:even|actually|just|really|bother\s+to)\s+)*(?:{_LOOKUP_ACTION}|{_LOOKUP_GERUND})",
     re.IGNORECASE,
 )
+_LOOKUP_BARE_CANCEL = re.compile(r"(?:actually,?\s+)?never\s+mind", re.IGNORECASE)
 _LOOKUP_AFFIRM = re.compile(
     rf"(?:(?:actually|instead),?\s+)?(?:(?:can|could|would|will)\s+you\s+)?"
     rf"(?:please\s+)?(?P<action>{_LOOKUP_ACTION})",
@@ -467,7 +468,10 @@ def web_lookup_override(text: str) -> bool | None:
     override = None
     for clause in _LOOKUP_CLAUSE_BREAK.split(unquoted):
         clause = clause.strip()
-        if _LOOKUP_CANCEL.match(clause):
+        # A bare cancellation only applies after this message explicitly requested lookup.
+        if _LOOKUP_CANCEL.match(clause) or (
+            override is True and _LOOKUP_BARE_CANCEL.fullmatch(clause)
+        ):
             override = False
             continue
         request = _LOOKUP_AFFIRM.match(clause)
