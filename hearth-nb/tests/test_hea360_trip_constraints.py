@@ -171,3 +171,44 @@ def test_tomorrow_range_with_explicit_end_year_uses_today():
 def test_yearless_start_across_new_year_with_two_digit_end_year():
     nye = hotel("NYE", "Hotel in downtown Austin", "2026-12-31", "2027-01-02", 90)
     assert names(shortlist("Find a hotel in Austin 12/31 to 1/2/27", [nye, HOTELS[3]])) == ["NYE"]
+
+
+def priced(name, area, price_text):
+    quote = f"{name} {area}, 2027-01-07 15:00 to 2027-01-10 11:00, {price_text}."
+    return quote, "2027-01-07T15:00:00-06:00", "2027-01-10T11:00:00-06:00"
+
+
+def test_nightly_budget_adds_per_night_fees_and_ignores_totals():
+    hotels = [
+        priced("Fee", "Hotel in downtown Austin", "$" + "85 per night plus a $" + "20 per night resort fee"),
+        priced("Sum", "Hotel in downtown Austin", "$" + "90 per night ($" + "270 total)"),
+        priced("Plain", "Hotel in downtown Austin", "$" + "95 per night"),
+        priced("Costly", "Hotel in downtown Austin", "$" + "155 per night"),
+    ]
+    assert names(shortlist("Find a hotel in Austin with a budget of $" + "100 per night", hotels)) == ["Sum", "Plain"]
+
+
+@pytest.mark.parametrize("tail", [", not near downtown", ", shuttle to downtown", ". 10 minutes by shuttle to downtown"])
+def test_downtown_mention_without_proximity_is_not_downtown(tail):
+    quote = "Airport Inn in Austin, 2027-01-07 15:00 to 2027-01-10 11:00, $" + "70 per night" + tail + "."
+    airport = (quote, "2027-01-07T15:00:00-06:00", "2027-01-10T11:00:00-06:00")
+    assert names(shortlist("Find a hotel in Austin, near downtown", [airport, HOTELS[0]])) == ["Cedar"]
+
+
+@pytest.mark.parametrize("topic", ["Find trains to Downtown Crossing", "Find trains from Boston to Downtown Crossing"])
+def test_route_destination_starting_with_downtown_is_kept(topic):
+    assert trip_planning._route(topic.split("trains", 1)[1])[1] == "downtown crossing"
+
+
+@pytest.mark.parametrize("topic", [
+    "Find a hotel in Austin tomorrow to 12/19/26",
+    "Find a hotel in Austin 2027-01-09 to 1/7/27",
+    "Find a hotel in Austin 2/29 to 1/2/28",
+])
+def test_invalid_ranges_are_not_rolled_into_another_year(topic):
+    old = hotel("Old", "Hotel in downtown Austin", "2025-12-20", "2026-12-19", 90)
+    assert shortlist(topic, [old, *HOTELS]) == []
+
+
+def test_relative_range_end_uses_today():
+    assert shortlist("Find a hotel in Austin tomorrow through today", HOTELS) == []

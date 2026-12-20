@@ -69,10 +69,14 @@ _STAY = re.compile(
     r"(?:(?P<downtown>downtown|city cent(?:re|er))\b\s*(?:in\s+)?)?", re.I
 )
 _EXCLUDE = r"no|avoid|without|excluding|skip|not|except"
-_NOT_DOWNTOWN = re.compile(rf"\b(?:{_EXCLUDE}|away from|far from|outside)\s+(?:the\s+)?(?:downtown|city cent(?:re|er))\b", re.I)
+_DOWNTOWN_AT = re.compile(
+    r"\b(?:in|near|at|around|close to|within walking distance (?:of|to))\s+(?:the\s+)?(?:downtown|city cent(?:re|er))\b"
+    r"|^\s*(?:the\s+)?downtown\b|\bdowntown\s+(?!(?:shuttle|bus|train|express)\b)[a-z]", re.I
+)
+_NOT_DOWNTOWN = re.compile(rf"\b(?:{_EXCLUDE}|away from|far from|outside)(?:\s+(?:near|in|at|the|to))*\s+(?:downtown|city cent(?:re|er))\b", re.I)
 _NO_RED_EYE = re.compile(rf"\b(?:{_EXCLUDE})\s+(?:any\s+)?(?:red[- ]?eyes?|overnight)\b", re.I)
 _PLACE_END = re.compile(
-    rf"\b(?:{_DAY}|and|with|on|for|between|depart(?:s|ure)?|total|{_EXCLUDE}|{_CAP_WORD}|(?:just|only|top|best)\s+(?:one|two|1|2)|near\s+(?:the\s+)?(?:downtown|city\s+cent(?:re|er))|downtown|city\s+cent(?:re|er)|budget)\b|[$€£¥]|[,;!?]|\.(?:\s|$)", re.I
+    rf"\b(?:{_DAY}|and|with|on|for|between|depart(?:s|ure)?|total|{_EXCLUDE}|{_CAP_WORD}|(?:just|only|top|best)\s+(?:one|two|1|2)|budget)\b|[$€£¥]|[,;!?]|\.(?:\s|$)", re.I
 )
 # Elsewhere the quote must give an offset for each clock used in the calendar.
 _PLACES = {"sfo": "san francisco", "aus": "austin", "bos": "boston"}
@@ -115,6 +119,13 @@ def _place(text: str) -> str:
     return _PLACES.get(name, name)
 
 
+_AREA_TAIL = re.compile(r"\s+(?:near\s+(?:the\s+)?|in\s+(?:the\s+)?)?(?:downtown|city\s+cent(?:re|er))\b.*$", re.I)
+
+
+def _hotel_place(text: str) -> str:
+    return _place(_AREA_TAIL.sub("", " ".join(text.lower().split())))
+
+
 def _route(text: str, *, listing: bool = False) -> tuple[str, str]:
     before, _, after = text.lower().partition(" to ")
     marker = r"\b(?:from|departing|leaving)\s+(?:from\s+)?"
@@ -143,9 +154,14 @@ def _date_range(match: re.Match[str], reference: date) -> tuple[date, date] | No
     if re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?", last, re.I):
         last = f"{first.split()[0]} {last}"
     start = _resolve_date(first, reference, year)
-    end = _resolve_date(last, start) if start else None
-    if start and end and start > end and year and _year(first) is None:
-        start = start.replace(year=start.year - 1)
+    relative_end = re.search(r"\b(?:today|tomorrow)\b", last, re.I)
+    end = _resolve_date(last, reference if relative_end else start) if start else None
+    if (start and end and start > end and year and _year(first) is None and start.month > end.month
+            and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", first) and not re.search(r"\b(?:today|tomorrow)\b", first, re.I)):
+        try:
+            start = start.replace(year=start.year - 1)
+        except ValueError:
+            return None
     return (start, end) if start and end and start <= end else None
 
 
@@ -187,12 +203,31 @@ def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple
     return tuple(dict.fromkeys(shown)) == tuple(dict.fromkeys(dates))
 
 
+_TOTAL_AFTER = re.compile(r"\s*(?:total|in total)\b", re.I)
+_FEE_BEFORE = re.compile(r"\b(?:plus|\+|and|incl(?:uding|udes)?\.?)\s+(?:an?\s+)?$", re.I)
+
+
+def _nightly_rate(quote: str, currency: str) -> Decimal:
+    # Nightly cost = nightly rates plus added per-night fees; a "(... total)" figure is not a nightly price.
+    prices = list(_PRICE.finditer(quote))
+    nightly = [m for m in prices if m[3]]
+    fees = [m for m in prices if not m[3] and _FEE_BEFORE.search(quote[:m.start()])
+            and not _TOTAL_AFTER.match(quote[m.end():])]
+    chosen = nightly + fees if nightly else [
+        m for m in prices if not _TOTAL_AFTER.match(quote[m.end():]) and not re.search(r"\btotal\s*$", quote[:m.start()], re.I)
+    ]
+    if not chosen or any(m[1].upper() != currency.upper() for m in chosen):
+        return Decimal("Infinity")
+    return sum((Decimal(m[2].replace(",", "")) for m in chosen), Decimal(0))
+
+
 def _within_budget(topic: str, listings: list[Listing], hotel: Listing | None) -> bool:
     caps = [cap[:6] for cap in _CAP.findall(topic)]
     caps += [("", "budget", currency, amount, nightly, total) for currency, amount, nightly, total in _BUDGET_CAP.findall(topic)]
     for prefix, bound, currency, amount, nightly, suffix in caps:
         total = prefix or suffix
-        prices = [max(Decimal(value.replace(",", "")) * ((item.end.date() - item.start.date()).days if rate and total else 1)
+        prices = [_nightly_rate(hotel.quote, currency) if nightly and not total and item is hotel else
+                  max(Decimal(value.replace(",", "")) * ((item.end.date() - item.start.date()).days if rate and total else 1)
                       if unit.upper() == currency.upper() else Decimal("Infinity")
                       for unit, value, rate in _PRICE.findall(item.quote))
                   for item in listings if not nightly or item is hotel]
@@ -212,7 +247,7 @@ def _shortlist(topic: str, selected: TripSelection, pages: dict[str, str]) -> li
         return []
     mode, hotel_request = _TRANSPORT.search(topic), _HOTEL.search(topic)
     stay = _STAY.search(topic, hotel_request.end()) if hotel_request else None
-    area = _place(topic[stay.end():]) if stay else ""
+    area = _hotel_place(topic[stay.end():]) if stay else ""
     origin, destination = _route(topic[mode.end():]) if mode else ("", area)
     downtown = bool(_DOWNTOWN.search(_NOT_DOWNTOWN.sub(" ", topic)))
     if not destination or (downtown and area and area != destination):
@@ -245,8 +280,8 @@ def _shortlist(topic: str, selected: TripSelection, pages: dict[str, str]) -> li
         if hotel:
             location = _STAY.search(hotel.quote)
             if (not location or re.search(r"\b(?:not|outside|far from)\b", hotel.quote[:location.start()], re.I)
-                    or _place(hotel.quote[location.end():]) != hotel_place
-                    or (downtown and not (location["downtown"] or _DOWNTOWN.search(_NOT_DOWNTOWN.sub(" ", hotel.quote))))
+                    or _hotel_place(hotel.quote[location.end():]) != hotel_place
+                    or (downtown and not (location["downtown"] or _DOWNTOWN_AT.search(_NOT_DOWNTOWN.sub(" ", hotel.quote))))
                     or not _listing_supported(hotel, pages, () if legs else (destination, destination))
                     or legs and (legs[0].end.date(), legs[-1].start.date()) != (hotel.start.date(), hotel.end.date())):
                 continue
