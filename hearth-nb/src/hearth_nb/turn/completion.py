@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from hearth_nb.briefing.runtime import nb_briefing_enabled, set_briefing_turn_context
 from hearth_nb.document_memory import document_memory_store
@@ -36,14 +36,55 @@ async def _close_browser_turn_session_if_enabled() -> None:
         await close_browser_turn_session()
 
 
-async def reset_prepare_turn_installations(ctx: TurnContext) -> None:
-    """Clear side effects from ``prepare_turn_context`` when the pipeline never runs."""
+async def _reset_prepare_turn_installations(ctx: TurnContext) -> None:
     set_reminder_turn_context(None)
     try:
         await _close_browser_turn_session_if_enabled()
     finally:
         if nb_briefing_enabled():
             set_briefing_turn_context(None)
+
+
+async def reset_prepare_turn_installations(ctx: TurnContext) -> None:
+    """Clear side effects from ``prepare_turn_context`` when the pipeline never runs.
+
+    HEA-331: runs in its own task and keeps waiting through repeated cancellation,
+    then re-raises the cancellation once the reset has finished.
+    """
+    await finish_despite_cancellation(_reset_prepare_turn_installations(ctx))
+
+
+async def finish_despite_cancellation(coro: Any) -> None:
+    """Run coro in its own task and keep waiting for it through repeated cancellation.
+
+    Awaiting inside a finally of an already-cancelled task raises CancelledError at
+    once, so each cancellation request is absorbed with uncancel() while waiting.
+    The absorbed cancellation is restored (and re-raised) once coro has finished.
+    """
+    running = asyncio.ensure_future(coro)
+    current = asyncio.current_task()
+    cancellation: asyncio.CancelledError | None = None
+    absorbed = 0
+    while True:
+        try:
+            await asyncio.shield(running)
+            break
+        except asyncio.CancelledError as exc:
+            if running.cancelled():
+                break
+            cancellation = exc
+            if current is not None and current.cancelling() > 0:
+                current.uncancel()
+                absorbed += 1
+        except Exception:
+            if cancellation is None:
+                raise
+            break
+    if current is not None:
+        for _ in range(absorbed):
+            current.cancel()
+    if cancellation is not None:
+        raise cancellation
 
 
 async def teardown_browser_then_provider(

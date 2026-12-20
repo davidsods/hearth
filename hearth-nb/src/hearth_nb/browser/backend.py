@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import re
 import sys
 from abc import ABC, abstractmethod
@@ -253,6 +255,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     def __init__(self) -> None:
         self._playwright: Any = None
+        self._playwright_start: asyncio.Task[Any] | None = None
         self._browser: Any = None
         self._context: Any = None
         self._page: Any = None
@@ -285,7 +288,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._profile_dir = new_ephemeral_browser_profile_dir()
             from hearth_nb.http_egress import egress_http_proxy_url
 
-            self._playwright = await async_playwright().start()
+            # HEA-331: keep the driver reachable if this turn is cancelled while start() runs,
+            # so close() can still stop it and remove the ephemeral profile dir.
+            start = asyncio.ensure_future(async_playwright().start())
+            self._playwright_start = start
+            self._playwright = await asyncio.shield(start)
             self._inert = nb_browser_actions_enabled()
             launch_kwargs: dict[str, object] = {
                 "user_data_dir": str(self._profile_dir),
@@ -530,10 +537,36 @@ class PlaywrightBrowserBackend(BrowserBackend):
         except Exception:  # noqa: BLE001
             self._page = None
 
+    async def _started_playwright(self, start: asyncio.Task[Any]) -> Any:
+        """Wait for a shielded Playwright start even if close() itself is cancelled."""
+        current = asyncio.current_task()
+        absorbed = 0
+        driver: Any = None
+        while True:
+            try:
+                driver = await asyncio.shield(start)
+                break
+            except asyncio.CancelledError:
+                if start.done():
+                    break
+                if current is not None and current.cancelling() > 0:
+                    current.uncancel()
+                    absorbed += 1
+            except Exception:  # noqa: BLE001
+                break
+        if current is not None:
+            for _ in range(absorbed):
+                current.cancel()
+        # The caller stops the driver; a cancellation of close() is delivered at its next await.
+        return driver
+
     async def close(self) -> None:
         try:
             if self._context is not None:
                 await self._context.close()
+            if self._playwright is None and self._playwright_start is not None:
+                # Cancelled during startup: wait for the shielded start so the driver is stopped.
+                self._playwright = await self._started_playwright(self._playwright_start)
             if self._playwright is not None:
                 await self._playwright.stop()
         finally:
@@ -542,6 +575,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._context = None
             self._browser = None
             self._playwright = None
+            self._playwright_start = None
             self._page = None
             self.page = None
             self._route_policy_installed = False

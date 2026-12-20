@@ -328,28 +328,36 @@ async def prepare_turn_context(
 
             from hearth_nb.reply_sanitize import sanitize_assistant_reply
             from hearth_nb.secret_redaction import redact_secrets
-            from hearth_nb.turn.completion import complete_handler_path
+            from hearth_nb.turn.completion import complete_handler_path, finish_despite_cancellation
             from hearth_nb.turn.protocol import HandlerResult
             from hearth_nb.turn.trace_scope import trace_chat_turn
             from hearth_nb.turn_trace import start_turn
 
-            start_turn()
-            with trace_chat_turn(ctx) as traced:
-                result = run_goal_request(
-                    settings.data_dir, chat_id, request, source_message_id,
-                    can_schedule=trace_channel == "telegram",
-                )
-                if result.is_error:
-                    traced.status = "error"
-                reply = await complete_handler_path(
-                    ctx,
-                    HandlerResult(
-                        reply=redact_secrets(sanitize_assistant_reply(str(result))),
-                        remember_history_plain=True,
-                        close_provider=False,
-                    ),
-                    handler_name="goal_request",
-                )
+            from hearth_nb.turn.completion import teardown_turn
+
+            # HEA-331: this path finishes inside prepare_turn_context, before app.chat
+            # creates the turn provider and before the pipeline's cleanup owner exists.
+            try:
+                start_turn()
+                with trace_chat_turn(ctx) as traced:
+                    result = run_goal_request(
+                        settings.data_dir, chat_id, request, source_message_id,
+                        can_schedule=trace_channel == "telegram",
+                    )
+                    if result.is_error:
+                        traced.status = "error"
+                    reply = await complete_handler_path(
+                        ctx,
+                        HandlerResult(
+                            reply=redact_secrets(sanitize_assistant_reply(str(result))),
+                            remember_history_plain=True,
+                            close_provider=False,
+                        ),
+                        handler_name="goal_request",
+                    )
+            finally:
+                if not ctx.turn_torn_down:
+                    await finish_despite_cancellation(teardown_turn(ctx))
             return ctx, None, False, reply
 
     from hearth_nb import app as hearth_app
