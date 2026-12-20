@@ -113,7 +113,9 @@ def send_failure_reply_flag_on(records: Sequence[ToolResultRecord]) -> tuple[str
     ]
     if denied:
         return MSG_DENIED_SEND, "approval_denied"
-    pending = [rec for rec in send_recs if rec.status == "approval_required"]
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
+    pending = [rec for rec in send_recs if is_genuine_approval_record(rec)]
     if pending:
         rec = pending[-1]
         return msg_send_approval_pending(rec.name, rec.content), "approval_pending"
@@ -137,9 +139,13 @@ def finalize_approval_outcome_reply_if_enabled(
     picked = send_failure_reply_flag_on(tool_results)
     if picked is not None:
         return picked[0]
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
     for rec in reversed(list(tool_results)):
         if rec.cause == "denied" or str(rec.outcome).lower() == "denied":
             return approval_denied_reply_for_action(rec.name)
-        if rec.status == "approval_required":
+        # HEA-382: a read-only result that merely mentions approval_required
+        # is not a pending approval and must not be relayed as one.
+        if is_genuine_approval_record(rec):
             return msg_send_approval_pending(rec.name, rec.content)
     return reply
