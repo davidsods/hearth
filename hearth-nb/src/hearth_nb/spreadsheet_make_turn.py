@@ -137,23 +137,53 @@ def _strip_leading_reasoning(content: str) -> str | None:
             return content
 
 
-def _stray_reasoning_close(rest: str) -> re.Match[str] | None:
-    """Find a closing reasoning tag in rest that closes no block opened after the object."""
+def _reasoning_step(stack: list[str], tag: re.Match[str]) -> bool:
+    """Apply one reasoning tag to the open-tag stack; False if it closes no open block."""
+    name = tag.group(2).lower()
+    if not tag.group(1):
+        stack.append(name)
+    elif stack and stack[-1] == name:
+        stack.pop()
+    else:
+        return False
+    return True
+
+
+def _stray_reasoning_close(rest: str) -> tuple[int, list[str]] | None:
+    """End offset of a closing tag that closes no block opened after the object, plus blocks still open."""
     stack: list[str] = []
     pos = 0
     while tag := _REASONING_TAG.search(rest, pos):
         if (skipped := _json_object_spanning(rest, pos, tag.start())):
             pos = skipped
             continue
-        name = tag.group(2).lower()
-        if not tag.group(1):
-            stack.append(name)
-        elif stack and stack[-1] == name:
-            stack.pop()
-        else:
-            return tag
+        if not _reasoning_step(stack, tag):
+            # A mismatched close ends a single open block, but nested blocks stay open.
+            if len(stack) == 1:
+                stack.pop()
+            return tag.end(), stack
         pos = tag.end()
     return None
+
+
+def _skip_open_reasoning(content: str, stack: list[str]) -> str | None:
+    """Drop text until every block in stack is closed; None if they never close."""
+    pos = 0
+    while stack:
+        tag = _REASONING_TAG.search(content, pos)
+        if tag is None:
+            return None
+        if (skipped := _json_object_spanning(content, pos, tag.start())):
+            pos = skipped
+            continue
+        if not tag.group(1):
+            stack.append(tag.group(2).lower())
+        elif stack[-1] == tag.group(2).lower() or len(stack) == 1:
+            stack.pop()
+        else:
+            return None  # Mismatched nesting: do not guess where reasoning ends.
+        pos = tag.end()
+    return content[pos:]
 
 
 def _spreadsheet_json(content: str) -> str:
@@ -182,7 +212,14 @@ def _spreadsheet_json(content: str) -> str:
         stray = _stray_reasoning_close(content[end:])
         if stray is None:
             return content[start:end]
-        content = _strip_leading_reasoning(content[end + stray.end():])
+        close_end, still_open = stray
+        content = content[end + close_end:]
+        # Keep tracking blocks that were still open at the stray close, so a later
+        # object inside them is not accepted.
+        if still_open:
+            content = _skip_open_reasoning(content, still_open)
+        if content is not None:
+            content = _strip_leading_reasoning(content)
         if content is None:
             return ""
 
@@ -246,19 +283,27 @@ def _is_total_label(cell: object) -> bool:
     return isinstance(cell, str) and " ".join(cell.split()).lower().rstrip(":").strip() in _TOTAL_LABELS
 
 
-def _is_populated_total_row(row: object, columns: list) -> bool:
-    """A row labelled as a totals row (label in a text column) with a value in another cell."""
-    if not isinstance(row, list):
+def _is_populated_total_row(row: object, columns: list, numeric_index: int) -> bool:
+    """A row labelled as a totals row (label in a text column) with a value in the numeric column.
+
+    Grouping labels alone (for example ["FY26", "Grand Total", null]) do not make it populated.
+    """
+    if not isinstance(row, list) or numeric_index >= len(row):
         return False
-    filled = [(i, cell) for i, cell in enumerate(row) if cell is not None and str(cell).strip()]
-    if len(filled) < 2:
+    value = row[numeric_index]
+    if value is None or not str(value).strip():
         return False
 
     def is_text_column(i: int) -> bool:
         col = columns[i] if i < len(columns) else None
         return not isinstance(col, dict) or (col.get("type", "text") == "text" and not col.get("formula"))
 
-    return _is_total_label(filled[0][1]) or any(is_text_column(i) and _is_total_label(cell) for i, cell in filled[1:])
+    labels = [
+        cell for i, cell in enumerate(row)
+        if i != numeric_index and cell is not None and str(cell).strip() and is_text_column(i)
+    ]
+    filled = [cell for i, cell in enumerate(row) if cell is not None and str(cell).strip()]
+    return bool(labels) and (_is_total_label(filled[0]) or any(_is_total_label(cell) for cell in labels))
 
 
 def _repair_spec_totals(content: str) -> str | None:
@@ -286,7 +331,8 @@ def _repair_spec_totals(content: str) -> str | None:
         # trailing Total row or Formula column may be something the user asked for.
         # If the model already wrote a totals row with values, adding totals would count it twice.
         rows = sheet.get("rows", [])
-        if isinstance(rows, list) and any(_is_populated_total_row(row, columns) for row in rows):
+        numeric_index = columns.index(numeric[0])
+        if isinstance(rows, list) and any(_is_populated_total_row(row, columns, numeric_index) for row in rows):
             continue
         sheet["totals"] = [numeric[0]["name"]]
         changed = True

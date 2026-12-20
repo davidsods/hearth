@@ -267,3 +267,43 @@ def test_grand_total_label_after_a_grouping_column_is_recognised() -> None:
 
 def test_with_it_before_semicolon_still_refers_back() -> None:
     assert turn._REFERS_BACK.search("Make a spreadsheet with it; use one tab per month.")
+
+
+# --- Architecture-approved fixes for review round 3 (#2 and #3) ---
+
+_D2 = '{"title": "Draft2"}'
+
+
+def test_draft_inside_still_open_nested_block_after_mismatched_close_is_not_used() -> None:
+    content = f'{_DRAFT}<think><redacted_thinking>notes</think>{_D2}'
+    out = turn._spreadsheet_json(content)
+    assert "Draft" not in out
+
+
+def test_final_after_nested_blocks_close_is_used() -> None:
+    content = f'{_DRAFT}<think><redacted_thinking>notes</think>{_D2}</redacted_thinking></think>{_F}'
+    assert json.loads(turn._spreadsheet_json(content)) == _FINAL
+
+
+def test_final_after_nested_blocks_closed_out_of_order_is_not_guessed() -> None:
+    content = f'{_DRAFT}<think><redacted_thinking>notes</think>{_D2}</think></redacted_thinking>{_F}'
+    assert "Draft" not in turn._spreadsheet_json(content)
+
+
+def _grouped_spec(total_row: list) -> dict:
+    return {"title": "B", "sheets": [{
+        "name": "B",
+        "columns": [{"name": "Period"}, {"name": "Category", "type": "text"}, {"name": "Amount", "type": "currency"}],
+        "rows": [["FY26", "Rent", 20], total_row],
+        "totals": ["Total"],
+    }]}
+
+
+@pytest.mark.parametrize("blank", [None, "", "  "])
+def test_grand_total_row_with_only_grouping_labels_is_not_populated(blank: object) -> None:
+    repaired = turn._repair_spec_totals(json.dumps(_grouped_spec(["FY26", "Grand Total", blank])))
+    assert json.loads(repaired)["sheets"][0]["totals"] == ["Amount"]
+
+
+def test_grand_total_row_with_grouping_label_and_numeric_value_is_populated() -> None:
+    assert turn._repair_spec_totals(json.dumps(_grouped_spec(["FY26", "Grand Total", 20]))) is None
