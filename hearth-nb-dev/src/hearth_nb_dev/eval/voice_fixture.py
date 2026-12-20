@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import wave
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,14 +29,30 @@ def _stash_tools(root: Path) -> tuple[Path, Path]:
 
 
 def _make_run_handler(scenario: str):
+    conversions = 0
+
     def _run(cmd, **kwargs):
+        nonlocal conversions
         argv = [str(x) for x in cmd]
         out = Path(argv[-1]) if argv else Path(".")
         if argv and argv[0] == str(AFCONVERT_PATH):
+            if scenario == "ambiguous_you_one_decode":
+                conversions += 1
+                if conversions > 1:
+                    # The old path re-decodes and then cannot measure the synthetic Ogg.
+                    return SimpleNamespace(returncode=1, stdout="", stderr="")
+                with wave.open(str(out), "wb") as wav:
+                    wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                    wav.writeframes(bytes(32))
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
             if scenario == "whisper_failed":
                 out.write_bytes(b"wav")
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             return SimpleNamespace(returncode=1, stdout="", stderr="")
+        if scenario == "ambiguous_you_one_decode":
+            base = argv[argv.index("-of") + 1]
+            Path(base + ".json").write_text(json.dumps({"text": "You."}), encoding="utf-8")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if scenario == "whisper_failed":
             return SimpleNamespace(returncode=1, stdout="", stderr="")
         if scenario == "conversion_failed":
@@ -64,11 +82,11 @@ def apply_voice_eval_fixture(meta: Mapping[str, Any] | None, *, work_dir: Path |
     transcriber = WhisperCliTranscriber(cli, model)
     _start(patch("hearth_nb.voice.telegram_voice.resolve_voice_transcriber", return_value=transcriber))
     _start(patch("hearth_nb.voice.transcribe.afconvert_available", return_value=True))
-    if scenario == "conversion_failed":
+    if scenario in {"conversion_failed", "ambiguous_you_one_decode"}:
         _start(
             patch(
                 "hearth_nb.voice.transcribe.shutil.which",
-                side_effect=lambda n: "/bin/ffmpeg" if n == "ffmpeg" else None,
+                side_effect=lambda n: "/bin/ffmpeg" if n == "ffmpeg" and scenario == "conversion_failed" else None,
             )
         )
     _start(patch("hearth_nb.voice.transcribe.subprocess.run", side_effect=_make_run_handler(scenario)))

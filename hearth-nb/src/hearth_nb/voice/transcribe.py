@@ -7,12 +7,17 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+import sys
+import wave
+from array import array
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
+from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.ollama_defaults import RAM_GIB_FOR_GPT_OSS, detect_physical_ram_gib
 
 logger = logging.getLogger(__name__)
@@ -27,6 +32,10 @@ CONVERT_TIMEOUT_SEC = 120
 WHISPER_TIMEOUT_SEC = 300
 WHISPER_BASE_MODEL_NAME = "ggml-base.en.bin"
 WHISPER_SMALL_MODEL_NAME = "ggml-small.en.bin"
+SILENCE_PEAK_AMPLITUDE = 256
+_BARE_YOU = re.compile(r"you[.!?]*", re.IGNORECASE)
+AudioLevel = Literal["silent", "audible", "unavailable"]
+
 
 
 def afconvert_available() -> bool:
@@ -49,6 +58,8 @@ class WhisperTranscriptionFailed(Exception):
 class TranscriptionResult:
     text: str
     confidence: float | None
+    # None means not measured by this transcriber; unavailable is an attempted measurement.
+    audio_level: AudioLevel | None = None
 
 
 class VoiceTranscriber(Protocol):
@@ -131,6 +142,34 @@ def convert_to_whisper_wav(source: Path) -> tuple[Path, Path | None]:
     raise VoiceConversionFailed("audio conversion failed")
 
 
+def ambiguous_bare_you(transcript: str, result: TranscriptionResult) -> bool:
+    return bool(_BARE_YOU.fullmatch(transcript)) and (
+        result.confidence is None or is_low_confidence(result)
+    )
+
+
+def measure_wav_level(path: Path) -> AudioLevel:
+    """Classify peak PCM amplitude without altering or converting the WAV."""
+    try:
+        with wave.open(str(path), "rb") as wav:
+            width = wav.getsampwidth()
+            frames = wav.readframes(wav.getnframes())
+        if width == 1:
+            peak = max((abs(b - 128) * 256 for b in frames), default=0)
+        elif width == 2:
+            samples = array("h")
+            samples.frombytes(frames[: len(frames) - len(frames) % 2])
+            if sys.byteorder == "big":
+                samples.byteswap()
+            peak = max((abs(x) for x in samples), default=0)
+        else:
+            return "unavailable"
+        return "silent" if peak < SILENCE_PEAK_AMPLITUDE else "audible"
+    except Exception:
+        logger.info("Voice WAV level unavailable", exc_info=True)
+        return "unavailable"
+
+
 def _unlink_whisper_sidecars(out_base: Path) -> None:
     Path(f"{out_base}.json").unlink(missing_ok=True)
     Path(f"{out_base}.txt").unlink(missing_ok=True)
@@ -177,7 +216,11 @@ class WhisperCliTranscriber:
             if proc.returncode != 0:
                 logger.warning("whisper-cli failed exit=%s", proc.returncode)
                 raise WhisperTranscriptionFailed(f"exit {proc.returncode}")
-            return _parse_whisper_output(json_path, Path(f"{out_base}.txt"))
+            result = _parse_whisper_output(json_path, Path(f"{out_base}.txt"))
+            if ambiguous_bare_you(sanitize_document_text(result.text), result):
+                # Measure the exact PCM already used by whisper, before its temp file is removed.
+                return replace(result, audio_level=measure_wav_level(whisper_input))
+            return result
         finally:
             if out_base is not None:
                 _unlink_whisper_sidecars(out_base)
