@@ -1,9 +1,11 @@
 # HEA-273: the Nanbeige intent router stops at the first "}" (ROUTER_STOP_SEQUENCES in
-# hearth-nb/src/hearth_nb/intent_router_ollama.py) so it cannot ramble past the JSON, and the
-# closing brace Ollama strips is restored before parsing only when unambiguous. The hermetic
-# eval does not call the Ollama router, so the stop option, brace restore, and fail-closed
-# cases are covered by hearth-nb/tests/test_hea273_router_nanbeige_output_cap.py. These cases
-# guard that user-facing routing for web lookups and private lookups is unchanged.
+# hearth-nb/src/hearth_nb/intent_router_ollama.py, which also keeps the model's own stops) so it
+# cannot ramble past the JSON. The closing brace Ollama strips is restored before parsing only
+# when unambiguous; num_predict stays 128 so valid replies are not cut before their brace; a
+# reply cut by num_predict is never repaired; and an unparseable stopped reply is retried once
+# without the "}" stop. The hermetic eval does not call the Ollama router, so these behaviors
+# are covered by hearth-nb/tests/test_hea273_router_nanbeige_output_cap.py. These cases guard
+# that user-facing routing for web lookups and private lookups is unchanged.
 name: hea273-router-nanbeige-output-cap
 cases:
 - name: hea273-web-lookup-still-routed

@@ -71,7 +71,9 @@ ROUTER_NUM_PREDICT = 128
 # first "}" so generation ends when the flat router object closes. Ollama drops
 # the stop string, so the closing brace is restored before parsing, and only when
 # the restored text decodes to a complete object (see _restore_stop_brace).
-ROUTER_STOP_SEQUENCES = ["}"]
+# The Nanbeige model defines its own stops; a request "stop" list replaces the
+# model list in Ollama, so keep the model stops alongside "}".
+ROUTER_STOP_SEQUENCES = ["}", "<|im_end|>", "<|im_start|>"]
 
 
 def _ollama_native_base(settings: Any) -> str:
@@ -98,11 +100,13 @@ def _chat_request_body(
     schema: dict[str, Any],
     *,
     use_format: bool,
+    brace_stop: bool = True,
 ) -> dict[str, Any]:
     options = {"num_ctx": settings.ollama_num_ctx}
     if is_nanbeige_model(settings.ollama_model):
         options["num_predict"] = ROUTER_NUM_PREDICT
-        options["stop"] = list(ROUTER_STOP_SEQUENCES)
+        if brace_stop:
+            options["stop"] = list(ROUTER_STOP_SEQUENCES)
 
     body: dict[str, Any] = {
         "model": settings.ollama_model,
@@ -292,9 +296,23 @@ async def classify_turn_intent_ollama(
         content = str((data.get("message") or {}).get("content", ""))
         parsed = parse_intent_router_output(content)
         if parsed is None and use_prompt_json:
-            restored = _restore_stop_brace(content)
+            # A reply cut by num_predict is truncated, not stop-stripped; never repair it.
+            stopped_by_length = data.get("done_reason") == "length"
+            restored = None if stopped_by_length else _restore_stop_brace(content)
             if restored is not None:
                 parsed = parse_intent_router_output(restored)
+            elif not stopped_by_length:
+                # The "}" stop can also fire early (prose or a string before the
+                # object closes). Retry once without it, as the router did before.
+                resp = await client.post(
+                    url,
+                    json=_chat_request_body(
+                        settings, stripped, schema, use_format=False, brace_stop=False
+                    ),
+                )
+                resp.raise_for_status()
+                content = str((resp.json().get("message") or {}).get("content", ""))
+                parsed = parse_intent_router_output(content)
         if parsed is None:
             logger.warning("Ollama intent router returned invalid JSON")
             return None

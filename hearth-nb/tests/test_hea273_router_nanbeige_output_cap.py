@@ -39,7 +39,7 @@ def test_nanbeige_request_stops_at_closing_brace_and_keeps_128_backstop(use_form
         intent_router_json_schema(),
         use_format=use_format,
     )
-    assert body["options"]["stop"] == ["}"]
+    assert body["options"]["stop"] == ["}", "<|im_end|>", "<|im_start|>"]
     # num_predict stays 128: a reply cut by a lower cap before its brace cannot be restored.
     assert body["options"]["num_predict"] == 128
 
@@ -54,14 +54,28 @@ def test_non_nanbeige_request_has_no_stop_sequence() -> None:
     assert "stop" not in body["options"]
 
 
-def _classify(content: str, model: str = NANBEIGE_BASE_MODEL) -> TurnIntent | None:
+def _classify(
+    content: str,
+    *,
+    done_reason: str = "stop",
+    retry_content: str | None = None,
+    seen: list[dict] | None = None,
+) -> TurnIntent | None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"message": {"content": content}, "done_reason": "stop"})
+        body = json.loads(request.content)
+        if seen is not None:
+            seen.append(body)
+        reply = content
+        if retry_content is not None and "stop" not in body["options"]:
+            reply = retry_content
+        return httpx.Response(
+            200, json={"message": {"content": reply}, "done_reason": done_reason}
+        )
 
     async def _run() -> TurnIntent | None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             return await classify_turn_intent_ollama(
-                "organize my downloads folder", _settings(model), client=client
+                "organize my downloads folder", _settings(NANBEIGE_BASE_MODEL), client=client
             )
 
     return asyncio.run(_run())
@@ -145,3 +159,49 @@ def test_non_nanbeige_fallback_path_does_not_restore() -> None:
             )
 
     assert asyncio.run(_run()) is None
+
+
+def test_length_truncated_reply_is_not_repaired_and_not_retried() -> None:
+    # Cut by num_predict inside a number that is a valid prefix: stays fail-closed.
+    seen: list[dict] = []
+    intent = _classify(
+        _THINK_STUB + '{"intent":"file_local","confidence":0.9',
+        done_reason="length",
+        retry_content=_THINK_STUB + '{"intent":"web_research","confidence":0.95}',
+        seen=seen,
+    )
+    assert intent is None
+    assert len(seen) == 1
+
+
+def test_early_brace_stop_retries_once_without_stop() -> None:
+    # "}" inside prose before the object fired the stop; the retry drops the stop.
+    seen: list[dict] = []
+    intent = _classify(
+        _THINK_STUB + 'The user wrote a closing brace ',
+        retry_content=_THINK_STUB + '{"intent":"file_local","confidence":0.95}',
+        seen=seen,
+    )
+    assert intent == TurnIntent.FILE_LOCAL
+    assert len(seen) == 2
+    assert seen[0]["options"]["stop"] == ["}", "<|im_end|>", "<|im_start|>"]
+    assert "stop" not in seen[1]["options"]
+    assert seen[1]["options"]["num_predict"] == 128
+
+
+def test_invalid_label_with_restored_brace_is_not_retried() -> None:
+    seen: list[dict] = []
+    intent = _classify(
+        _THINK_STUB + '{"intent":"reminder","confidence":0.95',
+        retry_content=_THINK_STUB + '{"intent":"file_local","confidence":0.95}',
+        seen=seen,
+    )
+    assert intent is None
+    assert len(seen) == 1
+
+
+def test_retry_happens_at_most_once() -> None:
+    seen: list[dict] = []
+    intent = _classify(_THINK_STUB + "I cannot classify this", seen=seen)
+    assert intent is None
+    assert len(seen) == 2
