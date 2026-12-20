@@ -193,6 +193,17 @@ _Key = tuple[Fraction | None, str, str]
 _CAN = re.compile(r"\(([^()]{1,30})\) (cans?|jars?|packages?|packets?) (.+)")
 _RANGE = re.compile(r"[0-9]{1,5}(?:[./][0-9]{1,5})? ?(?:[-–—]|to) ?[0-9]{1,5}(?:[./][0-9]{1,5})? (.+)")
 _CUT_DESCRIPTOR = re.compile(r"(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b")
+# A cut note is only size words ("2 inch pieces", "2 large chunks"); a food after it ("2 slices bread") is an ingredient.
+_SIZE = r"(?:large|small|medium|big|thick|thin|long|short|wide|fine|coarse|roughly|rough)"
+_CUT_NOTE = re.compile(
+    # Size words or a parenthetical note may follow the cut term ("2 inches long", "2-inch pieces (chopped)").
+    rf"(?:(?:{_SIZE}|inch(?:es)?|cm|mm)\b[ -]*)*(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b"
+    rf"(?:[ -]*(?:{_SIZE}|in|length|diameter|width|height|across)\b)*(?:\s*\([^()]*\))?[\s.]*"
+)
+# "1, 500" is a spaced thousands separator, not a list comma.
+# Only a leading quantity is grouped ("1, 500 g"); a name ending in digits ("flour type 00, 500 g") is not.
+_SPACED_THOUSANDS = re.compile(r",\s+\d{3}(?!\d)")
+_DIMENSION = re.compile(r"(?:inch(?:es)?|cm|mm)\b")
 _CUT_SEPARATOR = re.compile(rf"(?<=\d)[ -]*(?={_CUT_DESCRIPTOR.pattern})")
 
 
@@ -202,14 +213,16 @@ def _ingredient_line(text: str) -> str:
 
 def _looks_like_ingredient(fragment: str) -> bool:
     # Recognize grouped digits for list detection while retaining the original measurement for verification.
-    candidate = re.sub(r"(?<=\d),(?=\d)", "", _ingredient_line(fragment))
+    candidate = re.sub(r"(?<=\d),\s*(?=\d{3}(?!\d))", "", _ingredient_line(fragment))
     candidate = _ATTACHED_UNIT.sub(r"\1 ", candidate)
     candidate = _CUT_SEPARATOR.sub(" ", candidate)
     match = _RANGE.fullmatch(candidate) or _SOURCE_AMOUNT.fullmatch(candidate)
     if match is None:
         return False
     rest = match.groups()[-1]
-    return (rest[0].isalnum() or rest.startswith("(")) and not _CUT_DESCRIPTOR.match(rest)
+    # A fragment that starts with a dimension ("2-inch pieces cut on the diagonal") is a prep note.
+    dimension_note = bool(_DIMENSION.match(rest))
+    return (rest[0].isalnum() or rest.startswith("(")) and not dimension_note and not _CUT_NOTE.fullmatch(rest)
 
 
 def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[str]:
@@ -219,6 +232,12 @@ def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[s
     title_end = None
     for match in re.finditer(r"(?<!\d),|,(?!\d)|[();]|\.(?=\s)", line):
         punctuation = match[0]
+        if (
+            punctuation == ","
+            and re.fullmatch(r"\s*[1-9]\d{0,2}", line[start:match.start()])
+            and _SPACED_THOUSANDS.match(line, match.start())
+        ):
+            continue
         if punctuation == "(":
             depth += 1
         elif punctuation == ")":
