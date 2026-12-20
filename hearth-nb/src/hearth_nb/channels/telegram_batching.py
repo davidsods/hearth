@@ -7,6 +7,7 @@ bots; nanobot-ai 0.4.2 exposes a FIFO bus only (no inbound batching).
 from __future__ import annotations
 
 import asyncio
+import weakref
 import contextlib
 import os
 import time
@@ -52,9 +53,56 @@ def join_inbound_text(messages: Sequence[InboundMessage]) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def telegram_prefetch_eligible(meta: dict) -> bool:
-    """Only the Telegram text adapter sets this, and only for one allowlisted message."""
-    return meta.get("prefetch_eligible") is True
+# HEA-333: browser-prefetch eligibility is bound to the identity of the exact
+# InboundMessage the Telegram text adapter published, never to metadata. A
+# ``prefetch_eligible`` metadata key (from any caller, channel or copied metadata)
+# is always stripped, and copying an eligible message's metadata onto another
+# message grants nothing. Entries disappear when the message is garbage collected.
+_ADAPTER_PREFETCH_MESSAGES: dict[
+    int, tuple[weakref.ReferenceType[InboundMessage], str, str]
+] = {}
+
+
+def _prefetch_fingerprint(message: InboundMessage) -> tuple[str, str]:
+    # The single-message merge strips each part, so compare stripped text.
+    return str(message.content or "").strip(), str(message.chat_id)
+
+
+def _store_adapter_prefetch_eligible(message: InboundMessage) -> None:
+    """Internal: bind eligibility to this exact message object and its text/chat.
+
+    Fresh grants are minted only by the strict Telegram text handler
+    (``telegram._mint_text_adapter_prefetch_eligible``); batching may only transfer
+    an existing grant via ``transfer_adapter_prefetch_eligible``.
+    """
+    key = id(message)
+
+    def _forget(_ref: weakref.ReferenceType[InboundMessage], key: int = key) -> None:
+        _ADAPTER_PREFETCH_MESSAGES.pop(key, None)
+
+    _ADAPTER_PREFETCH_MESSAGES[key] = (weakref.ref(message, _forget), *_prefetch_fingerprint(message))
+
+
+def transfer_adapter_prefetch_eligible(source: InboundMessage, target: InboundMessage) -> None:
+    """Carry an existing adapter grant from ``source`` to ``target``; never mints a new one."""
+    if telegram_prefetch_eligible(source):
+        _store_adapter_prefetch_eligible(target)
+
+
+def telegram_prefetch_eligible(message: InboundMessage) -> bool:
+    """True only for the adapter-published message (or its single-message merge), unchanged."""
+    entry = _ADAPTER_PREFETCH_MESSAGES.get(id(message))
+    return (
+        entry is not None
+        and entry[0]() is message
+        and message.channel == "telegram"
+        and entry[1:] == _prefetch_fingerprint(message)
+    )
+
+
+def strip_untrusted_prefetch_eligibility(meta: dict) -> None:
+    """Drop any ``prefetch_eligible`` metadata key; eligibility never lives in metadata."""
+    meta.pop("prefetch_eligible", None)
 
 
 def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage:
@@ -65,7 +113,10 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     meta = dict(first.metadata or {})
     meta["telegram_batched"] = len(messages) > 1
     # A batched turn is never one allowlisted message, so it never prefetches.
-    meta["prefetch_eligible"] = len(messages) == 1 and telegram_prefetch_eligible(meta)
+    # HEA-333 intended false negatives (fail-closed): batches, bold/formatted text,
+    # groups and protected content stay ineligible under the strict Telegram allowlist.
+    strip_untrusted_prefetch_eligibility(meta)
+    carry_prefetch = len(messages) == 1 and telegram_prefetch_eligible(first)
     ids: list[object] = []
     for msg in messages:
         msg_meta = msg.metadata or {}
@@ -80,7 +131,7 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     if ids:
         meta["message_ids"] = ids
         meta["message_id"] = ids[-1]
-    return InboundMessage(
+    merged = InboundMessage(
         channel=first.channel,
         sender_id=first.sender_id,
         chat_id=first.chat_id,
@@ -91,6 +142,10 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
         session_generation=first.session_generation,
         require_existing_session=first.require_existing_session,
     )
+    if carry_prefetch:
+        # Only a single-message merge keeps the adapter's proof, bound to the new object.
+        transfer_adapter_prefetch_eligible(first, merged)
+    return merged
 
 
 def is_batchable_inbound(message: InboundMessage, gate: ApprovalGate) -> bool:

@@ -68,6 +68,8 @@ from hearth_nb.channels.telegram_confirm import (
 )
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
+    _store_adapter_prefetch_eligible,
+    strip_untrusted_prefetch_eligibility,
     telegram_prefetch_eligible,
     message_batching_enabled,
     serve_inbound_batched,
@@ -394,6 +396,17 @@ _SEND_CONFIRM_DELIVERY: contextvars.ContextVar[_SendConfirmDelivery | None] = co
     "hearth_send_confirm_delivery", default=None
 )
 _BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
+
+
+# The bus message published by the current _handle_message call (task-local).
+_PUBLISHED_INBOUND: contextvars.ContextVar[InboundMessage | None] = contextvars.ContextVar(
+    "telegram_published_inbound", default=None
+)
+
+
+def _mint_text_adapter_prefetch_eligible(inbound: InboundMessage) -> None:
+    """HEA-333: the only place a fresh prefetch grant is minted (strict Telegram text handler)."""
+    _store_adapter_prefetch_eligible(inbound)
 
 
 class HearthTelegramChannel(TelegramChannel):
@@ -843,30 +856,58 @@ class HearthTelegramChannel(TelegramChannel):
         session_generation: str | None = None,
     ) -> bool:
         del sender_id, is_dm, authorization_id
+        inbound = self._build_inbound_message(
+            chat_id,
+            content,
+            media=media,
+            metadata=metadata,
+            session_key=session_key,
+            session_generation=session_generation,
+            require_existing_session=require_existing_session,
+        )
+        if inbound is None:
+            return False
+        _PUBLISHED_INBOUND.set(inbound)
+        await self.bus.publish_inbound(inbound)
+        return True
+
+    def _build_inbound_message(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        media: list[str] | None = None,
+        metadata: dict | None = None,
+        session_key: str | None = None,
+        session_generation: str | None = None,
+        require_existing_session: bool = False,
+    ) -> InboundMessage | None:
+        """Apply the chat allowlist and build the bus message; None when the chat is dropped."""
         try:
             numeric = int(str(chat_id))
         except ValueError:
-            return False
+            return None
         if not telegram_chat_allowed(
             numeric, allowed=self._allowed, unrestricted=self._unrestricted
         ):
             logger.info("dropping telegram chat_id=%s", numeric)
-            return False
+            return None
         # streaming stays off, so the bus message does not ask for early deltas.
-        await self.bus.publish_inbound(
-            InboundMessage(
-                channel=self.name,
-                sender_id=str(numeric),
-                chat_id=str(numeric),
-                content=content,
-                media=list(media or []),
-                metadata=dict(metadata or {}),
-                session_key_override=session_key,
-                session_generation=session_generation,
-                require_existing_session=require_existing_session,
-            )
+        inbound_meta = dict(metadata or {})
+        # HEA-333: only the text adapter below may vouch for prefetch eligibility.
+        strip_untrusted_prefetch_eligibility(inbound_meta)
+        inbound = InboundMessage(
+            channel=self.name,
+            sender_id=str(numeric),
+            chat_id=str(numeric),
+            content=content,
+            media=list(media or []),
+            metadata=inbound_meta,
+            session_key_override=session_key,
+            session_generation=session_generation,
+            require_existing_session=require_existing_session,
         )
-        return True
+        return inbound
 
     async def _on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if (edit := getattr(update, "edited_message", None)) is None:
@@ -960,21 +1001,30 @@ class HearthTelegramChannel(TelegramChannel):
         }
         if _is_forwarded_message(message):
             meta["telegram_forwarded"] = True
-        if _message_prefetch_eligible(message, user, int(chat_id)):
-            meta["prefetch_eligible"] = True
         if reply_to_id is not None:
             meta["reply_to_message_id"] = reply_to_id
         if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
             meta["message_thread_id"] = topic
         if reply_target_text:
             meta["reply_target_text"] = reply_target_text
-        await self._handle_message(
-            sender_id=str(getattr(user, "id", chat_id)),
-            chat_id=str(chat_id),
-            content=text,
-            metadata=meta,
-            is_dm=is_private,
-        )
+        # HEA-333: only this text handler grants prefetch eligibility, and only for a
+        # message that passes the strict allowlist here. It publishes through the shared
+        # _handle_message (so callers that wrap it still see text turns) and mints the
+        # grant for the exact message object that call published.
+        published = _PUBLISHED_INBOUND.set(None)
+        try:
+            await self._handle_message(
+                sender_id=str(getattr(user, "id", chat_id)),
+                chat_id=str(chat_id),
+                content=text,
+                metadata=meta,
+                is_dm=is_private,
+            )
+            inbound = _PUBLISHED_INBOUND.get()
+        finally:
+            _PUBLISHED_INBOUND.reset(published)
+        if inbound is not None and _message_prefetch_eligible(message, user, int(chat_id)):
+            _mint_text_adapter_prefetch_eligible(inbound)
 
     async def _process_inbound_voice(
         self, message: object, chat_id: int, voice: object
@@ -1569,7 +1619,7 @@ async def _deliver_turn_body(
             integrity_state=integrity_state,
             prior_messages=prior_messages,
             user_id=approval_user_id,
-            prefetch_eligible=telegram_prefetch_eligible(meta),
+            prefetch_eligible=telegram_prefetch_eligible(message),
         )
     except Exception:
         logger.exception("telegram turn failed")
@@ -1680,6 +1730,34 @@ def _resolve_telegram_token() -> str:
     return token
 
 
+def start_inbound_worker(
+    channel: HearthTelegramChannel,
+    settings: HearthSettings,
+    token: str,
+    gate: ApprovalGate,
+) -> asyncio.Task[None]:
+    """Start the production inbound consumer: batched coordinator when batching is on."""
+
+    async def _deliver_batched(
+        message: InboundMessage,
+        integrity_out: list | None,
+    ) -> None:
+        await deliver_turn(
+            channel,
+            settings,
+            token,
+            message,
+            integrity_out=integrity_out,
+        )
+
+    if message_batching_enabled():
+        coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched)
+        return asyncio.create_task(
+            serve_inbound_batched(channel.bus.consume_inbound, coordinator)
+        )
+    return asyncio.create_task(serve_inbound(channel, settings, token))
+
+
 async def run_telegram_bot() -> None:
     token = _resolve_telegram_token()
     install_log_redaction(token)
@@ -1715,25 +1793,7 @@ async def run_telegram_bot() -> None:
         raise RuntimeError("telegram streaming must stay off until after finalize")
     gate = approval_gate_for(settings)
 
-    async def _deliver_batched(
-        message: InboundMessage,
-        integrity_out: list | None,
-    ) -> None:
-        await deliver_turn(
-            channel,
-            settings,
-            token,
-            message,
-            integrity_out=integrity_out,
-        )
-
-    if message_batching_enabled():
-        coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched)
-        worker = asyncio.create_task(
-            serve_inbound_batched(channel.bus.consume_inbound, coordinator)
-        )
-    else:
-        worker = asyncio.create_task(serve_inbound(channel, settings, token))
+    worker = start_inbound_worker(channel, settings, token, gate)
     loop = asyncio.get_running_loop()
 
     def _request_stop() -> None:

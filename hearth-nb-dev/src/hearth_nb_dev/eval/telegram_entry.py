@@ -103,6 +103,7 @@ async def run_eval_telegram_turn(
                     id = chat_id
                     username = None
                     first_name = "Eval"
+                    is_bot = False  # HEA-333: synthetic eval sender is the private chat owner, a human.
 
                 class _Message:
                     message_id = 1
