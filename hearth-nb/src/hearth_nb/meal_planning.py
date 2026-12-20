@@ -343,6 +343,32 @@ def _recipe_ingredients(source: str) -> tuple[list[tuple[tuple[_Key, ...], str, 
     return groups, skipped
 
 
+def _verified_grouped_inline_recipe(source: str) -> str | None:
+    """Use only verified recipe rows for grouped ranges and titled grouped amounts."""
+    groups, skipped = _recipe_ingredients(source)
+    if not groups or any(not quantified for _, _, quantified, _ in groups):
+        return None
+
+    grouped = re.compile(
+        rf"(?:{_RANGE_AMOUNT}{_RANGE_SEPARATOR})?{_GROUP_HEAD}, +[0-9]{{3}}(?![0-9])"
+    )
+    grouped_range = any(is_range and grouped.match(line) for _, line, _, is_range in groups)
+    title_end = re.search(r"\.(?=\s)", source)
+    titled_grouped_amount = (
+        title_end is not None
+        and _is_recipe_title(source[:title_end.start()])
+        and any(grouped.match(line) for line in skipped)
+    )
+    if not grouped_range and not titled_grouped_amount:
+        return None
+
+    rows = []
+    for keys, _, _, _ in groups:
+        amount, unit, name = keys[0]
+        rows.append([str(amount) if amount is not None else "", unit, name])
+    return json.dumps({"dinners": [], "ingredients": rows})
+
+
 def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[str], list[str], list[str]]:
     raw = re.sub(r"^<think>.*?</think>", "", raw.strip(), flags=re.S).strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.S | re.I)
@@ -461,23 +487,26 @@ async def run_meal_turn(
             if not serves or not int(serves[1] or serves[2]) or not 1 <= request.servings <= 100:
                 return "Please include the recipe's original serving count and a target of 1 to 100 servings."
             scale = Fraction(request.servings, int(serves[1] or serves[2]))
-        task = (
-            f"Suggest exactly {request.dinners} distinct dinners and combine their grocery ingredients."
-            if request.dinners else
-            "Extract only ingredients from separate lines or an inline ingredient list. "
-            "Copy ingredient names and units verbatim "
-            "and use original quantities (convert mixed numbers to improper fractions). "
-            "Return an empty dinners array."
-        )
-        response = await asyncio.wait_for(provider.chat(messages=[
-            {"role": "system", "content": _RULES + task},
-            {"role": "user", "content": json.dumps({
-                "source_data": source, "saved_preferences": redact_secrets(memory.format_preferences_block())[:2500],
-            }, ensure_ascii=False)},
-        ]), timeout=60)
-        if response.finish_reason != "stop" or response.tool_calls:
-            return _FAILURE
-        names, items, notes = _decode(response.content or "", request.dinners or 0, scale, source)
+        raw = _verified_grouped_inline_recipe(source) if request.inline and not request.dinners else None
+        if raw is None:
+            task = (
+                f"Suggest exactly {request.dinners} distinct dinners and combine their grocery ingredients."
+                if request.dinners else
+                "Extract only ingredients from separate lines or an inline ingredient list. "
+                "Copy ingredient names and units verbatim "
+                "and use original quantities (convert mixed numbers to improper fractions). "
+                "Return an empty dinners array."
+            )
+            response = await asyncio.wait_for(provider.chat(messages=[
+                {"role": "system", "content": _RULES + task},
+                {"role": "user", "content": json.dumps({
+                    "source_data": source, "saved_preferences": redact_secrets(memory.format_preferences_block())[:2500],
+                }, ensure_ascii=False)},
+            ]), timeout=60)
+            if response.finish_reason != "stop" or response.tool_calls:
+                return _FAILURE
+            raw = response.content or ""
+        names, items, notes = _decode(raw, request.dinners or 0, scale, source)
         lines = [f"{i}. {name}" for i, name in enumerate(names, 1)]
         if items:
             heading = f"Ingredients for {request.servings} servings" if request.servings else "Ingredients"
