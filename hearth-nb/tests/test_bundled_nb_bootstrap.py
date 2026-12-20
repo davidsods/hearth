@@ -186,11 +186,16 @@ def test_checkout_dispatch_tolerates_older_checkout_without_cleanup_helper(tmp_p
 
     checkout_lib = tmp_path / "older checkout" / "scripts" / "lib"
     checkout_lib.mkdir(parents=True)
-    old_lib = subprocess.check_output(
-        ["git", "-C", str(_SCRIPTS.parent), "show", "origin/main:scripts/lib/hearth-nb-python.sh"],
+    # Fixed inline stand-in for a pre-HEA-377 library: defines no cleanup helper.
+    old_lib = (
+        "#!/usr/bin/env bash\n"
+        "# Older checkout library without the HEA-377 stale action_fixture cleanup helper.\n"
+        "hearth_nb_require_python() {\n"
+        "  :\n"
+        "}\n"
     )
-    assert b"hearth_nb_remove_stale_action_fixture" not in old_lib
-    (checkout_lib / "hearth-nb-python.sh").write_bytes(old_lib)
+    assert "hearth_nb_remove_stale_action_fixture" not in old_lib
+    (checkout_lib / "hearth-nb-python.sh").write_text(old_lib, encoding="utf-8")
 
     result = subprocess.run(
         _install_dev_dispatch_command(),

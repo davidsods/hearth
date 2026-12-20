@@ -175,6 +175,23 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
                         aliases[scope].setdefault(target.id, set())
                     assignments.append((scope, target.id, node.value))
 
+    # Parameter defaults are evaluated in the enclosing scope, so a default that
+    # names a tracked alias binds that alias to the parameter inside the function.
+    defaults = []
+    for node in nodes:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        positional = [*node.args.posonlyargs, *node.args.args]
+        paired = list(zip(positional[len(positional) - len(node.args.defaults):], node.args.defaults))
+        paired += [(arg, default) for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults)
+                   if default is not None]
+        if not paired:
+            continue
+        _, outer = _enclosing_scope(node, parents)
+        while isinstance(outer, ast.ClassDef):
+            _, outer = _enclosing_scope(outer, parents)
+        defaults += [(node, outer, arg.arg, default) for arg, default in paired]
+
     # Imports and other bindings made through declarations belong to their owner.
     for scope, names in declarations.items():
         for name in names:
@@ -192,6 +209,17 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
             if found:
                 owner = binding_scope(scope, name) if name in declarations.get(scope, {}) else scope
                 bound = aliases[owner].setdefault(name, set())
+                if not found.issubset(bound):
+                    bound.update(found)
+                    changed = True
+
+    changed = True
+    while changed:
+        changed = False
+        for function, outer, name, default in defaults:
+            found = proof_vars(default, outer)
+            if found:
+                bound = aliases[function].setdefault(name, set())
                 if not found.issubset(bound):
                     bound.update(found)
                     changed = True
@@ -262,6 +290,10 @@ def test_only_real_telegram_path_binds_sender_proof_contextvars() -> None:
                     x = _APPROVAL_USER_ID
                 x.set(user)"""),
         "x = _APPROVAL_USER_ID\nclass Binder:\n    x = x\n    x.set(user)",
+        "from hearth_nb.approvals import _APPROVAL_USER_ID as proof\ndef bind(proof=proof):\n    proof.set(user)",
+        "proof = _APPROVAL_USER_ID\ndef bind(x=proof):\n    x.set(user)",
+        "proof = _APPROVAL_USER_ID\ndef bind(*, x=proof):\n    x.set(user)",
+        "def outer():\n    proof = _APPROVAL_USER_ID\n    def bind(proof=proof):\n        proof.set(user)",
     ],
 )
 def test_proof_setter_findings_detect_aliases(source: str) -> None:
