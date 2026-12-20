@@ -54,7 +54,7 @@ from hearth_nb.app import (
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.approvals import (
-    ApprovalGate, SendApprovalReshow, _BrowserCallbackRefusal, _FORGED_MESSAGE, _TELEGRAM_CALLBACK_PROOF,
+    ApprovalGate, PendingAction, SendApprovalReshow, _BrowserCallbackRefusal, _FORGED_MESSAGE, _TELEGRAM_CALLBACK_PROOF,
     _TELEGRAM_REPLY_IDS, pending_approval_owner_user_id, resolve_approval_reply,
 )
 from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
@@ -260,6 +260,11 @@ _CALENDAR_CONFIRM_IDS: contextvars.ContextVar[list[tuple[str, int]] | None] = co
     "hearth_calendar_confirm_ids",
     default=None,
 )
+# Successful text chunks from one calendar confirmation send.
+_CALENDAR_CONFIRM_CHUNKS: contextvars.ContextVar[list[tuple[str, int | None, bool]] | None] = contextvars.ContextVar(
+    "hearth_calendar_confirm_chunks",
+    default=None,
+)
 
 
 def _collect_calendar_confirm_chunk(ids: list[tuple[str, int]], gate: ApprovalGate, chat_id: int, text: str, message_id: int) -> None:
@@ -272,14 +277,78 @@ def _collect_calendar_confirm_chunk(ids: list[tuple[str, int]], gate: ApprovalGa
         ids.append((str(pending.action_id), message_id))
 
 
-async def _send_recording_calendar_confirms(channel: TelegramChannel, msg: OutboundMessage, approval_id: str) -> list[int]:
-    """Send ``msg``; return IDs of chunks that carried this calendar confirm."""
-    token = _CALENDAR_CONFIRM_IDS.set([])
+async def _send_recording_calendar_confirms(
+    channel: HearthTelegramChannel,
+    msg: OutboundMessage,
+    approval_id: str,
+    *,
+    pending: PendingAction | None = None,
+    user_id: str = "",
+    reshow: bool = False,
+) -> list[int]:
+    """Return HEA-351 receipts and save any keyboard-free targets for typed replies."""
+    gate = _TELEGRAM_DELIVERY_GATE.get()
+    prompt = ""
+    if (
+        gate is not None
+        and pending is not None
+        and pending.action_id == approval_id
+        and pending.action_type in CALENDAR_APPROVAL_TOOLS
+        and pending_approval_owner_user_id(pending) == user_id
+    ):
+        prompt = msg.content.strip() if reshow else str(pending.payload.get("confirm_prompt") or "").strip()
+    chunks: list[tuple[str, int | None, bool]] | None = [] if prompt and prompt in msg.content else None
+    chunks_token = _CALENDAR_CONFIRM_CHUNKS.set(chunks)
+    receipts: list[tuple[str, int]] = []
+    receipts_token = _CALENDAR_CONFIRM_IDS.set(receipts)
     try:
         await channel.send(msg)
-        return [mid for aid, mid in _CALENDAR_CONFIRM_IDS.get() or () if aid and aid == approval_id]
     finally:
-        _CALENDAR_CONFIRM_IDS.reset(token)
+        _CALENDAR_CONFIRM_CHUNKS.reset(chunks_token)
+        _CALENDAR_CONFIRM_IDS.reset(receipts_token)
+    if gate is not None and chunks and not any(keyboard for _, _, keyboard in chunks):
+        body = msg.content
+        if msg.buttons:
+            body = f"{body}\n\n{channel._buttons_as_text(msg.buttons)}"
+        targets = _calendar_typed_reply_targets(body, prompt, chunks, reshow=reshow)
+        if targets:
+            try:
+                gate.mark_confirm_delivered(
+                    approval_id, chat_id=msg.chat_id, user_id=user_id,
+                    message_ids=targets, typed_calendar_reply=True,
+                )
+            except Exception:
+                logger.exception("calendar typed reply receipt skipped")
+    return [mid for aid, mid in receipts if aid and aid == approval_id]
+
+
+def _calendar_typed_reply_targets(
+    body: str, prompt: str, chunks: list[tuple[str, int | None, bool]], *, reshow: bool,
+) -> list[int]:
+    if len(chunks) < 2 and not reshow:
+        return []
+    split = telegram_runtime._split_telegram_markdown
+    limit = telegram_runtime.TELEGRAM_MAX_MESSAGE_LEN
+    texts = [text for text, _, _ in chunks]
+    if split(body, limit) != texts:
+        return []
+    targets: set[int] = set()
+    for match in re.finditer(re.escape(prompt), body):
+        edges = []
+        # Change one character at a time without moving Telegram's split points.
+        for offset in (match.start(), match.end() - 1):
+            marker = "?" if body[offset] == "!" else "!"
+            marked = split(body[:offset] + marker + body[offset + 1:], limit)
+            edge = next((i for i, (text, probe) in enumerate(zip(texts, marked)) if text != probe), None)
+            if edge is None:
+                return []
+            edges.append(edge)
+        if reshow or edges[0] < edges[1]:
+            targets.update(range(edges[0], edges[1] + 1))
+    return [
+        mid for i, (_, mid, _) in enumerate(chunks)
+        if i in targets and type(mid) is int and mid > 0
+    ]
 
 
 def _send_prompt_chunks(content: str, prompt: str) -> tuple[tuple[str, ...], tuple[tuple[str, bool], ...]]:
@@ -585,6 +654,9 @@ class HearthTelegramChannel(TelegramChannel):
                     _collect_calendar_confirm_chunk(calendar_ids, gate, chat_id, text, message_id)
                 except Exception:
                     logger.exception("calendar confirm receipt skipped")
+            calendar_chunks = _CALENDAR_CONFIRM_CHUNKS.get()
+            if calendar_chunks is not None:
+                calendar_chunks.append((text, message_id, reply_markup is not None))
             if draft_id and isinstance(message_id, int):
                 await asyncio.to_thread(
                     record_draft_confirmation, str(chat_id), self._settings.data_dir, draft_id, message_id,
@@ -1595,6 +1667,13 @@ async def _deliver_turn_body(
                 pending_for_confirm is not None
                 and pending_for_confirm.action_type in BROWSER_APPROVAL_TOOLS | {"send_outbound_message"}
             )
+            calendar_reshow = (
+                confirmation is None
+                and pending_before is not None
+                and pending_before.action_type in CALENDAR_APPROVAL_TOOLS
+                and pending_before.action_id == confirm_approval_id
+                and decision.startswith("I still need an explicit yes or no before I (")
+            )
             try:
                 calendar_ids = await _send_recording_calendar_confirms(
                     channel,
@@ -1607,6 +1686,9 @@ async def _deliver_turn_body(
                         if send_confirm else {},
                     ),
                     confirm_approval_id,
+                    pending=pending_for_confirm,
+                    user_id=approval_user_id,
+                    reshow=calendar_reshow,
                 )
             except Exception:
                 logger.exception("telegram approval reply send failed")
@@ -1744,6 +1826,8 @@ async def _deliver_turn_body(
                 if send_confirm else {},
             ),
             confirm_approval_id,
+            pending=pending_for_confirm,
+            user_id=approval_user_id,
         )
     except Exception:
         logger.exception("telegram turn reply send failed")

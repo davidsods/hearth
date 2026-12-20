@@ -558,11 +558,12 @@ class ApprovalsStore:
         user_id: str,
         delivered_at: str,
         message_ids: list[int] | None = None,
+        typed_calendar_reply: bool = False,
     ) -> bool:
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             raw = self._conn.execute(
-                "SELECT extra_json, status, chat_id, user_id, tool FROM approvals WHERE id=?",
+                "SELECT extra_json, status, chat_id, user_id, tool, expires_at FROM approvals WHERE id=?",
                 (str(approval_id),),
             ).fetchone()
             if raw is None:
@@ -581,7 +582,18 @@ class ApprovalsStore:
                 if not message_ids or not user_id:
                     return False
                 delivered_at = _browser_now().isoformat(timespec="microseconds")
-            if not self.record_confirm_delivery(extra, delivered_at, message_ids):
+            if typed_calendar_reply:
+                # A keyboard-free reply target does not change the original delivery state.
+                # The approval can expire while Telegram is sending the chunks.
+                if (
+                    raw["tool"] not in CALENDAR_APPROVAL_TOOLS
+                    or not message_ids
+                    or _utc_now() >= _parse_iso(raw["expires_at"])
+                ):
+                    return False
+                ids = extra.get("calendar_typed_reply_message_ids", [])
+                extra["calendar_typed_reply_message_ids"] = list(dict.fromkeys([*ids, *message_ids]))
+            elif not self.record_confirm_delivery(extra, delivered_at, message_ids):
                 return False
             cur = self._conn.execute(
                 "UPDATE approvals SET extra_json=? WHERE id=? AND (status=? OR ?) "

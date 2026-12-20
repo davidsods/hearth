@@ -80,6 +80,7 @@ _PAYLOAD_META_KEYS = frozenset({
     "confirm_message_id",
     "send_confirm_delivered_message_id",
     "send_confirm_message_ids",
+    "calendar_typed_reply_message_ids",
     "confirm_prompt",
     "_hearth_shortcut_approved",
     "_hearth_send_delivery_token",
@@ -399,6 +400,24 @@ def pending_approval_owner_user_id(pending: PendingAction) -> str:
     if owner:
         return owner
     return str(pending.payload.get("_hearth_approval_user_id") or "").strip()
+
+
+def _matches_calendar_typed_reply(pending: PendingAction, text: str, reply_to: int) -> bool:
+    proof = _TELEGRAM_REPLY_IDS.get()
+    if not (
+        pending.action_type in CALENDAR_APPROVAL_TOOLS
+        and reply_to in pending.payload.get("calendar_typed_reply_message_ids", ())
+        and proof is not None
+        and proof[1] == reply_to
+        and type(proof[0]) is int
+        and proof[0] > 0
+        and pending_approval_owner_user_id(pending) == _APPROVAL_USER_ID.get()
+    ):
+        return False
+    if text.strip().lower() in {"yes", "no"}:
+        return True
+    decision = parse_bound_confirmation(text)
+    return decision is not None and decision[1] == pending.action_id
 
 
 def acting_user_may_change_pending_send(pending: PendingAction, acting_user_id: str) -> bool:
@@ -796,8 +815,9 @@ class ApprovalGate:
         chat_id: str,
         user_id: str | None = None,
         message_ids: list[int] | None = None,
+        typed_calendar_reply: bool = False,
     ) -> bool:
-        """Record successful delivery of a confirmation (Telegram: its closing chunk ids)."""
+        """Record delivery or add keyboard-free Telegram targets for typed calendar replies."""
         if not approval_id:
             return False
         delivered_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -812,6 +832,7 @@ class ApprovalGate:
                 user_id=uid,
                 delivered_at=delivered_at,
                 message_ids=message_ids,
+                typed_calendar_reply=typed_calendar_reply,
             )
 
         if _try_store(self._organize_store):
@@ -819,7 +840,7 @@ class ApprovalGate:
         if self._persisted and self._store is not None:
             if _try_store(self._store):
                 return True
-        if not self._persisted and self._memory is not None:
+        if not typed_calendar_reply and not self._persisted and self._memory is not None:
             return self._memory.mark_confirm_delivered_if_pending(
                 str(approval_id),
                 chat_id=chat_id,
@@ -1419,7 +1440,16 @@ class ApprovalGate:
                 return BROWSER_APPROVAL_EXPIRED
             return _BROWSER_CANCELLED_MESSAGE if kind == "ok" and row else _FORGED_MESSAGE
         if reply_to is not None and pending and pending.action_type != "send_outbound_message" and parse_bound_confirmation(text) is not None:
-            if reply_to not in pending.payload.get("send_confirm_message_ids", ()) and str(reply_to) != str(pending.payload.get("confirm_message_id")):
+            if (
+                reply_to not in pending.payload.get("send_confirm_message_ids", ())
+                and str(reply_to) != str(pending.payload.get("confirm_message_id"))
+                and not (
+                    not telegram_callback
+                    and telegram_message_ids == _TELEGRAM_REPLY_IDS.get()
+                    and str(user_id) == _APPROVAL_USER_ID.get()
+                    and _matches_calendar_typed_reply(pending, text, reply_to)
+                )
+            ):
                 return _APPROVAL_CHANGED_MESSAGE
         if (
             telegram_message_ids is not None
@@ -1484,7 +1514,8 @@ class ApprovalGate:
             if pending and pending.action_type in BROWSER_APPROVAL_TOOLS:
                 return pending.action_id
             if pending is None or (reply_to not in pending.payload.get("send_confirm_message_ids", ())
-                                   and str(reply_to) != str(pending.payload.get("confirm_message_id"))):
+                                   and str(reply_to) != str(pending.payload.get("confirm_message_id"))
+                                   and not _matches_calendar_typed_reply(pending, text, reply_to)):
                 return store.browser_confirmation_id(chat_id, None, replaced=True)
         if decision and decision[1]:
             row = store.get_by_id(decision[1])
