@@ -1275,8 +1275,22 @@ def _leave_to_agent(text: str) -> bool:
         return True
     if user_message_needs_mac_tools(stripped):
         return True
-    if _TRANSLATION_TAIL.search(stripped) or _SAY_IN_LANGUAGE.search(stripped):
+    if _SAY_IN_LANGUAGE.search(stripped):
         return True
+    tail = _TRANSLATION_TAIL.search(stripped)
+    if tail:
+        # In an explicit clock conversion, "in London" is a destination, not
+        # a requested reply language. Preserve every other translation guard.
+        phrase = tail.group().strip().rstrip("?").strip()
+        preposition, destination = phrase.split(maxsplit=1)
+        conversion = _TIME_CONVERT.match(stripped)
+        if not (
+            preposition.lower() == "in"
+            and conversion is not None
+            and _CLOCK.match(conversion.group("body"))
+            and _parse_zone_phrase(destination) is not None
+        ):
+            return True
     return False
 
 
