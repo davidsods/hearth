@@ -68,6 +68,14 @@ def test_recipe_line_splitting_for_review_minors():
         "1", "lb", "potatoes, 2-inch pieces (roughly chopped)",
     ),
     ("1 lb carrots, 2 inches in length, 2 eggs", "1", "lb", "carrots, 2 inches in length"),
+    (
+        "1 lb carrots, 2-inch pieces cut on the diagonal, 2 eggs",
+        "1", "lb", "carrots, 2-inch pieces cut on the diagonal",
+    ),
+    (
+        "1 lb carrots, 2 inches long and 1 inch wide, 2 eggs",
+        "1", "lb", "carrots, 2 inches long and 1 inch wide",
+    ),
 ])
 def test_cut_notes_with_trailing_size_words_or_parentheses_stay_attached(model, recipe, amount, unit, name):
     model.chat.return_value = _output([], [[amount, unit, name], ["2", "", "eggs"]])

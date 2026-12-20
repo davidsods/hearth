@@ -203,6 +203,7 @@ _CUT_NOTE = re.compile(
 # "1, 500" is a spaced thousands separator, not a list comma.
 # Only a leading quantity is grouped ("1, 500 g"); a name ending in digits ("flour type 00, 500 g") is not.
 _SPACED_THOUSANDS = re.compile(r",\s+\d{3}(?!\d)")
+_DIMENSION = re.compile(r"(?:inch(?:es)?|cm|mm)\b")
 _CUT_SEPARATOR = re.compile(rf"(?<=\d)[ -]*(?={_CUT_DESCRIPTOR.pattern})")
 
 
@@ -219,7 +220,9 @@ def _looks_like_ingredient(fragment: str) -> bool:
     if match is None:
         return False
     rest = match.groups()[-1]
-    return (rest[0].isalnum() or rest.startswith("(")) and not _CUT_NOTE.fullmatch(rest)
+    # A fragment that starts with a dimension ("2-inch pieces cut on the diagonal") is a prep note.
+    dimension_note = bool(_DIMENSION.match(rest))
+    return (rest[0].isalnum() or rest.startswith("(")) and not dimension_note and not _CUT_NOTE.fullmatch(rest)
 
 
 def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[str]:
