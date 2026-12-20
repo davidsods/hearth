@@ -57,7 +57,7 @@ _MODEL_RESULT_LIMIT = 4_000
 def _model_result_limit(scope: BrowserHostScope) -> int:
     """The runner's tool-result cap; never above the 4,000 chars Hearth configures."""
     limit = scope.tool_result_char_limit
-    if limit is None or limit <= 0:
+    if not isinstance(limit, int) or limit <= 0:
         return _MODEL_RESULT_LIMIT
     return min(limit, _MODEL_RESULT_LIMIT)
 
@@ -123,28 +123,44 @@ def _list_page_links(
     if not state.links:
         return None, 0
     prefix = f"{text}\n\nLinks:\n" if text else ""
-    remaining = _MODEL_RESULT_LIMIT - len(wrap_browser_page_for_tool(state.url, "-")) + 1
+    # HEA-402: budget against the effective runner cap so every listed row reaches the model.
+    limit = _model_result_limit(scope)
+    remaining = limit - len(wrap_browser_page_for_tool(state.url, "-")) + 1
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
-    if remaining < len(max_notice):
-        if text:
-            return f"{wrap_browser_page_for_tool(state.url, text)}\n\n{max_notice}", 0
-        return max_notice, 0
-    remaining -= len(max_notice) + 1
-    lines: list[str] = []
-    shown: list[str] = []
+    candidates: list[tuple[str, str, int]] = []
     for href, label in state.links:
         # HEA-346: scrub labels like page text; a trailing "?" or "#" would eat the ": " separator.
         safe_label = " ".join(sanitize_browser_text(label).split()).rstrip("?#").strip() or "(link)"
         line = f"- {safe_label}: {href}"
-        if len(line) + 1 > remaining or sanitize_document_text(line) != line:
-            continue
-        remaining -= len(line) + 1
-        lines.append(f"- {safe_label}: {browser_display_url(href)}")
-        shown.append(href)
-    if omitted := len(state.links) - len(shown):
+        if sanitize_document_text(line) == line:
+            candidates.append((href, f"- {safe_label}: {browser_display_url(href)}", len(line) + 1))
+
+    def pack(budget: int) -> list[tuple[str, str]]:
+        listing: list[tuple[str, str]] = []
+        for href, line, size in candidates:
+            if size <= budget:
+                budget -= size
+                listing.append((href, line))
+        return listing
+
+    # Reserve space for the omission notice only when at least one link will be omitted.
+    listing = pack(remaining + 1)
+    if len(listing) != len(state.links):
+        listing = pack(remaining - len(max_notice) - 1)
+    if not listing:
+        if text:
+            # Keep the ordinary page read; add the notice only if it fits within the cap.
+            page = wrap_browser_page_for_tool(state.url, text)
+            with_notice = f"{page}\n\n{max_notice}"
+            # A page read already over the cap is offloaded either way; keep its notice.
+            return (page if len(page) <= limit < len(with_notice) else with_notice), 0
+        return max_notice, 0
+    lines = [line for _, line in listing]
+    if omitted := len(state.links) - len(listing):
         lines.append(f"({omitted} more links omitted)")
     body = wrap_browser_page_for_tool(state.url, prefix + "\n".join(lines))
+    shown = [href for href, _ in listing]
     if shown:
         # HEA-346: a link counts as shown only if its exact href survived the page scrubber in a row.
         rows = [row for row in body.splitlines() if row.startswith("- ")]
@@ -188,10 +204,9 @@ async def _execute_page_tool(
         if tool == "browser_extract":
             raw_text, source_text = _extract_fragment(state.html, raw_text, query=query, selector=selector)
             if not raw_text:
-                # HEA-332: one observation per call, so keep acquisition's filtered outcome.
-                observation = replace(
-                    observation, outcome="filtered" if acquired.outcome == "filtered" else "failed"
-                )
+                # The current turn may have no other observation of a carried-over page.
+                outcome = acquired.outcome if acquired.outcome in {"filtered", "no_text"} else "failed"
+                observation = replace(observation, outcome=outcome)
                 return ToolResult("TOOL_ERROR: browser_extract found no matching text.")
 
         body, link_count = None, 0
