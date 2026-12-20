@@ -486,11 +486,3 @@ def test_hea376_deterministic_mode_unchanged(
     )
 
     assert route.turn_intent == classify_turn_intent(text)
-
-
-def test_hea376_router_prompt_covers_narrowing_and_cancel() -> None:
-    from hearth_nb.intent_router_ollama import router_prompt
-
-    prompt = router_prompt()
-    for phrase in ("Multi-part messages", "Don't search for red cars", "cancels the lookup"):
-        assert phrase in prompt

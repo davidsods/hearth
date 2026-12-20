@@ -40,16 +40,6 @@ _ROUTER_PROMPT = (
     "'Look up what \'search our chat\' means' -> web_research. "
     "'Who wrote Hamlet? Look it up.' -> web_research. "
     "'Look up reviews of backup apps that run on my Mac' -> web_research. "
-    # HEA-376: multi-clause lookup narrowing vs cancellation.
-    "Multi-part messages: read every sentence and follow the user's final instruction. "
-    "A later 'Don't search for X' that excludes only part of the topic still wants the web "
-    "search: answer web_research. A later 'Don't look it up' or 'Don't search for' the same "
-    "thing cancels the lookup: answer question_no_tools. If the final instruction sends you "
-    "to our chat, notes, files, or another private place, answer question_no_tools. "
-    "Examples: 'Search the web for used cars. Don't search for red cars.' -> web_research. "
-    "'Look up used cars. Don't search for used cars.' -> question_no_tools. "
-    "'Look it up on the web. Don't look it up.' -> question_no_tools. "
-    "'Look it up on the web. Don't look it up. Check our notes instead.' -> question_no_tools. "
     "Respond with JSON only."
 )
 # HEA-97: with calendar writes on, a create/move request the rules missed must not
