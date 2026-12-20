@@ -566,7 +566,31 @@ def main() -> None:
         raise SystemExit(run_capture(raw[1:]))
     from hearth_daemon.eval.__main__ import main as daemon_eval_main
 
-    daemon_eval_main(_ensure_engine_nb(raw))
+    if "--reliability-report" not in raw:
+        daemon_eval_main(_ensure_engine_nb(raw))
+        return
+
+    import hearth_daemon.eval.__main__ as daemon_eval
+    from hearth_nb_dev.eval.reliability_report import format_reliability_report
+
+    raw = [arg for arg in raw if arg != "--reliability-report"]
+    evaluate = daemon_eval.evaluate_dataset
+
+    async def evaluate_with_report(*args, **kwargs):
+        result = await evaluate(*args, **kwargs)
+        # Supplemental output only; invalid reporting input must not replace
+        # the original eval and gate outcome.
+        try:
+            print(format_reliability_report(result[1]), flush=True)
+        except ValueError as exc:
+            print(f"Reliability report unavailable: {exc}", file=sys.stderr)
+        return result
+
+    daemon_eval.evaluate_dataset = evaluate_with_report
+    try:
+        daemon_eval_main(_ensure_engine_nb(raw))
+    finally:
+        daemon_eval.evaluate_dataset = evaluate
 
 
 if __name__ == "__main__":
