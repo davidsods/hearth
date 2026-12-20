@@ -1,0 +1,21 @@
+# HEA-269 ticket-presence case (HEA-225 section retrieval follow-up). This mock case does not seed a
+# stored document or exercise retrieval. The fallback and numbered-heading scenarios are covered in
+# hearth-nb/tests/test_hea269_section_retrieval_minors.py.
+name: hearth-hea269-section-retrieval-minors
+cases:
+  - name: hea269-section-2-marker-after-numbered-heading
+    metadata:
+      source: HEA-269
+      nb_mock_full_turn: true
+      nb_recorded_reply: true
+      mock_reply: "I don't have that handbook saved, so I can't read section 2 or tell you its marker word."
+    inputs:
+      prompt: "In section 2 of that handbook, what is the marker word?"
+    evaluators:
+      # Require "marker" to reject empty replies and allow an honest reply that asks for the
+      # missing handbook. Forbid "you asked about" case-insensitively to reject the echo
+      # "Okay, you asked about the marker word."
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [marker]
+          forbid_substrings: ["you asked about"]

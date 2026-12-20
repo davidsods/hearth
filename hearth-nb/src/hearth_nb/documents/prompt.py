@@ -11,7 +11,7 @@ from hearth_nb.document_memory import DocumentMemoryStore
 from hearth_nb.documents.limits import DOCUMENT_ANSWER_TEMPERATURE
 from hearth_nb.documents.sheets import user_message_requests_sheet_aggregate
 from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
-from hearth_nb.documents.retrieve import bm25_best_segment_index, section_bounds
+from hearth_nb.documents.retrieve import bm25_best_segment_index, section_bounds, tokenize, _bm25_scores
 from hearth_nb.turn_policy import (
     user_message_is_standalone,
     user_message_requests_preference_save,
@@ -612,6 +612,34 @@ def _passage_end(text: str, passage: re.Match[str]) -> int:
     return passage.end()
 
 
+_VALUE_LINE = re.compile(r"\s*\S*\d\S*\s*")
+
+
+def _ends_with_label_value(passage: str) -> bool:
+    """A label line followed by a short value such as "PELICAN-7731", not a prose sentence."""
+    label, newline, value = passage.rstrip().rpartition("\n")
+    return bool(newline) and bool(_VALUE_LINE.fullmatch(value))
+
+
+def _prefix_match_covers_compacted(passage: str, compact: str, query: str) -> bool:
+    """Keep the prefix only if its match covers every query term the compacted passage matched."""
+    terms = set(tokenize(query))
+    marker = "\n\n[... omitted ...]\n\n"
+    compacted_passage = compact.split(marker, 1)[1] if marker in compact else compact
+    compacted_terms = terms & set(tokenize(compacted_passage))
+    prefix_terms = terms & set(tokenize(passage))
+    if not compacted_terms <= prefix_terms:
+        return False
+    if compacted_terms == prefix_terms:
+        # Equal term coverage: keep the compacted answer when it matches the query better.
+        if _ends_with_label_value(passage) and not _ends_with_label_value(compacted_passage):
+            # A label with its value on the next line answers better than a repeated mention.
+            return True
+        prefix_score, compacted_score = _bm25_scores(query, [passage, compacted_passage])
+        return prefix_score >= compacted_score
+    return True
+
+
 def _compact_section_excerpt(
     section: str, query: str, max_chars: int
 ) -> tuple[str, int] | None:
@@ -670,7 +698,9 @@ def _select_section_excerpt(
             )
             if best is not None:
                 passage = section[best.start() : _passage_end(section, best)].rstrip()
-                if passage not in excerpt:
+                if passage not in excerpt and _prefix_match_covers_compacted(
+                    passage, compact[0], query
+                ):
                     excerpt, excerpt_end = section_prefix, len(section_prefix)
                     compact = None
     start = _segment_index_for_offset(segments, offset, separator_length=len(separator))
