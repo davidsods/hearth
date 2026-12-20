@@ -52,15 +52,24 @@ _FILTERED_COUNT = re.compile(
     r"(?:(?:are|were|is)\s+)?(?:listed|shown|included)"
     r"(?:\s+(?:here|there))?(?:\s+(?:in|on)\s+(?:this|the|that)\s+"
     r"(?:spreadsheet|sheet|file|table|workbook|xlsx|csv))?"
-    r"(?:\s+in\s+(?:the\s+)?[\"'\u201c]?(?P<column>[^\"'\u201c\u201d?]+?)[\"'\u201d]?\s+column)?"
+    r"(?:\s+in\s+(?:the\s+)?(?P<column>\"[^\"]+\"|'[^']+'|\u201c[^\u201d]+\u201d|[^\"'\u201c\u201d?]+?)\s+column)?"
     r"\s*[?.!]*\s*$",
     re.IGNORECASE,
 )
-# "Do not count the gadgets listed." / "skip counting ..." is not a count request.
+# Classify each clause independently so a skipped count cannot veto a later request,
+# or leak an aggregate keyword (e.g. "Total") to the legacy matcher.
 _COUNT_NEGATED = re.compile(
-    r"\b(?:do\s+not|don['\u2019]?t|never|skip|stop|avoid)\s+(?!forget\b)(?:[\w,]+\s+){0,5}?count(?:ing)?\b",
+    r"\b(?:do\s+not|don['\u2019]?t|never|skip|stop|avoid)[\s,]+(?!forget\b)"
+    r"(?:[\w,]+[\s,]+){0,8}?(?:count(?:ing)?|how\s+many|number\s+of)\b",
     re.IGNORECASE,
 )
+_COUNT_QUESTION = re.compile(
+    r"(?:^|[.?!;]\s+)(?:(?:please|kindly)\s+)?(?:(?:can|could|would)\s+you\s+)?"
+    r"(?:please\s+)?(?:tell\s+me\s+)?(?:how\s+many|number\s+of)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_BREAK = re.compile(r"(?<=[.?!;])\s+")
+_USE_ARTICLE = re.compile(r"^use\s+(?:the|this|that)\s+article[.!?;]?$", re.IGNORECASE)
 _FILTERED_COUNT_GENERIC = frozenset(
     {
         "row", "rows", "column", "columns", "item", "items", "entry", "entries",
@@ -123,27 +132,29 @@ def is_macro_spreadsheet(filename: str) -> bool:
     return Path(filename or "").suffix.lower() in _XLSM_SUFFIXES
 
 
+def _sheet_request_text(text: str) -> str:
+    clauses = _CLAUSE_BREAK.split((text or "").strip())
+    if any(_USE_ARTICLE.fullmatch(clause) for clause in clauses):
+        return ""
+    return " ".join(clause for clause in clauses if not _COUNT_NEGATED.search(clause))
+
+
 def user_message_requests_sheet_aggregate(text: str) -> bool:
-    stripped = (text or "").strip()
+    stripped = _sheet_request_text(text)
     if not stripped:
         return False
     if _GROUP_MAX.search(stripped):
         return True
-    if _COUNT.search(stripped) and not _COUNT_NEGATED.search(stripped):
+    if _COUNT.search(stripped) or _filtered_count_item(stripped) is not None:
         return True
-    if _filtered_count_item(stripped) is not None:
-        return True
+    if _COUNT_QUESTION.search(stripped):
+        return False
     lowered = stripped.lower()
-    if "column" in lowered and not _COUNT_NEGATED.search(stripped) and any(
+    if "column" in lowered and any(
         token in lowered for token in ("total", "sum", "mean", "average", "min", "max", "count")
     ):
         return True
-    if any(
-        pat.search(stripped)
-        for pat in (_SUM, _MEAN, _MIN, _MAX)
-    ):
-        return True
-    return False
+    return any(pat.search(stripped) for pat in (_SUM, _MEAN, _MIN, _MAX))
 
 
 def column_letter_to_index(letter: str) -> int | None:
@@ -571,8 +582,6 @@ def column_clarification_reply(user_text: str, table: TableData) -> str | None:
 
 def _filtered_count_item(text: str) -> str | None:
     text = text or ""
-    if _COUNT_NEGATED.search(text):
-        return None
     match = _FILTERED_COUNT.search(text)
     if match is None:
         return None
@@ -582,7 +591,7 @@ def _filtered_count_item(text: str) -> str | None:
         return None
     if all(word in _FILTERED_COUNT_GENERIC for word in words):
         return None
-    column = (match.group("column") or "").strip()
+    column = (match.group("column") or "").strip().strip("\"'“”")
     return f"{item} in {column}" if column else item
 
 
@@ -595,7 +604,7 @@ _COUNT_PROSE_HEADERS = frozenset(
     "note notes description descriptions comment comments remark remarks detail details memo memos".split()
 )
 _COUNT_KEY_HEADERS = frozenset(
-    "category categories type types group department status kind item items name names "
+    "category categories type types group department departments status statuses kind item items name names "
     "title product products inventory".split()
 )
 
@@ -606,9 +615,12 @@ def _count_term_variants(term: str) -> set[str]:
         variants |= {term[:-1], term[:-3] + "y"}
     elif term.endswith("y") and len(term) > 2 and term[-2] not in "aeiou":
         variants.add(term[:-1] + "ies")
+    elif (term == "coaches" or term.endswith("xes")) and len(term) > 4:
+        variants.add(term[:-2])
     elif term.endswith("s") and not term.endswith(("ss", "us")) and len(term) > 3:
         variants.add(term[:-1])
-        if term.endswith(("sses", "xes", "tches", "shes", "tuses", "buses", "nses")) and len(term) > 4:
+        # Some endings legitimately allow both forms, e.g. cache/caches.
+        if term.endswith(("sses", "ches", "shes", "tuses", "buses", "nses")) and len(term) > 4:
             variants.add(term[:-2])
     else:
         variants.add(term + "es" if term.endswith(("s", "x", "ch", "sh")) else term + "s")
@@ -664,7 +676,7 @@ def count_rows_matching_item(table: TableData, spec: str) -> int:
 
 
 def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
-    text = (user_text or "").strip()
+    text = _sheet_request_text(user_text)
     group = _GROUP_MAX.search(text)
     if group:
         group_col = resolve_column_index(table, group.group(1).strip())
@@ -672,7 +684,7 @@ def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
         if group_col is None or value_col is None:
             return None
         return SheetQuery(op="group_max", column_index=value_col, group_column_index=group_col)
-    if _COUNT.search(text) and not _COUNT_NEGATED.search(text):
+    if _COUNT.search(text):
         return SheetQuery(op="count", column_index=0)
     spec = _filtered_count_item(text)
     if spec is not None:
@@ -684,7 +696,7 @@ def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
         ):
             return SheetQuery(op="count", column_index=0, match_text=f"{item} in {column}" if column else item)
         return None
-    if re.match(r"\W*(?:please\s+)?(?:tell\s+me\s+)?(?:how\s+many|number\s+of)\b", text, re.I):
+    if _COUNT_QUESTION.search(text):
         return None
     op: SheetOp | None = None
     if _SUM.search(text):
