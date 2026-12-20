@@ -744,6 +744,7 @@ def test_upstream_connect_with_browser_token_connects_to_vetted_peer(monkeypatch
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
+    listener.settimeout(5.0)  # fail promptly if _upstream_connect never dials this listener
     port = listener.getsockname()[1]
     monkeypatch.setattr(_egress_proxy_mod, "vetted_upstream_peer", lambda hostname, p: ("127.0.0.1", port))
     so_errors = _hea378_spy_so_error(monkeypatch)
@@ -765,17 +766,30 @@ def test_upstream_connect_with_browser_token_refuses_connection_refused_peer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _hea378_browser_grant(monkeypatch)
-    closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    closed.bind(("127.0.0.1", 0))
-    port = closed.getsockname()[1]
-    closed.close()  # nothing listens on this port: the upstream dial is refused
-    monkeypatch.setattr(_egress_proxy_mod, "vetted_upstream_peer", lambda hostname, p: ("127.0.0.1", port))
     so_errors = _hea378_spy_so_error(monkeypatch)
     created = _hea378_track_sockets(monkeypatch)
-    with pytest.raises(OSError, match="browser upstream unavailable"):
-        _egress_proxy_mod._upstream_connect(_HEA378_HOST, 443, _HEA378_TOKEN)
-    assert so_errors == [errno.ECONNREFUSED]
-    assert created and all(_closed(sock) for sock in created)
+    for _attempt in range(5):
+        closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        closed.close()  # nothing listens on this port: the upstream dial is refused
+        monkeypatch.setattr(_egress_proxy_mod, "vetted_upstream_peer", lambda hostname, p: ("127.0.0.1", port))
+        so_errors.clear()
+        first_new = len(created)
+        try:
+            remote = _egress_proxy_mod._upstream_connect(_HEA378_HOST, 443, _HEA378_TOKEN)
+        except OSError as exc:
+            assert "browser upstream unavailable" in str(exc)
+            if so_errors == [0]:
+                continue  # another process took the released ephemeral port; retry with a fresh one
+            assert so_errors == [errno.ECONNREFUSED]
+            new = created[first_new:]
+            assert new and all(_closed(sock) for sock in new)
+            break
+        remote.close()
+        continue  # another process accepted on the released ephemeral port; retry with a fresh one
+    else:
+        pytest.fail("could not obtain a refused loopback port")
 
 
 def test_upstream_connect_refuses_when_browser_grant_missing(monkeypatch: pytest.MonkeyPatch) -> None:
