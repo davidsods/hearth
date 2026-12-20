@@ -52,4 +52,4 @@ def test_intent_router_num_ctx_matches_main_turn(monkeypatch: pytest.MonkeyPatch
     assert result is not None
     main_num_ctx = _main_turn_num_ctx(settings)
     assert main_num_ctx == settings.ollama_num_ctx
-    assert bodies[0]["options"] == {"num_ctx": main_num_ctx, "num_predict": 128}
+    assert bodies[0]["options"] == {"num_ctx": main_num_ctx, "num_predict": 128, "stop": ["}", "<|im_end|>", "<|im_start|>"]}
