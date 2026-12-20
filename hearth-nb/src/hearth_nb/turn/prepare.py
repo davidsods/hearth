@@ -66,6 +66,7 @@ async def prepare_turn_context(
         from hearth_nb.apple_reminders import nb_apple_reminders_enabled
         from hearth_nb.approvals import persisted_approvals_enabled
         from hearth_nb.calendar_write import nb_calendar_write_enabled
+        from hearth_nb.send.flags import nb_send_enabled
         from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
         if (
@@ -74,38 +75,43 @@ async def prepare_turn_context(
             or nb_apple_reminders_enabled()
             or nb_calendar_write_enabled()
             or persisted_approvals_enabled()
+            or nb_send_enabled()
             or nb_browser_actions_enabled()
         ):
             from hearth_nb.channels.telegram_approvals import approval_gate_for
 
             approval_gate = approval_gate_for(settings)
     if approval_gate is not None:
-        from hearth_nb.approvals import current_approval_user_id, parse_bound_confirmation
+        from hearth_nb.approvals import _FORGED_MESSAGE, _shortcut_confirm_reply, parse_bound_confirmation
+        from hearth_nb.send_turn import in_media_caption_turn
 
+        caption_turn = in_media_caption_turn()
         parsed_bound = parse_bound_confirmation(user_text)
+        bound_id = parsed_bound[1] if parsed_bound is not None else None
         pending = getattr(approval_gate, "get_pending", lambda _: None)(chat_id)
         browser_reply = getattr(approval_gate, "browser_reply_id", lambda *_: None)(chat_id, user_text, pending, (telegram_message_ids or (None, None))[1])
-        if browser_reply or (parsed_bound is not None and parsed_bound[1] is not None):
+        can_decide = bool(user_id) and not caption_turn
+        blocked_reply = None
+        if not can_decide:
+            if browser_reply:
+                blocked_reply = "Browser approval requires a text reply from the requesting sender."
+            elif caption_turn and parsed_bound is not None:
+                blocked_reply = _shortcut_confirm_reply(pending) if pending is not None else _FORGED_MESSAGE
+            elif not caption_turn:
+                blocked_reply = "Approval requires a verified sender. I did not change the approval."
+        if browser_reply or bound_id is not None or (not user_id and parsed_bound is not None):
             redact_send_history = (
                 pending is not None and pending.action_type == "send_outbound_message"
             )
-            if not redact_send_history and not browser_reply:
-                bound_row = approval_gate._approval_row_by_id(parsed_bound[1])
+            if not redact_send_history and not browser_reply and bound_id is not None:
+                bound_row = approval_gate._approval_row_by_id(bound_id)
                 redact_send_history = (
                     bound_row is not None
                     and bound_row.chat_id == chat_id
                     and bound_row.tool == "send_outbound_message"
                 )
-            from hearth_nb.send_turn import in_media_caption_turn
-
-            if parsed_bound and parsed_bound[0] and redact_send_history and in_media_caption_turn():
-                # Captions carry no validated reply target: never approve a send.
-                from hearth_nb.approvals import _FORGED_MESSAGE, _shortcut_confirm_reply
-
-                bound_reply = (
-                    _shortcut_confirm_reply(pending) if pending is not None else _FORGED_MESSAGE
-                )
-            else:
+            bound_reply = blocked_reply
+            if can_decide:
                 bound_reply = approval_gate.handle_user_reply(
                     chat_id,
                     user_text,
@@ -138,15 +144,12 @@ async def prepare_turn_context(
                 )
                 return ctx, bound_reply, redact_send_history or bool(browser_reply), None
     if approval_gate is not None and approval_gate.has_pending(chat_id):
-        from hearth_nb.approvals import current_approval_user_id
-
         pending_before = approval_gate.get_pending(chat_id)
         send_approval_turn = (
             pending_before is not None
             and pending_before.action_type == "send_outbound_message"
         )
-        approval_user = str(user_id or current_approval_user_id(chat_id))
-        if send_approval_turn and pending_before is not None:
+        if send_approval_turn and pending_before is not None and can_decide:
             from hearth_nb.send_turn import redraft_pending_send_from_edit
 
             edit_reply = await redraft_pending_send_from_edit(
@@ -154,7 +157,7 @@ async def prepare_turn_context(
                 pending=pending_before,
                 approval_gate=approval_gate,
                 chat_id=chat_id,
-                acting_user_id=approval_user,
+                acting_user_id=str(user_id),
             )
             if edit_reply is not None:
                 ctx = TurnContext(
@@ -180,19 +183,13 @@ async def prepare_turn_context(
                     user_id=user_id,
                 )
                 return ctx, edit_reply, send_approval_turn, None
-            from hearth_nb.send_turn import in_media_caption_turn, stale_send_confirm_reask
+            from hearth_nb.send_turn import stale_send_confirm_reask
 
             reask = (
                 stale_send_confirm_reask(user_text=user_text, pending=pending_before)
                 if trace_channel == "telegram"
                 else None
             )
-            if reask is None and in_media_caption_turn():
-                from hearth_nb.approvals import _shortcut_confirm_reply, parse_bound_confirmation
-
-                caption_decision = parse_bound_confirmation(user_text)
-                if caption_decision is not None and caption_decision[0]:
-                    reask = _shortcut_confirm_reply(pending_before)
             if reask is not None:
                 ctx = TurnContext(
                     user_text=user_text,
@@ -217,10 +214,12 @@ async def prepare_turn_context(
                     user_id=user_id,
                 )
                 return ctx, reask, send_approval_turn, None
-        pending_reply = approval_gate.handle_user_reply(
-            chat_id, user_text, user_id=user_id, telegram_message_ids=telegram_message_ids,
-        )
-        pending_reply = await resolve_approval_reply(pending_reply)
+        pending_reply = blocked_reply
+        if can_decide:
+            pending_reply = approval_gate.handle_user_reply(
+                chat_id, user_text, user_id=user_id, telegram_message_ids=telegram_message_ids,
+            )
+            pending_reply = await resolve_approval_reply(pending_reply)
         if pending_reply is not None:
             ctx = TurnContext(
                 user_text=user_text,

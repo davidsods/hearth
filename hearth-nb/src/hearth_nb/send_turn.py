@@ -50,7 +50,7 @@ _MEDIA_CAPTION_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def media_caption_turn() -> Iterator[None]:
-    """Mark a document/photo caption turn: captions never approve an outbound send."""
+    """Prevent media captions and forwarded Telegram text from changing approvals."""
     token = _MEDIA_CAPTION_TURN.set(True)
     try:
         yield
@@ -127,7 +127,7 @@ async def redraft_pending_send_from_edit(
     from hearth_nb.tools.outbound_send import SendOutboundMessageTool
     from hearth_nb.tools.registry import wrap_tool
 
-    if pending.action_type != "send_outbound_message":
+    if in_media_caption_turn() or not acting_user_id or pending.action_type != "send_outbound_message":
         return None
     if not nb_send_enabled():
         return None

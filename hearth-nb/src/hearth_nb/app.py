@@ -743,20 +743,19 @@ def _mark_direct_chat_confirm_delivered_if_outbound(
     Telegram marks after ``channel.send`` succeeds. Hermetic eval must not mark here so
     ``yes`` before confirm-delivered stays fail-closed.
     """
-    if gate is None or trace_channel == "telegram":
+    if gate is None or trace_channel == "telegram" or not user_id:
         return
     from hearth_nb.egress_policy import egress_eval_mode_enabled
+    from hearth_nb.send_turn import in_media_caption_turn
     from hearth_nb.shortcut_reply import mark_confirm_delivered_for_outbound_reply
 
-    if egress_eval_mode_enabled():
+    if egress_eval_mode_enabled() or in_media_caption_turn():
         return
-    from hearth_nb.approvals import current_approval_user_id
-
     mark_confirm_delivered_for_outbound_reply(
         gate,
         chat_id,
         reply,
-        user_id=user_id or current_approval_user_id(chat_id),
+        user_id=user_id,
     )
 
 
@@ -789,9 +788,8 @@ async def chat(
 
     settings, config = bootstrap_hearth_nb(settings)
     from hearth_nb.approvals import _TELEGRAM_REPLY_IDS, bind_approval_user_id
-    from hearth_nb.flags import nb_browser_actions_enabled
 
-    bind_approval_user_id(str(user_id if user_id is not None else "" if nb_browser_actions_enabled() else chat_id))
+    bind_approval_user_id(str(user_id or ""))
     if (
         model_user_text is None
         and inbound_document_view is None

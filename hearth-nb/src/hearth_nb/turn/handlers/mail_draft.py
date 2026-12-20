@@ -5,6 +5,7 @@ from __future__ import annotations
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.mail.flags import nb_mail_draft_enabled
 from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.send_turn import in_media_caption_turn
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -13,7 +14,7 @@ class MailDraftHandler:
     name = "mail_draft_early"
 
     def match(self, ctx: TurnContext) -> bool:
-        if not nb_mail_draft_enabled():
+        if in_media_caption_turn() or not nb_mail_draft_enabled():
             return False
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False

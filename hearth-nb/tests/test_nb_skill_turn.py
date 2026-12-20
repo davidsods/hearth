@@ -281,12 +281,13 @@ def test_hermetic_propose_approve_invoke_flow(
                 settings=settings,
                 approval_gate=gate,
                 chat_id="roundtrip",
+                user_id="roundtrip",
             )
         )
         assert "approval" in propose.lower()
         assert gate.has_pending("roundtrip")
         approved = asyncio.run(
-            chat("yes", settings=settings, approval_gate=gate, chat_id="roundtrip")
+            chat("yes", settings=settings, approval_gate=gate, chat_id="roundtrip", user_id="roundtrip")
         )
         assert "enabled" in approved.lower()
         assert not gate.has_pending("roundtrip")
@@ -296,6 +297,7 @@ def test_hermetic_propose_approve_invoke_flow(
                 settings=settings,
                 approval_gate=gate,
                 chat_id="roundtrip",
+                user_id="roundtrip",
             )
         )
         assert invoke

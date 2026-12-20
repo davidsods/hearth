@@ -69,6 +69,11 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     ids: list[object] = []
     for msg in messages:
         msg_meta = msg.metadata or {}
+        # Approval checks must see untrusted provenance from every message.
+        if msg_meta.get("telegram_forwarded"):
+            meta["telegram_forwarded"] = True
+        if not msg_meta.get("user_id", msg.sender_id):
+            meta["user_id"] = None
         raw = msg_meta.get("message_id")
         if raw is not None:
             ids.append(raw)

@@ -210,6 +210,7 @@ def test_cancel_prompt_then_yes_cancels_once(
             settings=settings,
             approval_gate=gate,
             chat_id="hea179-yes",
+            user_id="hea179-yes",
             source_message_id="cancel-1",
         )
     )
@@ -226,6 +227,7 @@ def test_cancel_prompt_then_yes_cancels_once(
             settings=settings,
             approval_gate=gate,
             chat_id="hea179-yes",
+            user_id="hea179-yes",
             source_message_id="yes-1",
         )
     )
