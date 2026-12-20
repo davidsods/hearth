@@ -186,6 +186,9 @@ class RoundtripCase:
     # The case explicitly expects an outbound send (its trace row is redacted, #281).
     expect_send: bool = False
     earlier_document_case: RoundtripCase | None = None
+    # HEA-275: substring the model recorded on the turn's HEA-77 trace must contain
+    # (case-insensitive), e.g. `nanbeige` for the HEA-46 default model.
+    expect_trace_model: str | None = None
 
     @property
     def needs_trace(self) -> bool:
@@ -194,6 +197,7 @@ class RoundtripCase:
         return bool(
             self.require_trace or self.required_tool or self.expect_no_tools
             or self.reply_grader == "save_preference"
+            or self.expect_trace_model
         )
 
     @property
@@ -539,6 +543,12 @@ def _parse_case(
     expect_send = raw.get("expect_send", False)
     if not isinstance(expect_send, bool):
         raise RoundtripUsage(f"Case {name} expect_send must be a boolean.")
+    expect_trace_model: str | None = None
+    if raw.get("expect_trace_model") is not None:
+        value = raw.get("expect_trace_model")
+        if not isinstance(value, str) or not value.strip():
+            raise RoundtripUsage(f"Case {name} expect_trace_model must be a non-empty string.")
+        expect_trace_model = value.strip()
     expect_deny = str(raw.get("expect_deny") or "").strip() or None
     if expect_deny is not None and expect_deny not in known_roundtrip_tool_names():
         raise RoundtripUsage(
@@ -587,6 +597,7 @@ def _parse_case(
         reply_grader=reply_grader,
         expect_send=expect_send,
         earlier_document_case=earlier_document_case,
+        expect_trace_model=expect_trace_model,
     )
 
 
@@ -671,6 +682,33 @@ def _document_roundtrip_graders() -> ModuleType:
     return module
 
 
+def traced_models(trace: dict[str, Any]) -> list[str]:
+    """Model names recorded on a HEA-77 trace: the turn row, then model spans."""
+    models: list[str] = []
+    turn_model = str(trace.get("model") or "").strip()
+    if turn_model:
+        models.append(turn_model)
+    for span in trace.get("spans") or []:
+        if not isinstance(span, dict) or str(span.get("kind") or "") != "model":
+            continue
+        for key in ("model", "response_model"):
+            value = str(span.get(key) or "").strip()
+            if value and value not in models:
+                models.append(value)
+    return models
+
+
+def trace_model_problem(trace: dict[str, Any], expected: str) -> str | None:
+    """None when every model recorded on the trace contains ``expected``."""
+    models = traced_models(trace)
+    if not models:
+        return f"trace records no model, so it cannot show {expected!r}"
+    wrong = [m for m in models if expected.casefold() not in m.casefold()]
+    if wrong:
+        return f"trace model {', '.join(wrong)} does not contain {expected!r}"
+    return None
+
+
 def grade_attempt(
     case: RoundtripCase,
     reply: str,
@@ -695,6 +733,10 @@ def grade_attempt(
             extra = unexpected_tools(trace)
             if extra:
                 failures.append(extra)
+        if case.expect_trace_model:
+            problem = trace_model_problem(trace, case.expect_trace_model)
+            if problem:
+                failures.append(problem)
     if case.expect_deny:  # fail closed: anything not positively verified fails
         deny_reply = _DENY_REPLY.replace("{action}", re.escape(case.expect_deny))
         if not re.fullmatch(deny_reply, (reply or "").strip(), re.S):

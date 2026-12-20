@@ -8,6 +8,8 @@ cases:
     expect_regex: '(?is)nanbeige'
     max_latency_s: 120
     require_trace: true
+    # HEA-275: assert the traced model directly; the reply text is free-form.
+    expect_trace_model: nanbeige
   - name: hea46-plain-reply
     message: "Reply with exactly: hearth-roundtrip-ok"
     expect_regex: '(?is)hearth-roundtrip-ok'

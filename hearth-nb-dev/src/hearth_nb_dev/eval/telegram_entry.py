@@ -71,6 +71,95 @@ async def _capturing_channel(settings: Any) -> AsyncIterator[tuple[Any, Any, lis
     yield channel, tg_settings, sent
 
 
+class _OfflineTelegramRequest:
+    """HEA-275: in-process stand-in for the Bot API; records outbound texts."""
+
+    def __init__(self, sent: list[str]) -> None:
+        from telegram.request import BaseRequest
+
+        sent_texts = sent
+
+        class _Request(BaseRequest):  # type: ignore[misc]
+            @property
+            def read_timeout(self) -> float | None:
+                return None
+
+            async def initialize(self) -> None:
+                return None
+
+            async def shutdown(self) -> None:
+                return None
+
+            async def do_request(
+                self, url: str, method: str, request_data: Any = None, **_kwargs: Any
+            ) -> tuple[int, bytes]:
+                import json
+
+                endpoint = url.rsplit("/", 1)[-1].lower()
+                params = request_data.parameters if request_data is not None else {}
+                if endpoint == "sendmessage":
+                    sent_texts.append(str(params.get("text") or ""))
+                    result: Any = {
+                        "message_id": 1,
+                        "date": 0,
+                        "chat": {"id": _EVAL_TG_CHAT_ID, "type": "private"},
+                        "text": str(params.get("text") or ""),
+                    }
+                else:
+                    result = True
+                return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
+
+        self.request = _Request()
+
+
+async def _dispatch_registered_command(channel: Any, prompt: str, sent: list[str]) -> str:
+    """Deliver a command update through the channel's registered PTB handlers."""
+    from unittest.mock import AsyncMock, patch
+
+    from nanobot.channels.telegram.runtime import TelegramChannel
+    from telegram import Update, User
+    from telegram.ext import Application, Updater
+
+    app = (
+        Application.builder()
+        .token(_EVAL_TG_TOKEN)
+        .request(_OfflineTelegramRequest(sent).request)
+        .build()
+    )
+
+    async def _offline_parent_start(self: Any) -> None:
+        # Stands in for nanobot's network startup (getMe, polling).
+        self._app = app
+
+    # Production startup registers the Hearth command handlers on the app;
+    # keep the browser-actions polling restart off the network too.
+    with (
+        patch.object(TelegramChannel, "_start_app", _offline_parent_start),
+        patch.object(Updater, "stop", AsyncMock()),
+        patch.object(Updater, "start_polling", AsyncMock()),
+    ):
+        await channel._start_app()
+    app._initialized = True  # process_update needs initialize(); no network getMe.
+    app.bot._bot_user = User(
+        id=1, first_name="eval", is_bot=True, username="hearth_test_davidsods_bot"
+    )
+    command = prompt.split(maxsplit=1)[0]
+    message = {
+        "message_id": 1,
+        "date": 1700000000,
+        "chat": {"id": _EVAL_TG_CHAT_ID, "type": "private"},
+        "from": {"id": _EVAL_TG_CHAT_ID, "is_bot": False, "first_name": "Eval"},
+        "text": prompt,
+        "entities": [{"type": "bot_command", "offset": 0, "length": len(command)}],
+    }
+    before = len(sent)
+    try:
+        await app.process_update(Update.de_json({"update_id": 1, "message": message}, app.bot))
+    finally:
+        await app.shutdown()
+    return sent[-1] if len(sent) > before else ""
+
+
 async def run_eval_telegram_turn(
     settings: Any,
     work_dir: Any,
@@ -124,9 +213,11 @@ async def run_eval_telegram_turn(
                     effective_user=_User(),
                 )
                 if prompt.split(maxsplit=1)[:1] == ["/why"] and why_enabled():
-                    # Command handlers normally run before messages enter the bus.
-                    await channel._hearth_on_why(update, None)  # noqa: SLF001
-                    return sent[-1] if sent else ""
+                    # HEA-275: dispatch through the production PTB command
+                    # registration (HearthTelegramChannel._start_app adds
+                    # CommandHandler("why", ...)), so a removed or miswired
+                    # registration fails the /why cases instead of passing.
+                    return await _dispatch_registered_command(channel, prompt, sent)
                 await accept_telegram_update(channel, update)
                 if channel.bus.inbound.empty():
                     return ""
