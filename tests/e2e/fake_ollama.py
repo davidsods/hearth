@@ -157,15 +157,19 @@ class FakeOllamaServer:
                     return
                 if path == "/api/chat":
                     body = self._read_json()
+                    schema = body.get("format")
+                    properties = schema.get("properties") if isinstance(schema, dict) else None
                     with state._lock:
                         state.native_chat_requests.append(body)
-                    with state._lock:
-                        router_json = state.intent_router_json
+                        # Spreadsheet evals use native schema chat, not OpenAI chat.
+                        content = state.intent_router_json
+                        if isinstance(properties, dict) and "sheets" in properties and state.recorded_reply is not None:
+                            content = state.recorded_reply
                     self._send_json(
                         {
                             "model": state.model_name,
                             "created_at": "1970-01-01T00:00:00Z",
-                            "message": {"role": "assistant", "content": router_json},
+                            "message": {"role": "assistant", "content": content},
                             "done": True,
                         }
                     )

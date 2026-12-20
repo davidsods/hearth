@@ -92,20 +92,22 @@ _REASONING_TAG = re.compile(r"<\s*(/?)\s*(think|redacted_thinking)\s*>", re.IGNO
 _LEADING_FENCE = re.compile(r"```(?:json)?", re.IGNORECASE)
 
 
-def _json_object_spanning(content: str, pos: int, target: int) -> int:
-    """End of a JSON object starting in [pos, target) that extends past target, else 0.
+_JSON_CONTAINER_OPEN = re.compile(r"[{\[]")
 
-    Braces that do not start a JSON object (prose such as "{category}") are skipped.
+
+def _json_container_spanning(content: str, pos: int, target: int) -> int:
+    """Return the end of a valid object or array enclosing target; otherwise return 0.
+
+    Braces and brackets in prose do not count as JSON.
     """
-    brace = content.find("{", pos, target)
-    while brace >= 0:
+    decoder = json.JSONDecoder()
+    for opener in _JSON_CONTAINER_OPEN.finditer(content, pos, target):
         try:
-            obj, end = json.JSONDecoder().raw_decode(content, brace)
+            container, end = decoder.raw_decode(content, opener.start())
         except (ValueError, RecursionError):
-            obj, end = None, brace
-        if isinstance(obj, dict) and end > target:
+            continue
+        if isinstance(container, (dict, list)) and end > target:
             return end
-        brace = content.find("{", brace + 1, target)
     return 0
 
 
@@ -121,8 +123,8 @@ def _strip_leading_reasoning(content: str) -> str | None:
                 tag = _REASONING_TAG.search(content, pos)
                 if tag is None:
                     return None
-                # Tags inside a JSON object in the reasoning text are data, not nesting.
-                if (skipped := _json_object_spanning(content, pos, tag.start())):
+                # Tags inside a JSON container in reasoning text are data, not nesting.
+                if (skipped := _json_container_spanning(content, pos, tag.start())):
                     pos = skipped
                     continue
                 if not tag.group(1):
@@ -154,7 +156,7 @@ def _stray_reasoning_close(rest: str) -> tuple[int, list[str]] | None:
     stack: list[str] = []
     pos = 0
     while tag := _REASONING_TAG.search(rest, pos):
-        if (skipped := _json_object_spanning(rest, pos, tag.start())):
+        if (skipped := _json_container_spanning(rest, pos, tag.start())):
             pos = skipped
             continue
         if not _reasoning_step(stack, tag):
@@ -173,7 +175,7 @@ def _skip_open_reasoning(content: str, stack: list[str]) -> str | None:
         tag = _REASONING_TAG.search(content, pos)
         if tag is None:
             return None
-        if (skipped := _json_object_spanning(content, pos, tag.start())):
+        if (skipped := _json_container_spanning(content, pos, tag.start())):
             pos = skipped
             continue
         if not tag.group(1):

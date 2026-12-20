@@ -24,3 +24,17 @@ def test_fake_ollama_api_chat_returns_router_json() -> None:
         assert len(server.state.native_chat_requests) == 1
     finally:
         server.stop()
+
+def test_fake_ollama_replays_recorded_spreadsheet_only_for_sheet_schema() -> None:
+    server = FakeOllamaServer()
+    server.start()
+    try:
+        recorded = '<think>["</think>"]</think>{"title":"Final","sheets":[]}'
+        with httpx.Client(base_url=server.native_url, timeout=5.0) as client:
+            client.post("/hermetic/recorded-reply", json={"content": recorded}).raise_for_status()
+            sheet = client.post("/api/chat", json={"format": {"properties": {"sheets": {}}}})
+            assert sheet.json()["message"]["content"] == recorded
+            router = client.post("/api/chat", json={"format": {"properties": {"intent": {}}}})
+            assert json.loads(router.json()["message"]["content"]) == json.loads(DEFAULT_INTENT_ROUTER_JSON)
+    finally:
+        server.stop()
