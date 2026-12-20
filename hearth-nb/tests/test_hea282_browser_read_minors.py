@@ -378,3 +378,31 @@ def test_in_your_browser_cue_is_linear_on_long_whitespace() -> None:
     start = time.perf_counter()
     _BROWSER_READ_TURN.search("In your browser" + " " * 20000 + "explain")
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open https://example.com in your browserless setup",
+        "Open https://example.com in the browserless mode",
+        "In your browserless setup, open https://example.com",
+    ],
+)
+def test_browserless_does_not_select_browser_tools(browser_flag_on: None, text: str) -> None:
+    assert not user_message_wants_browser_read_turn(text)
+    assert not set(offered_tools_for_user_turn(text, _POOL)).intersection(BROWSER_READ_INTENT_TOOLS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open https://example.com in your web browser",
+        "Could you open https://example.com in the web browser?",
+        "In your web browser, open https://example.com and tell me the title",
+        "Open https://example.com in your web browser and list the links",
+    ],
+)
+def test_web_browser_phrasing_selects_browser_tools(browser_flag_on: None, text: str) -> None:
+    assert user_message_wants_browser_read_turn(text)
+    assert classify_turn_intent(text) == TurnIntent.WEB_RESEARCH
+    assert route_turn(text).tool_allowlist == BROWSER_READ_INTENT_TOOLS

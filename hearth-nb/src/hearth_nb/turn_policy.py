@@ -221,8 +221,8 @@ _BROWSER_READ_TURN = re.compile(
     r"|(?:^|[,;:]\s*|\b(?:please|can\s+you|could\s+you|would\s+you|hey)[ \t]+)"
     r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|pull[ \t]+up)\b"
     r"(?:[ \t]+(?!(?:and|then)\b)[^\s,;!'\"“”]+){1,6}"
-    r"[ \t]+in[ \t]+(?:your|my|the)[ \t]+browser"
-    r"|(?:^|[.!?]\s+)(?:please[ \t]+)?in[ \t]+(?:your|my|the)[ \t]+browser(?:[ \t]*[,:][ \t]*|[ \t]+)"
+    r"[ \t]+in[ \t]+(?:your|my|the)[ \t]+(?:web[ \t]+)?browser\b"
+    r"|(?:^|[.!?]\s+)(?:please[ \t]+)?in[ \t]+(?:your|my|the)[ \t]+(?:web[ \t]+)?browser\b(?:[ \t]*[,:][ \t]*|[ \t]+)"
     r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|read|check)\b"
     r"|(?:browser_open|browser_read|browser_find_links|browser_extract)\b"
     r")",
