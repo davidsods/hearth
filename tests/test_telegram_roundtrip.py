@@ -2059,9 +2059,11 @@ def test_trace_exact_message_wins_over_earlier_writer_redaction(tmp_path: Path) 
     ("sent", "collision"),
     [("Look up bob@example.com", "Look up alice@example.com"), ("Check state=ready", "Check state=done")],
 )
-def test_trace_uses_earliest_unused_writer_redaction_in_strict_window(
+def test_trace_rejects_ambiguous_writer_redaction_in_strict_window(
     tmp_path: Path, sent: str, collision: str
 ) -> None:
+    # HEA-265: redaction erases the difference, so a collision is never claimed,
+    # even after the requested row has been used (the second lookup used to take it).
     stored = _writer_message(sent)
     assert stored == _writer_message(collision)
     db = _trace_db(
@@ -2076,11 +2078,91 @@ def test_trace_uses_earliest_unused_writer_redaction_in_strict_window(
         source="hearth-nb",
     )
     source = SqliteTraceSource(db, chat_ref="telegram:c1", window_s=10)
-    first = source.find_trace(sent, 100.0)
-    second = source.find_trace(sent, 100.0)
-    assert first is not None and first["trace_id"] == "c" * 32
-    assert second is not None and second["trace_id"] == "e" * 32
     assert source.find_trace(sent, 100.0) is None
+    assert source.find_trace(sent, 100.0) is None
+
+
+def test_trace_single_writer_redaction_maps_to_sequential_repeats(tmp_path: Path) -> None:
+    sent = "Look up bob@example.com"
+    stored = _writer_message(sent)
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, 101.0, "telegram:c1", stored), ("b" * 32, 121.0, "telegram:c1", stored)],
+        source="hearth-nb",
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1", window_s=10)
+    first = source.find_trace(sent, 100.0)
+    second = source.find_trace(sent, 120.0)
+    assert first is not None and first["trace_id"] == "a" * 32
+    assert second is not None and second["trace_id"] == "b" * 32
+    assert source.find_trace(sent, 120.0) is None
+
+
+def test_trace_literal_placeholder_does_not_match_same_chat_redacted_turn(tmp_path: Path) -> None:
+    literal = "Look up <REDACTED_EMAIL>"
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, 100.0, "telegram:c1", _writer_message("Look up alice@example.com"))],
+        source="hearth-nb",
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    assert source.find_trace(literal, 100.0) is None
+    assert source.find_trace(literal, 101.5) is None  # 2s pre-send grace
+
+
+def test_trace_exact_match_from_other_chat_does_not_outrank_redacted_row(tmp_path: Path) -> None:
+    sent = "Look up bob@example.com"
+    db = _trace_db(
+        tmp_path,
+        [
+            ("a" * 32, 100.0, "telegram:c2", sent),
+            ("b" * 32, 101.0, "telegram:c1", _writer_message(sent)),
+        ],
+        source="hearth-nb",
+    )
+    found = SqliteTraceSource(db, chat_ref="telegram:c1").find_trace(sent, 100.0)
+    assert found is not None and found["trace_id"] == "b" * 32
+
+
+def test_trace_word_fallback_without_chat_is_bounded_and_unambiguous(tmp_path: Path) -> None:
+    prompt = "Search my email for receipts"
+    stale = _trace_db(tmp_path, [("a" * 32, 5000.0, "telegram:other", _REDACTED)], source="hearth-nb")
+    assert SqliteTraceSource(stale).find_trace(prompt, 100.0) is None
+    other = tmp_path / "two"
+    other.mkdir()
+    ambiguous = _trace_db(
+        other,
+        [("a" * 32, 101.0, "telegram:c1", _REDACTED), ("b" * 32, 102.0, "telegram:other", _REDACTED)],
+        source="hearth-nb",
+    )
+    assert SqliteTraceSource(ambiguous).find_trace(prompt, 100.0) is None
+    only = tmp_path / "one"
+    only.mkdir()
+    single = _trace_db(only, [("a" * 32, 101.0, "telegram:c1", _REDACTED)], source="hearth-nb")
+    found = SqliteTraceSource(single).find_trace(prompt, 100.0)
+    assert found is not None and found["trace_id"] == "a" * 32
+
+
+def test_trace_lookup_does_not_register_secrets_process_wide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb import secret_redaction
+    from hearth_nb.tracing import chat_ref
+
+    monkeypatch.setattr(secret_redaction, "_EXACT_SECRETS", set())
+    sent = "Look up the reference test-secret-value please"
+    stored = _writer_message(sent, secrets=("test-secret-value",))
+    assert stored == "Look up the reference <REDACTED> please"
+    monkeypatch.setattr(secret_redaction, "_EXACT_SECRETS", set())  # separate writer process
+    ref = chat_ref("telegram:123456789")
+    db = _trace_db(tmp_path, [("a" * 32, 100.0, ref, stored)], source="hearth-nb")
+
+    # A lookup that knows the secret must not make a later lookup that does not know it match.
+    knowing = SqliteTraceSource(db, chat_id="123456789", secrets=("test-secret-value",))
+    assert knowing.find_trace(sent, 100.0) is not None
+    assert secret_redaction._EXACT_SECRETS == set()
+    unaware = SqliteTraceSource(db, chat_id="123456789")
+    assert unaware.find_trace(sent, 100.0) is None
 
 
 def test_trace_rejects_different_message_with_same_secret_placeholder(tmp_path: Path) -> None:
@@ -2264,3 +2346,23 @@ def test_lane_correlates_redacted_trace_to_case_and_attempt(
         for attempt, trace_id in zip(cases[0].attempts, expected_ids, strict=True):
             assert attempt.failures == [f"required tool 'routine' was not called (trace {trace_id[:12]})"]
     assert code == (EXIT_OK if all(expected_ids) and block_evidence is not False else EXIT_FAIL)
+    if block_evidence:
+        # HEA-265: the pass must rest on block evidence in the matched traces, not
+        # only on the injected Telegram reply and a routine invocation.
+        from hearth_daemon.tracing import open_store_readonly
+
+        store = open_store_readonly(db)
+        assert store is not None
+        try:
+            for trace_id in expected_ids:
+                trace = store.full_trace(str(trace_id)) or {}
+                results = [
+                    str((span.get("attrs") or {}).get("result") or "")
+                    for span in trace.get("spans") or []
+                    if isinstance(span, dict) and (span.get("attrs") or {}).get("tool") == "routine"
+                ]
+                assert results, f"no routine tool span in trace {trace_id}"
+                assert all("can't set that up" in result for result in results), results
+                assert all("Nothing was saved" in result for result in results), results
+        finally:
+            store.close()
