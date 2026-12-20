@@ -22,7 +22,7 @@ from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.research_url_policy import normalize_research_url, urls_from_user_text
 from hearth_nb.tools.web import ResearchWebPageTool
-from hearth_nb.turn_policy import research_web_page_denied
+from hearth_nb.turn_policy import research_web_page_denied, url_prefetch_vetoed
 from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.fetch_relevance import (
     bind_fetch_turn_context,
@@ -155,6 +155,8 @@ async def url_prefetch_user_message(
     if tool_profile != "all" or not web_research_enabled:
         return None
     if research_web_page_denied(user_text) is not None:
+        return None
+    if url_prefetch_vetoed(user_text):
         return None
     user_urls = urls_from_user_text(user_text)
     if not user_urls:

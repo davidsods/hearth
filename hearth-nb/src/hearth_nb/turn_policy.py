@@ -464,6 +464,54 @@ def web_lookup_vetoed(text: str) -> bool:
     return False
 
 
+# HEA-372: URL prefetch shares main's text-routing lookup veto; URL-open cancellations stay sticky.
+_WIKI_SOURCE_URL = re.compile(
+    r"\b(?:in|on|from)\s+(?:my|our)\s+wiki\s*:\s*[\"'<(\[]?\s*<?https?://", re.IGNORECASE
+)
+_PRIVATE_SOURCE_CUE = re.compile(
+    r"\b(?:my|our|saved|in|on|from|through)\s+(?:\w+\s+){0,2}$", re.IGNORECASE
+)
+_URL_OPEN_CANCEL = re.compile(
+    r"(?:^|[.!?;,\n]\s*|\bbut\s+)"
+    r"(?:(?:please|just|actually|and|so|but|you),?\s+)*"
+    r"(?:(?:you\s+)?(?:don'?t|do\s+not)\s+(?:need|have)\s+to|don'?t|do\s+not|no\s+need\s+to|never)\s+"
+    r"(?:(?:even|actually|just|really|bother\s+to)\s+)*"
+    r"(?:open|fetch|visit|load)(?:ing)?\s+(?:on\s+)?"
+    r"(?:[\"'<]?<?https?://|[\"']?(?:it|that|them|(?:the|that)\s+(?:link|url|page|article|site|website))\b"
+    r"(?!\s+(?:yourself|myself)\b))",
+    re.IGNORECASE,
+)
+
+
+def _lookup_cancel_clause(text: str) -> bool:
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    unquoted = _mask_lookup_quotes(fold_typographic_quotes(text))
+    return any(_LOOKUP_CANCEL.match(c.strip()) for c in _LOOKUP_CLAUSE_BREAK.split(unquoted))
+
+
+def url_prefetch_vetoed(text: str) -> bool:
+    """Shared veto for URL prefetch and URL text routing (private source or explicit cancel)."""
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+    from hearth_nb.trip_planning import private_trip_lookup
+
+    if private_trip_lookup(text) or _lookup_cancel_clause(text):
+        return True
+    folded = fold_typographic_quotes(text)
+    if _WIKI_SOURCE_URL.search(folded) or _URL_OPEN_CANCEL.search(folded):
+        return True
+    # Private-source half of main's veto, ignoring private words that only occur inside a URL.
+    if not web_lookup_vetoed(text):
+        return False
+    unquoted = _mask_lookup_quotes(re.sub(r"<?https?://\S+", "#", folded))
+    # A bare "notes"/"lists" can be the requested output ("give me notes"), not a private source.
+    return any(
+        m[0].lower() not in ("note", "notes", "list", "lists")
+        or _PRIVATE_SOURCE_CUE.search(unquoted[max(0, m.start() - 24): m.start()])
+        for m in _LOOK_UP_PRIVATE_TARGET.finditer(unquoted)
+    )
+
+
 def user_message_implies_web_research(text: str) -> bool:
     """True for natural web requests that lack an explicit "search the web" phrase."""
     stripped = text.strip()
