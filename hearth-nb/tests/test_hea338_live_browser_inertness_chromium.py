@@ -111,8 +111,16 @@ async def _browser(monkeypatch, *, inert=True):
         try:
             error = await backend._ensure()
         except Exception as exc:
+            # Skip only when Playwright or its Chromium build is missing; re-raise startup regressions.
+            text = str(exc).lower()
+            if not isinstance(exc, ImportError) and not any(
+                marker in text for marker in ("executable doesn't exist", "please run the following command")
+            ):
+                raise
             unavailable(f"Chromium cannot launch: {exc}")
         if error is not None:
+            if "not installed" not in error and "requires macos" not in error.lower():
+                pytest.fail(f"Chromium startup failed: {error}")
             unavailable(f"Chromium cannot launch: {error}")
         assert backend._inert is inert
         yield backend
