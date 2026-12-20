@@ -21,8 +21,6 @@ _GATE_ENVELOPE_PREFIXES = (
     "approval_required — behavior change.",
     "approval_required - behavior change.",
 )
-# browser/actions.py returns the bare marker when the confirm cannot be displayed.
-_BARE_GATE_MARKER = "approval_required"
 
 
 def _mcp_name_part(text: str) -> str:
@@ -49,8 +47,14 @@ def _gated_mcp_tool(name: str) -> bool:
     """True only for MCP tools the allow-list config gates (side_effect_tools).
 
     Read-only MCP tools (impact None) run directly and return server output, so
-    their text is not approval provenance. Unknown or unreadable config fails
-    closed: the MCP record is not trusted as an approval.
+    their text is not approval provenance. Records carry only the sanitized
+    wrapped name, not the canonical (server, tool) identity, and sanitizing can
+    map distinct (server, tool) pairs to one name. So the name is trusted only
+    when every configured tool that can produce it is a side-effect tool; any
+    read-only candidate with the same name fails closed. A server that enables
+    "*" also registers read-only resource/prompt wrappers whose names are not
+    known from config, so every MCP record fails closed in that case. Unknown
+    or unreadable config fails closed too.
     """
     try:
         from hearth_nb.mcp.client import load_mcp_config_from_settings
@@ -60,11 +64,14 @@ def _gated_mcp_tool(name: str) -> bool:
         return False
     if config is None:
         return False
+    candidates: set[bool] = set()
     for server in config.servers:
-        for original in server.side_effect_tools:
+        if "*" in server.allowed_tools:
+            return False
+        for original in server.allowed_tools:
             if _mcp_wrapped_name(server.name, original) == name:
-                return True
-    return False
+                candidates.add(original in server.side_effect_tools)
+    return candidates == {True}
 
 
 def trusted_gated_tool(name: str) -> bool:
@@ -85,18 +92,12 @@ def gate_envelope_content(content: str) -> bool:
     return low.startswith(_GATE_ENVELOPE_PREFIXES)
 
 
-def gate_envelope_content_for_tool(name: str, content: str) -> bool:
-    """Envelope check; the bare marker counts only for browser approval tools."""
-    if gate_envelope_content(content):
-        return True
-    low = (content or "").strip().lower()
-    return low == _BARE_GATE_MARKER and (name or "").strip() in BROWSER_APPROVAL_TOOLS
-
-
 def is_genuine_approval_record(rec: ToolResultRecord) -> bool:
     """True only for an approval-gating record from a trusted gated tool."""
     if rec.status != "approval_required":
         return False
     if not trusted_gated_tool(rec.name):
         return False
-    return gate_envelope_content_for_tool(rec.name, rec.content)
+    # A bare "APPROVAL_REQUIRED" is never proof: browser/actions.py also returns
+    # it when the approval request was refused or failed (HEA-382 ruling #4).
+    return gate_envelope_content(rec.content)
