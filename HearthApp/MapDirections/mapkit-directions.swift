@@ -207,7 +207,9 @@ struct MapDirectionsCLI {
     private static let wordAbbreviations = ["intl": "international"]
 
     private static func placeWords(_ name: String) -> [String] {
-        name.lowercased().split { !$0.isLetter && !$0.isNumber }.map { wordAbbreviations[String($0)] ?? String($0) }
+        // HEA-270: drop apostrophes so "Int'l" / "Int’l" stay one word ("intl").
+        let stripped = name.lowercased().filter { $0 != "'" && $0 != "’" && $0 != "‘" }
+        return stripped.split { !$0.isLetter && !$0.isNumber }.map { wordAbbreviations[String($0)] ?? String($0) }
     }
 
     static func transport(mode: String) -> MKDirectionsTransportType {
