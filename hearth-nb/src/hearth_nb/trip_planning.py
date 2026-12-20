@@ -181,6 +181,32 @@ def _clock_matches(match: re.Match[str], value: datetime, place: str) -> bool:
     return value.strftime("%z") == "+0000" if zone_label in {"UTC", "GMT"} else bool(offset and not zone_label)
 
 
+# HEA-361: an unavailable status right after the quote, bare ("(SOLD OUT)") or labeled/worded
+# ("Availability: sold out", "Room status: unavailable", "Rooms sold out"). Only separators, a status label,
+# and linking words may sit between the quote and the status, so a later listing's status never counts.
+_UNAVAILABLE_AFTER = re.compile(
+    r"[\s:;,.|\[\]()–—-]*"
+    r"(?:(?:availability|(?:(?:room|booking)\s+)?status)\s*[:\-–—]?\s*[\[(]?\s*)?"
+    r"(?:(?:rooms?|seats?)\s+)?(?:(?:is|are|currently|now)\s+)*"
+    r"(?:not\s+(?:currently\s+)?available\b"
+    r"|(?:sold[\s-]+out|unavailable|booked[\s-]+out|fully\s+booked|no\s+(?:longer\s+)?availability(?!\s+restrictions?\b)"
+    r"|no\s+(?:rooms?|seats?)\s+(?:(?:are|is)\s+)?(?:available|left)|wait[\s-]?listed|no\s+longer\s+available)\b)",
+    re.I,
+)
+_NEGATED_BEFORE = re.compile(r"\b(?:not|never)(?:\s+(?:currently|yet))?\s*$", re.I)
+
+
+def _ends_unavailable(quote: str) -> bool:
+    """True when the selected quote itself ends with an unavailable status (not a negated one)."""
+    for sep in re.finditer(r"[\s:;,.|\[\]()–—-]+", quote):
+        tail = quote[sep.end():]
+        if ((m := _UNAVAILABLE_AFTER.match(tail)) and not tail[m.end():].strip(" .)]!")
+                and (m[0].strip(" \t:;,.|[]()–—-").lower().startswith("not ")
+                     or not _NEGATED_BEFORE.search(quote[:sep.end()]))):
+            return True
+    return False
+
+
 def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple[str, ...] = ()) -> bool:
     from hearth_nb.research_turn import _claim_body_allowed_in_report
 
@@ -188,7 +214,8 @@ def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple
     page = f" {pages.get(listing.url, '')} "
     if (listing.start >= listing.end or not _PRICE.search(quote) or not _claim_body_allowed_in_report(quote)
             or f" {quote} " not in page
-            or re.search(rf"(?<!\S){re.escape(quote)}[\s:;,.\[(–—-]+(?:sold\s+out|unavailable)\b", page, re.I)):
+            or _ends_unavailable(quote)
+            or any(_UNAVAILABLE_AFTER.match(page, m.end()) for m in re.finditer(rf"(?<!\S){re.escape(quote)}", page))):
         return False
     if endpoints:
         clocks = list(_CLOCK.finditer(quote))
