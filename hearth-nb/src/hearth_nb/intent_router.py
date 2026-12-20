@@ -520,7 +520,7 @@ async def resolve_turn_route(
         if mode == "hybrid" and det not in (TurnIntent.QUESTION_NO_TOOLS, TurnIntent.WEB_RESEARCH):
             return build_turn_route(user_text, det)
         if (
-            mode == "ollama"
+            mode in ("ollama", "hybrid")
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
         ):

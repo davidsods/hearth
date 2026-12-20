@@ -267,6 +267,8 @@ def test_web_turn_advertises_search_web(
     _boot_env(monkeypatch, tmp_path, ollama_url)
     gate = _gate(tmp_path)
     pool = [SearchWebTool(), ResearchWebPageTool()]
+    # HEA-375: hybrid re-checks web turns with the model router; script its answer.
+    fake_ollama.state.intent_router_json = "{\"intent\": \"web_research\", \"confidence\": 0.9}"
     asyncio.run(
         chat(
             "Search the web for Paris weather",

@@ -23,10 +23,9 @@ class ChatScript:
     hang_forever: bool = False
 
 
-# HEA-375: hybrid re-checks deterministic web_research routes with the model router.
-# An empty reply is "no model answer", so routing falls back to the deterministic
-# rules exactly as before, instead of a canned question_no_tools downgrading web turns.
-DEFAULT_INTENT_ROUTER_JSON = ""
+DEFAULT_INTENT_ROUTER_JSON = json.dumps(
+    {"intent": "question_no_tools", "confidence": 0.9}
+)
 
 _DOCUMENT_EXCERPT = re.compile(
     r"^DOCUMENT_START_([0-9a-f]+)\nfilename: [^\n]*\npart: [^\n]*\n\n"

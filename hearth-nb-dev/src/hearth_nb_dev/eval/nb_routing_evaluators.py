@@ -147,6 +147,8 @@ class NbRuntimeRouteExpectation(Evaluator):
         if not turn:
             return EvaluationReason(value=False, reason="runtime trace unavailable for route check")
         intent = str(turn.get("intent") or "")
+        if not intent:
+            return EvaluationReason(value=False, reason="runtime trace has no resolved intent")
         if self.expected_intent and intent != self.expected_intent:
             return EvaluationReason(
                 value=False,
