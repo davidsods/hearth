@@ -464,6 +464,44 @@ def web_lookup_vetoed(text: str) -> bool:
     return False
 
 
+# HEA-372: URL prefetch shares the text-routing vetoes, plus private URLs and open cancellations.
+_PRIVATE_SOURCE_URL = re.compile(
+    r"\b(?:in|on|from)\s+(?:(?:my|our|the)\s+)?(?:internal|private|company|team|shared)\s+"
+    r"(?:[\w-]+\s+){0,2}(?:wikis?|intranet|handbook|knowledge\s+base)\s*:\s*https?://"
+    r"|\b(?:in|on|from)\s+(?:my|our)\s+(?:[\w-]+\s+){0,2}(?:wikis?|intranet)\s*:\s*https?://",
+    re.IGNORECASE,
+)
+_URL_OPEN_CANCEL = re.compile(
+    r"\b(?:(?:you|we)\s+)?(?:don'?t|do\s+not|no\s+need\s+to|never)\s+(?:(?:need|have)\s+to\s+)?"
+    r"(?:bother\s+(?:to\s+)?)?(?:open(?:ing)?|read(?:ing)?|visit(?:ing)?|fetch(?:ing)?|click(?:ing)?)\s+"
+    r"(?:on\s+)?(?:it|that|this|them|(?:the|that|this)\s+(?:link|url|page|article|site|website))\b",
+    re.IGNORECASE,
+)
+
+_URL_LOOKUP_CANCEL = re.compile(
+    r"\b(?:don'?t|do\s+not|no\s+need\s+to|never)\s+(?:(?:even|actually|just|really|bother\s+to)\s+)*"
+    r"(?:look\s+(?:it|that|this|them)\s+up|(?:search|check|browse)\s+the\s+(?:web|internet))\b",
+    re.IGNORECASE,
+)
+
+
+def url_prefetch_vetoed(text: str) -> bool:
+    """Shared veto for URL prefetch and URL text routing (private source or explicit cancel)."""
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+    from hearth_nb.trip_planning import private_trip_lookup
+
+    if private_trip_lookup(text) or (
+        web_lookup_vetoed(text) and _LOOK_UP_PRIVATE_TARGET.search(text)
+    ):
+        return True
+    unquoted = _mask_lookup_quotes(fold_typographic_quotes(text))
+    return bool(
+        _PRIVATE_SOURCE_URL.search(unquoted)
+        or _URL_OPEN_CANCEL.search(unquoted)
+        or _URL_LOOKUP_CANCEL.search(unquoted)
+    )
+
+
 def user_message_implies_web_research(text: str) -> bool:
     """True for natural web requests that lack an explicit "search the web" phrase."""
     stripped = text.strip()

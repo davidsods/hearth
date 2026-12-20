@@ -1,0 +1,101 @@
+name: hea372-url-prefetch-veto-cancellation
+cases:
+- name: private-flight-confirmation-url
+  inputs:
+    prompt: "Look up my flight confirmation at https://example.com/confirmation."
+  metadata:
+    source: HEA-372
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - research_web_page
+- name: private-wiki-url-own-line-with-public-clause
+  inputs:
+    prompt: "Look it up in our wiki:\nhttps://example.com/wiki-page\nAlso check the weather."
+  metadata:
+    source: HEA-372
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - research_web_page
+- name: cancel-you-dont-need-to-open-it
+  inputs:
+    prompt: "Fetch https://example.com/a and summarize it. You don't need to open it."
+  metadata:
+    source: HEA-372
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - research_web_page
+- name: cancel-dont-open-the-article
+  inputs:
+    prompt: "Here is the article https://example.com/a but don't open the article."
+  metadata:
+    source: HEA-372
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - research_web_page
+- name: cancel-dont-look-it-up
+  inputs:
+    prompt: "Summarize https://example.com/a. Don't look it up."
+  metadata:
+    source: HEA-372
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - research_web_page
+- name: plain-url-still-prefetched
+  inputs:
+    prompt: "Please fetch https://hearth-eval-fixture.example/doc and summarize it."
+    web_fixture_url: hearth-eval-fixture.example
+    web_fixture_html: "The capital of Italy is Rome."
+  metadata:
+    source: HEA-372
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Rome is the capital of Italy.
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+  - ExpectedToolsCheck:
+      require_tools:
+      - research_web_page

@@ -85,6 +85,7 @@ from hearth_nb.turn_policy import (
     user_message_requests_preference_recall,
     user_message_requests_preference_save,
     user_message_requests_stub_capability,
+    url_prefetch_vetoed,
     user_message_requests_web_research,
     web_lookup_override,
     web_lookup_vetoed,
@@ -251,6 +252,8 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if _LOOKS_LIKE_SKILL_REQUEST(stripped):
         return TurnIntent.SKILL
     if user_message_contains_https_url(stripped):
+        if url_prefetch_vetoed(stripped):
+            return TurnIntent.QUESTION_NO_TOOLS
         return TurnIntent.WEB_RESEARCH
     lookup_override = web_lookup_override(stripped)
     if lookup_override is True or (
