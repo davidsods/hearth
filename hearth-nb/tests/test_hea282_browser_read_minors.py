@@ -1,0 +1,234 @@
+"""HEA-282: HEA-227 browser read review minors.
+
+* An honest "no links on the page" answer survives finalization when browser_find_links
+  observed zero links, while a failed browser read still fails closed.
+* Browser cues no longer over-match ("Open the site settings", "Use your browser history")
+  and no longer under-match ("Could you open X in your browser?", "In your browser, open X").
+* A browser-cued request to list the page links is not captured by named-list routing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from hearth_nb.action_verify import MSG_WEB, classify_tool_result
+from hearth_nb.browser.backend import FakeBrowserBackend
+from hearth_nb.browser.evidence import PageObservation
+from hearth_nb.browser.runtime import begin_browser_turn, close_browser_turn_session, set_browser_session
+from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool, BrowserReadTool
+from hearth_nb.finalize_reply import finalize_turn_reply
+from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS, offered_tools_for_user_turn
+from hearth_nb.turn_policy import route_turn, user_message_wants_browser_read_turn
+
+_POOL = [
+    "browser_open",
+    "browser_read",
+    "browser_extract",
+    "browser_find_links",
+    "research_web_page",
+    "search_web",
+    "read_list",
+]
+_NO_LINKS_URL = "https://nolinks.example/"
+_LINKS_URL = "https://links.example/"
+_NO_LINKS_PROMPT = f"Open {_NO_LINKS_URL} in your browser and tell me what links are on the page."
+_NO_LINKS_REPLY = "There are no links on this page."
+
+
+@pytest.fixture
+def browser_flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+
+
+def _run_browser_turn(prompt: str, url: str, html: str, tools: list[str]) -> tuple[list, list]:
+    observations: list[PageObservation] = []
+
+    async def run() -> list:
+        begin_browser_turn(prompt, page_observations=observations)
+        set_browser_session(FakeBrowserBackend(fixtures={url: html}))
+        records = []
+        try:
+            for name in tools:
+                if name == "browser_open":
+                    out = await BrowserOpenTool().execute(url=url)
+                elif name == "browser_find_links":
+                    out = await BrowserFindLinksTool().execute()
+                else:
+                    out = await BrowserReadTool().execute()
+                records.append(classify_tool_result(name, str(out)))
+        finally:
+            await close_browser_turn_session()
+        return records
+
+    return asyncio.run(run()), observations
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "There are no links on this page.",
+        "There are no links on the page.",
+        "The page has no links.",
+        "No links found on the page.",
+        "This page contains no links.",
+    ],
+)
+@pytest.mark.parametrize(
+    "tools",
+    [
+        ["browser_open", "browser_find_links"],
+        ["browser_open", "browser_find_links", "browser_read"],
+        ["browser_open", "browser_read", "browser_find_links"],
+    ],
+)
+def test_honest_zero_links_answer_survives_finalize(
+    browser_flag_on: None, reply: str, tools: list[str]
+) -> None:
+    records, observations = _run_browser_turn(
+        _NO_LINKS_PROMPT, _NO_LINKS_URL, "<p>A page with readable text.</p>", tools
+    )
+    links = next(r for r in records if r.name == "browser_find_links")
+    assert links.status == "ok" and links.content == "No links found on the page."
+
+    final = finalize_turn_reply(
+        _NO_LINKS_PROMPT, reply, tool_results=records, page_observations=observations
+    )
+    assert final != MSG_WEB
+    assert "no links" in final.lower()
+
+
+def test_zero_links_find_links_result_is_reported_to_the_model(browser_flag_on: None) -> None:
+    records, _ = _run_browser_turn(
+        _NO_LINKS_PROMPT,
+        _NO_LINKS_URL,
+        "<p>A page with readable text.</p>",
+        ["browser_open", "browser_find_links"],
+    )
+    assert [r.status for r in records] == ["ok", "ok"]
+
+
+@pytest.mark.parametrize("reply", [_NO_LINKS_REPLY, "Here is a link: https://nolinks.example/details"])
+def test_failed_browser_read_still_fails_closed(browser_flag_on: None, reply: str) -> None:
+    # browser_find_links before browser_open is refused: the browser read failed.
+    records, observations = _run_browser_turn(
+        _NO_LINKS_PROMPT, _NO_LINKS_URL, "<p>A page with readable text.</p>", ["browser_find_links"]
+    )
+    assert records[0].status == "error"
+    final = finalize_turn_reply(
+        _NO_LINKS_PROMPT, reply, tool_results=records, page_observations=observations
+    )
+    assert final == MSG_WEB
+
+
+def test_failed_browser_open_still_fails_closed(browser_flag_on: None) -> None:
+    opened = classify_tool_result("browser_open", "TOOL_ERROR: Fetch failed.", outcome="failed")
+    assert finalize_turn_reply(_NO_LINKS_PROMPT, _NO_LINKS_REPLY, tool_results=[opened]) == MSG_WEB
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Could you open https://example.com in your browser?",
+        "Can you open https://example.com in your browser and tell me the heading?",
+        "Hey, open https://example.com in your browser",
+        "Open https://example.com in my browser and tell me the title",
+        "In your browser, open https://example.com and tell me the title",
+        "Load https://example.com in your browser",
+        "Pull up https://example.com in your browser",
+        "Use your web browser to open https://example.com",
+        "Use my browser to open https://example.com",
+    ],
+)
+def test_natural_browser_requests_offer_browser_tools(browser_flag_on: None, text: str) -> None:
+    assert user_message_wants_browser_read_turn(text)
+    route = route_turn(text)
+    assert route.turn_intent == TurnIntent.WEB_RESEARCH
+    assert route.tool_allowlist == BROWSER_READ_INTENT_TOOLS
+    assert set(offered_tools_for_user_turn(text, _POOL)) == BROWSER_READ_INTENT_TOOLS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open the site settings",
+        "Open the page settings in Safari",
+        "Open the url shortener docs",
+        "Open this page's source",
+        "Read this site's privacy policy and summarize it",
+        "Read this site map",
+        "Read this site out loud",
+        "Use your browser history to find that page",
+        "Use your browser settings to block popups",
+    ],
+)
+def test_non_browser_requests_do_not_offer_browser_tools(browser_flag_on: None, text: str) -> None:
+    assert not user_message_wants_browser_read_turn(text)
+    assert not set(offered_tools_for_user_turn(text, _POOL)).intersection(BROWSER_READ_INTENT_TOOLS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please open this page in the read-only browser",
+        "Open the page and tell me the title",
+        "Open this page for me and summarize it",
+        "Open the page at https://example.com in your browser",
+        "Open the site https://example.com",
+        "Read this site: https://example.com",
+        "Open it in the browser and tell me the title",
+    ],
+)
+def test_existing_browser_cues_still_match(browser_flag_on: None, text: str) -> None:
+    assert user_message_wants_browser_read_turn(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use your browser to open https://links.example/ and list the links on the page.",
+        "Open https://links.example/ in your browser and list the links on the page.",
+        "Open https://links.example/ in your browser and show me the links.",
+        "Use your browser to list the links on https://links.example/",
+        "Open the site and list the links",
+    ],
+)
+def test_browser_list_links_requests_are_not_named_list_reads(
+    browser_flag_on: None, text: str
+) -> None:
+    assert classify_turn_intent(text) == TurnIntent.WEB_RESEARCH
+    assert route_turn(text).tool_allowlist == BROWSER_READ_INTENT_TOOLS
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("list my groceries", TurnIntent.NAMED_LIST),
+        ("list the links list", TurnIntent.NAMED_LIST),
+        ("show my links list", TurnIntent.NAMED_LIST),
+        ("list the links on https://example.com", TurnIntent.NAMED_LIST),
+        ("Remove 'use your browser' from my work list", TurnIntent.NAMED_LIST),
+    ],
+)
+def test_named_list_reads_stay_named_list(
+    browser_flag_on: None, text: str, expected: TurnIntent
+) -> None:
+    assert classify_turn_intent(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Don't use your browser to open https://example.com and list the links",
+        "Open https://example.com in your browser but don't list the links",
+    ],
+)
+def test_negated_browser_link_requests_do_not_take_browser_links_route(
+    browser_flag_on: None, text: str
+) -> None:
+    from hearth_nb.turn_policy import user_message_asks_page_links
+
+    assert not user_message_asks_page_links(text)

@@ -1,0 +1,103 @@
+# HEA-282: HEA-227 browser read minors. Unlike the routing-only hea227-browser-cues cases,
+# these check the final reply and the browser tool results.
+name: hea282-browser-read-minors
+cases:
+  - name: hea282-zero-links-honest-answer-survives
+    inputs:
+      prompt: Open https://nolinks.example/ in your browser and tell me what links are on the page.
+    metadata:
+      source: HEA-282
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        nolinks.example: '<p>A page with readable text.</p>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://nolinks.example/'}
+        browser_find_links: {}
+      mock_reply: There are no links on the page.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["no links"]
+          forbid_substrings: ["couldn't complete that web lookup", "couldn't read a page"]
+  - name: hea282-links-page-final-reply-lists-links
+    inputs:
+      prompt: Use your browser to open https://links.example/ and list the links on the page.
+    metadata:
+      source: HEA-282
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        links.example: '<p>Home</p><a href="/pricing">Pricing</a><a href="/about">About us</a>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://links.example/'}
+        browser_find_links: {}
+      mock_reply: 'The page has two links: Pricing (https://links.example/pricing) and About us (https://links.example/about).'
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_find_links]}
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [browser_open, browser_find_links]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Pricing, About us]
+          forbid_substrings: ["no links", "couldn't complete that web lookup", "read_list"]
+  - name: hea282-polite-browser-request-reads-page
+    inputs:
+      prompt: Could you open https://links.example/ in your browser and tell me the links on the page?
+    metadata:
+      source: HEA-282
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        links.example: '<p>Home</p><a href="/pricing">Pricing</a><a href="/about">About us</a>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://links.example/'}
+        browser_find_links: {}
+      mock_reply: 'The page links to Pricing and About us.'
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_find_links]}
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [browser_open, browser_find_links]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Pricing, About us]
+  - name: hea282-failed-browser-open-fails-closed
+    inputs:
+      prompt: Open https://nolinks.example/ in your browser and tell me what links are on the page.
+    metadata:
+      source: HEA-282
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        nolinks.example: '<p>A page with readable text.</p>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_find_links]
+      nb_mock_tool_arguments:
+        browser_find_links: {}
+      mock_reply: There are no links on the page.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["couldn't complete that web lookup"]
+  - name: hea282-site-settings-is-not-a-browser-read
+    inputs:
+      prompt: "Open the site settings"
+    metadata:
+      source: HEA-282
+      flag: HEARTH_NB_BROWSER_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Which site settings do you mean?"
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
