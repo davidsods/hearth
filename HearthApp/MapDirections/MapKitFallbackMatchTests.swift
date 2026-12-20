@@ -1,5 +1,6 @@
 // HEA-270: unit tests for the MapKit search fallback matcher in mapkit-directions.swift.
 // Built and run by hearth-nb/tests/test_hea270_mapkit_fallback_ambiguity.py (swiftc, no XCTest).
+import Contacts
 import CoreLocation
 import Foundation
 import MapKit
@@ -8,8 +9,16 @@ import MapKit
 struct MapKitFallbackMatchTests {
     static var failures = 0
 
-    static func item(_ name: String, _ lat: Double, _ lon: Double) -> MKMapItem {
-        let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon)))
+    static func item(
+        _ name: String, _ lat: Double, _ lon: Double, street: String = "", neighborhood: String = ""
+    ) -> MKMapItem {
+        let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        let address = CNMutablePostalAddress()
+        address.street = street
+        address.subLocality = neighborhood
+        let item = MKMapItem(placemark: street.isEmpty && neighborhood.isEmpty
+            ? MKPlacemark(coordinate: coordinate)
+            : MKPlacemark(coordinate: coordinate, postalAddress: address))
         item.name = name
         return item
     }
@@ -21,6 +30,19 @@ struct MapKitFallbackMatchTests {
             print("FAIL \(label): expected \(expected ?? "nil"), got \(got ?? "nil")")
         } else {
             print("PASS \(label)")
+        }
+    }
+
+    static func expectBranch(_ label: String, query: String, items: [MKMapItem], picks expected: MKMapItem?) {
+        let got = MapDirectionsCLI.matchingPlacemark(for: query, in: items)
+        let matches = expected.map { item in
+            got?.location?.distance(from: item.placemark.location!) == 0
+        } ?? (got == nil)
+        if matches {
+            print("PASS \(label)")
+        } else {
+            failures += 1
+            print("FAIL \(label): picked wrong branch")
         }
     }
 
@@ -47,6 +69,30 @@ struct MapKitFallbackMatchTests {
         expect("same-name-far-apart-reversed", query: "Springfield", items: [springfieldMO, springfieldIL], picks: nil)
         expect("same-name-nearby", query: "Springfield", items: [springfieldIL, springfieldNear], picks: "Springfield")
         expect("exact-single", query: "Springfield", items: [springfieldIL], picks: "Springfield")
+
+        // HEA-400: same-name synthetic branches within 5 km.
+        let east = item("Example Coffee", 37.770, -122.415, street: "10 Example Street", neighborhood: "East Park")
+        let west = item("Example Coffee", 37.775, -122.430, street: "20 Example Street", neighborhood: "West Park")
+        let unknown = item("Example Coffee", 37.771, -122.421)
+        let duplicate = item("Example Coffee", 37.7701, -122.415, street: "10 Example St.", neighborhood: "East Park")
+        let farDuplicate = item("Example Coffee", 37.900, -122.415, street: "10 Example Street", neighborhood: "East Park")
+        expectBranch("different-addresses-ambiguous", query: "Example Coffee", items: [east, west], picks: nil)
+        expectBranch("different-addresses-reversed", query: "Example Coffee", items: [west, east], picks: nil)
+        expectBranch("missing-metadata-cannot-mask-conflict", query: "Example Coffee", items: [unknown, east, west], picks: nil)
+        expectBranch("address-qualifier", query: "Example Coffee 10 Example St", items: [west, east], picks: east)
+        expectBranch("shared-street-still-ambiguous", query: "Example Coffee Example Street", items: [west, east], picks: nil)
+        expectBranch("neighborhood-qualifier", query: "Example Coffee West Park", items: [east, west], picks: west)
+        expectBranch("unknown-address-not-picked", query: "Example Coffee 99 Example St", items: [west, east], picks: nil)
+        expectBranch("same-address-deduplicated", query: "Example Coffee", items: [east, duplicate], picks: east)
+        expectBranch("same-address-far-apart-stays-ambiguous", query: "Example Coffee", items: [farDuplicate, east], picks: nil)
+        let eastNoStreet = item("Example Coffee", 37.770, -122.415, neighborhood: "East Park")
+        let westNoStreet = item("Example Coffee", 37.775, -122.430, neighborhood: "West Park")
+        expectBranch("neighborhoods-alone-ambiguous", query: "Example Coffee", items: [eastNoStreet, westNoStreet], picks: nil)
+        expectBranch("neighborhoods-alone-filter", query: "Example Coffee East Park", items: [westNoStreet, eastNoStreet], picks: eastNoStreet)
+        let oneWord = item("Example", 37.770, -122.415, street: "10 Fixture Road")
+        let oneWordOther = item("Example", 37.775, -122.430, street: "20 Fixture Road")
+        expectBranch("single-word-business-with-address", query: "Example 10 Fixture Rd", items: [oneWordOther, oneWord], picks: oneWord)
+        expectBranch("single-word-business-with-unrelated-qualifier", query: "Example Airport", items: [oneWord], picks: nil)
 
         // Unambiguous SFO fallbacks keep working.
         expect("sfo-airport-full-name", query: "SFO", items: [airportFull], picks: "San Francisco International Airport")

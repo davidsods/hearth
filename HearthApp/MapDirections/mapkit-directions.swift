@@ -1,4 +1,5 @@
 // mapkit-directions: JSON stdin/stdout helper for hearth-nb travel tools (HEA-93).
+import Contacts
 import CoreLocation
 import Foundation
 import MapKit
@@ -160,13 +161,22 @@ struct MapDirectionsCLI {
             let leftoverWords = queryWordSet.subtracting(nameWords)
             if !leftoverWords.isEmpty {
                 let namePhrase = " " + nameWords.joined(separator: " ") + " "
-                guard nameWords.count > 1, queryPhrase.contains(namePhrase) else { continue }
+                guard queryPhrase.contains(namePhrase) else { continue }
+                let street = Set(streetWords(placemark))
+                let neighborhood = Set(neighborhoodWords(placemark))
+                func isBranchWord(_ word: String) -> Bool {
+                    street.contains(normalizeStreetWord(word)) || neighborhood.contains(word)
+                }
+                let matchesBranch = leftoverWords.allSatisfy(isBranchWord)
+                // A one-word business name can be qualified by a real address or
+                // neighborhood, but not just by some word in a broader place label.
+                guard nameWords.count > 1 || matchesBranch else { continue }
                 let placemarkFields = [
                     placemark.locality, placemark.subLocality, placemark.administrativeArea,
                     placemark.subAdministrativeArea, placemark.country, placemark.name,
                 ]
                 let placemarkWords = Set(placemarkFields.compactMap { $0 }.flatMap(placeWords))
-                guard leftoverWords.isSubset(of: placemarkWords) else { continue }
+                guard leftoverWords.allSatisfy({ placemarkWords.contains($0) || isBranchWord($0) }) else { continue }
             }
             loose.append((placemark, location, nameWords))
         }
@@ -174,13 +184,14 @@ struct MapDirectionsCLI {
         // HEA-270: never return on the first exact hit; geographically distinct results with the
         // same name (e.g. two "Springfield"s) are ambiguous.
         if !exact.isEmpty {
-            return allNearby(exact.map(\.location)) ? exact.first?.placemark : nil
+            return allNearby(exact.map(\.location)) && compatibleBranches(exact.map(\.placemark))
+                ? exact.first?.placemark : nil
         }
         guard let first = loose.first else { return nil }
         // HEA-270: loose hits must agree on both location (within 5 km) and name. Otherwise a related
         // but different place ("SFO Airport Parking" vs "San Francisco International Airport (SFO)")
         // could win just by MapKit's ordering. Ambiguous fallback matches return unknown_place.
-        guard allNearby(loose.map(\.location)) else { return nil }
+        guard allNearby(loose.map(\.location)), compatibleBranches(loose.map(\.placemark)) else { return nil }
         // Same place under different labels (e.g. "San Francisco International Airport (SFO)" and
         // "SFO - San Francisco International Airport") differ only by query words; anything else
         // (e.g. "parking") names a different place.
@@ -192,6 +203,47 @@ struct MapDirectionsCLI {
             else { return nil }
         }
         return first.placemark
+    }
+
+    // Nearby coordinates alone cannot distinguish branches of the same business.
+    // Compare all known pairs so a result missing metadata cannot hide a conflict.
+    private static func compatibleBranches(_ placemarks: [MKPlacemark]) -> Bool {
+        let identities = placemarks.map { (street: streetWords($0), neighborhood: neighborhoodWords($0)) }
+        for (index, current) in identities.enumerated() {
+            for prior in identities.prefix(index) {
+                let completeAddress = [current.street, prior.street].allSatisfy { words in
+                    words.count > 1 && words.contains { $0.contains(where: \.isNumber) }
+                }
+                if completeAddress {
+                    // Address is stronger evidence than a neighborhood label.
+                    if current.street != prior.street { return false }
+                } else if !current.neighborhood.isEmpty,
+                          !prior.neighborhood.isEmpty,
+                          current.neighborhood != prior.neighborhood {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private static func streetWords(_ placemark: MKPlacemark) -> [String] {
+        let structured = [placemark.subThoroughfare, placemark.thoroughfare].compactMap { $0 }
+        let postalStreet = placemark.postalAddress?.street ?? ""
+        let street = structured.count == 2 || postalStreet.isEmpty
+            ? structured.joined(separator: " ") : postalStreet
+        return placeWords(street).map(normalizeStreetWord)
+    }
+
+    private static func neighborhoodWords(_ placemark: MKPlacemark) -> [String] {
+        let neighborhood = placeWords(placemark.subLocality ?? "")
+        return neighborhood.isEmpty ? placeWords(placemark.postalAddress?.subLocality ?? "") : neighborhood
+    }
+
+    private static func normalizeStreetWord(_ word: String) -> String {
+        let abbreviations = ["st": "street", "ave": "avenue", "rd": "road",
+                             "blvd": "boulevard", "dr": "drive", "ln": "lane"]
+        return abbreviations[word] ?? word
     }
 
     private static func allNearby(_ locations: [CLLocation]) -> Bool {

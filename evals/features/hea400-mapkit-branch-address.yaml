@@ -1,0 +1,33 @@
+# Direct Swift fixtures verify branch matching. These hermetic turns verify
+# rendering of resolved and unknown helper outcomes, not real MapKit search.
+name: hea400-mapkit-branch-address
+cases:
+  - name: mapkit-resolved-branch-response-renders
+    inputs:
+      prompt: "how long to drive to SFO?"
+    metadata:
+      source: HEA-400
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["About 28 minutes", "14.2 mi", "Open in Maps:"]
+  - name: mapkit-unresolved-branch-response-clarifies
+    inputs:
+      prompt: "how long to drive to Xyzzy Unknown Plaza?"
+    metadata:
+      source: HEA-400
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["not sure which place"]
+          forbid_substrings: ["About 28 minutes"]
