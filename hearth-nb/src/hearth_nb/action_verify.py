@@ -808,15 +808,6 @@ def _honest(reply: str, kind: str) -> bool:
             "did not update",
             "nothing changed",
         )
-    elif kind == "calendar":
-        markers = (
-            "didn't add",
-            "nothing was created",
-            "isn't wired",
-            "can't read your calendar",
-            "can't",
-            "cannot",
-        )
     elif kind == "list":
         markers = (
             "didn't update",
@@ -1567,7 +1558,9 @@ def verify_claimed_actions(
         (_bare_done(text) or _claim_present(text, _CALENDAR_ACTION_CLAIM))
         and _user_wants_calendar_write(user_text)
     )
-    if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
+    # Claim matching already checks local negation. A separate refusal in the
+    # reply cannot serve as evidence for an affirmative booking claim.
+    if calendar_claimed and not calendar_ok:
         msg, cause = calendar_failure_reply(tool_results)
         corrections.append(("calendar", msg, cause))
 
