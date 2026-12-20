@@ -35,7 +35,11 @@ def _format_schema_request_failed(resp: httpx.Response) -> bool:
 
 
 def _research_json_object(content: str, model_cls: type[T]) -> T:
-    """Validate the first usable JSON object after the last reasoning tag."""
+    """Validate the usable JSON object after the last reasoning tag.
+
+    HEA-283: if more than one distinct object validates, the reply is ambiguous and
+    raises ValueError instead of silently returning the first one.
+    """
     start = 0
     open_tags: list[str] = []
     for tag in re.finditer(r"<\s*(/?)\s*(think|redacted_thinking)\s*>", content, re.IGNORECASE):
@@ -51,6 +55,7 @@ def _research_json_object(content: str, model_cls: type[T]) -> T:
 
     decoder = json.JSONDecoder()
     json_start = re.compile(r"[{\[]")
+    found: T | None = None
     while match := json_start.search(content, start):
         if match.group() == "[":
             raise ValueError("expected a research JSON object, got an array")
@@ -62,10 +67,15 @@ def _research_json_object(content: str, model_cls: type[T]) -> T:
         if "$defs" in candidate or ("properties" in candidate and candidate.get("type") == "object"):
             continue
         try:
-            return model_cls.model_validate(candidate)
+            parsed = model_cls.model_validate(candidate)
         except ValidationError:
             continue
-    raise ValueError("no valid research JSON object")
+        if found is not None and parsed != found:
+            raise ValueError("ambiguous research JSON objects")
+        found = parsed
+    if found is None:
+        raise ValueError("no valid research JSON object")
+    return found
 
 
 async def ollama_json_chat(

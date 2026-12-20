@@ -5,6 +5,9 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import sys
+import wave
+from array import array
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,6 +20,7 @@ from hearth_nb.voice.transcribe import (
     VoiceConversionFailed,
     VoiceConversionUnavailable,
     VoiceTranscriber,
+    convert_to_whisper_wav,
     WhisperTranscriptionFailed,
     is_low_confidence,
     resolve_voice_transcriber,
@@ -58,13 +62,50 @@ _WHISPER_ANNOTATION = re.compile(
 _WHISPER_SILENCE_HALLUCINATION = re.compile(r"you[.!?]*", re.IGNORECASE)
 
 
-def _has_no_speech(transcript: str, result: TranscriptionResult) -> bool:
+# HEA-283: whisper-cli -oj output carries no token probabilities, so confidence is
+# normally None and a bare "You" cannot be classified from confidence. Boundary: an
+# unscored or low-confidence bare "You" is no speech only when the decoded audio is
+# (near) silent, i.e. peak 16-bit amplitude below ~-42 dBFS. Audible audio keeps "You"
+# as speech, flagged low confidence when whisper left it unscored. If the audio cannot
+# be measured, it stays no speech. A scored "You" at or above the low-confidence
+# threshold is always kept.
+SILENCE_PEAK_AMPLITUDE = 256
+
+
+def _audio_is_silent(path: Path) -> bool | None:
+    """True/False if the voice note's peak amplitude is below/at the silence level; None if unmeasurable."""
+    converted: Path | None = None
+    try:
+        wav_path, converted = convert_to_whisper_wav(path)
+        with wave.open(str(wav_path), "rb") as wav:
+            width = wav.getsampwidth()
+            frames = wav.readframes(wav.getnframes())
+        if width == 1:
+            peak = max((abs(b - 128) * 256 for b in frames), default=0)
+        elif width == 2:
+            samples = array("h")
+            samples.frombytes(frames[: len(frames) - len(frames) % 2])
+            if sys.byteorder == "big":
+                samples.byteswap()
+            peak = max((abs(x) for x in samples), default=0)
+        else:
+            return None
+        return peak < SILENCE_PEAK_AMPLITUDE
+    except Exception:
+        logger.info("Telegram voice audio level unavailable", exc_info=True)
+        return None
+    finally:
+        if converted is not None:
+            converted.unlink(missing_ok=True)
+
+
+def _has_no_speech(transcript: str, result: TranscriptionResult, audio_path: Path | None = None) -> bool:
     if not transcript:
         return True
     if _WHISPER_SILENCE_HALLUCINATION.fullmatch(transcript) and (
         result.confidence is None or is_low_confidence(result)
     ):
-        return True
+        return audio_path is None or _audio_is_silent(audio_path) is not False
     remainder, annotation_count = _WHISPER_ANNOTATION.subn("", transcript)
     return annotation_count > 0 and re.fullmatch(r"[\W_]*", remainder) is not None
 
@@ -107,7 +148,7 @@ async def prepare_voice_turn(
         logger.warning("Telegram voice transcription failed", exc_info=True)
         return None, {}, VOICE_TRANSCRIBE_FAILED_REPLY
     transcript = sanitize_document_text(result.text)
-    if _has_no_speech(transcript, result):
+    if _has_no_speech(transcript, result, download_path):
         return None, {}, VOICE_EMPTY_TRANSCRIPT_REPLY
     meta: dict = {"inbound_voice": True}
     if result.confidence is None:

@@ -8,11 +8,17 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$WORK_DIR"' EXIT
 
 STUB_BIN="$WORK_DIR/bin"
+# Same RAM-tier rule as setup-voice-whisper.sh (HEA-283: default install is the tier model).
+TIER_MODEL=ggml-base.en.bin
+RAM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || true)"
+if [[ "$RAM_BYTES" =~ ^[1-9][0-9]*$ ]] && (( RAM_BYTES >= 24 * 1024 * 1024 * 1024 )); then
+  TIER_MODEL=ggml-small.en.bin
+fi
 MODEL_DIR="$WORK_DIR/test models"
 mkdir -p "$STUB_BIN" "$MODEL_DIR"
 
 # Allow only the commands setup needs to verify local files. No brew or curl.
-for utility in shasum perl rm dirname mkdir mktemp mv ls grep cat; do
+for utility in shasum perl rm dirname mkdir mktemp mv ls grep cat sysctl; do
   ln -s "$(command -v "$utility")" "$STUB_BIN/$utility"
 done
 printf '#!/bin/sh\nexit 0\n' > "$STUB_BIN/whisper-cli"
@@ -26,8 +32,8 @@ run_setup() {
 for model_name in ggml-base.en.bin ggml-small.en.bin; do
   model_file="$MODEL_DIR/$model_name"
   model_override="$model_file"
-  if [[ "$model_name" == ggml-base.en.bin ]]; then
-    model_override="" # Exercise the default model path as well as the override.
+  if [[ "$model_name" == "$TIER_MODEL" ]]; then
+    model_override="" # Exercise the default (RAM-tier) model path as well as the override.
   fi
 
   printf 'tampered model\n' > "$model_file"
@@ -49,7 +55,12 @@ for model_name in ggml-base.en.bin ggml-small.en.bin; do
   cp -- "$SOURCE_DIR/$model_name" "$model_file"
   run_setup "$model_override" > "$WORK_DIR/stdout"
   grep -Fxq 'export HEARTH_NB_VOICE_ENABLED=1' "$WORK_DIR/stdout"
-  grep -Fxq "$(printf 'export HEARTH_NB_WHISPER_MODEL=%q' "$model_file")" "$WORK_DIR/stdout"
+  if [[ -n "$model_override" ]]; then
+    grep -Fxq "$(printf 'export HEARTH_NB_WHISPER_MODEL=%q' "$model_file")" "$WORK_DIR/stdout"
+  elif grep -q '^export HEARTH_NB_WHISPER_MODEL=' "$WORK_DIR/stdout"; then
+    printf 'Default setup printed a model export, which would override the RAM-tier preference.\n' >&2
+    exit 1
+  fi
   [[ -f "$model_file" ]]
   rm -f -- "$model_file"
   printf '%s refused tampered content and accepted the authentic model.\n' "$model_name"

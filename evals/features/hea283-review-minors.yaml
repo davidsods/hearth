@@ -1,0 +1,23 @@
+# HEA-283 ticket-presence case (review minors from PRs #429, #432 and #433). This mock case does
+# not send audio or run research. The behavior changes are covered in
+# hearth-nb/tests/test_hea283_review_minors.py: an unscored bare "You" is kept when the voice
+# note is audible and stays no speech when it is silent; two distinct valid research JSON
+# objects in one reply are rejected as ambiguous. Setup default: hearth-nb/scripts/setup-voice-whisper.sh.
+name: hearth-hea283-review-minors
+cases:
+  - name: hea283-voice-setup-model-question
+    metadata:
+      source: HEA-283
+      nb_mock_full_turn: true
+      nb_recorded_reply: true
+      mock_reply: "Voice setup installs the Whisper model for this Mac's RAM tier and checks it against a pinned SHA-256."
+    inputs:
+      prompt: "Which Whisper model does the voice setup script install by default?"
+    evaluators:
+      # Require "Whisper" to reject empty replies and allow an honest answer about setup.
+      # Forbid "you asked about" case-insensitively to reject the echo
+      # "Okay, you asked about the Whisper model."
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Whisper]
+          forbid_substrings: ["you asked about"]

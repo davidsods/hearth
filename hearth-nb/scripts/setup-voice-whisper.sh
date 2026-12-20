@@ -8,8 +8,12 @@ TIER_MODEL=ggml-base.en.bin
 if [[ "$RAM_BYTES" =~ ^[1-9][0-9]*$ ]] && (( RAM_BYTES >= 24 * 1024 * 1024 * 1024 )); then
   TIER_MODEL=ggml-small.en.bin
 fi
-# Setup keeps installing base.en by default; the voice RT suites pin ggml-base.en.bin.
-MODEL_FILE="${HEARTH_NB_WHISPER_MODEL:-$MODEL_DIR/ggml-base.en.bin}"
+# HEA-283: install the RAM-tier model by default, matching resolve_whisper_model().
+# The voice RT suites pin ggml-base.en.bin explicitly via HEARTH_NB_WHISPER_MODEL.
+MODEL_FILE="${HEARTH_NB_WHISPER_MODEL:-}"
+if [[ -z "$MODEL_FILE" ]]; then
+  MODEL_FILE="$MODEL_DIR/$TIER_MODEL"
+fi
 MODEL_NAME="${MODEL_FILE##*/}"
 
 # SHA-256 digests from the upstream Hugging Face LFS objects (HEA-295).
@@ -66,4 +70,10 @@ perl -e '
   defined $bytes or die "Cannot read model size: $ARGV[0]\n";
   printf "Model download size (%s): %d bytes (%.2f MiB).\n", $ARGV[1], $bytes, $bytes / 1048576;
 ' -- "$MODEL_FILE" "$MODEL_NAME"
-printf '\nexport HEARTH_NB_VOICE_ENABLED=1\nexport HEARTH_NB_WHISPER_MODEL=%q\n' "$MODEL_FILE"
+printf '\nexport HEARTH_NB_VOICE_ENABLED=1\n'
+# Printing a model export would pin it and override the RAM-tier preference at runtime.
+if [[ -n "${HEARTH_NB_WHISPER_MODEL:-}" ]]; then
+  printf 'export HEARTH_NB_WHISPER_MODEL=%q\n' "$MODEL_FILE"
+else
+  printf '# Leave HEARTH_NB_WHISPER_MODEL unset so the RAM-tier model preference applies.\n'
+fi
