@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Iterator
@@ -71,9 +73,8 @@ async def _capturing_channel(settings: Any) -> AsyncIterator[tuple[Any, Any, lis
     yield channel, tg_settings, sent
 
 
-
 class _OfflineBotApiRequest:
-    """HEA-275: in-process stand-in for the Bot API; records outbound texts."""
+    """In-process Bot API transport; never opens sockets."""
 
     def __init__(self, sent: list[str]) -> None:
         from telegram.request import BaseRequest
@@ -96,7 +97,10 @@ class _OfflineBotApiRequest:
             ) -> tuple[int, bytes]:
                 import json
 
-                endpoint = url.rsplit("/", 1)[-1].lower()
+                prefix = f"https://api.telegram.org/bot{_EVAL_TG_TOKEN}/"
+                if not url.startswith(prefix):
+                    raise AssertionError("Unexpected Bot API URL in offline Telegram eval")
+                endpoint = url[len(prefix):].lower()
                 params = request_data.parameters if request_data is not None else {}
                 if endpoint == "getme":
                     result: Any = {
@@ -113,68 +117,19 @@ class _OfflineBotApiRequest:
                         "chat": {"id": _EVAL_TG_CHAT_ID, "type": "private"},
                         "text": str(params.get("text") or ""),
                     }
-                else:
+                elif endpoint in {"deletemessage", "deletewebhook", "setmycommands"}:
                     result = True
+                elif endpoint == "getupdates":
+                    # Long polling stays parked until PTB cancels it on shutdown;
+                    # the final zero-timeout cleanup request returns immediately.
+                    if params.get("timeout", 0):
+                        await asyncio.Event().wait()
+                    result = []
+                else:
+                    raise AssertionError("Unexpected Bot API method in offline Telegram eval")
                 return 200, json.dumps({"ok": True, "result": result}).encode("utf-8")
 
         self.request = _Request()
-
-
-class _OfflinePollingUpdater:
-    """Updater stand-in: records polling state without sockets or HTTP clients."""
-
-    def __init__(self) -> None:
-        self.running = False
-
-    async def initialize(self) -> None:
-        return None
-
-    async def stop(self) -> None:
-        self.running = False
-
-    async def start_polling(self, *_args: Any, **_kwargs: Any) -> None:
-        self.running = True
-
-    async def shutdown(self) -> None:
-        self.running = False
-
-
-def _register_nanobot_handlers(channel: Any) -> None:
-    """Mirror nanobot TelegramChannel._start_app handler registration (same order/groups)."""
-    from telegram.ext import CallbackQueryHandler, MessageHandler, filters
-
-    app = channel._app
-    app.add_handler(MessageHandler(filters.Regex(r"^/start(?:@\w+)?$"), channel._on_start))
-    app.add_handler(
-        MessageHandler(
-            filters.Regex(type(channel).TELEGRAM_BUS_SLASH_COMMAND_RE), channel._forward_command
-        )
-    )
-    app.add_handler(
-        MessageHandler(
-            filters.Regex(type(channel).TELEGRAM_DEDICATED_COMMAND_RE), channel._forward_command
-        )
-    )
-    app.add_handler(MessageHandler(filters.Regex(r"^/help(?:@\w+)?$"), channel._on_help))
-    app.add_handler(
-        MessageHandler(
-            (
-                filters.TEXT
-                | filters.PHOTO
-                | filters.VIDEO
-                | filters.VIDEO_NOTE
-                | filters.ANIMATION
-                | filters.VOICE
-                | filters.AUDIO
-                | filters.Document.ALL
-                | filters.LOCATION
-            )
-            & ~filters.COMMAND,
-            channel._on_message,
-        )
-    )
-    if channel.config.inline_keyboards:
-        app.add_handler(CallbackQueryHandler(channel._on_callback_query))
 
 
 # Loop-safe locks: one asyncio.Lock per running event loop (HEA-275 review).
@@ -208,62 +163,31 @@ def _offline_start_lock() -> Any:
 
 
 async def _start_offline_application(channel: Any, sent: list[str]) -> Any:
-    """Run the production Hearth startup (which registers /why) on an offline app.
+    """Run the real Hearth and nanobot startup with an offline Bot API transport."""
+    from nanobot.channels.telegram import runtime
 
-    Nanobot startup is reached through super(), so the parent class method is
-    wrapped briefly; the wrapper sends only this eval channel through the offline
-    startup and delegates every other channel to the real nanobot startup.
-    The replacement builds the PTB Application with offline Bot API transports and
-    registers nanobot's own handlers in nanobot's order.
-    """
-    from nanobot.channels.telegram.runtime import TelegramChannel
-    from telegram.ext import ApplicationBuilder
+    if channel.config.token != _EVAL_TG_TOKEN or channel.config.mode != "polling":
+        raise ValueError("Offline Telegram startup requires the synthetic polling bot")
 
-    offline = _OfflineBotApiRequest(sent).request
-
-    async def _offline_parent_start(this: Any) -> None:
-        app = (
-            ApplicationBuilder()
-            .token(_EVAL_TG_TOKEN)
-            .request(offline)
-            .get_updates_request(offline)
-            .build()
-        )
-        app.updater = _OfflinePollingUpdater()  # type: ignore[assignment]
-        this._app = app
-        this._app.add_error_handler(this._on_error)
-        _register_nanobot_handlers(this)
-        await app.initialize()
-        await app.start()
-        bot_info = await app.bot.get_me()
-        this._bot_user_id = getattr(bot_info, "id", None)
-        this._bot_username = getattr(bot_info, "username", None)
-        try:
-            await app.bot.set_my_commands(this.BOT_COMMANDS)
-        except Exception:  # noqa: BLE001 - mirrors nanobot: command menu failures are non-fatal
-            pass
-        await app.updater.start_polling()
-        this._app_ready.set()
-
-    # HearthTelegramChannel._start_app reaches nanobot startup through super(),
-    # which resolves on the parent class, so swap it there under a lock and
-    # always restore it.
+    # Swap only the request factory. Handler registration, ordering, Application
+    # startup, and the polling updater all stay on their actual code paths.
+    # The context keeps unrelated tasks on the original transport.
+    offline = ContextVar("offline_telegram_startup", default=False)
     async with _offline_start_lock():
-        prev_start = TelegramChannel.__dict__["_start_app"]
+        original_request = runtime.HTTPXRequest
 
-        async def _selective_parent_start(this: Any) -> None:
-            if this is channel:
-                await _offline_parent_start(this)
-            else:
-                await prev_start(this)
+        def _request(*args: Any, **kwargs: Any) -> Any:
+            if offline.get():
+                return _OfflineBotApiRequest(sent).request
+            return original_request(*args, **kwargs)
 
-        TelegramChannel._start_app = _selective_parent_start  # type: ignore[method-assign]
+        token = offline.set(True)
+        runtime.HTTPXRequest = _request  # type: ignore[assignment]
         try:
-            # Production HearthTelegramChannel._start_app: edit guard, then the
-            # badreply/traces/why CommandHandlers (why only when why_enabled()).
             await type(channel)._start_app(channel)
         finally:
-            TelegramChannel._start_app = prev_start  # type: ignore[method-assign]
+            runtime.HTTPXRequest = original_request  # type: ignore[assignment]
+            offline.reset(token)
     return channel._app
 
 
@@ -299,6 +223,8 @@ async def _dispatch_registered_command(channel: Any, prompt: str, sent: list[str
 
 
 async def _shutdown_app(app: Any) -> None:
+    if app.updater is not None and app.updater.running:
+        await app.updater.stop()
     if app.running:
         await app.stop()
     await app.shutdown()
