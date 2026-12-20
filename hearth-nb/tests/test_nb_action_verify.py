@@ -209,14 +209,10 @@ def test_browser_page_ledger_finalizes_model_reply(
             )
             _, marker, preview = result.partition("\nPreview:\n")
             assert "?q=" not in result
-            if followup == "read":
-                assert not marker and len(result) <= 4000
-                assert _HEADING in result
-            else:
-                assert marker or redirect == _LONG_REDIRECT
-                page_text = preview if marker else result
-                assert (_HEADING in page_text) == (html != _HIDDEN_PAGE)
-                assert ("Extra" in page_text) == (html == _LONG_PAGE)
+            assert marker or redirect == _LONG_REDIRECT
+            page_text = preview if marker else result
+            assert (_HEADING in page_text) == (html != _HIDDEN_PAGE)
+            assert ("Extra" in page_text) == (html == _LONG_PAGE)
         return response
 
     monkeypatch.setattr(HearthOllamaProvider, "chat", respond)

@@ -123,11 +123,10 @@ def _list_page_links(
     if not state.links:
         return None, 0
     prefix = f"{text}\n\nLinks:\n" if text else ""
+    # HEA-402: budget against the effective runner cap so every listed row reaches the model.
     limit = _model_result_limit(scope)
-    # Keep the full listing within the runner cap so the recorded rows reach the model
-    # unchanged, even when the runner has a workspace for offloaded results.
-    wrapper_chars = len(wrap_browser_page_for_tool(state.url, "-")) - 1
-    remaining = limit - wrapper_chars - len(prefix)
+    remaining = limit - len(wrap_browser_page_for_tool(state.url, "-")) + 1
+    remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
     candidates: list[tuple[str, str, int]] = []
     for href, label in state.links:
@@ -136,64 +135,49 @@ def _list_page_links(
         line = f"- {safe_label}: {href}"
         if sanitize_document_text(line) == line:
             candidates.append((href, f"- {safe_label}: {browser_display_url(href)}", len(line) + 1))
-    listing = candidates
-    # The last row has no separator unless an omission notice follows it.
-    if len(candidates) != len(state.links) or sum(size for _, _, size in candidates) - 1 > remaining:
-        remaining -= len(max_notice)
-        listing = []
+
+    def pack(budget: int) -> list[tuple[str, str]]:
+        listing: list[tuple[str, str]] = []
         for href, line, size in candidates:
-            if size <= remaining:
-                remaining -= size
-                listing.append((href, line, size))
-    lines = [line for _, line, _ in listing]
+            if size <= budget:
+                budget -= size
+                listing.append((href, line))
+        return listing
+
+    # Reserve space for the omission notice only when at least one link will be omitted.
+    listing = pack(remaining + 1)
+    if len(listing) != len(state.links):
+        listing = pack(remaining - len(max_notice) - 1)
+    if not listing:
+        if text:
+            # Keep the ordinary page read; add the notice only if it fits within the cap.
+            page = wrap_browser_page_for_tool(state.url, text)
+            with_notice = f"{page}\n\n{max_notice}"
+            # A page read already over the cap is offloaded either way; keep its notice.
+            return (page if len(page) <= limit < len(with_notice) else with_notice), 0
+        return max_notice, 0
+    lines = [line for _, line in listing]
     if omitted := len(state.links) - len(listing):
         lines.append(f"({omitted} more links omitted)")
     body = wrap_browser_page_for_tool(state.url, prefix + "\n".join(lines))
-    if len(body) > limit:
-        if text:
-            # Keep the ordinary page read and add the notice only if it fits.
-            page = wrap_browser_page_for_tool(state.url, text)
-            with_notice = f"{page}\n\n{max_notice}"
-            if len(with_notice) <= limit:
-                return with_notice, 0
-            return (page if len(page) <= limit else None), 0
-        return max_notice[:limit], 0
-    rows = set(body.splitlines())
-    shown = [href for href, line, _ in listing if line in rows]
+    shown = [href for href, _ in listing]
     if shown:
-        # HEA-346: following a link requires its exact href to survive the page scrubber.
-        scope.note_link_listing(
-            state.url, (href for href in shown if href == browser_display_url(href)), body
-        )
+        # HEA-346: a link counts as shown only if its exact href survived the page scrubber in a row.
+        rows = [row for row in body.splitlines() if row.startswith("- ")]
+        scope.note_link_listing(state.url, (
+            href for href in shown
+            if href == browser_display_url(href) and any(row.endswith(f": {href}") for row in rows)), body)
     return body, len(shown)
-
-
-def _cap_page_read(body: str, limit: int) -> tuple[str, str]:
-    """Keep both untrusted delimiters when shortening an oversized page read."""
-    header, marker, rest = body.partition(f"\n{_UNTRUSTED_START}:")
-    if not marker:
-        return body[:limit], ""
-    nonce, _, payload = rest.partition("\n")
-    text, _, footer = payload.rpartition("\n")
-    prefix = f"{header}{marker}{nonce}\n"
-    available = limit - len(prefix) - len(footer) - 1
-    if available <= 0:
-        return "TOOL_ERROR: Page text exceeds the tool result limit."[:limit], ""
-    shown = text[:available]
-    return f"{prefix}{shown}\n{footer}", shown
 
 
 async def _execute_page_tool(
     tool: BrowserToolName, *, url: str | None = None, query: str = "", selector: str = ""
 ) -> ToolResult:
     scope = browser_host_scope()
-    limit = _MODEL_RESULT_LIMIT if scope is None else _model_result_limit(scope)
-    bounded = tool in {"browser_read", "browser_find_links"}
     observation = PageObservation(tool, url or "", None, "failed")
     try:
         if not nb_browser_enabled():
-            message = browser_disabled_message()
-            return ToolResult(message[:limit] if bounded else message)
+            return ToolResult(browser_disabled_message())
         if scope is None:
             return ToolResult("TOOL_ERROR: browser turn was not initialized")
         session = browser_session()
@@ -206,14 +190,14 @@ async def _execute_page_tool(
         if isinstance(state, str):
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
-            return ToolResult(state[:limit] if bounded else state)
+            return ToolResult(state)
 
         if tool == "browser_find_links":
             if state.links is None:
-                return ToolResult("Links unavailable on this page"[:limit])
+                return ToolResult("Links unavailable on this page")
             body, link_count = _list_page_links(state, scope)
             observation = replace(observation, link_count=link_count)
-            return ToolResult(body or "No links found on the page."[:limit])
+            return ToolResult(body or "No links found on the page.")
 
         raw_text = state.text
         source_text = browser_source_text(raw_text)
@@ -239,14 +223,9 @@ async def _execute_page_tool(
         visible = sanitize_browser_text(source_text)
         shown_chars = visible_char_count(visible)
         outcome: PageOutcome = "text" if shown_chars else ("filtered" if raw_text else "no_text")
+        limit = _model_result_limit(scope)
         text_chars = min(shown_chars, limit)
-        if len(body) > limit and tool == "browser_read":
-            body, shown = _cap_page_read(body, limit)
-            visible_prefix = visible[:len(shown)]
-            text_chars = visible_char_count(visible_prefix) if shown.startswith(visible_prefix) else 0
-            if shown_chars and not text_chars:
-                outcome = "not_shown"
-        elif len(body) > limit:
+        if len(body) > limit:
             text_chars = _preview_page_text_chars(
                 body, visible, url=state.url, opened_prefix=opened_prefix, bucket=scope.tool_result_bucket,
             )

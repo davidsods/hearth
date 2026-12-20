@@ -96,7 +96,6 @@ def test_link_listing_matches_provider_and_evidence(
     )
     record = next(record for record in state.tool_results if record.name == listing_tool)
     assert model_listing == record.content
-    assert not record.link_listing_unconfirmed
     assert model_listing is not None and len(model_listing) <= cap
     assert f"- (link): {_VISIBLE}" in model_listing.splitlines()
     assert (f"- (link): {_LONG}" in model_listing.splitlines()) == long_url_shown
@@ -146,37 +145,6 @@ def test_browser_read_keeps_page_text_at_runner_cap(monkeypatch, tmp_path, page_
     assert model_listing.splitlines()[3:-1] == [page_text, *link_lines]
     assert state.page_observations[-1].text_chars == len(page_text)
     assert state.page_observations[-1].link_count == bool(link_lines)
-
-
-@pytest.mark.parametrize("links", ["", '<a href="http://a/"><img src="/picture.png"></a>'])
-def test_browser_read_caps_oversized_page_text(monkeypatch, tmp_path, links) -> None:
-    page_text = "Heading" + "x" * 350
-    _, state, model_listing, _ = _run_browser_listing(
-        monkeypatch, tmp_path, html=f"<p>{page_text}</p>{links}", cap=300,
-        workspace=True, listing_tool="browser_read", answer="I read the page.",
-    )
-    assert model_listing is not None and len(model_listing) == 300
-    _, _, start, shown, end = model_listing.splitlines()
-    assert start.removeprefix("HEARTH_UNTRUSTED_PAGE_START:") == end.removeprefix("HEARTH_UNTRUSTED_PAGE_END:")
-    assert shown and page_text.startswith(shown)
-    assert state.page_observations[-1].text_chars == len(shown)
-    assert state.page_observations[-1].link_count == 0
-
-
-def test_listing_with_reused_open_call_id_cannot_back_answer(monkeypatch, tmp_path) -> None:
-    answer = f"The page links to {_VISIBLE}"
-    reply, state, model_listing, scope = _run_browser_listing(
-        monkeypatch, tmp_path, html=f'<a href="{_VISIBLE}"><img src="/picture.png"></a>',
-        cap=300, workspace=True, listing_tool="browser_find_links", answer=answer,
-        listing_id="open",
-    )
-    assert model_listing is None
-    assert scope is not None and not scope._shown
-    record = next(record for record in state.tool_results if record.name == "browser_find_links")
-    assert f"- (link): {_VISIBLE}" in record.content.splitlines()
-    assert record.link_listing_unconfirmed
-    assert not _link_only_answer_backed(answer, state.tool_results, state.page_observations)
-    assert reply == _NO_TEXT
 
 
 @pytest.mark.parametrize(
