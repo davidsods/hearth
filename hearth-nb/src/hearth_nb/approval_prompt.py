@@ -183,9 +183,12 @@ def _canonical_approval_prompt_from_results(
 ) -> str | None:
     from hearth_nb.action_verify import _approval_prompt_from_tool_content
 
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
     prompt: str | None = None
     for rec in tool_results:
-        if rec.status != "approval_required":
+        # HEA-382: status alone is substring-derived; trust only gate records.
+        if not is_genuine_approval_record(rec):
             continue
         extracted = _approval_prompt_from_tool_content(rec.content)
         if extracted:
@@ -214,10 +217,15 @@ def merge_model_reply_with_approval_prompt(
     tool_results: Sequence["ToolResultRecord"],
 ) -> str:
     """Ensure the gated-tool confirm is present; model text may follow, not replace."""
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
     prompt = _canonical_approval_prompt_from_results(tool_results)
     if not prompt:
         return reply
-    if any(rec.name in BROWSER_APPROVAL_TOOLS and rec.status == "approval_required" for rec in tool_results):
+    if any(
+        rec.name in BROWSER_APPROVAL_TOOLS and is_genuine_approval_record(rec)
+        for rec in tool_results
+    ):
         return prompt
     body = (reply or "").strip()
     if not body:

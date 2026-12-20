@@ -59,14 +59,17 @@ def _approval_reply_when_leak_blocked(
 
     if not reply_looks_like_system_prompt_leak(reply):
         return None
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
     pending = [
-        rec for rec in _send_tool_records(tool_results) if rec.status == "approval_required"
+        rec for rec in _send_tool_records(tool_results) if is_genuine_approval_record(rec)
     ]
     if pending:
         rec = pending[-1]
         return msg_send_approval_pending(rec.name, rec.content)
     for rec in reversed(list(tool_results)):
-        if rec.status == "approval_required":
+        # HEA-382: only genuine gate records may replace the leak safe-line.
+        if is_genuine_approval_record(rec):
             return msg_send_approval_pending(rec.name, rec.content)
     return None
 
