@@ -194,6 +194,9 @@ def test_action_verify_adds_no_regex_for_hea335() -> None:
         ("The title is Revenue grew.", _NO_LINKS),
         ("The title is Quarterly Report. Here are the links.", _NO_LINKS),
         ("The title is Quarterly Report | Nolinks", _NO_LINKS),
+        # Architecture: the "| suffix" allowance is dropped entirely.
+        ("The title is Quarterly Report | Report grew.", _NO_LINKS),
+        ("Quarterly Report | Revenue grew", _NO_LINKS),
         ("The page title is Quarterly Report", f"The page title is Quarterly Report. {_NO_LINKS}"),
         ("Title: Quarterly Report", f"Title: Quarterly Report. {_NO_LINKS}"),
     ],
@@ -258,3 +261,25 @@ def test_earlier_page_with_same_display_url_cannot_supply_title(
         },
     )
     assert _verify(_REOPEN, reply, turn) == expected
+
+
+def test_url_path_with_title_is_not_a_combined_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = f"{_URL}title"
+    prompt = f"Open {url} and list the links on the page."
+    turn = _browser_turn(
+        monkeypatch,
+        prompt,
+        [("browser_open", url), "browser_find_links"],
+        fixtures={"nolinks.example": _HTML},
+    )
+    assert _verify(prompt, "The title is Quarterly Report.", turn) == _NO_LINKS
+    assert _verify(prompt, "Quarterly Report", turn) == _NO_LINKS
+
+
+def test_combined_ask_detection_skips_url_tokens() -> None:
+    from hearth_nb.action_verify import _asks_title_and_links
+
+    assert not _asks_title_and_links(f"Open {_URL}title and list the links on the page.")
+    assert not _asks_title_and_links("Open (https://nolinks.example/links/title) and list the links.")
+    assert _asks_title_and_links(_TITLE_AND_LINKS)
+    assert _asks_title_and_links(f"What is the title and what are the links on {_URL}title?")

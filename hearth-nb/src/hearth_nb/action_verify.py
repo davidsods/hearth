@@ -1291,13 +1291,18 @@ def _link_only_answer_backed(
 _NO_LINKS_REPLY = "There are no links on this page."
 # Words that may introduce a title ("The page title is ..."); only a leading run is dropped.
 _TITLE_LEAD_WORDS = frozenset("a called heading is its named page the title titles was".split())
-_TITLE_SEPARATORS = "|\u2013\u2014"
 _PAGE_TEXT_TOOLS = frozenset({"browser_open", "browser_read", "browser_prefetch", "browser_extract"})
 
 
 def _asks_title_and_links(user_text: str) -> bool:
     """HEA-335: the user asked for both the page title and its links."""
-    words = {word.casefold() for word in _words(user_text or "")}
+    # HEA-335: URL tokens (e.g. a "/title" path) are not part of the ask.
+    words = {
+        word.casefold()
+        for token in (user_text or "").split()
+        if not token.lstrip("(<[\"'`").casefold().startswith(("http://", "https://", "www."))
+        for word in _words(token)
+    }
     return bool(words & {"title", "titles"}) and bool(words & {"link", "links"})
 
 
@@ -1363,7 +1368,7 @@ def _title_with_no_links_answer(
     """HEA-335: keep a grounded title answer next to the zero-links answer, else None.
 
     The reply (minus a trailing no-links sentence) must name no URL, mention no links, and
-    have the shape "[lead-in] <title>" or "<title> | <site>". The title must be the start of
+    have the shape "[lead-in] <title>". The title must be the start of
     the text shown from the page left open. Anything else fails closed to the plain
     zero-links answer.
     """
@@ -1388,24 +1393,13 @@ def _title_with_no_links_answer(
     if not title or not page_words:
         return None
     if not _title_prefix_ends_cleanly(title, page_words):
-        if not any(ch in _TITLE_SEPARATORS for ch in title_part):
-            return None
-        page_set = {w.casefold() for w in page_words}
-        for n in range(len(title) - 1, 0, -1):
-            if _title_prefix_ends_cleanly(title[:n], page_words) and all(
-                w.casefold() in page_set for w in title[n:]
-            ):
-                break
-        else:
-            return None
+        return None
     if said_no_links:
         return text.strip()
     result = title_part
-    if not said_no_links:
-        if result[-1] not in ".!?":
-            result += "."
-        result = f"{result} {_NO_LINKS_REPLY}"
-    return result
+    if result[-1] not in ".!?":
+        result += "."
+    return f"{result} {_NO_LINKS_REPLY}"
 
 
 def verify_claimed_actions(
