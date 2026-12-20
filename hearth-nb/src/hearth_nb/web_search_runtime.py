@@ -356,6 +356,10 @@ def _research_page_request_headers() -> dict[str, str]:
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 _MAX_PAGE_HOPS = 8
 _PAGE_TIMEOUT = 8.0
+# Whole read, across redirects and body streaming; _PAGE_TIMEOUT only bounds inactivity.
+_PAGE_WALL_SECONDS = 20.0
+# Worst-case UTF-8 width, so a page cap of max_bytes characters can still fill.
+_PAGE_BYTES_PER_CHAR = 4
 
 
 def _public_page_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -462,34 +466,43 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
         for _hop in range(_MAX_PAGE_HOPS):
             if web_step_timeout() <= 0:
                 return HttpsFetchResult(ok=False)
-            response = client.get(current)
-            if response.status_code in _REDIRECT_STATUS_CODES:
-                if web_step_timeout() <= 0:
-                    return HttpsFetchResult(ok=False)
-                location = response.headers.get("location")
-                if not location:
-                    return HttpsFetchResult(ok=False, status_code=response.status_code)
-                from_host = host_from_https_url(current)
-                next_url = urljoin(current, location)
-                to_host = host_from_https_url(next_url)
-                if not to_host or not public_page_host_allowed(to_host):
-                    return HttpsFetchResult(ok=False, status_code=response.status_code)
-                if from_host:
-                    log_tool_redirect("research_web_page", from_host, to_host)
-                elif permit_ipc_configured():
-                    if not request_redirect_host(active_proxy_span_id(), to_host):
+            with client.stream("GET", current) as response:
+                if response.status_code in _REDIRECT_STATUS_CODES:
+                    if web_step_timeout() <= 0:
                         return HttpsFetchResult(ok=False)
-                if _url_origin(current) != _url_origin(next_url):
-                    if (cookies := getattr(client, "cookies", None)) is not None:
-                        cookies.clear()
-                current = next_url
-                continue
-            response.raise_for_status()
-            text = response.text
-            if len(text) > max_bytes:
-                text = text[:max_bytes]
-            return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
+                    location = response.headers.get("location")
+                    if not location:
+                        return HttpsFetchResult(ok=False, status_code=response.status_code)
+                    from_host = host_from_https_url(current)
+                    next_url = urljoin(current, location)
+                    to_host = host_from_https_url(next_url)
+                    if not to_host or not public_page_host_allowed(to_host):
+                        return HttpsFetchResult(ok=False, status_code=response.status_code)
+                    if from_host:
+                        log_tool_redirect("research_web_page", from_host, to_host)
+                    elif permit_ipc_configured():
+                        if not request_redirect_host(active_proxy_span_id(), to_host):
+                            return HttpsFetchResult(ok=False)
+                    if _url_origin(current) != _url_origin(next_url):
+                        if (cookies := getattr(client, "cookies", None)) is not None:
+                            cookies.clear()
+                    current = next_url
+                    continue
+                response.raise_for_status()
+                text = _read_page_text(response, max_bytes)
+                return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
     return HttpsFetchResult(ok=False)
+
+
+def _read_page_text(response: httpx.Response, max_chars: int) -> str:
+    """Read at most the capped decoded body, then stop; the caller closes the stream."""
+    cap = max(0, max_chars) * _PAGE_BYTES_PER_CHAR
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        body += chunk[: cap - len(body)]
+        if len(body) >= cap:
+            break
+    return bytes(body).decode(response.encoding or "utf-8", errors="replace")[:max_chars]
 
 
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
@@ -501,7 +514,13 @@ def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsF
     try:
         if web_step_timeout() <= 0:
             return HttpsFetchResult(ok=False)
-        return _fetch_page_hops(url, max_bytes=max_bytes)
+        deadline = time.monotonic() + _PAGE_WALL_SECONDS
+        outer = WEB_STEP_DEADLINE.get()
+        token = WEB_STEP_DEADLINE.set(deadline if outer is None else min(outer, deadline))
+        try:
+            return _fetch_page_hops(url, max_bytes=max_bytes)
+        finally:
+            WEB_STEP_DEADLINE.reset(token)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code if exc.response is not None else None
         return HttpsFetchResult(ok=False, status_code=code)

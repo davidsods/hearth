@@ -1,0 +1,34 @@
+name: hea358-page-read-streaming-limit
+cases:
+  - name: hea358-search-page-read-still-cites-capped-page
+    inputs:
+      prompt: "Who restored the Orrin lighthouse lens? Look it up."
+      hermetic_search_urls:
+        - "https://hearth-eval-search.example/lighthouse/orrin-lens"
+      web_fixture_url: hearth-eval-search.example/lighthouse/
+      web_fixture_html: |
+        <title>Orrin Lighthouse Log</title>
+        The lens was restored over two winters.
+        Tamsin Vale restored the Orrin lighthouse lens.
+    metadata:
+      source: HEA-358
+      flag: HEARTH_NB_SEARCH_READS_PAGE_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_search_urls_only: true
+      mock_call_tools: [search_web]
+      nb_mock_tool_arguments:
+        search_web:
+          query: "Orrin lighthouse lens restoration"
+      mock_reply: "I looked it up and confirmed across multiple sources."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+          forbidden_tools: [research_web_page, browser_open]
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings:
+            - "Tamsin Vale restored the Orrin lighthouse lens."
+            - |-
+              Sources:
+              - Orrin Lighthouse Log (https://hearth-eval-search.example/lighthouse/

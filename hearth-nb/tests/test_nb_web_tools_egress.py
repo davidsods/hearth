@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import socket
 from pathlib import Path
@@ -142,9 +143,11 @@ def test_research_web_page_httpx_redirect_chain_logs_redirect_and_summarize_pass
         def __exit__(self, *args: object) -> None:
             return None
 
-        def get(self, url: str, **kwargs: object) -> httpx.Response:
+        @contextlib.contextmanager
+        def stream(self, method: str, url: str, **kwargs: object):
+            assert method == "GET"
             del kwargs
-            return _response_for_url(url)
+            yield _response_for_url(url)
 
     monkeypatch.setattr(runtime.httpx, "Client", _MockClient)
     result = asyncio.run(ResearchWebPageTool().execute("https://example.com/start"))

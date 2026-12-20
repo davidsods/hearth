@@ -1,0 +1,181 @@
+"""HEA-358: standalone page reads stream under a byte cap and a wall-clock deadline."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+import hearth_nb.web_search_runtime as runtime
+from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler, summarize
+from hearth_nb.egress_policy import current_tool_call_id
+from hearth_nb.tools.web import ResearchWebPageTool
+
+START = "https://example.com/start"
+
+
+@pytest.fixture(autouse=True)
+def _reset_egress(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hearth_nb.egress_logger as egress
+
+    stop_egress_sampler()
+    monkeypatch.setattr(egress, "_hook_installed", False, raising=False)
+    monkeypatch.setattr(egress, "_log_path", None, raising=False)
+    monkeypatch.setattr(egress, "_hostname_lookups", set(), raising=False)
+    monkeypatch.setattr(egress, "_sampler_enabled", False, raising=False)
+    monkeypatch.delenv("HEARTH_EGRESS_SAMPLER_INTERVAL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PROXY_PORT", raising=False)
+
+
+class _EndlessBody(httpx.SyncByteStream):
+    """Streams forever; records how much was pulled and whether it was closed."""
+
+    def __init__(self, chunk: bytes = b"a" * 1024, delay: float = 0.0) -> None:
+        self.chunk = chunk
+        self.delay = delay
+        self.pulled = 0
+        self.closed = threading.Event()
+
+    def __iter__(self):
+        while not self.closed.is_set():
+            if self.delay:
+                time.sleep(self.delay)
+            self.pulled += len(self.chunk)
+            yield self.chunk
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+def _mock_client(monkeypatch: pytest.MonkeyPatch, handler) -> list[httpx.Request]:
+    requests: list[httpx.Request] = []
+    client_class = httpx.Client
+
+    def record(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return handler(request)
+
+    def client(**kwargs):
+        kwargs.pop("proxy", None)
+        kwargs["transport"] = httpx.MockTransport(record)
+        return client_class(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    return requests
+
+
+def test_small_page_read_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_client(monkeypatch, lambda request: httpx.Response(200, text="<p>Mira Quill</p>"))
+    result = runtime.fetch_https_page_sync_result(START)
+    assert result.ok is True
+    assert result.text == "<p>Mira Quill</p>"
+    assert result.final_url == START
+    assert runtime.WEB_STEP_DEADLINE.get() is None
+
+
+def test_empty_page_keeps_placeholder(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_client(monkeypatch, lambda request: httpx.Response(200, content=b""))
+    assert runtime.fetch_https_page_sync_result(START).text == "(empty page)"
+
+
+def test_endless_body_stops_at_byte_cap_and_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _EndlessBody()
+    _mock_client(monkeypatch, lambda request: httpx.Response(200, stream=body))
+    result = runtime.fetch_https_page_sync_result(START, max_bytes=2_000)
+    assert result.ok is True
+    assert result.text == "a" * 2_000
+    assert body.pulled <= 2_000 * runtime._PAGE_BYTES_PER_CHAR + len(body.chunk)
+    assert body.closed.is_set()
+
+
+def test_multibyte_page_still_fills_character_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _EndlessBody(chunk="é".encode() * 512)
+    _mock_client(monkeypatch, lambda request: httpx.Response(200, stream=body))
+    result = runtime.fetch_https_page_sync_result(START, max_bytes=1_000)
+    assert result.text == "é" * 1_000
+    assert body.closed.is_set()
+
+
+def test_slow_trickle_hits_wall_clock_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime, "_PAGE_WALL_SECONDS", 0.3)
+    # Each chunk arrives well inside the 8s inactivity timeout; only the wall clock stops it.
+    body = _EndlessBody(chunk=b"a", delay=0.02)
+    _mock_client(monkeypatch, lambda request: httpx.Response(200, stream=body))
+    started = time.monotonic()
+    result = runtime.fetch_https_page_sync_result(START)
+    assert result.ok is False
+    assert time.monotonic() - started < 2.0
+    assert body.closed.is_set()
+    assert runtime.WEB_STEP_DEADLINE.get() is None
+
+
+def test_wall_clock_deadline_spans_redirect_hops(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runtime, "_PAGE_WALL_SECONDS", 0.3)
+
+    def slow_redirect(request: httpx.Request) -> httpx.Response:
+        time.sleep(0.12)
+        return httpx.Response(302, headers={"Location": f"{request.url}x"})
+
+    requests = _mock_client(monkeypatch, slow_redirect)
+    started = time.monotonic()
+    result = runtime.fetch_https_page_sync_result(START)
+    assert result.ok is False
+    assert time.monotonic() - started < 2.0
+    assert 1 <= len(requests) < runtime._MAX_PAGE_HOPS
+    for request in requests:
+        assert all(0 < value <= 0.3 for value in request.extensions["timeout"].values())
+
+
+def test_shorter_outer_step_deadline_still_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _EndlessBody(chunk=b"a", delay=0.02)
+    _mock_client(monkeypatch, lambda request: httpx.Response(200, stream=body))
+    outer = time.monotonic() + 0.2
+    token = runtime.WEB_STEP_DEADLINE.set(outer)
+    try:
+        started = time.monotonic()
+        assert runtime.fetch_https_page_sync_result(START).ok is False
+        assert time.monotonic() - started < 1.5
+        assert runtime.WEB_STEP_DEADLINE.get() == outer
+    finally:
+        runtime.WEB_STEP_DEADLINE.reset(token)
+
+
+def test_http_error_status_still_maps_after_streaming(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _EndlessBody()
+    _mock_client(monkeypatch, lambda request: httpx.Response(404, stream=body))
+    result = runtime.fetch_https_page_sync_result(START)
+    assert (result.ok, result.status_code) == (False, 404)
+    assert body.closed.is_set()
+
+
+def test_redirect_to_private_host_still_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = _mock_client(
+        monkeypatch, lambda request: httpx.Response(302, headers={"Location": "http://127.0.0.1/admin"})
+    )
+    result = runtime.fetch_https_page_sync_result(START)
+    assert (result.ok, result.status_code) == (False, 302)
+    assert [str(r.url) for r in requests] == [START]
+
+
+def test_aborted_page_read_closes_egress_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "hea358-egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    monkeypatch.setattr(runtime, "_PAGE_WALL_SECONDS", 0.3)
+    assert maybe_install_egress_logger() is True
+    body = _EndlessBody(chunk=b"a", delay=0.02)
+    _mock_client(monkeypatch, lambda request: httpx.Response(200, stream=body))
+
+    out = asyncio.run(ResearchWebPageTool().execute(START))
+    assert "could not fetch" in str(out).lower() or "TOOL_ERROR" in str(out)
+    assert current_tool_call_id() is None
+    assert body.closed.is_set()
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    phases = [r.get("phase") for r in rows if r.get("kind") == "tool"]
+    assert phases.count("start") == phases.count("end") >= 1
+    assert summarize(log) == 0
