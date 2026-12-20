@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import sys
 from collections import Counter
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
@@ -16,6 +17,7 @@ import pytest
 
 from hearth_nb.approvals import ApprovalGate, bind_approval_user_id
 from hearth_nb.approvals_store import ApprovalsStore
+from hearth_nb.browser import backend as browser_backend
 from hearth_nb.browser.actions import (
     ACTION_REFUSAL,
     BrowserClickTool,
@@ -23,7 +25,6 @@ from hearth_nb.browser.actions import (
     BrowserSubmitTool,
     classify_action,
 )
-from hearth_nb.browser.backend import PlaywrightBrowserBackend
 from hearth_nb.browser.runtime import begin_browser_turn, set_browser_session, take_browser_session
 from hearth_nb.browser.tools import BrowserOpenTool
 
@@ -33,6 +34,7 @@ _PAGE = """
 <!doctype html><title>Action fixture</title><link rel="icon" href="data:,">
 <a id="jump" href="#section">Jump to section</a>
 <h2 id="section">Section</h2>
+<button id="script-probe" type="button" onclick="this.setAttribute('data-ran', 'true')">Script probe</button>
 <form id="form" action="/submitted" method="post">
   <a id="in-form" href="#section">Jump from form</a>
   <input id="field" name="note" value="initial">
@@ -88,31 +90,37 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+class _MacOSPlatform:
+    platform = "darwin"
+
+    def __getattr__(self, name):
+        return getattr(sys, name)
+
+
 @asynccontextmanager
-async def _browser(*, inert=True):
+async def _browser(monkeypatch, *, inert=True):
     unavailable = pytest.fail if os.environ.get("HEARTH_REQUIRE_CHROMIUM") == "1" else pytest.skip
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1" if inert else "0")
+    if browser_backend.sys.platform != "darwin":
+        # Let CI exercise production startup without changing Playwright's platform.
+        monkeypatch.setattr(browser_backend, "sys", _MacOSPlatform())
+
+    backend = browser_backend.PlaywrightBrowserBackend()
     try:
-        from playwright.async_api import Error, async_playwright
-    except ImportError as exc:
-        unavailable(f"Playwright is unavailable: {exc}")
-    async with async_playwright() as playwright:
         try:
-            chromium = await playwright.chromium.launch()
-        except Error as exc:
+            error = await backend._ensure()
+        except Exception as exc:
             unavailable(f"Chromium cannot launch: {exc}")
-        backend = PlaywrightBrowserBackend()
-        # Supply the context on both platforms, with the actions-mode JS setting.
-        backend._playwright = playwright
-        backend._inert = inert
-        backend._context = await chromium.new_context(
-            ignore_https_errors=True, accept_downloads=False, service_workers="block",
-            java_script_enabled=not inert,
-        )
-        try:
-            await backend._install_route_policy()
-            yield backend
-        finally:
-            await backend.close()
+        if error is not None:
+            unavailable(f"Chromium cannot launch: {error}")
+        assert backend._inert is inert
+        yield backend
+    finally:
+        profile_dir = backend._profile_dir
+        await backend.close()
+        if profile_dir is not None:
+            assert not profile_dir.exists()
 
 
 @pytest.fixture
@@ -138,9 +146,7 @@ def action_site():
 
 
 @pytest.fixture
-def gate(tmp_path, monkeypatch):
-    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+def gate(tmp_path):
     gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "approvals.db"))
     yield gate
     gate.clear(_CHAT)
@@ -155,6 +161,11 @@ async def _open_action_page(backend, server):
     page = backend._page
     await page.wait_for_load_state("load")
     assert page.url == start
+    # A native click tests page JavaScript before attaching the isolated-world observers.
+    probe = page.locator("#script-probe")
+    assert await probe.get_attribute("data-ran") is None
+    await probe.click()
+    assert await probe.get_attribute("data-ran") == (None if backend._inert else "true")
     assert server.hits == {("GET", "/actions"): 1}
     return page
 
@@ -190,7 +201,7 @@ async def _observe(page):
 
 def test_read_fragment_path_dispatches_no_dom_or_network_action(action_site, gate, monkeypatch):
     async def run():
-        async with _browser() as backend:
+        async with _browser(monkeypatch) as backend:
             page = await _open_action_page(backend, action_site)
             state, requests, navigations = await _observe(page)
             before = await state()
@@ -284,7 +295,7 @@ def test_live_actions_require_confirmation_or_refuse_before_dispatch(action_site
     attested_negatives = {"#in-form", "#handler", "#other"}
 
     async def run():
-        async with _browser() as backend:
+        async with _browser(monkeypatch) as backend:
             page = await _open_action_page(backend, action_site)
             state, requests, navigations = await _observe(page)
             before = await state()
@@ -322,15 +333,20 @@ def test_live_actions_require_confirmation_or_refuse_before_dispatch(action_site
     asyncio.run(run())
 
 
-def test_script_enabled_page_refuses_action_before_dispatch(action_site, gate):
+def test_script_enabled_page_refuses_action_before_dispatch(action_site, gate, monkeypatch):
     async def run():
-        async with _browser(inert=False) as backend:
+        async with _browser(monkeypatch, inert=False) as backend:
             page = await _open_action_page(backend, action_site)
+            # Offer actions after launch so the existing context stays script-enabled.
+            monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
             state, requests, navigations = await _observe(page)
             before = await state()
             assert before["counts"] == _NO_EVENTS
             assert await backend.action_snapshot(**_FRAGMENT) is None
+            perform_action = AsyncMock(wraps=backend.perform_action)
+            monkeypatch.setattr(backend, "perform_action", perform_action)
             refused = await BrowserClickTool().execute_with_gate(gate, _CHAT, _FRAGMENT)
+            perform_action.assert_not_called()
             assert refused.is_error and str(refused) == ACTION_REFUSAL
             assert not gate.has_pending(_CHAT)
             assert await state() == before
