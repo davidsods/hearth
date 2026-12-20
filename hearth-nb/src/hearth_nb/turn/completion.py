@@ -36,15 +36,6 @@ async def _close_browser_turn_session_if_enabled() -> None:
         await close_browser_turn_session()
 
 
-async def _close_browser_session_object(session: object) -> None:
-    close = getattr(session, "close", None)
-    if close is None:
-        return
-    maybe = close()
-    if hasattr(maybe, "__await__"):
-        await maybe
-
-
 async def reset_prepare_turn_installations(ctx: TurnContext) -> None:
     """Clear side effects from ``prepare_turn_context`` when the pipeline never runs.
 
@@ -55,18 +46,20 @@ async def reset_prepare_turn_installations(ctx: TurnContext) -> None:
     """
     set_reminder_turn_context(None)
     cancellation: asyncio.CancelledError | None = None
+    current = asyncio.current_task()
     try:
-        if _browser_turn_enabled():
-            from hearth_nb.browser import runtime
-
-            session = runtime.browser_session()
-            runtime.set_browser_session(None)
-            runtime._BROWSER_SCOPE.set(None)
-            held = session is not None and any(session is h for h, _ in runtime._HELD.values())
-            if session is not None and not held:
-                cancellation = await finish_despite_cancellation(
-                    _close_browser_session_object(session)
-                )
+        # Runs in this task (not a child) so its ContextVar resets reach the task that ran
+        # chat. The helper shields the session close itself; keep waiting through repeats.
+        while True:
+            try:
+                await _close_browser_turn_session_if_enabled()
+                break
+            except asyncio.CancelledError as exc:
+                # The helper re-raises cancellation only after the close has finished.
+                cancellation = cancellation or exc
+                if current is not None and current.cancelling() > 0:
+                    current.uncancel()
+                break
     finally:
         if nb_briefing_enabled():
             set_briefing_turn_context(None)
