@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import html
 import json
-import ipaddress
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote_to_bytes, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
-
-import idna
 from markdown_it import MarkdownIt
 
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
@@ -240,96 +237,55 @@ def _rendered_readings(reply: str) -> list[str]:
         readings.append(href)
     return readings
 
-
-_PCT_HEX = "0123456789abcdefABCDEF"
-
-
-def _encode_non_ascii(text: str) -> str:
-    """Percent-encode non-ASCII characters as UTF-8 and uppercase every %XX escape."""
-    out: list[str] = []
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "%" and i + 2 < len(text) and text[i + 1] in _PCT_HEX and text[i + 2] in _PCT_HEX:
-            out.append("%" + text[i + 1 : i + 3].upper())
-            i += 3
-            continue
-        if ord(ch) > 0x7F:
-            out.extend(f"%{b:02X}" for b in ch.encode("utf-8", "surrogatepass"))
-        else:
-            out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-_DOTS = ".\u3002\uff0e\uff61"
 _PCT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+_EXPLICIT_AUTHORITY_RE = re.compile(r"https?://[^/\\?#]", re.IGNORECASE)
 
 
-def _has_ascii_escape(host: str) -> bool:
-    return any(int(m.group(1), 16) < 0x80 for m in _PCT_ESCAPE_RE.finditer(host))
-
-
-def _bracketed_host_ok(raw_url: str) -> bool:
-    """A netloc host written in brackets must be a literal IPv6 address (IPvFuture fails)."""
+def _parse_url(raw: str) -> dict[str, str]:
+    """Import ada-url lazily so eval CLI startup survives older dev venvs without it."""
     try:
-        netloc = urlsplit(raw_url.strip()).netloc
-    except ValueError:
-        return False
-    hostport = netloc.rsplit("@", 1)[-1]
-    if not hostport.startswith("["):
-        return True
-    end = hostport.find("]")
-    if end < 0:
-        return False
-    inner = hostport[1:end]
+        from ada_url import parse_url
+    except ImportError as exc:
+        raise RuntimeError(
+            "ada-url is required by the research citation checks (HEA-325); install the hash-pinned "
+            "dependencies with: pip install --require-hashes -r hearth-nb/requirements.hashes.lock "
+            "(or re-run scripts/hearth-nb-bootstrap.sh)"
+        ) from exc
+    return parse_url(raw)
+
+
+def _whatwg_parts(raw_url: str) -> dict[str, str]:
+    """Parse with ada-url (WHATWG URL standard, the parser browsers use). Fails closed."""
+    # WHATWG repairs extra slashes after the scheme ("https:///host" -> host); keep failing
+    # closed on a missing or empty authority, as before HEA-325.
+    if not _EXPLICIT_AUTHORITY_RE.match(raw_url.strip()):
+        raise ValueError("URL has no explicit authority")
     try:
-        ipaddress.IPv6Address(inner)
-    except ValueError:
-        return False
-    return True
-
-
-def _canonical_host(host: str) -> str:
-    """Lowercase, percent-decode UTF-8 in the host, then UTS46/IDNA2008 (idna package, pinned).
-
-    ASCII hosts that UTS46 rejects (underscores, leading hyphens, ...) keep their lowercase form.
-    Raises ValueError when a non-ASCII or xn-- host cannot be canonicalized (fail closed).
-    """
-    host = host.lower()
-    if "%" in host:
-        try:
-            decoded_host = unquote_to_bytes(host).decode("utf-8").lower()
-        except UnicodeDecodeError as exc:
-            raise ValueError("host percent-encoding is not UTF-8") from exc
-        # Any escape that decodes to ASCII (for example %2E or %2D) fails closed.
-        if _has_ascii_escape(host):
-            raise ValueError("ASCII percent-escape in host")
-        # Only UTF-8 (non-ASCII) host encodings are decoded, as markdown-it renders them.
-        if not decoded_host.isascii():
-            host = decoded_host
-    # DNS root dots: drop exactly one trailing dot ("." or ideographic full stop variants),
-    # after percent-decoding so an encoded ideographic trailing dot is handled too.
-    # Anything still ending in a dot is invalid.
-    if host[-1:] in _DOTS:
-        host = host[:-1]
-    if host[-1:] in _DOTS:
-        raise ValueError("host has more than one trailing dot")
-    if not host:
+        parts = _parse_url(raw_url.strip())
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("URL is not valid under the WHATWG URL standard") from exc
+    if parts["protocol"] not in ("http:", "https:"):
+        raise ValueError("non-http(s) URL scheme")
+    if not parts["hostname"]:
         raise ValueError("missing hostname")
-    if ":" in host:  # IPv6 literal
-        try:
-            return ipaddress.IPv6Address(host).compressed
-        except ValueError as exc:
-            raise ValueError("invalid IPv6 host") from exc
-    try:
-        return idna.encode(host, uts46=True).decode("ascii")
-    except idna.IDNAError as exc:
-        if host.isascii() and "xn--" not in host:
-            return host
-        raise ValueError("host is not a valid IDNA name") from exc
-    except UnicodeError as exc:
-        raise ValueError("host is not a valid IDNA name") from exc
+    return parts
+
+
+def _policy_host(hostname: str) -> str:
+    """Apply Hearth's host policy on top of the WHATWG ASCII hostname.
+
+    - One trailing DNS root dot is ignored ("example.com." == "example.com"); a host still
+      ending in a dot after that ("example.com..") is invalid.
+    - www. policy: at most ONE leading "www." label is ignored, so citing "www.host" after
+      fetching "host" (or the reverse) matches and both count as one host, while
+      "www.www.host" stays distinct from "www.host" and from "host".
+    """
+    host = hostname[:-1] if hostname.endswith(".") else hostname
+    if not host or host.endswith("."):
+        raise ValueError("host has more than one trailing dot")
+    if host.startswith("www.") and len(host) > len("www."):
+        host = host[4:]
+    return host
 
 
 def _raw_fetch_url(arguments: object) -> str:
@@ -346,30 +302,187 @@ def _raw_fetch_url(arguments: object) -> str:
     return ""
 
 
+
+
+def _raw_path(raw_url: str) -> str:
+    """Path as written (after the authority), before WHATWG dot-segment removal."""
+    rest = raw_url.strip().split("://", 1)[-1]
+    for sep in "?#":
+        rest = rest.split(sep, 1)[0]
+    idx = min((i for i in (rest.find("/"), rest.find("\\")) if i >= 0), default=-1)
+    if idx < 0:
+        return "/"
+    path = rest[idx:].replace("\\", "/")
+    for sep in "?#":
+        path = path.split(sep, 1)[0]
+    return path if path.startswith("/") else "/" + path
+
+
+def _has_encoded_dot_segment(raw_url: str) -> bool:
+    """True when a path segment is "." or ".." written with at least one percent-encoded dot.
+
+    WHATWG (and browsers) resolve %2E%2E like "..", but HTTPX sends %2E literally, so such a
+    path is a different request target. HEA-317 kept them distinct; keep that rejection.
+    """
+    path = _raw_path(raw_url)
+    for seg in path.split("/"):
+        if "%2e" in seg.lower() and seg.lower().replace("%2e", ".") in (".", ".."):
+            return True
+    return False
+
+
 def canonical_research_url(raw_url: str) -> tuple[str, str]:
     """(canonical URL, canonical host) used for matching every reading and for host counting.
 
-    www. is stripped at most once, here, identically for cited and fetched URLs.
+    The URL is normalized by the WHATWG parser (ada-url): lowercased scheme/host, IDNA/UTS46
+    with nontransitional processing (final sigma stays punycode-distinct), ignored characters
+    such as soft hyphens dropped, percent-decoded host, numeric IPv4 forms mapped to dotted
+    decimal, IPv6 compressed, default ports dropped, userinfo separated from the host, and
+    dot segments and backslashes resolved in the path. Hearth's trailing-dot and single-www.
+    policy is then applied to the host, identically for cited and fetched URLs. The fragment
+    is ignored.
     """
-    if not _bracketed_host_ok(raw_url):
-        raise ValueError("bracketed host is not an IPv6 address")
-    parsed = urlsplit(raw_url.strip())
-    url = urlunsplit(
-        (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/") or "/", parsed.query, "")
-    )
-    parts = urlsplit(url)
-    host = _canonical_host(parts.hostname or "")
-    userinfo = parts.netloc.rsplit("@", 1)[0] + "@" if "@" in parts.netloc else ""
-    port = f":{parts.port}" if parts.port is not None else ""
-    hostpart = f"[{host}]" if ":" in host else host
-    netloc = userinfo + hostpart + port
-    if netloc.startswith("www."):
-        netloc = netloc[4:]
-        host = host[4:] if host.startswith("www.") else host
-    canon = urlunsplit(
-        (parts.scheme.lower(), netloc, _encode_non_ascii(parts.path), _encode_non_ascii(parts.query), "")
-    )
+    parts = _whatwg_parts(raw_url)
+    host = _policy_host(parts["hostname"])
+    split = urlsplit(parts["href"])
+    authority = split.netloc
+    # Keep userinfo exactly as WHATWG serializes it (including an empty "@").
+    userinfo = authority[: authority.rindex("@") + 1] if "@" in authority else ""
+    port = f":{parts['port']}" if parts["port"] else ""
+    if _has_encoded_dot_segment(raw_url):
+        # Keep the path as written instead of the WHATWG-resolved one (see _has_encoded_dot_segment).
+        path = _raw_path(raw_url).rstrip("/") or "/"
+    else:
+        path = split.path.rstrip("/") or "/"  # a trailing slash is ignored, as before HEA-325
+    before_fragment = parts["href"].split("#", 1)[0]
+    query = "?" + split.query if split.query else ""  # an empty "?" is dropped, as in HEA-317
+    path_query = path + query
+    canon = f"{parts['protocol']}//{userinfo}{host}{port}{path_query}"
+    canon = _PCT_ESCAPE_RE.sub(lambda m: "%" + m.group(1).upper(), canon)
     return canon, host
+
+
+# HEA-325: scheme-less bare domains that Telegram clients linkify ("see fabricated.com/x").
+# Domain-aware: the last label must look like a TLD (two or more ASCII letters), so filenames and abbreviations such as
+# "config.py", "notes.md", "archive.zip", "v1.2" and "e.g." are not treated as links.
+# TLDs that are also common file extensions (py, md, sh, rs, zip, mov, app, dev, ...) only
+# count when the domain is followed by a "/path", which filenames almost never are.
+# IANA root-zone TLD list (tlds-alpha-by-domain.txt), so any domain Telegram linkifies is checked.
+_IANA_TLDS = frozenset(
+    "aaa aarp abb abbott abbvie abc able abogado abudhabi ac academy accenture accountant accountants aco actor ad ads adult ae aeg aero aetna af afl africa ag agakhan agency ai aig airbus airforce airtel akdn al alibaba alipay allfinanz "
+    "allstate ally alsace alstom am amazon americanexpress americanfamily amex amfam amica amsterdam analytics android anquan anz ao aol apartments app apple aq aquarelle ar arab aramco archi army arpa art arte as asda asia associates at "
+    "athleta attorney au auction audi audible audio auspost author auto autos aw aws ax axa az azure ba baby baidu banamex band bank bar barcelona barclaycard barclays barefoot bargains baseball basketball bauhaus bayern bb bbc bbt bbva bcg bcn "
+    "bd be beats beauty beer berlin best bestbuy bet bf bg bh bharti bi bible bid bike bing bingo bio biz bj black blackfriday blockbuster blog bloomberg blue bm bms bmw bn bnpparibas bo boats boehringer bofa bom bond boo book booking bosch "
+    "bostik boston bot boutique box br bradesco bridgestone broadway broker brother brussels bs bt build builders business buy buzz bv bw by bz bzh ca cab cafe cal call calvinklein cam camera camp canon capetown capital capitalone car caravan "
+    "cards care career careers cars casa case cash casino cat catering catholic cba cbn cbre cc cd center ceo cern cf cfa cfd cg ch chanel channel charity chase chat cheap chintai christmas chrome church ci cipriani circle cisco citadel citi "
+    "citic city ck cl claims cleaning click clinic clinique clothing cloud club clubmed cm cn co coach codes coffee college cologne com commbank community company compare computer comsec condos construction consulting contact contractors "
+    "cooking cool coop corsica country coupon coupons courses cpa cr credit creditcard creditunion cricket crown crs cruise cruises cu cuisinella cv cw cx cy cymru cyou cz dad dance data date dating datsun day dclk dds de deal dealer deals "
+    "degree delivery dell deloitte delta democrat dental dentist desi design dev dhl diamonds diet digital direct directory discount discover dish diy dj dk dm dnp do docs doctor dog domains dot download drive dtv dubai dupont durban dvag dvr "
+    "dz earth eat ec eco edeka edu education ee eg email emerck energy engineer engineering enterprises epson equipment er ericsson erni es esq estate et eu eurovision eus events exchange expert exposed express extraspace fage fail fairwinds "
+    "faith family fan fans farm farmers fashion fast fedex feedback ferrari ferrero fi fidelity fido film final finance financial fire firestone firmdale fish fishing fit fitness fj fk flickr flights flir florist flowers fly fm fo foo food "
+    "football ford forex forsale forum foundation fox fr free fresenius frl frogans frontier ftr fujitsu fun fund furniture futbol fyi ga gal gallery gallo gallup game games gap garden gay gb gbiz gd gdn ge gea gent genting george gf gg ggee gh "
+    "gi gift gifts gives giving gl glass gle global globo gm gmail gmbh gmo gmx gn godaddy gold goldpoint golf goodyear goog google gop got gov gp gq gr grainger graphics gratis green gripe grocery group gs gt gu gucci guge guide guitars guru "
+    "gw gy hair hamburg hangout haus hbo hdfc hdfcbank health healthcare help here hermes hiphop hisamitsu hitachi hiv hk hkt hm hn hockey holdings holiday homedepot homegoods homes homesense honda horse hospital host hosting hot hotels hotmail "
+    "house how hr hsbc ht hu hughes hyatt hyundai ibm icbc ice icu id ie ieee ifm ikano il im imamat imdb immo immobilien in inc industries infiniti info ing ink institute insurance insure int international intuit investments io ipiranga iq ir "
+    "irish is ismaili ist istanbul it itau itv jaguar java jcb je jeep jetzt jewelry jio jll jm jmp jnj jo jobs joburg jot joy jp jpmorgan jprs juegos kaufen kddi ke kerryhotels kerryproperties kfh kg kh ki kia kids kim kindle kitchen kiwi km "
+    "kn koeln komatsu kosher kp kpmg kpn kr krd kred kuokgroup kw ky kyoto kz la lacaixa lamborghini lamer land landrover lanxess lasalle lat latino latrobe law lawyer lb lc lds lease leclerc lefrak legal lego lexus lgbt li lidl life "
+    "lifeinsurance lifestyle lighting like lilly limited limo lincoln link live living lk llc llp loan loans locker locus lol london lotte lotto love lpl lplfinancial lr ls lt ltd ltda lu lundbeck luxe luxury lv ly ma madrid maif maison makeup "
+    "man management mango map market marketing markets marriott marshalls mattel mba mc mckinsey md me med media meet melbourne meme memorial men menu merck merckmsd mg mh miami microsoft mil mini mint mit mitsubishi mk ml mlb mls mm mma mn mo "
+    "mobi mobile moda moe moi mom monash money monster mormon mortgage moscow moto motorcycles mov movie mp mq mr ms msd mt mtn mtr mu museum music mv mw mx my mz na nab nagoya name navy nba nc ne nec net netbank netflix network neustar new "
+    "news next nextdirect nexus nf nfl ng ngo nhk ni nico nike nikon ninja nissan nissay nl no nokia norton now nowruz nowtv np nr nra nrw ntt nu nyc nz obi observer office okinawa olayan olayangroup ollo om omega one ong onl online ooo open "
+    "oracle orange org organic origins osaka otsuka ott ovh pa page panasonic paris pars partners parts party pay pccw pe pet pf pfizer pg ph pharmacy phd philips phone photo photography photos physio pics pictet pictures pid pin ping pink "
+    "pioneer pizza pk pl place play playstation plumbing plus pm pn pnc pohl poker politie porn post pr praxi press prime pro prod productions prof progressive promo properties property protection pru prudential ps pt pub pw pwc py qa qpon "
+    "quebec quest racing radio re read realestate realtor realty recipes red redumbrella rehab reise reisen reit reliance ren rent rentals repair report republican rest restaurant review reviews rexroth rich richardli ricoh ril rio rip ro rocks "
+    "rodeo rogers room rs rsvp ru rugby ruhr run rw rwe ryukyu sa saarland safe safety sakura sale salon samsclub samsung sandvik sandvikcoromant sanofi sap sarl sas save saxo sb sbi sbs sc scb schaeffler schmidt scholarships school schule "
+    "schwarz science scot sd se search seat secure security seek select sener services seven sew sex sexy sfr sg sh shangrila sharp shell shia shiksha shoes shop shopping shouji show si silk sina singles site sj sk ski skin sky skype sl sling "
+    "sm smart smile sn sncf so soccer social softbank software sohu solar solutions song sony soy spa space sport spot sr srl ss st stada staples star statebank statefarm stc stcgroup stockholm storage store stream studio study style su sucks "
+    "supplies supply support surf surgery suzuki sv swatch swiss sx sy sydney systems sz tab taipei talk taobao target tatamotors tatar tattoo tax taxi tc tci td tdk team tech technology tel temasek tennis teva tf tg th thd theater theatre tiaa "
+    "tickets tienda tips tires tirol tj tjmaxx tjx tk tkmaxx tl tm tmall tn to today tokyo tools top toray toshiba total tours town toyota toys tr trade trading training travel travelers travelersinsurance trust trv tt tube tui tunes tushu tv "
+    "tvs tw tz ua ubank ubs ug uk unicom university uno uol ups us uy uz va vacations vana vanguard vc ve vegas ventures verisign versicherung vet vg vi viajes video vig viking villas vin vip virgin visa vision viva vivo vlaanderen vn vodka "
+    "volvo vote voting voto voyage vu wales walmart walter wang wanggou watch watches weather weatherchannel web webcam weber website wed wedding weibo weir wf whoswho wien wiki williamhill win windows wine winners wme woodside work works world "
+    "wow ws wtc wtf xbox xerox xin xn--11b4c3d xn--1ck2e1b xn--1qqw23a xn--2scrj9c xn--30rr7y xn--3bst00m xn--3ds443g xn--3e0b707e xn--3hcrj9c xn--3pxu8k xn--42c2d9a xn--45br5cyl xn--45brj9c xn--45q11c xn--4dbrk0ce xn--4gbrim xn--54b7fta0cc "
+    "xn--55qw42g xn--55qx5d xn--5su34j936bgsg xn--5tzm5g xn--6frz82g xn--6qq986b3xl xn--80adxhks xn--80ao21a xn--80aqecdr1a xn--80asehdb xn--80aswg xn--8y0a063a xn--90a3ac xn--90ae xn--90ais xn--9dbq2a xn--9et52u xn--9krt00a xn--b4w605ferd "
+    "xn--bck1b9a5dre4c xn--c1avg xn--c2br7g xn--cck2b3b xn--cckwcxetd xn--cg4bki xn--clchc0ea0b2g2a9gcd xn--czr694b xn--czrs0t xn--czru2d xn--d1acj3b xn--d1alf xn--e1a4c xn--eckvdtc9d xn--efvy88h xn--fct429k xn--fhbei xn--fiq228c5hs xn--fiq64b "
+    "xn--fiqs8s xn--fiqz9s xn--fjq720a xn--flw351e xn--fpcrj9c3d xn--fzc2c9e2c xn--fzys8d69uvgm xn--g2xx48c xn--gckr3f0f xn--gecrj9c xn--gk3at1e xn--h2breg3eve xn--h2brj9c xn--h2brj9c8c xn--hxt814e xn--i1b6b1a6a2e xn--imr513n xn--io0a7i "
+    "xn--j1aef xn--j1amh xn--j6w193g xn--jlq480n2rg xn--jvr189m xn--kcrx77d1x4a xn--kprw13d xn--kpry57d xn--kput3i xn--l1acc xn--lgbbat1ad8j xn--mgb9awbf xn--mgba3a3ejt xn--mgba3a4f16a xn--mgba7c0bbn0a xn--mgbaam7a8h xn--mgbab2bd "
+    "xn--mgbah1a3hjkrd xn--mgbai9azgqp6j xn--mgbayh7gpa xn--mgbbh1a xn--mgbbh1a71e xn--mgbc0a9azcg xn--mgbca7dzdo xn--mgbcpq6gpa1a xn--mgberp4a5d4ar xn--mgbgu82a xn--mgbi4ecexp xn--mgbpl2fh xn--mgbt3dhd xn--mgbtx2b xn--mgbx4cd0ab xn--mix891f "
+    "xn--mk1bu44c xn--mxtq1m xn--ngbc5azd xn--ngbe9e0a xn--ngbrx xn--node xn--nqv7f xn--nqv7fs00ema xn--nyqy26a xn--o3cw4h xn--ogbpf8fl xn--otu796d xn--p1acf xn--p1ai xn--pgbs0dh xn--pssy2u xn--q7ce6a xn--q9jyb4c xn--qcka1pmc xn--qxa6a xn--qxam "
+    "xn--rhqv96g xn--rovu88b xn--rvc1e0am3e xn--s9brj9c xn--ses554g xn--t60b56a xn--tckwe xn--tiq49xqyj xn--unup4y xn--vermgensberater-ctb xn--vermgensberatung-pwb xn--vhquv xn--vuq861b xn--w4r85el8fhu5dnra xn--w4rs40l xn--wgbh1c xn--wgbl6a "
+    "xn--xhq521b xn--xkc2al3hye2a xn--xkc2dl3a5ee0h xn--y9a3aq xn--yfro4i67o xn--ygbi2ammx xn--zfr164b xxx xyz yachts yahoo yamaxun yandex ye yodobashi yoga yokohama you youtube yt yun za zappos zara zero zip zm zone zuerich zw "
+    .split()
+)
+# Plus RFC 2606/6761 reserved names and .onion, which Telegram clients also linkify.
+_BARE_TLDS = _IANA_TLDS | {"example", "test", "invalid", "localhost", "onion"}
+_FILE_LIKE_TLDS = frozenset(
+    "py md sh rs zip mov app dev so ml cf ga gq im tf ws la vc nu st ms gs cx fm cc "
+    "java js ts rb go php html css json txt pdf png jpg gif svg csv xml yaml yml toml log".split()
+)
+_BARE_LABEL = r"(?:[^\W_]|-)(?:(?:[^\W_]|-)*[^\W_])?"
+_BARE_DOMAIN_RE = re.compile(
+    r"(?<![\w@:/.-])"
+    r"((?:" + _BARE_LABEL + r"\.)+" + _BARE_LABEL + r")"
+    r"(?![\w-]|\.[\w-])"
+    r"(:\d{1,5})?"
+    r"(/[^\s<>\x22\x27?#]*)?"
+    r"(\?[^\s<>\x22\x27#]*)?"
+    r"(#[^\s<>\x22\x27]*)?",
+    re.IGNORECASE,
+)
+_BARE_IPV4_RE = re.compile(  # bare IPv4 links Telegram linkifies, e.g. "192.0.2.1/x"
+    r"(?<![\w@:/.-])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+    r"(?![\w-]|\.[\w-])(:\d{1,5})?(/[^\s<>\x22\x27?#]*)?(\?[^\s<>\x22\x27#]*)?(#[^\s<>\x22\x27]*)?"
+)
+_SCHEME_URL_RE = re.compile(r"[a-z][a-z0-9+.\-]*://[^\s<>\"']*", re.IGNORECASE)
+
+
+_BARE_TRAIL = ".?!,:;*_~'\x22`"
+_BARE_CLOSE = {")": "(", "]": "[", "}": "{"}
+
+
+def _trim_bare(token: str) -> str:
+    """Drop trailing sentence punctuation and unmatched closing brackets, as GFM autolinks do."""
+    while token:
+        c = token[-1]
+        if c in _BARE_TRAIL:
+            token = token[:-1]
+        elif c in _BARE_CLOSE and token.count(c) > token.count(_BARE_CLOSE[c]):
+            token = token[:-1]
+        else:
+            break
+    return token
+
+
+def bare_domain_citations(reply: str) -> list[str]:
+    """Scheme-less domains Telegram would linkify, returned as https:// URLs."""
+    covered = [(m.start(), m.end()) for m in _SCHEME_URL_RE.finditer(reply)]
+    for m in re.finditer(r"\bwww\.[^\s]+", reply, re.IGNORECASE):
+        covered.append((m.start(), m.end()))
+    # Only IPv4 links with a port, path, query or fragment: a bare dotted quad such as
+    # "version 1.2.3.4" is usually a version string, not a link.
+    found: list[str] = [
+        "https://" + _trim_bare(m.group(0))
+        for m in _BARE_IPV4_RE.finditer(reply)
+        if any(m.group(g) for g in (1, 2, 3, 4)) and not any(s <= m.start() < e for s, e in covered)
+    ]
+    for m in _BARE_DOMAIN_RE.finditer(reply):
+        if any(s <= m.start() < e for s, e in covered):
+            continue
+        tld = m.group(1).rsplit(".", 1)[-1].lower()
+        if not tld.isascii():
+            try:
+                tld = "xn--" + tld.encode("punycode").decode("ascii")
+            except UnicodeError:
+                continue
+        # A path, query or fragment makes file-like TLDs (config.py/x) count as links too.
+        has_path = any(bool(m.group(g)) and m.group(g) not in ("/",) for g in (3, 4, 5))
+        if tld not in _BARE_TLDS:
+            continue
+        if tld in _FILE_LIKE_TLDS and not has_path:
+            continue
+        if m.group(1).split(".")[0].isdigit() and not has_path:
+            continue
+        found.append("https://" + _trim_bare(m.group(0)))
+    return found
 
 
 def cited_url_readings(reply: str) -> list[str]:
@@ -430,6 +543,7 @@ class ResearchTraceCheck(Evaluator):
         reply = str(raw or "")
         try:
             text_readings, rendered_readings = cited_readings(reply)
+            text_readings = text_readings + bare_domain_citations(reply)
         except InvalidCitation as exc:
             return EvaluationReason(value=False, reason=f"invalid cited URL: {exc}")
         cited: dict[str, str] = {}  # canonical URL -> raw reading, text readings only

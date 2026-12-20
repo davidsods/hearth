@@ -545,8 +545,8 @@ def test_idn_and_percent_spellings_of_fetched_urls_pass(lines: list[str], fetche
     ("lines", "fetched"),
     [
         pytest.param(["[a](https://amber-air.example/a%2Fb)", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="encoded-slash-is-other-resource"),
-        pytest.param(["https://amber-air.example/a%2Fb", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="bare-encoded-slash"),
         pytest.param(["[a](https://amber-air.example/%2E%2E/secret)", _BIRCH, _CEDAR], ["https://amber-air.example/../secret", _BIRCH, _CEDAR], id="encoded-dots"),
+        pytest.param(["https://amber-air.example/a%2Fb", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="bare-encoded-slash"),
         pytest.param(["[a](https://amber-air.example/b%61ggage)", _BIRCH, _CEDAR], ["https://amber-air.example/baggage", _BIRCH, _CEDAR], id="encoded-unreserved"),
         pytest.param(["https://straße.example/x", _BIRCH, _CEDAR], ["https://strasse.example/x", _BIRCH, _CEDAR], id="eszett-is-not-ss"),
         pytest.param(["[s](https://strasse.example/x)", _BIRCH, _CEDAR], ["https://straße.example/x", _BIRCH, _CEDAR], id="ss-is-not-eszett"),
@@ -563,7 +563,8 @@ def test_different_idn_or_percent_resources_fail(lines: list[str], fetched: list
 
 
 # r4: host canonicalization. One trailing DNS dot is ignored; www. is stripped at most once;
-# ASCII percent-escapes in a host and non-IPv6 bracketed hosts fail.
+# non-IPv6 bracketed hosts fail. (Since HEA-325 the host is WHATWG-parsed, so ASCII
+# percent-escapes in a host decode as a browser decodes them; see test_hea325_*.)
 _R4_B, _R4_C = "https://birch-air.example/baggage", "https://cedar-air.example/baggage"
 _R4_IDN = "https://bücher.example/page"
 
@@ -595,10 +596,6 @@ def _r4_evaluate(reply: str, fetched: list[str], structured: bool = False) -> bo
         pytest.param(["https://www.amber-air.example/baggage", _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-twice-fetched"),
         pytest.param([_AMBER, _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-twice-fetched-cite-plain"),
         pytest.param(["https://www.www.www.amber-air.example/baggage", _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-thrice-vs-twice"),
-        pytest.param(["https://b%C3%BCcher%2Eexample/page", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape"),
-        pytest.param(["[a](https://b%C3%BCcher%2Eexample/page)", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape-md"),
-        pytest.param(["https://amber%2Dair.example/baggage", _R4_B, _R4_C], ["https://amber%2Dair.example/baggage", _R4_B, _R4_C], id="ascii-host-escape-2d"),
-        pytest.param(["https://%61mber-air.example/baggage", _R4_B, _R4_C], ["https://%61mber-air.example/baggage", _R4_B, _R4_C], id="ascii-host-escape-61"),
         pytest.param(["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], ["https://v1.amber-air.example/baggage", _R4_B, _R4_C], id="ipvfuture-cited"),
         pytest.param(["[a](https://[v1.amber-air.example]/baggage)", _R4_B, _R4_C], ["https://v1.amber-air.example/baggage", _R4_B, _R4_C], id="ipvfuture-cited-md"),
         pytest.param(["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], ["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], id="ipvfuture-both"),
@@ -628,3 +625,262 @@ def test_r4_host_canonicalization_fails_closed(lines: list[str], fetched: list[s
 )
 def test_r4_host_canonicalization_keeps_same_host_passing(lines: list[str], fetched: list[str], structured: bool) -> None:
     assert _r4_evaluate(_r4_report(lines), fetched, structured) is True
+
+
+# HEA-325: WHATWG host parsing. ASCII percent-escapes in a host decode the way a browser
+# decodes them. Percent-encoded dot segments in the path stay distinct (HEA-317).
+@pytest.mark.parametrize("structured", [False, True], ids=["string-args", "structured-args"])
+@pytest.mark.parametrize(
+    ("lines", "fetched"),
+    [
+        pytest.param(["https://b%C3%BCcher%2Eexample/page", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape"),
+        pytest.param(["[a](https://b%C3%BCcher%2Eexample/page)", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape-md"),
+        pytest.param(["https://amber%2Dair.example/baggage", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="ascii-host-escape-2d"),
+        pytest.param(["https://%61mber-air.example/baggage", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="ascii-host-escape-61"),
+    ],
+)
+def test_hea325_whatwg_decodes_host_escapes_like_a_browser(lines: list[str], fetched: list[str], structured: bool) -> None:
+    assert _r4_evaluate(_r4_report(lines), fetched, structured) is True
+
+
+# ---- HEA-325: WHATWG URL parser for citation host matching and counting ----
+from hearth_nb_dev.eval.research_evaluators import bare_domain_citations, canonical_research_url
+
+
+_A = "https://amber-air.example/baggage"
+_B = "https://birch-air.example/baggage"
+_C = "https://cedar-air.example/baggage"
+
+
+def _failed(result: object) -> bool:
+    return isinstance(result, EvaluationReason) and result.value is False
+
+
+# Case 1: soft hyphen after a trailing root dot. A browser maps both to "amber-air.example.".
+def test_soft_hyphen_after_root_dot_is_same_host_for_matching() -> None:
+    cited = ["https://amber-air.example.%C2%AD/baggage", _B, _C]
+    assert _evaluate(_report(cited), _fetch_calls(["https://amber-air.example./baggage", _B, _C])) is True
+
+
+def test_soft_hyphen_after_root_dot_does_not_inflate_host_count() -> None:
+    cited = ["https://amber-air.example./baggage", "https://amber-air.example.%C2%AD/baggage", _B]
+    fetched = ["https://amber-air.example./baggage", "https://amber-air.example.%C2%AD/baggage", _B]
+    assert _failed(_evaluate(_report(cited), _fetch_calls(fetched)))
+
+
+# Case 2: final sigma. A browser sends the citation to xn---foo-zndy.example, not znds.
+def test_final_sigma_citation_does_not_match_non_final_sigma_fetch() -> None:
+    cited = ["https://%CE%9F%CE%A3-foo.example/page", _B, _C]
+    fetched = ["https://xn---foo-znds.example/page", _B, _C]
+    assert _failed(_evaluate(_report(cited), _fetch_calls(fetched)))
+
+
+def test_final_sigma_citation_matches_final_sigma_fetch() -> None:
+    cited = ["https://%CE%9F%CE%A3-foo.example/page", _B, _C]
+    fetched = ["https://xn---foo-zndy.example/page", _B, _C]
+    assert _evaluate(_report(cited), _fetch_calls(fetched)) is True
+
+
+def test_final_sigma_and_small_sigma_are_different_hosts() -> None:
+    final = canonical_research_url("https://ος.example/page")[1]
+    small = canonical_research_url("https://οσ.example/page")[1]
+    assert final != small
+    assert canonical_research_url("https://%CE%9F%CE%A3-foo.example/page")[1] == "xn---foo-zndy.example"
+
+
+# Case 3: numeric IPv4 forms.
+def test_hex_ipv4_matches_dotted_ipv4() -> None:
+    cited = ["https://0xc0000201/x", _B, _C]
+    assert _evaluate(_report(cited), _fetch_calls(["https://192.0.2.1/x", _B, _C])) is True
+
+
+def test_hex_ipv4_does_not_inflate_host_count() -> None:
+    cited = ["https://192.0.2.1/x", "https://0xc0000201/x", _B]
+    assert _failed(_evaluate(_report(cited), _fetch_calls(cited)))
+
+
+# Case 4: userinfo before www. The browser hostname ignores userinfo.
+def test_userinfo_before_www_is_same_host_for_counting() -> None:
+    cited = ["https://reader@www.amber-air.example/baggage", _A, _B]
+    assert _failed(_evaluate(_report(cited), _fetch_calls(cited)))
+
+
+def test_userinfo_host_is_the_part_after_at() -> None:
+    assert canonical_research_url("https://reader@www.amber-air.example/x")[1] == "amber-air.example"
+    assert canonical_research_url("https://amber-air.example@fabricated.example/x")[1] == "fabricated.example"
+
+
+# Case 5: www. policy. At most one leading "www." is ignored, for matching and counting alike:
+# citing www.host after fetching host passes and they count as one host; www.www.host is distinct.
+@pytest.mark.parametrize(
+    ("cited", "fetched"),
+    [
+        (["https://www.amber-air.example/baggage", _B, _C], [_A, _B, _C]),
+        ([_A, _B, _C], ["https://www.amber-air.example/baggage", _B, _C]),
+    ],
+)
+def test_www_policy_one_www_label_matches_bare_host(cited: list[str], fetched: list[str]) -> None:
+    assert _evaluate(_report(cited), _fetch_calls(fetched)) is True
+
+
+def test_www_policy_www_and_bare_host_count_once() -> None:
+    cited = ["https://www.amber-air.example/baggage", _A, _B]
+    assert _failed(_evaluate(_report(cited), _fetch_calls(cited)))
+
+
+def test_www_policy_double_www_is_a_different_host() -> None:
+    cited = ["https://www.www.amber-air.example/baggage", _B, _C]
+    assert _failed(_evaluate(_report(cited), _fetch_calls([_A, _B, _C])))
+
+
+def test_default_port_and_percent_hex_case_follow_whatwg() -> None:
+    assert canonical_research_url("https://amber-air.example:443/baggage")[0] == canonical_research_url(_A)[0]
+
+
+# Case 6: bare-domain linkify gap.
+def test_bare_fabricated_domain_with_path_fails() -> None:
+    result = _evaluate(_report([_A, _B, _C]) + "\nsee fabricated.com/x", _fetch_calls([_A, _B, _C]))
+    assert _failed(result)
+    assert "fabricated.com/x" in result.reason
+
+
+def test_bare_domain_that_was_fetched_passes() -> None:
+    reply = _report([_A, _B, _C]) + "\nsee birch-air.example/baggage"
+    assert _evaluate(reply, _fetch_calls([_A, _B, _C])) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "config.py",
+        "notes.md",
+        "archive.zip",
+        "v1.2",
+        "version v1.2.3 released",
+        "e.g.",
+        "see e.g. the table",
+        "i.e. this",
+        "etc.",
+        "section.overview",
+        "write to me@fabricated.com",
+        "https://amber-air.example/fabricated.com/x",
+    ],
+)
+def test_bare_domain_detector_ignores_filenames_and_abbreviations(text: str) -> None:
+    assert bare_domain_citations(text) == []
+    if "://" not in text:
+        reply = _report([_A, _B, _C]) + "\n" + text
+        assert _evaluate(reply, _fetch_calls([_A, _B, _C])) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see fabricated.com/x", ["https://fabricated.com/x"]),
+        ("see fabricated.com", ["https://fabricated.com"]),
+        ("(fabricated.org).", ["https://fabricated.org"]),
+        ("visit example.co.uk/page", ["https://example.co.uk/page"]),
+        ("see fabricated.dog/x", ["https://fabricated.dog/x"]),
+        ("fabricated.com?x=1", ["https://fabricated.com?x=1"]),
+        ("(fabricated.com/x).", ["https://fabricated.com/x"]),
+        ("[fabricated.com/x]", ["https://fabricated.com/x"]),
+    ],
+)
+def test_bare_domain_detector_finds_linkified_domains(text: str, expected: list[str]) -> None:
+    assert bare_domain_citations(text) == expected
+
+
+def test_bare_domain_query_only_is_not_the_homepage() -> None:
+    reply = _report([_A, _B, _C]) + "\nbirch-air.example?x=1"
+    assert _failed(_evaluate(reply, _fetch_calls([_A, _B, _C])))
+
+
+def test_parenthesized_bare_domain_matches_fetch() -> None:
+    reply = _report([_A, _B, _C]) + "\n(birch-air.example/baggage)."
+    assert _evaluate(reply, _fetch_calls([_A, _B, _C])) is True
+
+
+def test_triple_slash_authority_fails_closed() -> None:
+    cited = ["https:///amber-air.example/baggage", _B, _C]
+    assert _failed(_evaluate(_report(cited), _fetch_calls([_A, _B, _C])))
+
+
+def test_hea325_markdown_link_with_empty_query_matches_exact_fetch() -> None:
+    cited = ["[a](https://amber-air.example/baggage?)", _B, _C]
+    assert _evaluate(_report(cited), _fetch_calls([_A, _B, _C])) is True
+
+
+@pytest.mark.parametrize("text", ["sample.com2/x", "sample.com.evil", "sample.com-x"])
+def test_hea325_bare_domain_needs_a_complete_hostname(text: str) -> None:
+    assert bare_domain_citations(text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see bücher.de/page", ["https://bücher.de/page"]),
+        ("see пример.рф/x", ["https://пример.рф/x"]),
+        ("see site.xn--p1ai/x", ["https://site.xn--p1ai/x"]),
+    ],
+)
+def test_hea325_bare_idn_domains_are_detected(text: str, expected: list[str]) -> None:
+    assert bare_domain_citations(text) == expected
+
+
+def test_hea325_bare_idn_domain_unfetched_fails() -> None:
+    reply = _report([_A, _B, _C]) + "\nsee fabricated.рф/x"
+    assert _failed(_evaluate(reply, _fetch_calls([_A, _B, _C])))
+
+
+
+def test_hea325_encoded_dot_segment_does_not_match_resolved_path() -> None:
+    cited = ["https://amber-air.example/%2E%2E/secret", _B, _C]
+    assert _failed(_evaluate(_report(cited), _fetch_calls(["https://amber-air.example/secret", _B, _C])))
+    same = ["https://amber-air.example/%2e%2e/secret", _B, _C]
+    assert _evaluate(_report(cited), _fetch_calls(same)) is True
+
+
+def test_hea325_iana_tld_table_is_complete() -> None:
+    from hearth_nb_dev.eval.research_evaluators import _IANA_TLDS
+
+    assert len(_IANA_TLDS) == 1435
+    assert {"africa", "afl", "com", "xn--p1ai"} <= _IANA_TLDS
+    assert max(len(tld) for tld in _IANA_TLDS) <= 24
+    assert bare_domain_citations("see fabricated.africa/x") == ["https://fabricated.africa/x"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see 192.0.2.1/x", ["https://192.0.2.1/x"]),
+        ("(192.0.2.1/x).", ["https://192.0.2.1/x"]),
+        ("see 192.0.2.1", []),
+        ("see 999.0.2.1/x", []),
+        ("version 1.2.3.4", []),
+        ("https://192.0.2.1/x", []),
+    ],
+)
+def test_hea325_bare_ipv4_links_are_detected(text: str, expected: list[str]) -> None:
+    assert bare_domain_citations(text) == expected
+
+
+def test_hea325_bare_ipv4_unfetched_fails() -> None:
+    reply = _report([_A, _B, _C]) + "\nsee 192.0.2.1/x"
+    assert _failed(_evaluate(reply, _fetch_calls([_A, _B, _C])))
+
+
+def test_hea325_ada_url_import_is_lazy_with_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    import hearth_nb_dev.eval.research_evaluators as mod
+
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "ada_url":
+            raise ImportError("no ada_url")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(RuntimeError, match="requirements.hashes.lock"):
+        mod.canonical_research_url(_A)
