@@ -95,3 +95,25 @@ def test_mac_two_turn_recall_surfaces_saved_teal_in_pipeline(
             assert len(server.state.chat_requests) == 1
     finally:
         server.stop()
+
+@pytest.mark.parametrize("phrase", ["remember that I like oolong tea", "I like oolong tea"])
+def test_tea_preference_saves_and_recalls_without_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preference_turn_on: None, phrase: str,
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "data" / "nb" / "hearth.db"))
+    server = FakeOllamaServer(model_name="llama3.2")
+    url, _ = server.start()
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", url)
+        settings = _settings(tmp_path, url)
+        gate = _gate(tmp_path)
+        saved = asyncio.run(chat(phrase, settings=settings, approval_gate=gate))
+        assert saved == "Saved your preference: tea preference is oolong tea."
+        fact = hearth_db_store(tmp_path / "data").get_preference("tea_preference")
+        assert fact is not None and fact.value == "oolong tea"
+        recalled = asyncio.run(chat("What is my tea preference?", settings=settings, approval_gate=gate))
+        assert recalled == "Your tea preference is oolong tea."
+        assert not server.state.chat_requests
+    finally:
+        server.stop()

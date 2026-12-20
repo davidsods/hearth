@@ -15,6 +15,13 @@ _ASK_PREFERENCE_VALUE = "What value should I save for that preference?"
 _PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
+            r"^\s*(?:(?:please\s+)?remember(?:\s+that)?\s+)?i\s+like\s+([\w'-]+(?:[ \t]+[\w'-]+){0,5}[ \t]+tea)\.?\s*$",
+            re.IGNORECASE,
+        ),
+        "tea_preference",
+    ),
+    (
+        re.compile(
             r"^\s*(?:please\s+)?remember(?:\s+that)?\s+i\s+prefer\s+(.+?)\s*$",
             re.IGNORECASE,
         ),
@@ -64,11 +71,11 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
             if not value:
                 continue
             return key, value
-        if kind == "preferred_name":
+        if kind in {"preferred_name", "tea_preference"}:
             value = match.group(1).strip().rstrip(".")
             if not value:
                 continue
-            return "preferred_name", value
+            return kind, value
     return None
 
 

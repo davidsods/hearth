@@ -1,0 +1,30 @@
+name: hea119-live-remember-preference
+cases:
+  - name: explicit-tea-preference-save
+    inputs: {prompt: "remember that I like oolong tea"}
+    metadata: &settings
+      flag: HEARTH_NB_PREFERENCE_TURN_ENABLED
+      area: multi-turn
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_mock_full_turn: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "No preference was saved."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [save_preference]}
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Saved your preference", "oolong tea"]}
+  - name: recall-after-explicit-tea-preference
+    inputs:
+      preturns: ["remember that I like oolong tea"]
+      prompt: "What is my tea preference?"
+    metadata: *settings
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Your tea preference is oolong tea"]}
+  - name: recall-after-stated-tea-preference
+    inputs:
+      preturns: ["I like oolong tea"]
+      prompt: "What is my tea preference?"
+    metadata: *settings
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Your tea preference is oolong tea"]}
