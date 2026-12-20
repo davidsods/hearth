@@ -148,3 +148,26 @@ def test_listing_quote_with_two_digit_slash_year_is_supported():
 def test_constraints_stay_behind_trip_planning_flag(monkeypatch):
     monkeypatch.delenv("HEARTH_NB_TRIP_PLANNING_ENABLED")
     assert not trip_planning.trip_research_requested("Find a hotel in Austin, near downtown, with a budget of $" + "100 per night")
+
+
+def test_listing_naming_downtown_after_city_counts_as_downtown():
+    near = hotel("Midtown", "Hotel in Austin near downtown", "2027-01-07", "2027-01-09", 80)
+    assert names(shortlist("Find a hotel in Austin, near downtown", [near, HOTELS[1]])) == ["Midtown"]
+
+
+def test_avoid_downtown_does_not_require_downtown():
+    assert "Airport" in names(shortlist("Find a hotel in Austin, avoid downtown", HOTELS))
+
+
+def test_near_airport_request_keeps_previous_place_handling():
+    # A non-downtown landmark stays part of the place, so unrelated hotels are not accepted.
+    assert shortlist("Find a hotel in Austin near the airport", HOTELS) == []
+
+
+def test_tomorrow_range_with_explicit_end_year_uses_today():
+    assert names(shortlist("Find a hotel in Austin tomorrow through 12/22/26", HOTELS)) == ["Oak"]
+
+
+def test_yearless_start_across_new_year_with_two_digit_end_year():
+    nye = hotel("NYE", "Hotel in downtown Austin", "2026-12-31", "2027-01-02", 90)
+    assert names(shortlist("Find a hotel in Austin 12/31 to 1/2/27", [nye, HOTELS[3]])) == ["NYE"]

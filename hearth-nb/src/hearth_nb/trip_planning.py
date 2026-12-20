@@ -69,9 +69,10 @@ _STAY = re.compile(
     r"(?:(?P<downtown>downtown|city cent(?:re|er))\b\s*(?:in\s+)?)?", re.I
 )
 _EXCLUDE = r"no|avoid|without|excluding|skip|not|except"
+_NOT_DOWNTOWN = re.compile(rf"\b(?:{_EXCLUDE}|away from|far from|outside)\s+(?:the\s+)?(?:downtown|city cent(?:re|er))\b", re.I)
 _NO_RED_EYE = re.compile(rf"\b(?:{_EXCLUDE})\s+(?:any\s+)?(?:red[- ]?eyes?|overnight)\b", re.I)
 _PLACE_END = re.compile(
-    rf"\b(?:{_DAY}|and|with|on|for|between|depart(?:s|ure)?|total|{_EXCLUDE}|{_CAP_WORD}|(?:just|only|top|best)\s+(?:one|two|1|2)|near|downtown|city\s+cent(?:re|er)|budget)\b|[$€£¥]|[,;!?]|\.(?:\s|$)", re.I
+    rf"\b(?:{_DAY}|and|with|on|for|between|depart(?:s|ure)?|total|{_EXCLUDE}|{_CAP_WORD}|(?:just|only|top|best)\s+(?:one|two|1|2)|near\s+(?:the\s+)?(?:downtown|city\s+cent(?:re|er))|downtown|city\s+cent(?:re|er)|budget)\b|[$€£¥]|[,;!?]|\.(?:\s|$)", re.I
 )
 # Elsewhere the quote must give an offset for each clock used in the calendar.
 _PLACES = {"sfo": "san francisco", "aus": "austin", "bos": "boston"}
@@ -129,7 +130,8 @@ def _resolve_date(phrase: str, reference: date, year: int | None = None) -> date
             return date.fromisoformat(phrase)
         if (explicit := _year(phrase)) is not None:
             year = explicit
-        day = _resolve_day_phrase(phrase, date(year, 1, 1) if year else reference)
+        relative = re.search(r"\b(?:today|tomorrow)\b", phrase, re.I)
+        day = _resolve_day_phrase(phrase, date(year, 1, 1) if year and not relative else reference)
         return day.replace(year=day.year + 1) if day and phrase.count("/") == 1 and not year and day < reference else day
     except ValueError:
         return None
@@ -142,6 +144,8 @@ def _date_range(match: re.Match[str], reference: date) -> tuple[date, date] | No
         last = f"{first.split()[0]} {last}"
     start = _resolve_date(first, reference, year)
     end = _resolve_date(last, start) if start else None
+    if start and end and start > end and year and _year(first) is None:
+        start = start.replace(year=start.year - 1)
     return (start, end) if start and end and start <= end else None
 
 
@@ -210,7 +214,7 @@ def _shortlist(topic: str, selected: TripSelection, pages: dict[str, str]) -> li
     stay = _STAY.search(topic, hotel_request.end()) if hotel_request else None
     area = _place(topic[stay.end():]) if stay else ""
     origin, destination = _route(topic[mode.end():]) if mode else ("", area)
-    downtown = bool(_DOWNTOWN.search(topic))
+    downtown = bool(_DOWNTOWN.search(_NOT_DOWNTOWN.sub(" ", topic)))
     if not destination or (downtown and area and area != destination):
         return []
     hotel_place = f"{area} in {destination}" if area and area != destination else destination
@@ -242,7 +246,7 @@ def _shortlist(topic: str, selected: TripSelection, pages: dict[str, str]) -> li
             location = _STAY.search(hotel.quote)
             if (not location or re.search(r"\b(?:not|outside|far from)\b", hotel.quote[:location.start()], re.I)
                     or _place(hotel.quote[location.end():]) != hotel_place
-                    or (downtown and not location["downtown"])
+                    or (downtown and not (location["downtown"] or _DOWNTOWN.search(_NOT_DOWNTOWN.sub(" ", hotel.quote))))
                     or not _listing_supported(hotel, pages, () if legs else (destination, destination))
                     or legs and (legs[0].end.date(), legs[-1].start.date()) != (hotel.start.date(), hotel.end.date())):
                 continue
