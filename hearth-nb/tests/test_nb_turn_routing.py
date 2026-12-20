@@ -110,11 +110,9 @@ def test_web_lookup_keeps_main_routing(text: str, intent: TurnIntent) -> None:
 @pytest.mark.parametrize(
     ("text", "intent"),
     [
-        ("Look it up on the web. Don't look it up.", TurnIntent.QUESTION_NO_TOOLS),
         ("Look it up in my notes", TurnIntent.QUESTION_NO_TOOLS),
         ("Don't worry about formatting. Look it up in my notes.", TurnIntent.QUESTION_NO_TOOLS),
         ("It's in my notes. Look it up.", TurnIntent.QUESTION_NO_TOOLS),
-        ("Look it up on the web. Don't look it up. Search our chat instead.", TurnIntent.QUESTION_NO_TOOLS),
         ("Who wrote Pride and Prejudice?", TurnIntent.WEB_RESEARCH),
     ],
 )
@@ -347,7 +345,6 @@ def test_hea375_model_keeps_public_topics_on_web(
     [
         "Look it up in my notes",
         "It's in my internal wiki. Look it up.",
-        "Look it up on the web. Don't look it up.",
     ],
 )
 def test_hea375_veto_lock_blocks_model_web_upgrade(
@@ -394,7 +391,8 @@ def test_hea375_router_prompt_covers_private_targets_and_public_topics() -> None
         assert phrase in prompt
 
 
-# HEA-376: multi-clause lookup narrowing vs cancellation via the hybrid/model router.
+# HEA-376: multi-clause lookup narrowing vs cancellation via the hybrid/model router
+# (Architecture Option C: model-first; private-source veto stays inviolable).
 _HEA376_REDIRECT_TO_CHAT = (
     "Look it up on the web. Don't look it up. Search our chat for the score instead."
 )
@@ -403,13 +401,20 @@ _HEA376_CANCEL = "Look up used bikes. Don't search for used bikes."
 
 
 @pytest.mark.parametrize("mode", ["hybrid", "ollama"])
-def test_hea376_redirect_to_chat_after_cancel_is_not_web(
-    mode: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "text",
+    [
+        _HEA376_REDIRECT_TO_CHAT,
+        _HEA376_CANCEL,
+        "Search the web for used bikes. Don't search for used bikes.",
+        "Look it up on the web. Don't look it up.",
+    ],
+)
+def test_hea376_model_cancel_or_redirect_is_not_web(
+    mode: str, text: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _mock_router_model(monkeypatch, TurnIntent.QUESTION_NO_TOOLS)
-    route = asyncio.run(
-        resolve_turn_route(_HEA376_REDIRECT_TO_CHAT, SimpleNamespace(intent_router_mode=mode))
-    )
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
 
     assert route.turn_intent != TurnIntent.WEB_RESEARCH
     assert "search_web" not in (route.tool_allowlist or ())
@@ -424,13 +429,10 @@ def test_hea376_redirect_to_chat_after_cancel_is_not_web(
         "Search the web for running shoes, but don't look for cleats.",
     ],
 )
-def test_hea376_narrowing_clause_keeps_web(
+def test_hea376_model_narrowing_keeps_web(
     mode: str, text: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hearth_nb.intent_router import later_negation_narrows_lookup
-
     assert web_lookup_vetoed(text)
-    assert later_negation_narrows_lookup(text)
     _mock_router_model(monkeypatch, TurnIntent.WEB_RESEARCH)
     route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
 
@@ -439,38 +441,52 @@ def test_hea376_narrowing_clause_keeps_web(
 
 
 @pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize("model_intent", [TurnIntent.WEB_RESEARCH, None])
+def test_hea376_negated_lookup_follows_model_not_veto(
+    mode: str, model_intent: TurnIntent | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without a private source, a negated lookup is the model's call.
+    _mock_router_model(monkeypatch, model_intent)
+    route = asyncio.run(
+        resolve_turn_route(_HEA376_CANCEL, SimpleNamespace(intent_router_mode=mode))
+    )
+
+    assert (route.turn_intent == TurnIntent.WEB_RESEARCH) is (model_intent == TurnIntent.WEB_RESEARCH)
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize("model_intent", [TurnIntent.WEB_RESEARCH, None])
 @pytest.mark.parametrize(
     "text",
     [
-        _HEA376_CANCEL,
-        "Search the web for used bikes. Don't search for used bikes.",
-        "Look it up on the web. Don't look it up.",
-        "Search the web for flights to Tokyo. Actually, don't search the web.",
+        "Look it up in my saved texts about online bike sales. Don't search for mountain bikes.",
+        "Look it up in my notes. Don't search for old drafts.",
+        "Look it up in my notes",
     ],
 )
-def test_hea376_real_cancel_stays_vetoed(
-    mode: str, text: str, monkeypatch: pytest.MonkeyPatch
+def test_hea376_private_source_veto_is_inviolable(
+    mode: str, model_intent: TurnIntent | None, text: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hearth_nb.intent_router import later_negation_narrows_lookup
-
-    assert not later_negation_narrows_lookup(text)
-    # Even a model that answers web_research cannot lift a real cancellation.
-    _mock_router_model(monkeypatch, TurnIntent.WEB_RESEARCH)
+    _mock_router_model(monkeypatch, model_intent)
     route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
 
     assert route.turn_intent != TurnIntent.WEB_RESEARCH
     assert "search_web" not in (route.tool_allowlist or ())
 
 
-def test_hea376_narrowing_follows_model_when_model_says_no_web(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+def test_hea376_explicit_web_with_unrelated_clause_still_consults_or_keeps_web(
+    mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _mock_router_model(monkeypatch, TurnIntent.QUESTION_NO_TOOLS)
+    _mock_router_model(monkeypatch, TurnIntent.WEB_RESEARCH)
     route = asyncio.run(
-        resolve_turn_route(_HEA376_NARROWING, SimpleNamespace(intent_router_mode="hybrid"))
+        resolve_turn_route(
+            "Look it up on the web. Don't worry about citations.",
+            SimpleNamespace(intent_router_mode=mode),
+        )
     )
 
-    assert route.turn_intent == TurnIntent.QUESTION_NO_TOOLS
+    assert route.turn_intent == TurnIntent.WEB_RESEARCH
 
 
 @pytest.mark.parametrize("text", [_HEA376_REDIRECT_TO_CHAT, _HEA376_NARROWING, _HEA376_CANCEL])
@@ -488,23 +504,9 @@ def test_hea376_deterministic_mode_unchanged(
     assert route.turn_intent == classify_turn_intent(text)
 
 
-@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
-@pytest.mark.parametrize(
-    ("text", "model_intent", "web"),
-    [
-        ("Search the web for used bikes. Don't look it up. Don't search for mountain bikes either.", TurnIntent.WEB_RESEARCH, False),
-        ("Look it up in my contacts for Web Design Inc. Don't search for the home number.", TurnIntent.WEB_RESEARCH, False),
-        ("Search the web for mountain bikes and road bikes. Don't search for mountain bikes.", TurnIntent.WEB_RESEARCH, True),
-        ("Look it up on the web. Don't look it up. Search our chat for the score instead. Thanks!", TurnIntent.WEB_RESEARCH, False),
-        ("Look it up on the web. Don't look it up. Search our chat for the score instead. Thanks!", None, False),
-        ("Look it up on the web. Tell me here in chat.", TurnIntent.QUESTION_NO_TOOLS, True),
-        (_HEA376_NARROWING, None, True),
-    ],
-)
-def test_hea376_review_edge_cases(
-    mode: str, text: str, model_intent: TurnIntent | None, web: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _mock_router_model(monkeypatch, model_intent)
-    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+def test_hea376_router_prompt_covers_narrowing_and_cancel() -> None:
+    from hearth_nb.intent_router_ollama import router_prompt
 
-    assert (route.turn_intent == TurnIntent.WEB_RESEARCH) is web
+    prompt = router_prompt()
+    for phrase in ("excludes only part of the topic", "cancels the lookup", "employee handbook"):
+        assert phrase in prompt
