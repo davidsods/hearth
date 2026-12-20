@@ -171,6 +171,36 @@ def _bm25_scores(
     return scores
 
 
+_DEFINITION_LINE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?(?:(?:the|a|an)[ \t]+)?"
+    r"(?P<label>[^\r\n:;=,.!?]+?)(?:[ \t]+is[ \t]+|[ \t]*[:=][ \t]*)"
+    r"(?P<value>[^\r\n]+)$",
+    re.IGNORECASE,
+)
+
+
+def section_passage_rank_keys(query: str, passages: list[str]) -> list[tuple[bool, float]]:
+    """Prefer a matching definition before comparing BM25 within a document section."""
+    terms = set(tokenize(query))
+    width = min(2, len(terms))
+    result: list[tuple[bool, float]] = []
+    for passage, score in zip(passages, _bm25_scores(query, passages), strict=True):
+        definition = _DEFINITION_LINE.fullmatch(passage)
+        label = tokenize(definition["label"]) if definition else []
+        # Compare the subject, not the value or incidental mentions later in the label.
+        # A single shared word isn't enough to boost a longer, unrelated label.
+        subject = set(label[:width])
+        preferred = bool(
+            definition
+            and width
+            and len(subject) == width
+            and subject <= terms
+            and re.search(r"\w", definition["value"])
+        )
+        result.append((preferred, score))
+    return result
+
+
 def bm25_best_segment_index(
     query: str,
     segments: tuple[str, ...] | list[str],
