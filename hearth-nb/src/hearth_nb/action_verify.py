@@ -1182,8 +1182,12 @@ def _reply_url_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _next_url_start(low: str, i: int) -> int | None:
-    found = [p for p in (low.find("http://", i), low.find("https://", i)) if p != -1]
-    return min(found) if found else None
+    """Index of the next "http://" or "https://", scanning for "http" once per candidate."""
+    while (p := low.find("http", i)) != -1:
+        if low.startswith(("://", "s://"), p + 4):
+            return p
+        i = p + 1
+    return None
 
 
 def _words(text: str) -> list[str]:
