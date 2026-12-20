@@ -51,6 +51,10 @@ _COMPLETE_FILENAME = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*(?<!\.[Qq][1
 # Checked only when no file has that exact basename: a terminal dotted version label
 # ("Budget.v2") then keeps word matching, like on main.
 _VERSION_LABEL = re.compile(r"\.[Vv]\d+$")
+# These labels are common parts of a document title, not fallback file extensions.
+# Other dotted suffixes still require an exact basename, including unknown extensions.
+_DOCUMENT_STATUS_LABEL = re.compile(r"\.(?:final|draft|revised|approved)$", re.IGNORECASE)
+_READABLE_FILE_SUFFIXES = frozenset((*SUPPORTED_EXTENSIONS, ".csv"))
 # (pattern, explicit): explicit requests always get an answer, loose ones only on a match.
 _PATTERNS = tuple(
     (re.compile(_LEAD + body, re.IGNORECASE), explicit)
@@ -121,12 +125,17 @@ def _find(name: str, roots: list[Path]) -> list[Path]:
     term = sanitize_search_term(max(wanted, key=len, default="")).lstrip("-")
     if not term:
         return []
-    complete = _COMPLETE_FILENAME.search(name) is not None and not _VERSION_LABEL.search(name)
+    version_label = _VERSION_LABEL.search(name) is not None
+    complete = _COMPLETE_FILENAME.search(name) is not None and not version_label
+    basename = name.casefold()
+    exact_basenames = None
+    if complete:
+        exact_basenames = {basename}
+        if _DOCUMENT_STATUS_LABEL.search(name):
+            exact_basenames.update(basename + suffix for suffix in _READABLE_FILE_SUFFIXES)
     candidates = [path for root in roots for path in _spotlight(term, root)]
     # Spotlight may not index a folder, so the bounded walk always runs too.
-    candidates += _walk_candidates(
-        roots, wanted, name.casefold() if complete and not _VERSION_LABEL.search(name) else None
-    )
+    candidates += _walk_candidates(roots, wanted, exact_basenames)
     found: dict[Path, None] = {}
     for candidate in candidates:
         path = file_search.path_allowed_for_read(candidate, roots)
@@ -135,27 +144,25 @@ def _find(name: str, roots: list[Path]) -> list[Path]:
         root = next(r for r in roots if path.is_relative_to(r))
         if not any(p.startswith(".") or p == "Library" for p in path.relative_to(root).parts):
             found[path] = None
-    # HEA-266: a complete filename (ending in a known extension) must match the full basename,
-    # case-insensitively. Otherwise "after-task.md" could open "AFTER-EVERY-TASK.md" (word
-    # match) or "after-task.md.txt" (stem match). Dotted titles like "Q1.2026 budget" keep
-    # word matching.
-    if complete or _VERSION_LABEL.search(name):
-        exact_name = sorted(p for p in found if p.name.casefold() == name.casefold())
-        if exact_name or complete:
+    if complete or version_label:
+        exact_name = sorted(p for p in found if p.name.casefold() == basename)
+        if exact_name:
             return exact_name
+        if exact_basenames is not None:
+            # A known title label may match an exact stem and readable suffix, never a
+            # fuzzy or deeper title. All other complete filenames stop at the exact miss.
+            return sorted(p for p in found if p.name.casefold() in exact_basenames)
         # A version label ("Budget.v2") with no file of that exact name keeps word matching.
     exact = [p for p in found if name.casefold() in (p.name.casefold(), p.stem.casefold())]
     return sorted(exact or found)
 
 
-def _walk_candidates(roots: list[Path], wanted: set[str], basename: str | None) -> list[Path]:
+def _walk_candidates(roots: list[Path], wanted: set[str], exact_basenames: set[str] | None) -> list[Path]:
     """Name matches from one bounded walk, for the file-read path only.
 
-    Unlike ``search_files_walk`` (whose result cap counts every hit, content hits included),
-    this walk has no result cap: it collects every file whose name holds every wanted word,
-    or for a complete filename every file whose basename is ``basename``. So an exact match
-    is not lost when earlier hits fill that cap. Same entry/time bounds (checked per entry),
-    hidden/Library skips and symlink rules.
+    Unlike search_files_walk, which caps content hits too, this walk collects
+    exact basenames for complete or dotted titles, and word matches otherwise.
+    The existing entry/time bounds, hidden/Library skips, and symlink rules apply.
     """
     fs = file_search
     stack = [root for root in roots if root.is_dir()]
@@ -179,8 +186,8 @@ def _walk_candidates(roots: list[Path], wanted: set[str], basename: str | None) 
                             if not (entry.name.startswith(".") or entry.name == "Library"):
                                 stack.append(child)
                         elif entry.is_file(follow_symlinks=False) and (
-                            entry.name.casefold() == basename
-                            if basename is not None
+                            entry.name.casefold() in exact_basenames
+                            if exact_basenames is not None
                             else wanted <= _words(entry.name)
                         ):
                             found.append(child)
