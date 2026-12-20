@@ -20,6 +20,10 @@ from hearth_nb.egress_policy import (
 )
 import hearth_nb.egress_enforce as egress_enforce_mod
 
+# Stock socket hooks, captured before any test swaps in the "past egress guard" stub.
+_STOCK_CREATE_CONNECTION = socket.create_connection
+_STOCK_SOCKET_CONNECT = socket.socket.connect
+
 
 @pytest.fixture(autouse=True)
 def _guard_reset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34,6 +38,10 @@ def _guard_reset(monkeypatch: pytest.MonkeyPatch) -> None:
     yield
     reset_permit_ipc_client_for_tests()
     uninstall_egress_enforce_for_tests()
+    # Teardown order: uninstall runs before monkeypatch restores _orig_create_connection,
+    # so it can copy the stub onto socket.create_connection. Put the stock hooks back.
+    socket.create_connection = _STOCK_CREATE_CONNECTION
+    socket.socket.connect = _STOCK_SOCKET_CONNECT
 
 
 def _fake_getaddrinfo(ip_by_host: dict[str, list[str]]):

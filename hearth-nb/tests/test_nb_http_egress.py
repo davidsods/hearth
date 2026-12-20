@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import socket
+import ssl
+import threading
+from collections.abc import Iterator
+from pathlib import Path
 
+import certifi
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from hearth_nb import web_search_runtime as runtime
 from hearth_nb.web_search_runtime import fetch_https_page_sync_result
@@ -294,3 +304,384 @@ def test_site_local_ipv6_is_forbidden() -> None:
 
     assert ip_literal_forbidden(ipaddress.ip_address("fec0::1")) is True
     assert ip_literal_forbidden(ipaddress.ip_address("2606:4700::1111")) is False
+
+
+# --- HEA-359: live dual-origin pinned-IP TLS through the real connection pool ---
+
+_ALPHA = "alpha.example"
+_BETA = "beta.example"
+
+
+def _write_test_pki(
+    directory: Path, names: list[str],
+) -> tuple[Path, dict[str, tuple[Path, Path]]]:
+    """Ephemeral CA plus one leaf certificate per hostname (SAN = that hostname)."""
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def _name(cn: str) -> x509.Name:
+        return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_subject = _name("HEA-359 test CA")
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_subject)
+        .issuer_name(ca_subject)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=2))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False, content_commitment=False, key_encipherment=False,
+                data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
+                encipher_only=False, decipher_only=False,
+            ),
+            critical=True,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+    ca_path = directory / "ca.pem"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+
+    leaves: dict[str, tuple[Path, Path]] = {}
+    for hostname in names:
+        key = ec.generate_private_key(ec.SECP256R1())
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(_name(hostname))
+            .issuer_name(ca_subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - dt.timedelta(days=1))
+            .not_valid_after(now + dt.timedelta(days=2))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False,
+            )
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .sign(ca_key, hashes.SHA256())
+        )
+        cert_path = directory / f"{hostname}.pem"
+        key_path = directory / f"{hostname}.key"
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        leaves[hostname] = (cert_path, key_path)
+    return ca_path, leaves
+
+
+class _LiveTlsOrigin:
+    """Loopback HTTPS server on 127.0.0.1 selecting certificates by SNI.
+
+    Responses advertise ``Connection: keep-alive`` and the socket stays open, so a
+    client pool that kept idle connections would be free to reuse one across origins.
+    """
+
+    def __init__(
+        self,
+        leaves: dict[str, tuple[Path, Path]],
+        routes: dict[tuple[str, str], tuple[int, dict[str, str], str]],
+        *,
+        force_cert: str | None = None,
+    ) -> None:
+        self.routes = routes
+        self.connections = 0  # accepted TCP connections
+        self.handshakes: list[str | None] = []  # SNI offered on each completed handshake
+        self.requests: list[tuple[str | None, str, str]] = []  # (SNI, Host, path)
+        self._lock = threading.Lock()
+        self._contexts: dict[str, ssl.SSLContext] = {}
+        for hostname, (cert, key) in leaves.items():
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cert, key)
+            self._contexts[hostname] = ctx
+        self._force = force_cert is not None
+        self._server_ctx = self._contexts[force_cert or next(iter(leaves))]
+        self._server_ctx.sni_callback = self._on_sni
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(16)
+        # A timeout lets the accept loop notice close() even where closing the listener
+        # from another thread does not wake a blocked accept() (Linux).
+        self._listener.settimeout(0.2)
+        self.port = self._listener.getsockname()[1]
+        self._closed = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._accept_thread.start()
+
+    def _on_sni(self, ssl_socket, server_name, _context) -> None:
+        ssl_socket._hea359_sni = server_name
+        if not self._force and server_name in self._contexts:
+            ssl_socket.context = self._contexts[server_name]
+
+    def _accept_loop(self) -> None:
+        while not self._closed.is_set():
+            try:
+                conn, _addr = self._listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            with self._lock:
+                self.connections += 1
+            thread = threading.Thread(target=self._serve, args=(conn,), daemon=True)
+            self._threads.append(thread)
+            thread.start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        conn.settimeout(10)
+        try:
+            tls = self._server_ctx.wrap_socket(conn, server_side=True)
+        except OSError:
+            conn.close()
+            return
+        sni = getattr(tls, "_hea359_sni", None)
+        with self._lock:
+            self.handshakes.append(sni)
+        try:
+            buffer = b""
+            while True:
+                while b"\r\n\r\n" not in buffer:
+                    chunk = tls.recv(65536)
+                    if not chunk:
+                        return
+                    buffer += chunk
+                head, buffer = buffer.split(b"\r\n\r\n", 1)
+                lines = head.decode("latin-1").split("\r\n")
+                path = lines[0].split(" ")[1]
+                host = ""
+                for line in lines[1:]:
+                    if line.lower().startswith("host:"):
+                        host = line.split(":", 1)[1].strip()
+                with self._lock:
+                    self.requests.append((sni, host, path))
+                hostname = host.rsplit(":", 1)[0]
+                status, headers, body = self.routes.get((hostname, path), (404, {}, "missing"))
+                payload = body.encode()
+                reason = {200: "OK", 302: "Found", 404: "Not Found"}.get(status, "Status")
+                out = [
+                    f"HTTP/1.1 {status} {reason}",
+                    f"Content-Length: {len(payload)}",
+                    "Content-Type: text/plain; charset=utf-8",
+                    "Connection: keep-alive",
+                    *(f"{key}: {value}" for key, value in headers.items()),
+                ]
+                tls.sendall(("\r\n".join(out) + "\r\n\r\n").encode() + payload)
+        except OSError:
+            pass
+        finally:
+            try:
+                tls.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        self._closed.set()
+        self._listener.close()
+        self._accept_thread.join(timeout=5)
+        for thread in list(self._threads):
+            thread.join(timeout=5)
+
+
+@pytest.fixture
+def live_tls_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator:
+    """Trust an ephemeral CA; resolve the test hostnames to 127.0.0.1, treated as public."""
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PROXY_PORT", raising=False)
+    ca_path, leaves = _write_test_pki(tmp_path, [_ALPHA, _BETA])
+    # _PublicPageTransport uses trust_env=False, so point httpx's certifi bundle at the test CA.
+    monkeypatch.setattr(certifi, "where", lambda: str(ca_path))
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def resolve(host, port, *args, **kwargs):
+        if host in {_ALPHA, _BETA}:
+            return _dns_answers(["127.0.0.1"], port)
+        # The pinned connect itself resolves the IP literal through the real resolver.
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    real_public = runtime._public_page_address
+
+    def public_or_test_loopback(address) -> bool:
+        # Only the SSRF address predicate is relaxed, and only for the loopback test server.
+        return str(address) == "127.0.0.1" or real_public(address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(runtime, "_public_page_address", public_or_test_loopback)
+    servers: list[_LiveTlsOrigin] = []
+
+    # Record the host each real TCP connect dials, delegating to the real backend unchanged.
+    dialed: list[str] = []
+    real_connect_tcp = runtime._DeadlineNetworkBackend.connect_tcp
+
+    def recording_connect_tcp(self, host, port, *args, **kwargs):
+        dialed.append(host)
+        return real_connect_tcp(self, host, port, *args, **kwargs)
+
+    monkeypatch.setattr(runtime._DeadlineNetworkBackend, "connect_tcp", recording_connect_tcp)
+
+    def start(routes, *, force_cert: str | None = None) -> _LiveTlsOrigin:
+        dialed.clear()
+        server = _LiveTlsOrigin(leaves, routes, force_cert=force_cert)
+        servers.append(server)
+        server.dialed = dialed
+        return server
+
+    try:
+        yield start
+    finally:
+        for server in servers:
+            server.close()
+
+
+def test_live_redirect_between_origins_on_same_pinned_ip_uses_fresh_tls_per_origin(
+    live_tls_env, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two HTTPS origins on one pinned IP: each hop gets its own handshake with its own SNI.
+
+    Page reads close each redirect response without draining it, so a redirect hop never
+    leaves an idle pooled connection behind. The finished (fully read) response does, so
+    the fetch's own client sends one more request to the pinned IP just before it closes.
+    With keepalive disabled that probe needs a new handshake; if keepalive were re-enabled
+    it would ride the previous origin's TLS connection.
+    """
+    server = live_tls_env({})
+    server.routes = {
+        (_ALPHA, "/start"): (302, {"Location": f"https://{_BETA}:{server.port}/article"}, ""),
+        (_BETA, "/article"): (200, {}, "beta body"),
+        (_ALPHA, "/probe"): (200, {}, "probe"),
+    }
+    probes: list[int] = []
+    real_exit = httpx.Client.__exit__
+
+    def exit_after_probe(client, exc_type, *exc_info):
+        try:
+            if exc_type is None:
+                probes.append(client.get(f"https://{_ALPHA}:{server.port}/probe").status_code)
+        finally:
+            real_exit(client, exc_type, *exc_info)
+
+    monkeypatch.setattr(httpx.Client, "__exit__", exit_after_probe)
+    result = fetch_https_page_sync_result(f"https://{_ALPHA}:{server.port}/start")
+    monkeypatch.setattr(httpx.Client, "__exit__", real_exit)
+
+    assert result.ok, result
+    assert result.text == "beta body"
+    assert result.final_url == f"https://{_BETA}:{server.port}/article"
+    assert probes == [200]
+    # Distinct TLS handshakes, one per origin, each offering that origin's hostname as SNI.
+    assert server.handshakes == [_ALPHA, _BETA, _ALPHA]
+    assert server.connections == 3
+    # Every TCP connection dialed the vetted pinned IP literal, not the origin hostname.
+    assert server.dialed == ["127.0.0.1"] * 3
+    # Each request rode the connection whose handshake used its own hostname, with matching Host.
+    assert server.requests == [
+        (_ALPHA, f"{_ALPHA}:{server.port}", "/start"),
+        (_BETA, f"{_BETA}:{server.port}", "/article"),
+        (_ALPHA, f"{_ALPHA}:{server.port}", "/probe"),
+    ]
+
+
+def test_live_same_origin_redirect_on_pinned_ip_does_not_reuse_connection(live_tls_env) -> None:
+    """A same-origin redirect is served over real pinned TLS with the origin's SNI and Host.
+
+    Redirect responses are closed without being read, so httpcore discards their
+    connections regardless of keepalive; the keepalive policy itself is checked by the
+    probe in the dual-origin test above.
+    """
+    server = live_tls_env({})
+    server.routes = {
+        (_ALPHA, "/start"): (302, {"Location": "/next"}, ""),
+        (_ALPHA, "/next"): (200, {}, "same origin"),
+    }
+
+    result = fetch_https_page_sync_result(f"https://{_ALPHA}:{server.port}/start")
+
+    assert result.ok and result.text == "same origin"
+    assert server.handshakes == [_ALPHA, _ALPHA]
+    assert server.connections == 2
+    assert server.dialed == ["127.0.0.1"] * 2
+
+
+def test_live_pinned_https_rejects_certificate_for_other_hostname(
+    live_tls_env, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server on the pinned IP presenting another hostname's (CA-signed) cert fails verification."""
+    good = live_tls_env({(_ALPHA, "/ok"): (200, {}, "alpha body")})
+    ok = fetch_https_page_sync_result(f"https://{_ALPHA}:{good.port}/ok")
+    assert ok.ok and ok.text == "alpha body"
+    assert good.requests == [(_ALPHA, f"{_ALPHA}:{good.port}", "/ok")]
+    assert good.dialed == ["127.0.0.1"]
+
+    wrong = live_tls_env(
+        {(_ALPHA, "/ok"): (200, {}, "alpha body"), (_BETA, "/ok"): (200, {}, "beta body")},
+        force_cert=_BETA,
+    )
+    # The same endpoint and certificate succeed for the hostname the certificate names.
+    named = fetch_https_page_sync_result(f"https://{_BETA}:{wrong.port}/ok")
+    assert named.ok and named.text == "beta body"
+    assert wrong.requests == [(_BETA, f"{_BETA}:{wrong.port}", "/ok")]
+
+    errors: list[BaseException] = []
+    real_hops = runtime._fetch_page_hops
+
+    def recording_hops(url: str, *, max_bytes: int):
+        try:
+            return real_hops(url, max_bytes=max_bytes)
+        except httpx.HTTPError as exc:
+            errors.append(exc)
+            raise
+
+    monkeypatch.setattr(runtime, "_fetch_page_hops", recording_hops)
+    bad = fetch_https_page_sync_result(f"https://{_ALPHA}:{wrong.port}/ok")
+    assert not bad.ok
+    assert bad.text == ""
+    # The client rejected the certificate specifically for the hostname mismatch.
+    assert len(errors) == 1 and isinstance(errors[0], httpx.ConnectError)
+    causes = []
+    cause: BaseException | None = errors[0]
+    while cause is not None and cause not in causes:
+        causes.append(cause)
+        cause = cause.__cause__ or cause.__context__  # httpcore chains implicitly
+    mismatches = [c for c in causes if isinstance(c, ssl.SSLCertVerificationError)]
+    assert len(mismatches) == 1
+    assert "Hostname mismatch" in str(mismatches[0])
+    # The handshake reached the server, but no HTTP request was sent over the bad certificate.
+    assert wrong.connections == 2
+    assert wrong.dialed == ["127.0.0.1"] * 2
+    assert wrong.requests == [(_BETA, f"{_BETA}:{wrong.port}", "/ok")]
+
+
+def test_live_pinned_https_rejects_certificate_from_untrusted_ca(
+    live_tls_env, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """A certificate for the right hostname signed by an unknown CA fails verification."""
+    other_dir = tmp_path_factory.mktemp("other-ca")
+    other_ca, other_leaves = _write_test_pki(other_dir, [_ALPHA])
+    server = live_tls_env({(_ALPHA, "/ok"): (200, {}, "alpha body")})
+    rogue = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    rogue.load_cert_chain(*other_leaves[_ALPHA])
+    rogue.sni_callback = lambda tls, _name, _ctx: setattr(tls, "_hea359_sni", _name)
+    server._server_ctx = rogue
+
+    result = fetch_https_page_sync_result(f"https://{_ALPHA}:{server.port}/ok")
+    assert not result.ok
+    # The handshake reached the server, but no HTTP request was sent over the untrusted chain.
+    assert server.connections == 1
+    assert server.dialed == ["127.0.0.1"]
+    assert server.requests == []
+
+    # Trusting that other CA makes the same server succeed, so only the trust decision failed.
+    monkeypatch.setattr(certifi, "where", lambda: str(other_ca))
+    retried = fetch_https_page_sync_result(f"https://{_ALPHA}:{server.port}/ok")
+    assert retried.ok and retried.text == "alpha body"
+    assert server.requests == [(_ALPHA, f"{_ALPHA}:{server.port}", "/ok")]
