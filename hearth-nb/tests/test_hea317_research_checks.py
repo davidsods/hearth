@@ -545,6 +545,7 @@ def test_idn_and_percent_spellings_of_fetched_urls_pass(lines: list[str], fetche
     ("lines", "fetched"),
     [
         pytest.param(["[a](https://amber-air.example/a%2Fb)", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="encoded-slash-is-other-resource"),
+        pytest.param(["[a](https://amber-air.example/%2E%2E/secret)", _BIRCH, _CEDAR], ["https://amber-air.example/../secret", _BIRCH, _CEDAR], id="encoded-dots"),
         pytest.param(["https://amber-air.example/a%2Fb", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="bare-encoded-slash"),
         pytest.param(["[a](https://amber-air.example/b%61ggage)", _BIRCH, _CEDAR], ["https://amber-air.example/baggage", _BIRCH, _CEDAR], id="encoded-unreserved"),
         pytest.param(["https://straße.example/x", _BIRCH, _CEDAR], ["https://strasse.example/x", _BIRCH, _CEDAR], id="eszett-is-not-ss"),
@@ -627,7 +628,7 @@ def test_r4_host_canonicalization_keeps_same_host_passing(lines: list[str], fetc
 
 
 # HEA-325: WHATWG host parsing. ASCII percent-escapes in a host decode the way a browser
-# decodes them, and %2E%2E is a double-dot path segment that browsers resolve.
+# decodes them. Percent-encoded dot segments in the path stay distinct (HEA-317).
 @pytest.mark.parametrize("structured", [False, True], ids=["string-args", "structured-args"])
 @pytest.mark.parametrize(
     ("lines", "fetched"),
@@ -636,7 +637,6 @@ def test_r4_host_canonicalization_keeps_same_host_passing(lines: list[str], fetc
         pytest.param(["[a](https://b%C3%BCcher%2Eexample/page)", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape-md"),
         pytest.param(["https://amber%2Dair.example/baggage", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="ascii-host-escape-2d"),
         pytest.param(["https://%61mber-air.example/baggage", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="ascii-host-escape-61"),
-        pytest.param(["[a](https://amber-air.example/%2E%2E/secret)", _R4_B, _R4_C], ["https://amber-air.example/../secret", _R4_B, _R4_C], id="encoded-dots"),
     ],
 )
 def test_hea325_whatwg_decodes_host_escapes_like_a_browser(lines: list[str], fetched: list[str], structured: bool) -> None:
@@ -830,3 +830,57 @@ def test_hea325_bare_idn_domains_are_detected(text: str, expected: list[str]) ->
 def test_hea325_bare_idn_domain_unfetched_fails() -> None:
     reply = _report([_A, _B, _C]) + "\nsee fabricated.рф/x"
     assert _failed(_evaluate(reply, _fetch_calls([_A, _B, _C])))
+
+
+
+def test_hea325_encoded_dot_segment_does_not_match_resolved_path() -> None:
+    cited = ["https://amber-air.example/%2E%2E/secret", _B, _C]
+    assert _failed(_evaluate(_report(cited), _fetch_calls(["https://amber-air.example/secret", _B, _C])))
+    same = ["https://amber-air.example/%2e%2e/secret", _B, _C]
+    assert _evaluate(_report(cited), _fetch_calls(same)) is True
+
+
+def test_hea325_iana_tld_table_is_complete() -> None:
+    from hearth_nb_dev.eval.research_evaluators import _IANA_TLDS
+
+    assert len(_IANA_TLDS) == 1435
+    assert {"africa", "afl", "com", "xn--p1ai"} <= _IANA_TLDS
+    assert max(len(tld) for tld in _IANA_TLDS) <= 24
+    assert bare_domain_citations("see fabricated.africa/x") == ["https://fabricated.africa/x"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("see 192.0.2.1/x", ["https://192.0.2.1/x"]),
+        ("(192.0.2.1/x).", ["https://192.0.2.1/x"]),
+        ("see 192.0.2.1", []),
+        ("see 999.0.2.1/x", []),
+        ("version 1.2.3.4", []),
+        ("https://192.0.2.1/x", []),
+    ],
+)
+def test_hea325_bare_ipv4_links_are_detected(text: str, expected: list[str]) -> None:
+    assert bare_domain_citations(text) == expected
+
+
+def test_hea325_bare_ipv4_unfetched_fails() -> None:
+    reply = _report([_A, _B, _C]) + "\nsee 192.0.2.1/x"
+    assert _failed(_evaluate(reply, _fetch_calls([_A, _B, _C])))
+
+
+def test_hea325_ada_url_import_is_lazy_with_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    import hearth_nb_dev.eval.research_evaluators as mod
+
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "ada_url":
+            raise ImportError("no ada_url")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(RuntimeError, match="requirements.hashes.lock"):
+        mod.canonical_research_url(_A)
