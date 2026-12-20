@@ -175,11 +175,13 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     # The tool records acquisition and its own display. Only prefetch knows what
     # will be included in the user message, so replace the display observation.
     observation = PageObservation("browser_prefetch", target, None, "failed")
-    filtered = False
     if len(ledger) > before_open and ledger[-1].tool == "browser_open":
-        # HEA-332: the tool records once, so carry its filtered outcome into the prefetch record.
-        filtered = ledger[-1].outcome == "filtered"
         observation = replace(ledger.pop(), tool="browser_prefetch")
+    # HEA-332: the tool records once, so carry acquisition's filtered outcome (which the
+    # display record may not keep when rendering scrubbed the page differently) into the
+    # prefetch record whenever prefetch shows no page text.
+    acquisitions = scope.page_acquisitions
+    filtered = bool(acquisitions) and acquisitions[-1].outcome == "filtered"
 
     if result.startswith("Opened "):
         # Keep both URL headers within the budget checked for the requested URL.
@@ -192,7 +194,9 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     capped = _cap_page_result(result, ctx.settings.ollama_num_ctx, result_budget)
     shown = capped is not None
     if capped is None:
-        observation = replace(observation, outcome="not_shown", text_chars=0)
+        observation = replace(
+            observation, outcome="filtered" if filtered else "not_shown", text_chars=0
+        )
         result = "TOOL_ERROR: browser page result did not fit the turn context."
     else:
         result, text_chars = capped

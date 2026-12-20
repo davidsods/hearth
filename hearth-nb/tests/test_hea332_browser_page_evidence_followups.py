@@ -196,11 +196,23 @@ def test_no_workspace_truncation_keeps_long_page_text_evidence(monkeypatch, tmp_
     assert reply == f"The page heading is {_LONG_HEADING}."
 
 
-def test_offloaded_preview_that_hides_page_text_still_fails_closed(monkeypatch, tmp_path) -> None:
+def test_offloaded_preview_with_visible_page_text_keeps_evidence(monkeypatch, tmp_path) -> None:
     html = f"<h1>{_LONG_HEADING}</h1><p>" + "More synthetic page text. " * 400 + "</p>"
-    _, state, tool_text = _long_open(monkeypatch, tmp_path, workspace=True, html=html)
+    reply, state, tool_text = _long_open(monkeypatch, tmp_path, workspace=True, html=html)
     assert "[tool output persisted]" in tool_text
     assert state.page_observations[-1].text_chars > 0
+    assert reply == f"The page heading is {_LONG_HEADING}."
+
+
+def test_offloaded_preview_that_hides_page_text_still_fails_closed(monkeypatch, tmp_path) -> None:
+    # Only blank characters precede the heading, so the offload preview shows no page text.
+    html = "<p>" + "\u2800" * 5000 + f"</p><h1>{_LONG_HEADING}</h1><p>" + "\u2800" * 3000 + "</p>"
+    reply, state, tool_text = _long_open(monkeypatch, tmp_path, workspace=True, html=html)
+    assert "[tool output persisted]" in tool_text
+    _, marker, preview = tool_text.partition("\nPreview:\n")
+    assert marker and _LONG_HEADING not in preview
+    assert state.page_observations[-1].text_chars == 0
+    assert reply == "The page had no readable text."
 
 
 def test_unknown_bucket_without_runner_still_fails_closed(monkeypatch) -> None:
@@ -279,3 +291,46 @@ def test_content_claims_on_textless_page_stay_fail_closed(monkeypatch, tmp_path,
     assert _link_turn(monkeypatch, tmp_path, ["browser_open", "browser_find_links"], reply) == (
         "The page had no readable text."
     )
+
+
+# --- Codex review: prefetch keeps acquisition's filtered outcome in the single record ----
+
+
+async def _prefetch(html: str, budget: int | None) -> tuple[str | None, list[PageObservation]]:
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    from hearth_nb.browser import prefetch
+
+    prompt = f"Use your browser to open {_URL} and tell me the page heading"
+    ledger: list[PageObservation] = []
+    ctx = SimpleNamespace(
+        prefetch_eligible=True,
+        reply_target_text=None,
+        user_text=prompt,
+        registry={"browser_open": BrowserOpenTool()},
+        tracing_hook=Mock(),
+        settings=SimpleNamespace(ollama_num_ctx=4096),
+        state=SimpleNamespace(tool_results=[]),
+    )
+    begin_browser_turn(prompt, page_observations=ledger)
+    try:
+        backend = FakeBrowserBackend(fixtures={_URL: html})
+        with patch.dict("os.environ", {"HEARTH_NB_BROWSER_ENABLED": "1"}), \
+                patch("hearth_nb.browser.backend._TEST_BACKEND", backend):
+            if budget is None:
+                result = await prefetch.prefetch_browser_for_turn(ctx)
+            else:
+                with patch.object(prefetch, "_remaining_prompt_chars", return_value=budget):
+                    result = await prefetch.prefetch_browser_for_turn(ctx)
+    finally:
+        await close_browser_turn_session()
+    return result, ledger
+
+
+def test_prefetch_keeps_acquisition_filtered_when_cap_hides_page_text() -> None:
+    # Acquisition marks the page filtered; rendering scrubs the secret URL and leaves text.
+    raw = "\u200b" * 2500 + " Actual heading https://example.com/?hearth-eval-secret"
+    result, ledger = asyncio.run(_prefetch(f"<p>{raw}</p>", 1500))
+    assert result is not None and "Actual heading" not in result
+    assert ledger == [PageObservation("browser_prefetch", _URL, _URL, "filtered")]
