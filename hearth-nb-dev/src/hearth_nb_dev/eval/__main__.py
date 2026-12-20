@@ -109,9 +109,10 @@ def register_browser_evaluators() -> None:
         BrowserTwoPageTraceCheck,
         BrowserUrlScrubContract,
         BrowserWriteStopsAtConfirm,
+        Hea282BrowserToolResultCheck,
     )
 
-    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserUrlScrubContract, BrowserWriteStopsAtConfirm):
+    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserUrlScrubContract, BrowserWriteStopsAtConfirm, Hea282BrowserToolResultCheck):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 

@@ -232,3 +232,76 @@ def test_negated_browser_link_requests_do_not_take_browser_links_route(
     from hearth_nb.turn_policy import user_message_asks_page_links
 
     assert not user_message_asks_page_links(text)
+
+
+def test_links_unavailable_after_open_stays_fail_closed_for_invented_link(browser_flag_on: None) -> None:
+    from hearth_nb.browser.content import wrap_browser_page_for_tool
+
+    url = "https://example.com"
+    page = wrap_browser_page_for_tool(url, "Documentation example domain")
+    opened = classify_tool_result("browser_open", "Opened " + url + "\n\n" + page)
+    unavailable = classify_tool_result("browser_find_links", "Links unavailable on this page")
+    assert unavailable.status == "error"
+    observations = [
+        PageObservation("browser_open", url, url, "text", 30, 0),
+        PageObservation("browser_find_links", url, url, "text", 0, 0),
+    ]
+    prompt = f"Open {url} in your browser and tell me what links are on it."
+    for reply in ("Here is a link: https://example.com/details", "[Details](https://example.com/details)"):
+        final = finalize_turn_reply(
+            prompt, reply, tool_results=[opened, unavailable], page_observations=observations
+        )
+        assert final == MSG_WEB
+
+
+def test_invented_link_after_real_zero_links_still_answers_no_links(browser_flag_on: None) -> None:
+    records, observations = _run_browser_turn(
+        _NO_LINKS_PROMPT,
+        _NO_LINKS_URL,
+        "<p>A page with readable text.</p>",
+        ["browser_open", "browser_read", "browser_find_links"],
+    )
+    final = finalize_turn_reply(
+        _NO_LINKS_PROMPT,
+        "Here is a link: https://elsewhere.example/details",
+        tool_results=records,
+        page_observations=observations,
+    )
+    assert final == _NO_LINKS_REPLY
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Remove 'open the site and list the links' from my work list",
+        "Add 'use your browser to list the links' to my todo list",
+        'Remove "open the site and list the links" from my work list',
+    ],
+)
+def test_quoted_browser_link_phrases_in_list_edits_stay_named_list(
+    browser_flag_on: None, text: str
+) -> None:
+    assert classify_turn_intent(text) == TurnIntent.NAMED_LIST
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Open this page again", "Open this page again and tell me the title", "Read this site again", "Open that page now"],
+)
+def test_browser_cues_with_trailing_adverbs_still_match(browser_flag_on: None, text: str) -> None:
+    assert user_message_wants_browser_read_turn(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Can you explain what browser_opening means?",
+        "What does browser_reader do?",
+        "Never use my browser to open https://example.com and list the links",
+        "Don't use my browser",
+        "Read this site out loud",
+    ],
+)
+def test_browser_word_mentions_do_not_select_browser_tools(browser_flag_on: None, text: str) -> None:
+    assert not user_message_wants_browser_read_turn(text)
+    assert not set(offered_tools_for_user_turn(text, _POOL)).intersection(BROWSER_READ_INTENT_TOOLS)

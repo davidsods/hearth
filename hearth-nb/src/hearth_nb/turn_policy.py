@@ -177,6 +177,14 @@ _BROWSER_PAGE_LINKS_CLAUSE = re.compile(
     r")",
     re.IGNORECASE,
 )
+# Quoted text ("Remove 'open the site and list the links' from my work list") and list
+# edits are not requests to read page links.
+_QUOTED_SPAN = re.compile(r"'[^']*'|\"[^\"]*\"|\u201c[^\u201d]*\u201d|\u2018[^\u2019]*\u2019")
+_LIST_EDIT_REQUEST = re.compile(
+    r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:add|remove|delete|put|take|cross|check\s+off)\b"
+    r".*\b(?:list|todo|to-do)\b",
+    re.IGNORECASE | re.DOTALL,
+)
 _PAGE_LINKS_NEGATION = re.compile(
     r"\b(?:don['\u2019]?t|do\s+not|never|without|no\s+need\s+to)\s+(?:list|show)\b",
     re.IGNORECASE,
@@ -191,8 +199,10 @@ def user_message_asks_page_links(text: str) -> bool:
     stripped = (text or "").strip()
     if _PAGE_LINKS_REQUEST.fullmatch(stripped) is not None:
         return True
+    unquoted = _QUOTED_SPAN.sub(" ", stripped)
     return (
-        bool(_BROWSER_PAGE_LINKS_CLAUSE.search(stripped))
+        bool(_BROWSER_PAGE_LINKS_CLAUSE.search(unquoted))
+        and not _LIST_EDIT_REQUEST.search(stripped)
         and not _PAGE_LINKS_NEGATION.search(stripped)
         and not _BROWSER_READ_NEGATION.search(stripped)
         and user_message_wants_browser_read_turn_no_url(stripped)
@@ -200,7 +210,7 @@ def user_message_asks_page_links(text: str) -> bool:
 
 
 _BROWSER_TARGET_END = (
-    r"(?=$|[?.!,;:]|\s+(?:and|then|in|for|to|at|please)\b|\s+(?:https?://|www\.))"
+    r"(?!(?:['\u2019]s|\s+(?:settings?|source|map|shortener|preferences|options|out)\b))"
 )
 _BROWSER_READ_TURN = re.compile(
     r"\b(?:"
@@ -213,7 +223,7 @@ _BROWSER_READ_TURN = re.compile(
     r"[ \t]+in[ \t]+(?:your|my|the)[ \t]+browser"
     r"|(?:^|[.!?]\s+)(?:please[ \t]+)?in[ \t]+(?:your|my|the)[ \t]+browser[ \t]*[,:]?[ \t]*"
     r"(?:please[ \t]+)?(?:open|go[ \t]+to|browse[ \t]+to|visit|load|read|check)"
-    r"|browser_open|browser_read|browser_find_links|browser_extract"
+    r"|(?:browser_open|browser_read|browser_find_links|browser_extract)\b"
     r")",
     re.IGNORECASE,
 )
@@ -231,7 +241,7 @@ _BROWSER_READ_VERB = re.compile(r"\b(?:open|read|go|visit|find|browse)\b", re.IG
 _BROWSER_READ_NEGATION = re.compile(
     r"\b(?:(?:not|never|don['’]t)\s+(?:use|using)"
     r"|(?:without|avoid|avoiding|skip|rather than|instead of|no)(?:\s+(?:use|using))?)"
-    r"\s+(?:(?:your|the|a)\s+)?browser\b",
+    r"\s+(?:(?:your|my|the|a)\s+)?browser\b",
     re.IGNORECASE,
 )
 

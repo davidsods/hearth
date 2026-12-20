@@ -1321,9 +1321,16 @@ def verify_claimed_actions(
         and last_browser.content == "No links found on the page."
     ):
         return "There are no links on this page."
-    # HEA-282: a failed/refused browser_find_links records link_count 0 without observing
-    # the page, so only a find_links call that actually listed the page counts as zero links.
-    zero_links_observed = any(
+    # HEA-282: a failed/refused browser_find_links (or one whose links were unavailable)
+    # records link_count 0 without listing the page, so only a find_links call that
+    # actually returned "No links found on the page." counts as zero links.
+    find_links_listed_zero = any(
+        rec.name == "browser_find_links"
+        and rec.status == "ok"
+        and rec.content == "No links found on the page."
+        for rec in tool_results
+    )
+    zero_links_observed = find_links_listed_zero and any(
         obs.tool == "browser_find_links"
         and obs.link_count == 0
         and obs.outcome not in {"failed", "refused"}
