@@ -205,3 +205,24 @@ def test_retry_happens_at_most_once() -> None:
     intent = _classify(_THINK_STUB + "I cannot classify this", seen=seen)
     assert intent is None
     assert len(seen) == 2
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        # Complete object (brace kept) with an unknown label: no retry.
+        _THINK_STUB + '{"intent":"reminder","confidence":0.95}',
+        _THINK_STUB + '```json\n{"intent": "reminder", "confidence": 0.95}\n```',
+        # Complete object with an out-of-range confidence: no retry.
+        _THINK_STUB + '{"intent":"file_local","confidence":7}',
+    ],
+)
+def test_complete_json_with_invalid_schema_returns_none_without_retry(content: str) -> None:
+    seen: list[dict] = []
+    intent = _classify(
+        content,
+        retry_content=_THINK_STUB + '{"intent":"file_local","confidence":0.95}',
+        seen=seen,
+    )
+    assert intent is None
+    assert len(seen) == 1

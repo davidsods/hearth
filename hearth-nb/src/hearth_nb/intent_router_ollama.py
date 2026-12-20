@@ -231,6 +231,25 @@ def _restore_stop_brace(text: str) -> str | None:
     return restored if isinstance(payload, dict) else None
 
 
+def _router_text_has_complete_json_object(text: str) -> bool:
+    """True when the reply holds one complete JSON object, even if its schema is invalid.
+
+    HEA-273: such a reply (for example an unknown intent label) was not cut by the
+    "}" stop, so retrying without the stop would only repeat the same answer.
+    """
+    cleaned = _router_text_after_think_strip(text)
+    if not cleaned:
+        return False
+    bracket = _first_json_bracket_index(cleaned)
+    if bracket is None or bracket[0] != "{":
+        return False
+    try:
+        payload, _end = json.JSONDecoder().raw_decode(cleaned, bracket[1])
+    except json.JSONDecodeError:
+        return False
+    return isinstance(payload, dict)
+
+
 def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
     """Validate router JSON; return None on malformed output."""
     if raw is None:
@@ -301,7 +320,7 @@ async def classify_turn_intent_ollama(
             restored = None if stopped_by_length else _restore_stop_brace(content)
             if restored is not None:
                 parsed = parse_intent_router_output(restored)
-            elif not stopped_by_length:
+            elif not stopped_by_length and not _router_text_has_complete_json_object(content):
                 # The "}" stop can also fire early (prose or a string before the
                 # object closes). Retry once without it, as the router did before.
                 resp = await client.post(
