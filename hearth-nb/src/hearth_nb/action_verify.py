@@ -1112,6 +1112,182 @@ def _log_correction(kinds: list[str], cause: str, records: Sequence[ToolResultRe
     )
 
 
+
+_LINK_START = "HEARTH_UNTRUSTED_PAGE_START:"
+_LINK_END = "HEARTH_UNTRUSTED_PAGE_END:"
+_HEX = frozenset("0123456789abcdef")
+_URL_STOP = frozenset("<>\"'`")
+
+_LINK_TOOLS = frozenset({"browser_find_links", "browser_read"})
+# Words a reply may use besides the URLs and labels of links the page listing showed.
+_LINK_ANSWER_WORDS = frozenset(
+    "a an and are as at below by for found from here i in is it its link links list listed of on "
+    "or page pages see that the there these this to with you your".split()
+)
+_PAGE_OPEN_TOOLS = frozenset({"browser_open", "browser_prefetch"})
+
+
+def _is_hex(token: str) -> bool:
+    return bool(token) and all(ch in _HEX for ch in token)
+
+
+def _listed_link_block(content: str) -> tuple[str, str] | None:
+    """Page and body of a complete link listing "Content from <page>:\n\n<nonce block>", else None."""
+    lines = content.strip().split("\n")
+    if len(lines) < 5 or lines[1] != "" or not lines[0].startswith("Content from "):
+        return None
+    if not lines[0].endswith(":"):
+        return None
+    page = lines[0][len("Content from ") : -1]
+    if not page or any(ch.isspace() for ch in page):
+        return None
+    start, end = lines[2], lines[-1]
+    if not start.startswith(_LINK_START) or not end.startswith(_LINK_END):
+        return None
+    nonce = start[len(_LINK_START) :]
+    if not _is_hex(nonce) or end[len(_LINK_END) :] != nonce:
+        return None
+    return page, "\n".join(lines[3:-1])
+
+
+def _listed_link_row(line: str) -> tuple[str, str] | None:
+    """Label and href of a listing row "- <label>: <href>", else None."""
+    if not line.startswith("- "):
+        return None
+    rest = line[2:]
+    pos = rest.find(": ")
+    while pos != -1:
+        href = rest[pos + 2 :]
+        if href.startswith(("http://", "https://")) and href not in {"http://", "https://"} \
+                and not any(ch.isspace() for ch in href):
+            return rest[:pos], href
+        pos = rest.find(": ", pos + 1)
+    return None
+
+
+def _reply_url_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of http(s) URLs in a reply, ending at whitespace or <>"'` ."""
+    spans: list[tuple[int, int]] = []
+    low = text.lower()
+    i = 0
+    while (start := _next_url_start(low, i)) is not None:
+        scheme = 8 if low.startswith("https://", start) else 7
+        end = start + scheme
+        while end < len(text) and not text[end].isspace() and text[end] not in _URL_STOP:
+            end += 1
+        if end > start + scheme:
+            spans.append((start, end))
+        i = max(end, start + 1)
+    return spans
+
+
+def _next_url_start(low: str, i: int) -> int | None:
+    """Index of the next "http://" or "https://", scanning for "http" once per candidate."""
+    while (p := low.find("http", i)) != -1:
+        if low.startswith(("://", "s://"), p + 4):
+            return p
+        i = p + 1
+    return None
+
+
+def _words(text: str) -> list[str]:
+    """Maximal runs of letters and digits (underscore separates words)."""
+    words: list[str] = []
+    current: list[str] = []
+    for ch in text:
+        if ch.isalnum():
+            current.append(ch)
+        elif current:
+            words.append("".join(current))
+            current = []
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def _reply_url(token: str, text: str) -> str:
+    """Normalize one URL token from a reply; "!" stays because it can belong to the URL.
+
+    Sentence punctuation "." "," ";" ":" is dropped. A trailing ")" is dropped only for a
+    Markdown link "[label](url)", never inside "<...>" or other delimiters.
+    """
+    if token.endswith(")") and f"]({token}" in text:
+        token = token[:-1]
+    return token.rstrip(".,;:")
+
+
+def _current_page_url(page_observations: Sequence[PageObservation]) -> str | None:
+    """Page left open by the turn: a refused open keeps the captured page, a failed one drops it."""
+    for obs in reversed(page_observations):
+        if obs.tool not in _PAGE_OPEN_TOOLS or obs.outcome == "refused":
+            continue
+        return obs.final_url if obs.outcome in {"text", "no_text", "filtered", "not_shown"} else None
+    return None
+
+
+def _link_only_answer_backed(
+    text: str,
+    tool_results: Sequence[ToolResultRecord],
+    page_observations: Sequence[PageObservation],
+) -> bool:
+    """HEA-329: a textless page may still list links; a reply that only cites listed links is honest.
+
+    Design B3.4 link-only exception. All must hold:
+    - some listing of the page left open showed link_count > 0, and no page was filtered;
+    - the reply names at least one URL, and every URL it names is a link row shown in a
+      successful listing of that same page;
+    - apart from those URLs and their listed labels, the reply uses only linking words, so a
+      content claim (a heading, a summary) next to a listed link is still corrected.
+    """
+    if any(obs.outcome == "filtered" for obs in page_observations):
+        return False
+    page = _current_page_url(page_observations)
+    if page is None or not any(
+        obs.tool in _LINK_TOOLS
+        and obs.link_count > 0
+        and obs.outcome not in {"failed", "refused", "filtered"}
+        and page in {obs.requested_url, obs.final_url}
+        for obs in page_observations
+    ):
+        return False
+    from hearth_nb.browser.content import browser_display_url
+
+    # Listing headers show the display form of the page URL (no query or fragment).
+    shown_page = browser_display_url(page).strip()
+    # Only listings made since the last open count: reopening the same URL captures it anew.
+    last_open = max(
+        (i for i, rec in enumerate(tool_results) if rec.name == "browser_open"), default=-1
+    )
+    listed: dict[str, str] = {}
+    for rec in tool_results[last_open + 1 :]:
+        if rec.name not in _LINK_TOOLS or rec.status != "ok":
+            continue
+        block = _listed_link_block(rec.content or "")
+        if block is None or block[0] != shown_page:
+            continue
+        for line in block[1].splitlines():
+            if (row := _listed_link_row(line)) is not None:
+                listed[row[1]] = row[0]
+    if not listed:
+        return False
+    spans = _reply_url_spans(text)
+    urls = [_reply_url(text[a:b], text) for a, b in spans]
+    if not urls or not all(url in listed for url in urls):
+        return False
+    parts: list[str] = []
+    cursor = 0
+    for a, b in spans:
+        parts.extend((text[cursor:a], " "))
+        cursor = b
+    parts.append(text[cursor:])
+    rest = "".join(parts).casefold()
+    for url in urls:
+        label = listed[url].casefold()
+        if label and label != "(link)":
+            rest = rest.replace(label, " ")
+    return all(word in _LINK_ANSWER_WORDS for word in _words(rest))
+
+
 def verify_claimed_actions(
     user_text: str,
     reply: str,
@@ -1366,7 +1542,9 @@ def verify_claimed_actions(
             MSG_WEB, MSG_PAGE, _EMPTY_PAGE_REPLY, _PLAIN_FETCH_FAILURE,
             *_BROWSER_NO_TEXT_REPLIES.values(),
         }
-        if text.strip() not in canned:
+        if text.strip() not in canned and not _link_only_answer_backed(
+            text, tool_results, page_observations
+        ):
             if all(obs.outcome in {"refused", "failed"} for obs in page_observations):
                 message = MSG_WEB
             elif any(obs.outcome == "filtered" for obs in page_observations):
