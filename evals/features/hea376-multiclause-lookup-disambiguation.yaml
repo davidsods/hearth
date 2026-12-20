@@ -1,0 +1,59 @@
+name: hea376-multiclause-lookup-disambiguation
+cases:
+- name: redirect-to-chat-after-cancel
+  inputs:
+    prompt: "Look it up on the web. Don't look it up. Search our chat for the score instead."
+  metadata:
+    source: HEA-376
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
+- name: narrowing-not-cancel
+  inputs:
+    prompt: "Search the web for used bikes. Don't search for mountain bikes."
+  metadata:
+    source: HEA-376
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: web_research
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+      require_offered_tools:
+      - search_web
+- name: actual-cancel
+  inputs:
+    prompt: "Look up used bikes. Don't search for used bikes."
+  metadata:
+    source: HEA-376
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page
