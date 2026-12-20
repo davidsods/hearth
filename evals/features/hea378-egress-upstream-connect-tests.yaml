@@ -1,0 +1,15 @@
+# HEA-378: direct _upstream_connect SO_ERROR tests and pre-closed socket ValueError guard.
+# Hermetic acceptance: hearth-nb/tests/test_nb_egress_proxy.py (HEA-378 tests).
+name: hea378-egress-upstream-connect-tests
+cases:
+  - name: hea378-agent-smoke
+    inputs:
+      prompt: say ok
+    metadata:
+      source: HEA-378
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [ok]
