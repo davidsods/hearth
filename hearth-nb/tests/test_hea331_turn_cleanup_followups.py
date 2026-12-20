@@ -139,6 +139,87 @@ def test_playwright_startup_failure_during_close_removes_profile(
     asyncio.run(run())
 
 
+def test_hung_playwright_startup_is_bounded_and_cancelled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        started, _release, _driver, profiles = _install_fake_playwright(monkeypatch, tmp_path)
+        monkeypatch.setattr(backend_mod, "_PLAYWRIGHT_START_CLOSE_TIMEOUT_S", 0.05)
+        backend = PlaywrightBrowserBackend()
+        opening = asyncio.create_task(backend._ensure())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        start = backend._playwright_start
+        assert start is not None and not start.done()
+
+        await asyncio.wait_for(backend.close(), timeout=5)
+        await asyncio.sleep(0)
+        assert start.cancelled()
+        assert profiles and not profiles[0].exists()
+        assert backend._profile_dir is None
+        assert backend._playwright is None
+        assert backend._playwright_start is None
+
+    asyncio.run(run())
+
+
+def test_playwright_stop_error_propagates_after_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        started, release, driver, profiles = _install_fake_playwright(monkeypatch, tmp_path)
+
+        async def failing_stop() -> None:
+            await asyncio.sleep(0)
+            raise RuntimeError("driver stop failed")
+
+        driver.stop = failing_stop  # type: ignore[method-assign]
+        backend = PlaywrightBrowserBackend()
+        opening = asyncio.create_task(backend._ensure())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        release.set()
+        await asyncio.sleep(0)
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        with pytest.raises(RuntimeError, match="driver stop failed"):
+            await backend.close()
+        assert profiles and not profiles[0].exists()
+        assert backend._playwright is None
+
+    asyncio.run(run())
+
+
+def test_playwright_stop_error_does_not_mask_cancellation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        started, release, driver, profiles = _install_fake_playwright(monkeypatch, tmp_path)
+
+        async def failing_stop() -> None:
+            await asyncio.sleep(0.01)
+            raise RuntimeError("driver stop failed")
+
+        driver.stop = failing_stop  # type: ignore[method-assign]
+        backend = PlaywrightBrowserBackend()
+        opening = asyncio.create_task(backend._ensure())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        closing = asyncio.create_task(backend.close())
+        await asyncio.sleep(0)
+        closing.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert profiles and not profiles[0].exists()
+
+    asyncio.run(run())
+
+
 # --- 2. Goal-request path in prepare_turn_context ---------------------------------------
 
 

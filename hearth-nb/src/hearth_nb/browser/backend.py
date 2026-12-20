@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import re
 import sys
@@ -15,6 +16,11 @@ from urllib.parse import urljoin, urlparse
 from uuid import uuid4
 
 from hearth_nb.approvals_store import _plan_hash
+
+logger = logging.getLogger(__name__)
+
+# HEA-331: close() waits at most this long for a Playwright startup cancelled mid-start.
+_PLAYWRIGHT_START_CLOSE_TIMEOUT_S = 30.0
 from hearth_nb.browser.content import browser_source_text, cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
@@ -539,55 +545,101 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def _wait_despite_cancellation(
         self, task: asyncio.Future[Any]
-    ) -> tuple[Any, asyncio.CancelledError | None]:
-        """Wait for a shielded task even if this task is cancelled; report the cancellation."""
+    ) -> tuple[Any, asyncio.CancelledError | None, BaseException | None]:
+        """Wait for a shielded task even if this task is cancelled.
+
+        Returns (result, cancellation, error). Errors raised by the task are reported
+        to the caller instead of being swallowed.
+        """
         current = asyncio.current_task()
         cancellation: asyncio.CancelledError | None = None
         while True:
             try:
-                return await asyncio.shield(task), cancellation
+                return await asyncio.shield(task), cancellation, None
             except asyncio.CancelledError as exc:
                 if task.done():
                     if task.cancelled():
-                        return None, cancellation or exc
-                    cancellation = cancellation or (
-                        exc if current is not None and current.cancelling() > 0 else None
-                    )
+                        return None, cancellation or exc, None
                     if current is not None and current.cancelling() > 0:
+                        cancellation = cancellation or exc
                         current.uncancel()
-                    try:
-                        return task.result(), cancellation
-                    except Exception:  # noqa: BLE001
-                        return None, cancellation
+                    break
                 if current is not None and current.cancelling() > 0:
                     cancellation = exc
                     current.uncancel()
-            except Exception:  # noqa: BLE001
-                return None, cancellation
+            except Exception as exc:  # noqa: BLE001
+                return None, cancellation, exc
+        try:
+            return task.result(), cancellation, None
+        except asyncio.CancelledError as exc:
+            return None, cancellation or exc, None
+        except Exception as exc:  # noqa: BLE001
+            return None, cancellation, exc
+
+    async def _startup_result_for_close(
+        self, start: asyncio.Task[Any]
+    ) -> tuple[Any, asyncio.CancelledError | None]:
+        """Wait (bounded) for a cancelled startup so its driver can be stopped."""
+        current = asyncio.current_task()
+        cancellation: asyncio.CancelledError | None = None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _PLAYWRIGHT_START_CLOSE_TIMEOUT_S
+        while not start.done():
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait({start}, timeout=remaining)
+            except asyncio.CancelledError as exc:
+                if current is not None and current.cancelling() > 0:
+                    cancellation = cancellation or exc
+                    current.uncancel()
+        if not start.done():
+            # Startup hung: cancel the underlying task itself, not just a shield.
+            start.cancel()
+            grace = loop.time() + 1.0
+            while not start.done() and loop.time() < grace:
+                try:
+                    await asyncio.wait({start}, timeout=max(grace - loop.time(), 0))
+                except asyncio.CancelledError as exc:
+                    if current is not None and current.cancelling() > 0:
+                        cancellation = cancellation or exc
+                        current.uncancel()
+            logger.warning("Playwright startup did not finish within %.1fs; cancelled it", _PLAYWRIGHT_START_CLOSE_TIMEOUT_S)
+        if not start.done() or start.cancelled():
+            return None, cancellation
+        try:
+            return start.result(), cancellation
+        except Exception:  # noqa: BLE001
+            return None, cancellation
 
     async def close(self) -> None:
         cancellation: asyncio.CancelledError | None = None
+        error: BaseException | None = None
         try:
             if self._context is not None:
                 closing = asyncio.ensure_future(self._context.close())
-                _, cancellation = await self._wait_despite_cancellation(closing)
+                _, cancellation, error = await self._wait_despite_cancellation(closing)
         except asyncio.CancelledError as exc:
             cancellation = cancellation or exc
-        except Exception:
-            if cancellation is None:
-                raise
+        except Exception as exc:  # noqa: BLE001
+            error = exc
         finally:
             # HEA-331: stop the driver even if closing the context failed or was cancelled.
             if self._playwright is None and self._playwright_start is not None:
-                # Cancelled during startup: wait for the shielded start so the driver is stopped.
-                self._playwright, start_cancellation = await self._wait_despite_cancellation(
+                # Cancelled during startup: wait (bounded) for the shielded start so the driver is stopped.
+                self._playwright, start_cancellation = await self._startup_result_for_close(
                     self._playwright_start
                 )
                 cancellation = cancellation or start_cancellation
             if self._playwright is not None:
                 stopping = asyncio.ensure_future(self._playwright.stop())
-                _, stop_cancellation = await self._wait_despite_cancellation(stopping)
+                _, stop_cancellation, stop_error = await self._wait_despite_cancellation(stopping)
                 cancellation = cancellation or stop_cancellation
+                if stop_error is not None:
+                    # Do not swallow driver stop failures; cancellation still takes precedence.
+                    logger.warning("Playwright driver stop failed: %s", stop_error)
+                    error = error or stop_error
             remove_ephemeral_browser_profile_dir(self._profile_dir)
             self._profile_dir = None
             self._context = None
@@ -601,6 +653,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._primary_adopt_next_page = False
         if cancellation is not None:
             raise cancellation
+        if error is not None:
+            raise error
 
 
 async def get_browser_backend() -> BrowserBackend:
