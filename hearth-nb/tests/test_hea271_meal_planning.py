@@ -30,10 +30,15 @@ def test_multiline_recipe_keeps_adjective_cut_descriptor_with_ingredient(model):
 def test_inline_recipe_does_not_save_a_partial_spaced_thousands_quantity(model):
     model.chat.side_effect = [
         _output([], [["500", "g", "sugar"]]),
+        _output([], [["500", "g", "sugar"]]),
         _output([], [["1", "cup", "flour"], ["2", "", "eggs"]]),
     ]
 
     reply = _chat("Turn this recipe into a grocery list: 1, 500 g sugar")
+
+    assert "couldn't read" in reply
+    assert _groceries() == []
+    reply = _chat("Turn this recipe into a grocery list: 1 cup flour, 1, 500 g sugar")
 
     assert "couldn't read" in reply
     assert _groceries() == []
@@ -62,6 +67,7 @@ def test_recipe_line_splitting_for_review_minors():
         "1 lb potatoes, 2-inch pieces (roughly chopped), 2 eggs",
         "1", "lb", "potatoes, 2-inch pieces (roughly chopped)",
     ),
+    ("1 lb carrots, 2 inches in length, 2 eggs", "1", "lb", "carrots, 2 inches in length"),
 ])
 def test_cut_notes_with_trailing_size_words_or_parentheses_stay_attached(model, recipe, amount, unit, name):
     model.chat.return_value = _output([], [[amount, unit, name], ["2", "", "eggs"]])

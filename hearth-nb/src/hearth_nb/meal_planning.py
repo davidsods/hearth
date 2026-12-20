@@ -198,7 +198,7 @@ _SIZE = r"(?:large|small|medium|big|thick|thin|long|short|wide|fine|coarse|rough
 _CUT_NOTE = re.compile(
     # Size words or a parenthetical note may follow the cut term ("2 inches long", "2-inch pieces (chopped)").
     rf"(?:(?:{_SIZE}|inch(?:es)?|cm|mm)\b[ -]*)*(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b"
-    rf"(?:[ -]*{_SIZE}\b)*(?:\s*\([^()]*\))?[\s.]*"
+    rf"(?:[ -]*(?:{_SIZE}|in|length|diameter|width|height|across)\b)*(?:\s*\([^()]*\))?[\s.]*"
 )
 # "1, 500" is a spaced thousands separator, not a list comma.
 # Only a leading quantity is grouped ("1, 500 g"); a name ending in digits ("flour type 00, 500 g") is not.
