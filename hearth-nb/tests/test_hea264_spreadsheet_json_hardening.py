@@ -241,3 +241,29 @@ def test_boolean_and_number_scalar_values_are_conflicts() -> None:
 ])
 def test_with_it_at_sentence_boundary_still_refers_back(text: str) -> None:
     assert turn._REFERS_BACK.search(text)
+
+
+# --- review round 2 follow-ups ---
+
+
+@pytest.mark.parametrize("content", [
+    f'<think>Use {{category}}. {{"title":"literal <think>"}}</think>\n{_F}',
+    f'{_DRAFT} <think>notes</redacted_thinking> {_F}',
+    f'<think>Use {{category}}. {_DRAFT}</think>\n{_F}',
+])
+def test_review_braces_in_prose_and_mismatched_closing_tags(content: str) -> None:
+    assert json.loads(turn._spreadsheet_json(content)) == _FINAL
+
+
+def test_grand_total_label_after_a_grouping_column_is_recognised() -> None:
+    spec = {"title": "B", "sheets": [{
+        "name": "B",
+        "columns": [{"name": "Year"}, {"name": "Category", "type": "text"}, {"name": "Amount", "type": "currency"}],
+        "rows": [["2026", "Rent", 20], ["2026", "Grand Total", 20]],
+        "totals": ["Total"],
+    }]}
+    assert turn._repair_spec_totals(json.dumps(spec)) is None
+
+
+def test_with_it_before_semicolon_still_refers_back() -> None:
+    assert turn._REFERS_BACK.search("Make a spreadsheet with it; use one tab per month.")

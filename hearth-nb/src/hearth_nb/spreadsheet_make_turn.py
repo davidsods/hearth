@@ -63,7 +63,7 @@ _REFERS_BACK = re.compile(
     r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|about|turn|convert|put)\s+it\b"
     # Lowercase "with it" refers back only at the end of the request ("a spreadsheet with it");
     # "with it support expenses" or "with it laid out by month" use "it" as a noun or adverb.
-    r"|\b(?i:with)\s+it\b(?=\s*(?:$|[.!?,]|(?i:please|pls|thanks|thank you)\b))"
+    r"|\b(?i:with)\s+it\b(?=\s*(?:$|[.!?,;:]|(?i:please|pls|thanks|thank you)\b))"
 )
 
 _PROMPT = (
@@ -86,19 +86,27 @@ _EDIT_CORRECTION = (
 )
 
 
-_REASONING_OPEN = re.compile(r"<\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
+_REASONING_OPEN = re.compile(r"<\s*(think|redacted_thinking)\s*>", re.IGNORECASE)
 _REASONING_CLOSE = re.compile(r"</\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
-_REASONING_TAG = re.compile(r"<\s*(/?)\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
+_REASONING_TAG = re.compile(r"<\s*(/?)\s*(think|redacted_thinking)\s*>", re.IGNORECASE)
 _LEADING_FENCE = re.compile(r"```(?:json)?", re.IGNORECASE)
 
 
-def _skip_json_object(content: str, pos: int) -> int:
-    """Return the end of the JSON object at pos, or pos if none decodes there."""
-    try:
-        obj, end = json.JSONDecoder().raw_decode(content, pos)
-    except (ValueError, RecursionError):
-        return pos
-    return end if isinstance(obj, dict) else pos
+def _json_object_spanning(content: str, pos: int, target: int) -> int:
+    """End of a JSON object starting in [pos, target) that extends past target, else 0.
+
+    Braces that do not start a JSON object (prose such as "{category}") are skipped.
+    """
+    brace = content.find("{", pos, target)
+    while brace >= 0:
+        try:
+            obj, end = json.JSONDecoder().raw_decode(content, brace)
+        except (ValueError, RecursionError):
+            obj, end = None, brace
+        if isinstance(obj, dict) and end > target:
+            return end
+        brace = content.find("{", brace + 1, target)
+    return 0
 
 
 def _strip_leading_reasoning(content: str) -> str | None:
@@ -108,17 +116,21 @@ def _strip_leading_reasoning(content: str) -> str | None:
         if fence := _LEADING_FENCE.match(content):
             content = content[fence.end():]
         elif opening := _REASONING_OPEN.match(content):
-            depth, pos = 1, opening.end()
-            while depth:
+            stack, pos = [opening.group(1).lower()], opening.end()
+            while stack:
                 tag = _REASONING_TAG.search(content, pos)
                 if tag is None:
                     return None
                 # Tags inside a JSON object in the reasoning text are data, not nesting.
-                brace = content.find("{", pos, tag.start())
-                if brace >= 0 and (skipped := _skip_json_object(content, brace)) > tag.start():
+                if (skipped := _json_object_spanning(content, pos, tag.start())):
                     pos = skipped
                     continue
-                depth += -1 if tag.group(1) else 1
+                if not tag.group(1):
+                    stack.append(tag.group(2).lower())
+                elif len(stack) > 1 and stack[-1] != tag.group(2).lower():
+                    return None  # Mismatched nesting: do not guess where reasoning ends.
+                else:
+                    stack.pop()
                 pos = tag.end()
             content = content[pos:]
         else:
@@ -127,16 +139,17 @@ def _strip_leading_reasoning(content: str) -> str | None:
 
 def _stray_reasoning_close(rest: str) -> re.Match[str] | None:
     """Find a closing reasoning tag in rest that closes no block opened after the object."""
-    depth, pos = 0, 0
+    stack: list[str] = []
+    pos = 0
     while tag := _REASONING_TAG.search(rest, pos):
-        brace = rest.find("{", pos, tag.start())
-        if brace >= 0 and (skipped := _skip_json_object(rest, brace)) > tag.start():
+        if (skipped := _json_object_spanning(rest, pos, tag.start())):
             pos = skipped
             continue
+        name = tag.group(2).lower()
         if not tag.group(1):
-            depth += 1
-        elif depth:
-            depth -= 1
+            stack.append(name)
+        elif stack and stack[-1] == name:
+            stack.pop()
         else:
             return tag
         pos = tag.end()
@@ -229,15 +242,23 @@ def _wrap_edit_rows(content: str) -> str:
 _TOTAL_LABELS = frozenset({"total", "totals", "grand total", "grand totals"})
 
 
-def _is_populated_total_row(row: object) -> bool:
-    """A row whose label cell (first nonblank cell) is a totals label and that has other values."""
+def _is_total_label(cell: object) -> bool:
+    return isinstance(cell, str) and " ".join(cell.split()).lower().rstrip(":").strip() in _TOTAL_LABELS
+
+
+def _is_populated_total_row(row: object, columns: list) -> bool:
+    """A row labelled as a totals row (label in a text column) with a value in another cell."""
     if not isinstance(row, list):
         return False
-    cells = [(i, cell) for i, cell in enumerate(row) if cell is not None and str(cell).strip()]
-    if len(cells) < 2:
+    filled = [(i, cell) for i, cell in enumerate(row) if cell is not None and str(cell).strip()]
+    if len(filled) < 2:
         return False
-    label = cells[0][1]
-    return isinstance(label, str) and " ".join(label.split()).lower().rstrip(":").strip() in _TOTAL_LABELS
+
+    def is_text_column(i: int) -> bool:
+        col = columns[i] if i < len(columns) else None
+        return not isinstance(col, dict) or (col.get("type", "text") == "text" and not col.get("formula"))
+
+    return _is_total_label(filled[0][1]) or any(is_text_column(i) and _is_total_label(cell) for i, cell in filled[1:])
 
 
 def _repair_spec_totals(content: str) -> str | None:
@@ -265,7 +286,7 @@ def _repair_spec_totals(content: str) -> str | None:
         # trailing Total row or Formula column may be something the user asked for.
         # If the model already wrote a totals row with values, adding totals would count it twice.
         rows = sheet.get("rows", [])
-        if isinstance(rows, list) and any(_is_populated_total_row(row) for row in rows):
+        if isinstance(rows, list) and any(_is_populated_total_row(row, columns) for row in rows):
             continue
         sheet["totals"] = [numeric[0]["name"]]
         changed = True
