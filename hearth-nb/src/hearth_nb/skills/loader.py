@@ -66,6 +66,9 @@ _RUNTIMES: dict[str, SkillRuntime] = {}
 
 
 def skill_runtime_for_data_dir(data_dir: Path) -> SkillRuntime:
+    from hearth_nb.research_fixture import recheck_research_fixture_path
+
+    recheck_research_fixture_path(data_dir / "nb" / "skills", label="nb/skills")
     key = str(data_dir.resolve())
     cached = _RUNTIMES.get(key)
     if cached is not None:

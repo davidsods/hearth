@@ -215,7 +215,7 @@ def test_symlinked_data_dir_refused(lane, monkeypatch):
     link = lane.tmp / "data-link"
     link.symlink_to(lane.outside, target_is_directory=True)
     monkeypatch.setenv("HEARTH_DATA_DIR", str(link))
-    with pytest.raises(ValueError, match="HEARTH_DATA_DIR .* is a symlink"):
+    with pytest.raises(ValueError, match="HEARTH_DATA_DIR .* symlink"):
         load_settings()
 
 
@@ -250,3 +250,48 @@ def test_cli_entry_checks_containment_before_token_source_guard(lane, monkeypatc
     with pytest.raises((ValueError, SystemExit)):
         nb_main.main()
     assert calls == []
+
+
+def test_get_tracing_rechecks_traces_db_swapped_after_startup(lane):
+    from hearth_nb import tracing
+    from hearth_nb.app import load_settings
+
+    settings = load_settings()
+    target = lane.outside / "traces.db"
+    target.write_bytes(b"")
+    (settings.data_dir / "traces.db").symlink_to(target)
+    with pytest.raises(ValueError, match="traces.db .* now resolves to"):
+        tracing.get_tracing(settings)
+    assert target.read_bytes() == b""
+
+
+def test_explicit_token_file_outside_scratch_and_temp_refused(lane, monkeypatch):
+    from hearth_nb.app import load_settings
+
+    fake_temp = lane.tmp / "systemp"
+    fake_temp.mkdir()
+    monkeypatch.setattr("hearth_nb.research_fixture._temp_root", lambda: fake_temp)
+    outside_home = lane.home / "elsewhere"
+    outside_home.mkdir()
+    token = outside_home / "token"
+    token.write_text("synthetic")
+    monkeypatch.setenv("HEARTH_NB_TOKEN_FILE", str(token))
+    with pytest.raises(ValueError, match="HEARTH_NB_TOKEN_FILE resolves to .* outside the scratch data dir"):
+        load_settings()
+
+
+def test_token_read_rechecks_symlink_swapped_after_startup(lane):
+    from hearth_nb.app import load_settings
+    from hearth_nb.telegram_token_vault import read_token_file
+
+    vault = lane.home / ".hearth" / "nb-test" / "secrets" / "telegram-bot-token"
+    vault.parent.mkdir(parents=True)
+    vault.write_text("synthetic-test")
+    load_settings()
+    prod_token = lane.prod / "secrets" / "telegram-bot-token"
+    prod_token.parent.mkdir(parents=True)
+    prod_token.write_text("synthetic-prod")
+    vault.unlink()
+    vault.symlink_to(prod_token)
+    with pytest.raises(ValueError, match="Telegram token file .* now resolves to"):
+        read_token_file(vault)

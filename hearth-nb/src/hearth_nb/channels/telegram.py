@@ -1413,7 +1413,7 @@ def build_telegram_channel(settings: HearthSettings, token: str) -> HearthTelegr
     """In-memory channel. Redirects nanobot's home before any channel import side effect."""
     if not token or not str(token).strip():
         raise RuntimeError("Telegram bot token is empty")
-    bootstrap_hearth_nb(settings)
+    settings, _config = bootstrap_hearth_nb(settings)
     blocked = [
         name
         for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing")

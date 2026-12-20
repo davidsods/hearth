@@ -97,7 +97,7 @@ def _case_insensitive_dir(path: Path) -> bool:
         probe = probe.parent
     name = probe.name
     if not name or name.swapcase() == name:
-        return sys_platform_darwin()
+        return False
     try:
         return os.path.samefile(probe, probe.with_name(name.swapcase()))
     except OSError:
@@ -123,8 +123,8 @@ def _pin_env_path(key: str, resolved: Path) -> None:
 
 
 def _within(resolved: Path, root: Path) -> bool:
-    child = str(resolved).replace(chr(92), "/").rstrip("/")
-    base = str(root).replace(chr(92), "/").rstrip("/")
+    child = str(resolved).rstrip("/")
+    base = str(root).rstrip("/")
     if _case_insensitive_dir(root):
         child, base = child.lower(), base.lower()
     return child == base or child.startswith(base + "/")
@@ -197,6 +197,8 @@ def _check_side_file(path: Path, scratch: Path, *, label: str) -> Path:
         return resolved
     if _redirected(lexical, resolved):
         _refuse(label, f"{lexical} is redirected by a symlink to {resolved}, outside the scratch data dir {scratch}")
+    if not _within(resolved, _temp_root()):
+        _refuse(label, f"resolves to {resolved}, outside the scratch data dir {scratch} and the temp dir")
     return resolved
 
 
@@ -230,8 +232,11 @@ def _check_token_paths(scratch: Path, pinned: dict[str, str]) -> None:
                 expected = lexical
             if resolved != expected:
                 _refuse(label, f"{lexical} is redirected by a symlink to {resolved}")
-        elif not _within(resolved, scratch) and _redirected(lexical, resolved):
-            _refuse(label, f"{lexical} is redirected by a symlink to {resolved}")
+        elif not _within(resolved, scratch):
+            if _redirected(lexical, resolved):
+                _refuse(label, f"{lexical} is redirected by a symlink to {resolved}")
+            if not _within(resolved, _temp_root()):
+                _refuse(label, f"resolves to {resolved}, outside the scratch data dir {scratch}")
         pinned[str(lexical)] = str(resolved)
 
 
@@ -270,8 +275,8 @@ def contain_research_fixture_paths(data_dir: Path) -> Path:
             f"{RESEARCH_FIXTURE_ENV} cannot use HEARTH_DATA_DIR in production "
             "Application Support Hearth."
         )
-    if lexical.is_symlink():
-        _refuse("HEARTH_DATA_DIR", f"{lexical} is a symlink to {scratch}; configure the real scratch directory")
+    if lexical.is_symlink() or _redirected(lexical, scratch):
+        _refuse("HEARTH_DATA_DIR", f"{lexical} is reached through a symlink to {scratch}; configure the real scratch directory")
     from hearth_nb.settings import get_settings
 
     db_override = ""
