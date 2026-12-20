@@ -66,10 +66,12 @@ def router_prompt() -> str:
 
 OLLAMA_MIN_CONFIDENCE = 0.55
 INTENT_ROUTER_TIMEOUT_SEC_DEFAULT = 90.0
-# HEA-273: 64 (was 128, HEA-268). Normal Nanbeige router replies, including the
-# empty think stub and a pretty-printed fenced object, take 14-29 tokens; a reply
-# that rambles past the JSON is cut sooner (about 4-7 s instead of 7+ s here).
-ROUTER_NUM_PREDICT = 64
+ROUTER_NUM_PREDICT = 128
+# HEA-273: Nanbeige sometimes rambles past the JSON until the cap. Stop at the
+# first "}" so generation ends when the flat router object closes. Ollama drops
+# the stop string, so the closing brace is restored before parsing, and only when
+# the restored text decodes to a complete object (see _restore_stop_brace).
+ROUTER_STOP_SEQUENCES = ["}"]
 
 
 def _ollama_native_base(settings: Any) -> str:
@@ -100,6 +102,7 @@ def _chat_request_body(
     options = {"num_ctx": settings.ollama_num_ctx}
     if is_nanbeige_model(settings.ollama_model):
         options["num_predict"] = ROUTER_NUM_PREDICT
+        options["stop"] = list(ROUTER_STOP_SEQUENCES)
 
     body: dict[str, Any] = {
         "model": settings.ollama_model,
@@ -176,6 +179,54 @@ def _validated_dict_from_router_text(text: str) -> dict[str, Any] | None:
     return payload
 
 
+def _brace_depth_outside_strings(text: str) -> tuple[int, bool]:
+    """Net "{" minus "}" outside JSON strings, and whether a string is still open."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+    return depth, in_string
+
+
+def _restore_stop_brace(text: str) -> str | None:
+    """Re-append the "}" that Ollama's stop sequence removed, when that is unambiguous.
+
+    Returns the restored text only when the first JSON value starts with "{", the
+    braces are unbalanced by exactly one (a nested or malformed reply that is off
+    by more is left alone), no string is left open, and the restored text decodes
+    as one complete JSON object. Otherwise None, so parsing stays fail-closed.
+    """
+    cleaned = _router_text_after_think_strip(text)
+    if not cleaned:
+        return None
+    bracket = _first_json_bracket_index(cleaned)
+    if bracket is None or bracket[0] != "{":
+        return None
+    tail = cleaned[bracket[1] :]
+    depth, in_string = _brace_depth_outside_strings(tail)
+    if depth != 1 or in_string:
+        return None
+    restored = tail.rstrip() + "}"
+    try:
+        payload, _end = json.JSONDecoder().raw_decode(restored)
+    except json.JSONDecodeError:
+        return None
+    return restored if isinstance(payload, dict) else None
+
+
 def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
     """Validate router JSON; return None on malformed output."""
     if raw is None:
@@ -240,6 +291,10 @@ async def classify_turn_intent_ollama(
         data = resp.json()
         content = str((data.get("message") or {}).get("content", ""))
         parsed = parse_intent_router_output(content)
+        if parsed is None and use_prompt_json:
+            restored = _restore_stop_brace(content)
+            if restored is not None:
+                parsed = parse_intent_router_output(restored)
         if parsed is None:
             logger.warning("Ollama intent router returned invalid JSON")
             return None
