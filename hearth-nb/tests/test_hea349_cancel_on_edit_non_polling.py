@@ -243,3 +243,70 @@ async def test_edited_command_does_not_reach_later_command_handlers(gate, monkey
              "entities": [{"type": "bot_command", "offset": 0, "length": len(command) + 1}]}
     await app.process_update(Update.de_json({"update_id": 20, "message": fresh}, app.bot))
     assert hits == [f"/{command} x"]
+
+
+def test_overlapping_webhook_starts_both_subscribe_to_edits(gate, monkeypatch):
+    calls = []
+    release = asyncio.Event()
+    entered = 0
+
+    async def slow_start_webhook(updater, *args, **kwargs):
+        nonlocal entered
+        entered += 1
+        if entered == 1:
+            await release.wait()
+        calls.append(list(kwargs["allowed_updates"]))
+
+    original = Updater.start_webhook
+    monkeypatch.setattr(Updater, "start_webhook", slow_start_webhook)
+    apps = []
+
+    async def start(channel):
+        app = _fake_app()
+        apps.append(app)
+        channel._app = app
+        await Updater.start_webhook(app.updater, allowed_updates=["message", "callback_query"])
+
+    monkeypatch.setattr(telegram.TelegramChannel, "_start_app", start)
+
+    async def flow():
+        first = asyncio.create_task(_channel(**WEBHOOK, inline_keyboards=True)._start_app())
+        while entered < 1:
+            await asyncio.sleep(0)
+        second = asyncio.create_task(_channel(**WEBHOOK, inline_keyboards=True)._start_app())
+        await asyncio.sleep(0.01)
+        release.set()
+        await asyncio.gather(first, second)
+
+    asyncio.run(flow())
+    assert calls == [["message", "callback_query", "edited_message"]] * 2
+    for app in apps:
+        assert sum(_is_edit_handler(c.args[0]) for c in app.add_handler.call_args_list) == 1
+    assert Updater.start_webhook is slow_start_webhook
+    monkeypatch.setattr(Updater, "start_webhook", original)
+
+
+@_sync
+async def test_failed_edit_cancellation_is_reported_and_still_stops_handlers(gate, monkeypatch):
+    hits = []
+
+    async def record(update, context):
+        hits.append(update.effective_message.text)
+
+    channel = _channel(**WEBHOOK)
+    app = await _dispatch_app(channel, monkeypatch, commands=[("badreply", record)])
+    errors = []
+
+    async def on_error(update, context):
+        errors.append(context.error)
+
+    app.add_error_handler(on_error)
+
+    async def boom(update, context):
+        raise RuntimeError("approval store unavailable")
+
+    monkeypatch.setattr(channel, "_on_message", boom)
+    await app.process_update(_edit_update(app, text="/badreply x", command=True))
+
+    assert [type(e) for e in errors] == [RuntimeError]
+    assert hits == []

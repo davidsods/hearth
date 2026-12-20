@@ -409,6 +409,46 @@ def _mint_text_adapter_prefetch_eligible(inbound: InboundMessage) -> None:
     _store_adapter_prefetch_eligible(inbound)
 
 
+# HEA-349: webhook starts that need edited_message. A single shared wrapper stays
+# installed while any such start is in flight, so overlapping starts cannot
+# restore each other's wrapper or drop the subscription.
+_WEBHOOK_EDIT_CHANNEL: contextvars.ContextVar[object] = contextvars.ContextVar(
+    "hearth_webhook_edit_channel", default=None
+)
+_WEBHOOK_EDIT_START_LOCK = asyncio.Lock()
+_WEBHOOK_EDIT_STARTS = 0
+_WEBHOOK_EDIT_ORIGINAL: object = None
+
+
+async def _start_webhook_with_edits(updater: object, *args: object, **kwargs: object) -> object:
+    channel = _WEBHOOK_EDIT_CHANNEL.get()
+    if channel is not None:
+        allowed = list(kwargs.get("allowed_updates") or ["message"])
+        if "edited_message" not in allowed:
+            allowed.append("edited_message")
+        kwargs["allowed_updates"] = allowed
+        if channel._app is not None:
+            channel._app.add_handler(
+                MessageHandler(filters.UpdateType.EDITED_MESSAGE, channel._on_edited_message), group=-1
+            )
+    return await _WEBHOOK_EDIT_ORIGINAL(updater, *args, **kwargs)
+
+
+def _install_webhook_edit_wrapper() -> None:
+    global _WEBHOOK_EDIT_STARTS, _WEBHOOK_EDIT_ORIGINAL
+    if _WEBHOOK_EDIT_STARTS == 0:
+        _WEBHOOK_EDIT_ORIGINAL = Updater.start_webhook
+        Updater.start_webhook = _start_webhook_with_edits  # type: ignore[assignment,method-assign]
+    _WEBHOOK_EDIT_STARTS += 1
+
+
+def _remove_webhook_edit_wrapper() -> None:
+    global _WEBHOOK_EDIT_STARTS
+    _WEBHOOK_EDIT_STARTS -= 1
+    if _WEBHOOK_EDIT_STARTS == 0:
+        Updater.start_webhook = _WEBHOOK_EDIT_ORIGINAL  # type: ignore[method-assign]
+
+
 class HearthTelegramChannel(TelegramChannel):
     """Nanobot Telegram transport with Hearth allow rules and pairing left off."""
 
@@ -641,26 +681,14 @@ class HearthTelegramChannel(TelegramChannel):
             # edited_message, so add edits to that first registration (no gap
             # and no second set_webhook), and register the edit handler before
             # the webhook starts accepting updates.
-            updater_cls = Updater
-            original = updater_cls.start_webhook
-            channel = self
-
-            async def start_webhook(updater: object, *args: object, **kwargs: object) -> object:
-                allowed = list(kwargs.get("allowed_updates") or ["message"])  # type: ignore[arg-type]
-                if "edited_message" not in allowed:
-                    allowed.append("edited_message")
-                kwargs["allowed_updates"] = allowed
-                if channel._app is not None:
-                    channel._app.add_handler(
-                        MessageHandler(filters.UpdateType.EDITED_MESSAGE, channel._on_edited_message), group=-1
-                    )
-                return await original(updater, *args, **kwargs)  # type: ignore[arg-type]
-
-            updater_cls.start_webhook = start_webhook  # type: ignore[assignment,method-assign]
-            try:
-                await super()._start_app()
-            finally:
-                updater_cls.start_webhook = original  # type: ignore[method-assign]
+            async with _WEBHOOK_EDIT_START_LOCK:
+                _install_webhook_edit_wrapper()
+                token = _WEBHOOK_EDIT_CHANNEL.set(self)
+                try:
+                    await super()._start_app()
+                finally:
+                    _WEBHOOK_EDIT_CHANNEL.reset(token)
+                    _remove_webhook_edit_wrapper()
         if self._app is None:
             return
         if nb_browser_actions_enabled() and self.config.mode == "polling":
@@ -943,8 +971,15 @@ class HearthTelegramChannel(TelegramChannel):
         """
         try:
             await self._on_message(update, context)
-        finally:
-            raise ApplicationHandlerStop
+        except Exception as exc:
+            # Surface a failed cancellation through PTB's error handling
+            # instead of dropping it, then still stop later handlers.
+            application = getattr(context, "application", None)
+            if application is None:
+                raise
+            logger.warning("telegram edit handling failed", exc_info=True)
+            await application.process_error(update, exc)
+        raise ApplicationHandlerStop
 
     async def _on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if (edit := getattr(update, "edited_message", None)) is None:
