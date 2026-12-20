@@ -12,6 +12,21 @@ import re
 _EXPLICIT_WEB_LOOKUP = re.compile(
     r"\blook\s+(?:it|that|this|them)\s+up\s+on\s+the\s+(?:web|internet)\b", re.IGNORECASE
 )
+# HEA-376: clause boundaries and a later negated lookup clause ("Don't search for X").
+_LOOKUP_CLAUSE_SPLIT = re.compile(r"[.;!?\n]|,\s+but\s+", re.IGNORECASE)
+_NEGATED_LOOKUP_CLAUSE = re.compile(
+    r"^(?:(?:please|just|actually|and|so|but|you),?\s+)*"
+    r"(?:don'?t|do\s+not|never|no\s+need\s+to|stop)\s+"
+    r"(?:(?:even|actually|just|really|bother\s+to)\s+)*"
+    r"(?:look(?:ing)?(?:\s+(?:(?:it|that|this|them)\s+)?up)?|search(?:ing)?|googl(?:e|ing)|brows(?:e|ing))\b"
+    r"(?:\s+(?:the\s+)?(?:web|internet|online))?"
+    r"(?:\s+(?:for|up|into))?\s*(.*)$",
+    re.IGNORECASE,
+)
+_LOOKUP_OBJECT_STOPWORDS = frozenset(
+    "a an the for of to in on at and or with my our your it that this them up please any all some "
+    "web internet online look search google browse check find".split()
+)
 from enum import Enum
 from typing import Any
 
@@ -494,6 +509,35 @@ def route_from_intent(
         )
 
 
+def _lookup_words(text: str) -> set[str]:
+    return {
+        w[:-1] if len(w) > 3 and w.endswith("s") else w
+        for w in re.findall(r"[a-z0-9']+", text.lower())
+        if w not in _LOOKUP_OBJECT_STOPWORDS
+    }
+
+
+def _lookup_clauses(text: str) -> list[str]:
+    return [c.strip() for c in _LOOKUP_CLAUSE_SPLIT.split(text) if c.strip()]
+
+
+def later_negation_narrows_lookup(text: str) -> bool:
+    """HEA-376: a later "Don't search for X" that names something other than the earlier topic."""
+    clauses = _lookup_clauses(text)
+    for i, clause in enumerate(clauses[1:], start=1):
+        match = _NEGATED_LOOKUP_CLAUSE.match(clause)
+        if match is None:
+            continue
+        obj = _lookup_words(match.group(1))
+        if not obj:
+            return False
+        earlier: set[str] = set()
+        for prev in clauses[:i]:
+            earlier |= _lookup_words(prev)
+        return not obj <= earlier
+    return False
+
+
 def _ambiguous_no_tools_route() -> TurnRoute:
     return TurnRoute(
         tool_profile="none",
@@ -540,19 +584,27 @@ async def resolve_turn_route(
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
             and _EXPLICIT_WEB_LOOKUP.search(stripped)
+            # HEA-376: a multi-clause message may cancel or redirect the lookup later.
+            and len(_lookup_clauses(stripped)) < 2
         ):
             return build_turn_route(user_text, det)
         if (
             mode == "ollama"
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
+            and len(_lookup_clauses(stripped)) < 2
         ):
             return build_turn_route(user_text, det)
         if mode in ("ollama", "hybrid"):
             from hearth_nb.intent_router_ollama import classify_turn_intent_ollama
 
             ollama_intent = await classify_turn_intent_ollama(user_text, settings)
-            if ollama_intent == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
+            if (
+                ollama_intent == TurnIntent.WEB_RESEARCH
+                and web_lookup_vetoed(stripped)
+                # HEA-376: a narrowing "Don't search for X" is not a cancel; trust the model.
+                and not later_negation_narrows_lookup(stripped)
+            ):
                 ollama_intent = det
             if ollama_intent is not None:
                 return build_turn_route(user_text, ollama_intent)

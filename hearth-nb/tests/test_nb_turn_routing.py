@@ -392,3 +392,105 @@ def test_hea375_router_prompt_covers_private_targets_and_public_topics() -> None
     prompt = router_prompt()
     for phrase in ("employee handbook", "internal wiki", "not on the web", "quoted phrase"):
         assert phrase in prompt
+
+
+# HEA-376: multi-clause lookup narrowing vs cancellation via the hybrid/model router.
+_HEA376_REDIRECT_TO_CHAT = (
+    "Look it up on the web. Don't look it up. Search our chat for the score instead."
+)
+_HEA376_NARROWING = "Search the web for used bikes. Don't search for mountain bikes."
+_HEA376_CANCEL = "Look up used bikes. Don't search for used bikes."
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+def test_hea376_redirect_to_chat_after_cancel_is_not_web(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_router_model(monkeypatch, TurnIntent.QUESTION_NO_TOOLS)
+    route = asyncio.run(
+        resolve_turn_route(_HEA376_REDIRECT_TO_CHAT, SimpleNamespace(intent_router_mode=mode))
+    )
+
+    assert route.turn_intent != TurnIntent.WEB_RESEARCH
+    assert "search_web" not in (route.tool_allowlist or ())
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        _HEA376_NARROWING,
+        "Search the web for hotels in Rome. Don't search for hostels.",
+        "Search the web for running shoes, but don't look for cleats.",
+    ],
+)
+def test_hea376_narrowing_clause_keeps_web(
+    mode: str, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.intent_router import later_negation_narrows_lookup
+
+    assert web_lookup_vetoed(text)
+    assert later_negation_narrows_lookup(text)
+    _mock_router_model(monkeypatch, TurnIntent.WEB_RESEARCH)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert route.turn_intent == TurnIntent.WEB_RESEARCH
+    assert "search_web" in (route.tool_allowlist or ())
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        _HEA376_CANCEL,
+        "Search the web for used bikes. Don't search for used bikes.",
+        "Look it up on the web. Don't look it up.",
+        "Search the web for flights to Tokyo. Actually, don't search the web.",
+    ],
+)
+def test_hea376_real_cancel_stays_vetoed(
+    mode: str, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.intent_router import later_negation_narrows_lookup
+
+    assert not later_negation_narrows_lookup(text)
+    # Even a model that answers web_research cannot lift a real cancellation.
+    _mock_router_model(monkeypatch, TurnIntent.WEB_RESEARCH)
+    route = asyncio.run(resolve_turn_route(text, SimpleNamespace(intent_router_mode=mode)))
+
+    assert route.turn_intent != TurnIntent.WEB_RESEARCH
+    assert "search_web" not in (route.tool_allowlist or ())
+
+
+def test_hea376_narrowing_follows_model_when_model_says_no_web(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_router_model(monkeypatch, TurnIntent.QUESTION_NO_TOOLS)
+    route = asyncio.run(
+        resolve_turn_route(_HEA376_NARROWING, SimpleNamespace(intent_router_mode="hybrid"))
+    )
+
+    assert route.turn_intent == TurnIntent.QUESTION_NO_TOOLS
+
+
+@pytest.mark.parametrize("text", [_HEA376_REDIRECT_TO_CHAT, _HEA376_NARROWING, _HEA376_CANCEL])
+def test_hea376_deterministic_mode_unchanged(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(user_text, settings):
+        raise AssertionError("deterministic mode must not call the model router")
+
+    monkeypatch.setattr("hearth_nb.intent_router_ollama.classify_turn_intent_ollama", fail)
+    route = asyncio.run(
+        resolve_turn_route(text, SimpleNamespace(intent_router_mode="deterministic"))
+    )
+
+    assert route.turn_intent == classify_turn_intent(text)
+
+
+def test_hea376_router_prompt_covers_narrowing_and_cancel() -> None:
+    from hearth_nb.intent_router_ollama import router_prompt
+
+    prompt = router_prompt()
+    for phrase in ("Multi-part messages", "Don't search for red cars", "cancels the lookup"):
+        assert phrase in prompt
