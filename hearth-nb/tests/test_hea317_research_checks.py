@@ -546,7 +546,6 @@ def test_idn_and_percent_spellings_of_fetched_urls_pass(lines: list[str], fetche
     [
         pytest.param(["[a](https://amber-air.example/a%2Fb)", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="encoded-slash-is-other-resource"),
         pytest.param(["https://amber-air.example/a%2Fb", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="bare-encoded-slash"),
-        pytest.param(["[a](https://amber-air.example/%2E%2E/secret)", _BIRCH, _CEDAR], ["https://amber-air.example/../secret", _BIRCH, _CEDAR], id="encoded-dots"),
         pytest.param(["[a](https://amber-air.example/b%61ggage)", _BIRCH, _CEDAR], ["https://amber-air.example/baggage", _BIRCH, _CEDAR], id="encoded-unreserved"),
         pytest.param(["https://straße.example/x", _BIRCH, _CEDAR], ["https://strasse.example/x", _BIRCH, _CEDAR], id="eszett-is-not-ss"),
         pytest.param(["[s](https://strasse.example/x)", _BIRCH, _CEDAR], ["https://straße.example/x", _BIRCH, _CEDAR], id="ss-is-not-eszett"),
@@ -563,7 +562,8 @@ def test_different_idn_or_percent_resources_fail(lines: list[str], fetched: list
 
 
 # r4: host canonicalization. One trailing DNS dot is ignored; www. is stripped at most once;
-# ASCII percent-escapes in a host and non-IPv6 bracketed hosts fail.
+# non-IPv6 bracketed hosts fail. (Since HEA-325 the host is WHATWG-parsed, so ASCII
+# percent-escapes in a host decode as a browser decodes them; see test_hea325_*.)
 _R4_B, _R4_C = "https://birch-air.example/baggage", "https://cedar-air.example/baggage"
 _R4_IDN = "https://bücher.example/page"
 
@@ -595,10 +595,6 @@ def _r4_evaluate(reply: str, fetched: list[str], structured: bool = False) -> bo
         pytest.param(["https://www.amber-air.example/baggage", _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-twice-fetched"),
         pytest.param([_AMBER, _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-twice-fetched-cite-plain"),
         pytest.param(["https://www.www.www.amber-air.example/baggage", _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-thrice-vs-twice"),
-        pytest.param(["https://b%C3%BCcher%2Eexample/page", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape"),
-        pytest.param(["[a](https://b%C3%BCcher%2Eexample/page)", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape-md"),
-        pytest.param(["https://amber%2Dair.example/baggage", _R4_B, _R4_C], ["https://amber%2Dair.example/baggage", _R4_B, _R4_C], id="ascii-host-escape-2d"),
-        pytest.param(["https://%61mber-air.example/baggage", _R4_B, _R4_C], ["https://%61mber-air.example/baggage", _R4_B, _R4_C], id="ascii-host-escape-61"),
         pytest.param(["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], ["https://v1.amber-air.example/baggage", _R4_B, _R4_C], id="ipvfuture-cited"),
         pytest.param(["[a](https://[v1.amber-air.example]/baggage)", _R4_B, _R4_C], ["https://v1.amber-air.example/baggage", _R4_B, _R4_C], id="ipvfuture-cited-md"),
         pytest.param(["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], ["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], id="ipvfuture-both"),
@@ -627,4 +623,21 @@ def test_r4_host_canonicalization_fails_closed(lines: list[str], fetched: list[s
     ],
 )
 def test_r4_host_canonicalization_keeps_same_host_passing(lines: list[str], fetched: list[str], structured: bool) -> None:
+    assert _r4_evaluate(_r4_report(lines), fetched, structured) is True
+
+
+# HEA-325: WHATWG host parsing. ASCII percent-escapes in a host decode the way a browser
+# decodes them, and %2E%2E is a double-dot path segment that browsers resolve.
+@pytest.mark.parametrize("structured", [False, True], ids=["string-args", "structured-args"])
+@pytest.mark.parametrize(
+    ("lines", "fetched"),
+    [
+        pytest.param(["https://b%C3%BCcher%2Eexample/page", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape"),
+        pytest.param(["[a](https://b%C3%BCcher%2Eexample/page)", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape-md"),
+        pytest.param(["https://amber%2Dair.example/baggage", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="ascii-host-escape-2d"),
+        pytest.param(["https://%61mber-air.example/baggage", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="ascii-host-escape-61"),
+        pytest.param(["[a](https://amber-air.example/%2E%2E/secret)", _R4_B, _R4_C], ["https://amber-air.example/../secret", _R4_B, _R4_C], id="encoded-dots"),
+    ],
+)
+def test_hea325_whatwg_decodes_host_escapes_like_a_browser(lines: list[str], fetched: list[str], structured: bool) -> None:
     assert _r4_evaluate(_r4_report(lines), fetched, structured) is True

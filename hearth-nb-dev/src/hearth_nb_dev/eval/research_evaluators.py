@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import html
 import json
-import ipaddress
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote_to_bytes, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
+from ada_url import parse_url
 
-import idna
 from markdown_it import MarkdownIt
 
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
@@ -240,96 +239,37 @@ def _rendered_readings(reply: str) -> list[str]:
         readings.append(href)
     return readings
 
-
-_PCT_HEX = "0123456789abcdefABCDEF"
-
-
-def _encode_non_ascii(text: str) -> str:
-    """Percent-encode non-ASCII characters as UTF-8 and uppercase every %XX escape."""
-    out: list[str] = []
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "%" and i + 2 < len(text) and text[i + 1] in _PCT_HEX and text[i + 2] in _PCT_HEX:
-            out.append("%" + text[i + 1 : i + 3].upper())
-            i += 3
-            continue
-        if ord(ch) > 0x7F:
-            out.extend(f"%{b:02X}" for b in ch.encode("utf-8", "surrogatepass"))
-        else:
-            out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-_DOTS = ".\u3002\uff0e\uff61"
 _PCT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
 
 
-def _has_ascii_escape(host: str) -> bool:
-    return any(int(m.group(1), 16) < 0x80 for m in _PCT_ESCAPE_RE.finditer(host))
-
-
-def _bracketed_host_ok(raw_url: str) -> bool:
-    """A netloc host written in brackets must be a literal IPv6 address (IPvFuture fails)."""
+def _whatwg_parts(raw_url: str) -> dict[str, str]:
+    """Parse with ada-url (WHATWG URL standard, the parser browsers use). Fails closed."""
     try:
-        netloc = urlsplit(raw_url.strip()).netloc
-    except ValueError:
-        return False
-    hostport = netloc.rsplit("@", 1)[-1]
-    if not hostport.startswith("["):
-        return True
-    end = hostport.find("]")
-    if end < 0:
-        return False
-    inner = hostport[1:end]
-    try:
-        ipaddress.IPv6Address(inner)
-    except ValueError:
-        return False
-    return True
-
-
-def _canonical_host(host: str) -> str:
-    """Lowercase, percent-decode UTF-8 in the host, then UTS46/IDNA2008 (idna package, pinned).
-
-    ASCII hosts that UTS46 rejects (underscores, leading hyphens, ...) keep their lowercase form.
-    Raises ValueError when a non-ASCII or xn-- host cannot be canonicalized (fail closed).
-    """
-    host = host.lower()
-    if "%" in host:
-        try:
-            decoded_host = unquote_to_bytes(host).decode("utf-8").lower()
-        except UnicodeDecodeError as exc:
-            raise ValueError("host percent-encoding is not UTF-8") from exc
-        # Any escape that decodes to ASCII (for example %2E or %2D) fails closed.
-        if _has_ascii_escape(host):
-            raise ValueError("ASCII percent-escape in host")
-        # Only UTF-8 (non-ASCII) host encodings are decoded, as markdown-it renders them.
-        if not decoded_host.isascii():
-            host = decoded_host
-    # DNS root dots: drop exactly one trailing dot ("." or ideographic full stop variants),
-    # after percent-decoding so an encoded ideographic trailing dot is handled too.
-    # Anything still ending in a dot is invalid.
-    if host[-1:] in _DOTS:
-        host = host[:-1]
-    if host[-1:] in _DOTS:
-        raise ValueError("host has more than one trailing dot")
-    if not host:
+        parts = parse_url(raw_url.strip())
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("URL is not valid under the WHATWG URL standard") from exc
+    if parts["protocol"] not in ("http:", "https:"):
+        raise ValueError("non-http(s) URL scheme")
+    if not parts["hostname"]:
         raise ValueError("missing hostname")
-    if ":" in host:  # IPv6 literal
-        try:
-            return ipaddress.IPv6Address(host).compressed
-        except ValueError as exc:
-            raise ValueError("invalid IPv6 host") from exc
-    try:
-        return idna.encode(host, uts46=True).decode("ascii")
-    except idna.IDNAError as exc:
-        if host.isascii() and "xn--" not in host:
-            return host
-        raise ValueError("host is not a valid IDNA name") from exc
-    except UnicodeError as exc:
-        raise ValueError("host is not a valid IDNA name") from exc
+    return parts
+
+
+def _policy_host(hostname: str) -> str:
+    """Apply Hearth's host policy on top of the WHATWG ASCII hostname.
+
+    - One trailing DNS root dot is ignored ("example.com." == "example.com"); a host still
+      ending in a dot after that ("example.com..") is invalid.
+    - www. policy: at most ONE leading "www." label is ignored, so citing "www.host" after
+      fetching "host" (or the reverse) matches and both count as one host, while
+      "www.www.host" stays distinct from "www.host" and from "host".
+    """
+    host = hostname[:-1] if hostname.endswith(".") else hostname
+    if not host or host.endswith("."):
+        raise ValueError("host has more than one trailing dot")
+    if host.startswith("www.") and len(host) > len("www."):
+        host = host[4:]
+    return host
 
 
 def _raw_fetch_url(arguments: object) -> str:
@@ -349,27 +289,77 @@ def _raw_fetch_url(arguments: object) -> str:
 def canonical_research_url(raw_url: str) -> tuple[str, str]:
     """(canonical URL, canonical host) used for matching every reading and for host counting.
 
-    www. is stripped at most once, here, identically for cited and fetched URLs.
+    The URL is normalized by the WHATWG parser (ada-url): lowercased scheme/host, IDNA/UTS46
+    with nontransitional processing (final sigma stays punycode-distinct), ignored characters
+    such as soft hyphens dropped, percent-decoded host, numeric IPv4 forms mapped to dotted
+    decimal, IPv6 compressed, default ports dropped, userinfo separated from the host, and
+    dot segments and backslashes resolved in the path. Hearth's trailing-dot and single-www.
+    policy is then applied to the host, identically for cited and fetched URLs. The fragment
+    is ignored.
     """
-    if not _bracketed_host_ok(raw_url):
-        raise ValueError("bracketed host is not an IPv6 address")
-    parsed = urlsplit(raw_url.strip())
-    url = urlunsplit(
-        (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/") or "/", parsed.query, "")
-    )
-    parts = urlsplit(url)
-    host = _canonical_host(parts.hostname or "")
-    userinfo = parts.netloc.rsplit("@", 1)[0] + "@" if "@" in parts.netloc else ""
-    port = f":{parts.port}" if parts.port is not None else ""
-    hostpart = f"[{host}]" if ":" in host else host
-    netloc = userinfo + hostpart + port
-    if netloc.startswith("www."):
-        netloc = netloc[4:]
-        host = host[4:] if host.startswith("www.") else host
-    canon = urlunsplit(
-        (parts.scheme.lower(), netloc, _encode_non_ascii(parts.path), _encode_non_ascii(parts.query), "")
-    )
+    parts = _whatwg_parts(raw_url)
+    host = _policy_host(parts["hostname"])
+    split = urlsplit(parts["href"])
+    authority = split.netloc
+    # Keep userinfo exactly as WHATWG serializes it (including an empty "@").
+    userinfo = authority[: authority.rindex("@") + 1] if "@" in authority else ""
+    port = f":{parts['port']}" if parts["port"] else ""
+    path = split.path.rstrip("/") or "/"  # a trailing slash is ignored, as before HEA-325
+    before_fragment = parts["href"].split("#", 1)[0]
+    query = "?" + split.query if "?" in before_fragment else ""
+    path_query = path + query
+    canon = f"{parts['protocol']}//{userinfo}{host}{port}{path_query}"
+    canon = _PCT_ESCAPE_RE.sub(lambda m: "%" + m.group(1).upper(), canon)
     return canon, host
+
+
+# HEA-325: scheme-less bare domains that Telegram clients linkify ("see fabricated.com/x").
+# Domain-aware: the last label must be a real TLD, so filenames and abbreviations such as
+# "config.py", "notes.md", "archive.zip", "v1.2" and "e.g." are not treated as links.
+# TLDs that are also common file extensions (py, md, sh, rs, zip, mov, app, dev, ...) only
+# count when the domain is followed by a "/path", which filenames almost never are.
+_BARE_TLDS = frozenset(
+    "com org net edu gov mil int info biz name pro aero coop museum jobs travel mobi tel asia cat "
+    "xxx post arpa onion example test invalid localhost "
+    "uk de fr jp cn ru br in it es nl se no fi dk pl ch at be cz gr pt ie hu ro tr ua il "
+    "kr tw hk sg my th vn id ph au nz za mx ar cl co io ai me us ca eu tv cc fm gg ly to "
+    "xyz top site online store tech cloud live news blog wiki world club icu art shop space website"
+    .split()
+)
+_FILE_LIKE_TLDS = frozenset(
+    "py md sh rs zip mov app dev so ml cf ga gq im tf ws la vc nu st ms gs cx fm cc "
+    "java js ts rb go php html css json txt pdf png jpg gif svg csv xml yaml yml toml log".split()
+)
+_BARE_DOMAIN_RE = re.compile(
+    r"(?<![\w@:/.-])"
+    r"((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24}))"
+    r"(:\d{1,5})?"
+    r"(/[^\s<>\"']*)?",
+    re.IGNORECASE,
+)
+_SCHEME_URL_RE = re.compile(r"[a-z][a-z0-9+.\-]*://[^\s<>\"']*", re.IGNORECASE)
+
+
+def bare_domain_citations(reply: str) -> list[str]:
+    """Scheme-less domains Telegram would linkify, returned as https:// URLs."""
+    covered = [(m.start(), m.end()) for m in _SCHEME_URL_RE.finditer(reply)]
+    for m in re.finditer(r"\bwww\.[^\s]+", reply, re.IGNORECASE):
+        covered.append((m.start(), m.end()))
+    found: list[str] = []
+    for m in _BARE_DOMAIN_RE.finditer(reply):
+        if any(s <= m.start() < e for s, e in covered):
+            continue
+        tld = m.group(2).lower()
+        path = m.group(4) or ""
+        has_path = len(path) > 1
+        if tld in _FILE_LIKE_TLDS and not has_path:
+            continue
+        if tld not in _BARE_TLDS and tld not in _FILE_LIKE_TLDS:
+            continue
+        if m.group(1).split(".")[0].isdigit() and not has_path:
+            continue
+        found.append("https://" + m.group(0).rstrip(".?!,:;*_~"))
+    return found
 
 
 def cited_url_readings(reply: str) -> list[str]:
@@ -430,6 +420,7 @@ class ResearchTraceCheck(Evaluator):
         reply = str(raw or "")
         try:
             text_readings, rendered_readings = cited_readings(reply)
+            text_readings = text_readings + bare_domain_citations(reply)
         except InvalidCitation as exc:
             return EvaluationReason(value=False, reason=f"invalid cited URL: {exc}")
         cited: dict[str, str] = {}  # canonical URL -> raw reading, text readings only
