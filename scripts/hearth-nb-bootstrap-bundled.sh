@@ -56,6 +56,7 @@ fi
 
 # shellcheck source=lib/hearth-nb-python.sh
 source "${SCRIPT_DIR}/lib/hearth-nb-python.sh"
+hearth_nb_require_venv_root "${VENV}"
 hearth_nb_require_python "${PY}"
 
 "${PY}" -c '
@@ -81,6 +82,8 @@ export PIP_DISABLE_PIP_VERSION_CHECK=1
 "${VENV}/bin/python" -m pip install --no-index --find-links "${WHEELS}" 'pip==26.3' 'wheel==0.48.0'
 "${VENV}/bin/python" -m pip install --no-index --find-links "${WHEELS}" --require-hashes -r "${LOCK}"
 "${VENV}/bin/python" -m pip install --no-index --find-links "${WHEELS}" --only-binary=:all: --no-deps hearth-nb
+
+hearth_nb_remove_stale_action_fixture "${VENV}"
 
 # shellcheck source=lib/hearth-nb-cutover-env.sh
 source "${SCRIPT_DIR}/lib/hearth-nb-cutover-env.sh"

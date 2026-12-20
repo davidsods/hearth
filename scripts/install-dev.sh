@@ -368,20 +368,31 @@ select_python_for_legacy_venv() {
 bootstrap_nb_venv_if_selected() {
   nb_engine_explicitly_selected || return 0
   local sup="${HOME}/Library/Application Support/Hearth"
-  local nb_py="${sup}/venv-nb/bin/python"
-  if [[ -x "${nb_py}" ]]; then
+  local venv="${sup}/venv-nb"
+  local helper=""
+  # Keep main's behavior for an existing venv-nb (no re-bootstrap); only drop the stale module.
+  if [[ -x "${venv}/bin/python" ]]; then
+    [[ ! -L "${venv}" ]] || die "refusing symlinked venv-nb at ${venv}"
+    for helper in "${BUNDLED_NB_ROOT:-}/scripts/lib/hearth-nb-python.sh"       "${CLONE_DIR:-}/scripts/lib/hearth-nb-python.sh" "${SCRIPT_DIR:-/nonexistent}/lib/hearth-nb-python.sh"; do
+      if [[ -f "${helper}" ]]; then
+        # shellcheck source=/dev/null
+        source "${helper}"
+        if declare -F hearth_nb_remove_stale_action_fixture >/dev/null 2>&1; then
+          hearth_nb_remove_stale_action_fixture "${venv}" || return $?
+          break
+        fi
+      fi
+    done
     return 0
   fi
   if [[ -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
     log "Bootstrapping hearth-nb venv-nb (hearthEngine=nb)"
     bash "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${BUNDLED_NB_ROOT}" "${sup}"
-    install_hearth_nb_dev_editable
     return 0
   fi
   if [[ -f "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" ]]; then
     log "Bootstrapping hearth-nb venv-nb from ${CLONE_DIR}"
     bash "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" "${CLONE_DIR}" "${sup}"
-    install_hearth_nb_dev_editable
     return 0
   fi
   die "hearthEngine=nb is set but hearth-nb bootstrap scripts are missing"
@@ -1003,7 +1014,6 @@ main() {
   pull_base_model
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     clone_repo
-    install_hearth_nb_dev_editable
   fi
   install_hearth_app
   ensure_hearth_ollama_variant
@@ -1017,6 +1027,7 @@ main() {
   log "Wrote install state to $(hearth_install_state_path)"
   launch_hearth
   bootstrap_nb_venv_if_selected
+  install_hearth_nb_dev_editable
   sync_launch_agent_if_ready
   print_next_steps
 }

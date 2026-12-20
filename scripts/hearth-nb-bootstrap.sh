@@ -5,6 +5,7 @@ set -euo pipefail
 REPO_ROOT="${1:?Usage: hearth-nb-bootstrap.sh <repo_root> <app_support_dir>}"
 APP_SUPPORT="${2:?Usage: hearth-nb-bootstrap.sh <repo_root> <app_support_dir>}"
 
+VENV="${APP_SUPPORT}/venv-nb"
 NB_PKG="${REPO_ROOT}/hearth-nb"
 LOCK="${NB_PKG}/requirements.hashes.lock"
 if [[ ! -f "${LOCK}" ]]; then
@@ -16,6 +17,9 @@ if [[ ! -d "${NB_PKG}/src/hearth_nb" ]]; then
   exit 1
 fi
 
+# shellcheck source=lib/hearth-nb-python.sh
+source "${REPO_ROOT}/scripts/lib/hearth-nb-python.sh"
+hearth_nb_require_venv_root "${VENV}"
 # shellcheck source=lib/hearth-nb-cutover-env.sh
 source "${REPO_ROOT}/scripts/lib/hearth-nb-cutover-env.sh"
 # Resolved before .env is read; ignores a stale .python-for-venv outside >=3.11,<3.15.
@@ -50,7 +54,6 @@ if [[ "${guard_status}" -ne 0 ]]; then
   exit 1
 fi
 
-VENV="${APP_SUPPORT}/venv-nb"
 PYTHON="${GUARD_PYTHON}"
 
 # An existing venv whose interpreter is outside >=3.11,<3.15 is rebuilt.
@@ -75,4 +78,5 @@ fi
 "${VENV}/bin/pip" install --upgrade 'pip==26.3' 'wheel==0.48.0' >/dev/null
 "${VENV}/bin/pip" install --require-hashes -r "${LOCK}"
 "${VENV}/bin/pip" install --no-deps -e "${NB_PKG}"
+hearth_nb_remove_stale_action_fixture "${VENV}"
 echo "hearth-nb ready at ${VENV}/bin/python"
