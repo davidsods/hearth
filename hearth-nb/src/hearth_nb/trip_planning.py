@@ -43,10 +43,21 @@ _MONTH_DAY = (
 _NUMERIC_DATE = r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{4}|/\d{2})?(?!/))"
 _DATE = rf"(?:{_NUMERIC_DATE}|{_MONTH_DAY}(?:,?\s+\d{{4}})?)\b"
 _DAY = rf"(?:{_DATE}|(?:next\s+)?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b|today\b|tomorrow\b)"
-_DATES = re.compile(
-    rf"\b(?P<start>{_DAY})\s*(?:\b(?:to|through|until|and)\b|[-–—])\s*"
-    rf"(?P<end>{_DAY}|\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b)(?![\d:/])", re.I
-)
+_RANGE_CONNECTOR = r"\s*(?:\b(?:to|through|until|and)\b|[-–—])\s*"
+_SHORT_RANGE_END = r"\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b"
+
+
+def _date_span(date_pattern: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"\b(?P<start>{date_pattern}){_RANGE_CONNECTOR}"
+        rf"(?P<end>{date_pattern}|{_SHORT_RANGE_END})(?![\d:/])", re.I
+    )
+
+
+_DATES = _date_span(_DAY)
+# Model-supplied dates cannot anchor "today/tomorrow" in a quote with no publication date.
+# Quoted relative promotions also shouldn't shadow an explicit calendar range elsewhere in the snippet.
+_LISTING_DATES = _date_span(_DATE)
 # Request-only: an explicit checkout label is not an arbitrary second date in a listing.
 _CHECKOUT_DATES = re.compile(
     rf"\b(?P<start>{_DAY})(?:\s*[,;]\s*|\s+)(?:and\s+)?"
@@ -232,7 +243,7 @@ def _listing_supported(listing: Listing, pages: dict[str, str], endpoints: tuple
         ):
             return False
     dates = (listing.start.date(), listing.end.date())
-    if match := _DATES.search(quote):
+    if match := _LISTING_DATES.search(quote):
         return _date_range(match, dates[0]) == dates
     shown = (_resolve_date(day, dates[0]) for day in re.findall(rf"\b{_DATE}", quote, re.I))
     return tuple(dict.fromkeys(shown)) == tuple(dict.fromkeys(dates))
