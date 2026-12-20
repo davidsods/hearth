@@ -203,8 +203,11 @@ struct MapDirectionsCLI {
         return true
     }
 
+    // HEA-270: "Intl" and "International" label the same place.
+    private static let wordAbbreviations = ["intl": "international"]
+
     private static func placeWords(_ name: String) -> [String] {
-        name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        name.lowercased().split { !$0.isLetter && !$0.isNumber }.map { wordAbbreviations[String($0)] ?? String($0) }
     }
 
     static func transport(mode: String) -> MKDirectionsTransportType {
