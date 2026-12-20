@@ -110,7 +110,8 @@ final class DaemonManager {
     /// Overrides doctor wait before treating hearth-nb as unhealthy (default 30s).
     static var nbDoctorTimeoutSecondsOverride: TimeInterval?
 
-    private let paths = HearthPaths.shared
+    private let paths: HearthPaths
+    init(paths: HearthPaths = .shared) { self.paths = paths }
 
     static func resetEngineOperationConcurrencyStatsForTests() {
         EngineOperationSerial.resetStatsForTests()
@@ -152,12 +153,12 @@ final class DaemonManager {
     }
 
     private var nbHost: URL {
-        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost")
+        paths.appBundleURL.appendingPathComponent("Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost")
     }
 
     private func nbRelease() throws -> (id: String, runtime: URL)? {
         guard paths.bundledNbRoot() != nil || paths.usesBundledDaemon() || FileManager.default.fileExists(atPath: nbHost.path) else { return nil }
-        return try Self.resolveNbRelease(app: Bundle.main.bundleURL, support: paths.appSupportDirectory)
+        return try Self.resolveNbRelease(app: paths.appBundleURL, support: paths.appSupportDirectory)
     }
 
     func environmentIsInstalled(_ engine: HearthEngineConfig) -> Bool {
@@ -220,7 +221,7 @@ final class DaemonManager {
             try await runProcess(
                 executable: "/bin/bash",
                 arguments: [script.path, bundled.path, paths.appSupportDirectory.path,
-                            Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist").path]
+                            paths.appBundleURL.appendingPathComponent("Contents/Info.plist").path]
             )
             return
         }
@@ -339,7 +340,7 @@ final class DaemonManager {
         mkdir -p "${HEARTH_DATA_DIR}"
         """
         let launch = pin.map { pin in
-            return "export HEARTH_RELEASE_ID=\"${HEARTH_RELEASE_ID-\(pin.id)}\"\nexec \(quote(nbHost.path)) \(quote(pin.runtime.path))"
+            return "export HEARTH_RELEASE_ID=\(quote(pin.id))\nexec \(quote(nbHost.path)) \(quote(pin.runtime.path))"
         } ?? #"exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram"#
         script += "\n" + launch + "\n"
         let data = Data(script.utf8)
@@ -353,18 +354,19 @@ final class DaemonManager {
     }
 
     /// App startup: re-pin the saved hearth-nb LaunchAgent after the app moved or upgraded.
-    func refreshNbReleasePinAtLaunch() {
+    func refreshNbReleasePinAtLaunch() async {
         let nb = HearthEngineConfig(kind: .nb)
         let wrapper = nb.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
         guard let saved = try? String(contentsOf: wrapper, encoding: .utf8), saved.contains("HearthNBHost"),
               let pin = try? nbRelease() else { return }
+        let plistURL = nb.launchAgentPlist(home: Self.launchAgentHome)
+        guard let plist = NSDictionary(contentsOf: plistURL), activeEngineConfig().kind == .nb else { return }
+        let savedEnv = plist["EnvironmentVariables"] as? [String: String]
         let current = saved.contains("exec \(quote(nbHost.path)) \(quote(pin.runtime.path))")
-            && saved.contains("HEARTH_RELEASE_ID-\(pin.id)}")
-        guard !current, environmentIsInstalled(nb) else { return }
+            && saved.contains("HEARTH_RELEASE_ID=\(quote(pin.id))") && savedEnv?["HEARTH_RELEASE_ID"] == pin.id
+        guard !current || !environmentIsInstalled(nb), let bundled = paths.bundledNbRoot() else { return }
         do {
-            try ensureNbLaunchWrapper(pin: pin)
-            let plistURL = nb.launchAgentPlist(home: Self.launchAgentHome)
-            guard FileManager.default.fileExists(atPath: plistURL.path) else { return }
+            if !environmentIsInstalled(nb) { try await bootstrapNbEnvironment(repoRoot: bundled) }
             try nbLaunchAgentPlistData(engine: nb).write(to: plistURL, options: .atomic)
         } catch {
             NSLog("Hearth: could not refresh hearth-nb release pin: \(error.localizedDescription)")
@@ -898,7 +900,7 @@ final class DaemonManager {
         Task.detached {
             do {
                 try await self.engineOperations.perform {
-                    self.refreshNbReleasePinAtLaunch()
+                    await self.refreshNbReleasePinAtLaunch()
                     try await self.stopEnginesThatDoNotMatchSelection()
                 }
             } catch {

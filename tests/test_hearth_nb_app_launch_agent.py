@@ -553,8 +553,8 @@ def test_app_startup_refreshes_release_pin_after_move_or_upgrade() -> None:
     refresh = manager.split("func refreshNbReleasePinAtLaunch()", 1)[1].split("\n    }\n", 1)[0]
     # Compares the saved wrapper's host path and release with the running app.
     assert "exec \\(quote(nbHost.path)) \\(quote(pin.runtime.path))" in refresh
-    assert "HEARTH_RELEASE_ID-\\(pin.id)}" in refresh
-    assert "try ensureNbLaunchWrapper(pin: pin)" in refresh
+    assert "HEARTH_RELEASE_ID=\\(quote(pin.id))" in refresh
+    assert "try await bootstrapNbEnvironment(repoRoot: bundled)" in refresh
     assert "nbLaunchAgentPlistData(engine: nb)" in refresh
     launch = manager.split("func stopUnselectedEnginesAtLaunch", 1)[1].split("\n    }\n", 1)[0]
     assert "refreshNbReleasePinAtLaunch()" in launch
