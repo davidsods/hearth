@@ -14,6 +14,7 @@ from hearth_nb.documents.sheets import (
     SheetQuery,
     TableData,
     execute_sheet_query,
+    filtered_count_relevant_to_table,
     infer_sheet_query,
     is_tabular_document_kind,
     resolve_column_index,
@@ -138,6 +139,8 @@ class QuerySpreadsheetTool(Tool):
                 "Ask the user to upload the CSV or XLSX again."
             )
         table, filename = loaded
+        if ctx is not None and not filtered_count_relevant_to_table(ctx.user_turn_text, table):
+            return ToolResult("TOOL_ERROR: That filtered-count question does not match the active spreadsheet.")
         query = _query_from_args(
             table,
             question=question,

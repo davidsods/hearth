@@ -1,0 +1,65 @@
+name: hea370-sheet-count-relevance
+cases:
+  - name: unrelated-count-does-not-pick-a-stock-column
+    inputs:
+      prompt: "How many senators are listed in the \"Stock\" column?"
+      pre_document:
+        filename: inventory.csv
+        kind: csv
+        caption: "Here is the inventory spreadsheet."
+        text: |
+          Item,Eastern Stock,Western Stock
+          Gadget,Gadget,Widget
+          Box,Gadget,Box
+    metadata:
+      source: HEA-370
+      flag: HEARTH_NB_SHEETS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Please share the senators list."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Please share the senators list."]
+          forbid_substrings: ["Which column", "row count is", "count of senators"]
+  - name: relevant-partial-header-still-asks-which-column
+    inputs:
+      prompt: "How many gadgets are listed in the \"Stock\" column?"
+      pre_document:
+        filename: inventory.csv
+        kind: csv
+        caption: "Here is the inventory spreadsheet."
+        text: |
+          Item,Eastern Stock,Western Stock
+          Gadget,Gadget,Gadget
+          Box,Gadget,Box
+    metadata:
+      source: HEA-370
+      flag: HEARTH_NB_SHEETS_ENABLED
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Which column", "Eastern Stock", "Western Stock"]
+  - name: relevant-exact-header-counts-just-that-column
+    inputs:
+      prompt: "How many gadgets are listed in the \"Eastern Stock\" column?"
+      pre_document:
+        filename: inventory.csv
+        kind: csv
+        caption: "Here is the inventory spreadsheet."
+        text: |
+          Item,Eastern Stock,Western Stock
+          Gadget,Gadget,Gadget
+          Box,Gadget,Box
+          Bolt,Bolt,Gadget
+    metadata:
+      source: HEA-370
+      flag: HEARTH_NB_SHEETS_ENABLED
+      require_tools: [query_spreadsheet]
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["count of gadgets in eastern stock is 2."]
+          forbid_substrings: ["row count is", "Which column"]
