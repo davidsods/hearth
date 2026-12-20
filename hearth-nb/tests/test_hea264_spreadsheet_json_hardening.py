@@ -307,3 +307,44 @@ def test_grand_total_row_with_only_grouping_labels_is_not_populated(blank: objec
 
 def test_grand_total_row_with_grouping_label_and_numeric_value_is_populated() -> None:
     assert turn._repair_spec_totals(json.dumps(_grouped_spec(["FY26", "Grand Total", 20]))) is None
+
+
+# --- HEA-388: distinguish courtesy punctuation from supplied spreadsheet data ---
+
+
+@pytest.mark.parametrize("text", [
+    "Make a spreadsheet with it as the only data source",
+    "Make a spreadsheet with it, please",
+    "Make a spreadsheet with it as the only data source, thanks!",
+    "Could you make a spreadsheet with it, thank you.",
+])
+def test_missing_source_asks_before_calling_model(tmp_path: Path, flag_on: None, text: str) -> None:
+    client, seen = _client(_FINAL)
+    reply = _run(tmp_path, text, client=client)
+    assert "What should go in the spreadsheet?" in reply
+    assert not seen
+    assert not list(tmp_path.rglob("*.xlsx"))
+
+
+@pytest.mark.parametrize("text", [
+    "Make a spreadsheet with it support costs",
+    "Make a spreadsheet with it as the only data source: Rent 20, Food 10",
+    "Make a spreadsheet with it, Rent and Food, please",
+    "Make a spreadsheet with it as the only data source\nRent 20",
+    "Make a spreadsheet with item names, please",
+])
+def test_existing_data_or_non_references_still_reach_model(tmp_path: Path, flag_on: None, text: str) -> None:
+    client, seen = _client(_FINAL)
+    reply = _run(tmp_path, text, client=client)
+    assert "Saved Final-v1.xlsx" in reply
+    assert len(seen) == 1
+
+
+def test_quoted_message_satisfies_source_reference(tmp_path: Path, flag_on: None) -> None:
+    client, seen = _client(_FINAL)
+    reply = _run(
+        tmp_path, "Make a spreadsheet with it as the only data source, please",
+        reply_target_text="Rent 20", client=client,
+    )
+    assert "Saved Final-v1.xlsx" in reply
+    assert len(seen) == 1 and "Quoted message:\nRent 20" in json.dumps(seen[0]).replace("\\n", "\n")
