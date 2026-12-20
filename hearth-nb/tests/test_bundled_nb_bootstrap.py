@@ -36,7 +36,10 @@ def _bundled_bootstrap_command(tmp_path: Path) -> tuple[list[str], Path]:
         "hearth_nb_wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
     }), encoding="utf-8")
     (bundle / "requirements.hashes.lock").touch()
+    return _install_dev_dispatch_command(), bundle
 
+
+def _install_dev_dispatch_command() -> list[str]:
     # Run the actual installer dispatcher without executing install-dev.sh's main routine.
     installer = (_SCRIPTS / "install-dev.sh").read_text(encoding="utf-8")
     start = installer.index("bootstrap_nb_venv_if_selected() {")
@@ -44,12 +47,13 @@ def _bundled_bootstrap_command(tmp_path: Path) -> tuple[list[str], Path]:
     dispatch = installer[start:end] + """
 nb_engine_explicitly_selected() { return 0; }
 log() { :; }
+die() { echo "$*" >&2; exit 1; }
 bootstrap_nb_venv_if_selected
 """
-    return ["/bin/bash", "-euo", "pipefail", "-c", dispatch], bundle
+    return ["/bin/bash", "-euo", "pipefail", "-c", dispatch]
 
 
-@pytest.fixture(params=["bundled", "checkout"])
+@pytest.fixture(params=["bundled", "checkout", "checkout-dispatch"])
 def bootstrap_upgrade(
     request: pytest.FixtureRequest, tmp_path: Path,
 ) -> tuple[Path, Path, Callable[[], subprocess.CompletedProcess[str]]]:
@@ -81,6 +85,14 @@ esac
     if request.param == "bundled":
         command, bundle = _bundled_bootstrap_command(tmp_path)
         env["BUNDLED_NB_ROOT"] = str(bundle)
+    elif request.param == "checkout-dispatch":
+        checkout = tmp_path / "fake checkout"
+        checkout_scripts = checkout / "scripts"
+        (checkout_scripts / "lib").mkdir(parents=True)
+        shutil.copyfile(_SCRIPTS / "lib/hearth-nb-python.sh", checkout_scripts / "lib/hearth-nb-python.sh")
+        (checkout_scripts / "hearth-nb-bootstrap.sh").write_text("exit 42\n", encoding="utf-8")
+        env.update(BUNDLED_NB_ROOT=str(tmp_path / "missing bundle"), CLONE_DIR=str(checkout))
+        command = _install_dev_dispatch_command()
     else:
         guard_python = tmp_path / "guard-python"
         guard_python.write_text(
@@ -98,7 +110,10 @@ esac
         command = ["/bin/bash", str(_SCRIPTS / "hearth-nb-bootstrap.sh"), str(_SCRIPTS.parent), str(support)]
 
     def bootstrap() -> subprocess.CompletedProcess[str]:
-        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        if result.returncode == 0 and request.param != "checkout-dispatch":
+            assert "hearth-nb ready" in result.stdout
+        return result
 
     return venv_dir, site_packages, bootstrap
 
@@ -110,6 +125,7 @@ def test_upgrade_removes_only_stale_action_fixture(bootstrap_upgrade) -> None:
     stale = [browser / "action_fixture.py", browser / "action_fixture.pyc",
              cache / "action_fixture.cpython-312.pyc", cache / "action_fixture.cpython-312.opt-1.pyc"]
     unrelated = [browser / "action_fixture_extra.py", cache / "action_fixture_extra.cpython-312.pyc",
+                 cache / "action_fixture.pyc",
                  site_packages / "other_package" / "action_fixture.py"]
     for path in stale + unrelated:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,7 +134,6 @@ def test_upgrade_removes_only_stale_action_fixture(bootstrap_upgrade) -> None:
     for _ in range(2):  # The upgrade also succeeds when the stale files are already absent.
         result = bootstrap()
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "hearth-nb ready" in result.stdout
         assert all(not path.exists() for path in stale)
     assert all(path.read_bytes() == b"original bytes" for path in unrelated)
 

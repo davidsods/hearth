@@ -6,7 +6,8 @@ import ast
 import importlib
 import importlib.util
 import pkgutil
-from collections import ChainMap, defaultdict
+from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from textwrap import dedent
 
@@ -91,13 +92,13 @@ def _enclosing_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> tuple[as
     return child, scope
 
 
-def _proof_vars(receiver: ast.expr, aliases: ChainMap[str, set[str]]) -> set[str]:
+def _proof_vars(receiver: ast.expr, lookup: Callable[[str], set[str]]) -> set[str]:
     if isinstance(receiver, ast.Name):
-        return aliases.get(receiver.id, {receiver.id} if receiver.id in _PROOF_SETTERS else set())
+        return lookup(receiver.id)
     if isinstance(receiver, ast.Attribute) and receiver.attr in _PROOF_SETTERS:
         return {receiver.attr}
     if isinstance(receiver, ast.NamedExpr):
-        return _proof_vars(receiver.value, aliases)
+        return _proof_vars(receiver.value, lookup)
     if (
         isinstance(receiver, ast.Call)
         and isinstance(receiver.func, ast.Name)
@@ -117,22 +118,34 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
     nodes = list(ast.walk(tree))
     parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
     aliases: dict[ast.AST, dict[str, set[str]]] = defaultdict(dict)
-    outer_bindings: dict[ast.AST, set[str]] = defaultdict(set)
+    declarations: dict[ast.AST, dict[str, ast.Global | ast.Nonlocal]] = defaultdict(dict)
 
-    def visible_aliases(scope: ast.AST) -> ChainMap[str, set[str]]:
-        bindings = [aliases[scope]]
+    def binding_scope(scope: ast.AST, name: str) -> ast.AST:
         while scope is not tree:
+            declaration = declarations.get(scope, {}).get(name)
+            if isinstance(declaration, ast.Global):
+                return tree
+            if declaration is None and name in aliases[scope]:
+                return scope
             _, scope = _enclosing_scope(scope, parents)
             # A method or nested class does not close over a class namespace.
-            if not isinstance(scope, ast.ClassDef):
-                bindings.append(aliases[scope])
-        return ChainMap(*bindings)
+            while isinstance(scope, ast.ClassDef):
+                _, scope = _enclosing_scope(scope, parents)
+        return tree
+
+    def proof_vars(receiver: ast.expr, scope: ast.AST) -> set[str]:
+        def lookup(name: str) -> set[str]:
+            owner = binding_scope(scope, name)
+            return aliases[owner].get(name, {name} if name in _PROOF_SETTERS else set())
+
+        return _proof_vars(receiver, lookup)
 
     assignments = []
     for node in nodes:
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             _, scope = _enclosing_scope(node, parents)
-            outer_bindings[scope].update(node.names)
+            if scope is not tree:
+                declarations[scope].update(dict.fromkeys(node.names, node))
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             _, scope = _enclosing_scope(node, parents)
             for alias in node.names:
@@ -162,12 +175,12 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
                         aliases[scope].setdefault(target.id, set())
                     assignments.append((scope, target.id, node.value))
 
-    # Ordinary local bindings mask outer aliases. Explicit outer bindings still
-    # see the proof alias in the enclosing scope.
-    for scope, names in outer_bindings.items():
+    # Imports and other bindings made through declarations belong to their owner.
+    for scope, names in declarations.items():
         for name in names:
-            if not aliases[scope].get(name):
-                aliases[scope].pop(name, None)
+            bound = aliases[scope].pop(name, None)
+            if bound is not None:
+                aliases[binding_scope(scope, name)].setdefault(name, set()).update(bound)
 
     # Resolve simple assignment chains in each lexical scope. Keep possible proof
     # bindings across branches so a later assignment cannot hide a setter.
@@ -175,9 +188,10 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
     while changed:
         changed = False
         for scope, name, value in assignments:
-            found = _proof_vars(value, visible_aliases(scope))
+            found = proof_vars(value, scope)
             if found:
-                bound = aliases[scope].setdefault(name, set())
+                owner = binding_scope(scope, name) if name in declarations.get(scope, {}) else scope
+                bound = aliases[owner].setdefault(name, set())
                 if not found.issubset(bound):
                     bound.update(found)
                     changed = True
@@ -188,7 +202,7 @@ def _proof_setter_findings(source: str, module: str) -> tuple[set[str], set[str]
         if not isinstance(node, ast.Attribute) or node.attr != "set":
             continue
         child, scope = _enclosing_scope(node, parents)
-        for var in _proof_vars(node.value, visible_aliases(scope)):
+        for var in proof_vars(node.value, scope):
             seen.add(var)
             if module not in _PROOF_SETTERS[var]:
                 unexpected.add(f"{module}:{node.lineno} sets {var}")
@@ -234,6 +248,19 @@ def test_only_real_telegram_path_binds_sender_proof_contextvars() -> None:
         "setter = _APPROVAL_USER_ID.set",
         "x = _APPROVAL_USER_ID\ndef bind(x=x.set(user)): pass",
         "x = _APPROVAL_USER_ID\ndef bind():\n    global x\n    if reset:\n        x = other_var\n    x.set(user)",
+        dedent("""\
+            x = _APPROVAL_USER_ID
+            def outer(x):
+                def inner():
+                    global x
+                    x.set(user)"""),
+        dedent("""\
+            def outer():
+                x = other_var
+                def inner():
+                    nonlocal x
+                    x = _APPROVAL_USER_ID
+                x.set(user)"""),
         "x = _APPROVAL_USER_ID\nclass Binder:\n    x = x\n    x.set(user)",
     ],
 )
@@ -276,6 +303,13 @@ def test_proof_setter_findings_preserve_possible_bindings_after_reassignment() -
         "def first():\n    x = _APPROVAL_USER_ID\ndef second():\n    x = other_var\n    x.set(user)",
         "x = _APPROVAL_USER_ID\ndef bind(x):\n    x.set(user)",
         "x = _APPROVAL_USER_ID\ndef bind():\n    x = other_var\n    x.set(user)",
+        dedent("""\
+            x = other_var
+            def outer():
+                x = _APPROVAL_USER_ID
+                def inner():
+                    global x
+                    x.set(user)"""),
         "x = _APPROVAL_USER_ID\ndef bind():\n    for x in values:\n        x.set(user)",
         "x = _APPROVAL_USER_ID\ndef bind():\n    with other_var as x:\n        x.set(user)",
         "x = _APPROVAL_USER_ID\ndef bind():\n    try:\n        run()\n    except Error as x:\n        x.set(user)",
