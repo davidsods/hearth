@@ -197,12 +197,74 @@ def test_header_trickle_hits_wall_clock_deadline(monkeypatch: pytest.MonkeyPatch
 def test_compressed_body_is_refused_not_inflated(monkeypatch: pytest.MonkeyPatch) -> None:
     import gzip
 
-    payload = gzip.compress(b"a" * 1_000_000)
+    # stream= keeps httpx from inflating up front; the fetcher must refuse before reading.
+    body = _EndlessBody(chunk=gzip.compress(b"a" * 1_000_000))
     _mock_client(
         monkeypatch,
-        lambda request: httpx.Response(200, content=payload, headers={"Content-Encoding": "gzip"}),
+        lambda request: httpx.Response(200, stream=body, headers={"Content-Encoding": "gzip"}),
     )
     assert runtime.fetch_https_page_sync_result(START).ok is False
+    assert body.pulled == 0
+    assert body.closed.is_set()
+
+
+def test_byte_cap_binds_when_bytes_decode_to_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ISO-2022-JP shift sequences decode to no characters, so only the byte cap can stop this.
+    body = _EndlessBody(chunk=b"\x1b(B" * 300)
+    _mock_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, stream=body, headers={"Content-Type": "text/html; charset=iso-2022-jp"}),
+    )
+    started = time.monotonic()
+    result = runtime.fetch_https_page_sync_result(START, max_bytes=1_000)
+    assert time.monotonic() - started < 2.0
+    assert result.text == "(empty page)"
+    assert body.pulled <= 1_000 * runtime._PAGE_BYTES_PER_CHAR + 2 * len(body.chunk)
+    assert body.closed.is_set()
+
+
+def test_whole_body_at_byte_cap_is_finalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, content=b"+AKM", headers={"Content-Type": "text/plain; charset=utf-7"}),
+    )
+    assert runtime.fetch_https_page_sync_result(START, max_bytes=1).text == "£"
+
+
+def test_proxy_permit_span_closes_after_deadline_abort(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb import egress_enforce, egress_proxy_client
+
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    monkeypatch.setattr(runtime, "_PAGE_WALL_SECONDS", 0.3)
+    monkeypatch.setattr(egress_enforce, "egress_enforce_enabled", lambda: True)
+    monkeypatch.setattr(egress_enforce, "_proxy_ipc_enabled", lambda: True)
+    monkeypatch.setattr(egress_enforce, "_pin_hosts", lambda hosts: frozenset())
+    opened: list[str] = []
+    closed: list[str] = []
+
+    def span_open_tool(span_id, tool, hosts):
+        opened.append(span_id)
+        return True
+
+    def span_close(span_id):
+        closed.append(span_id)
+        return True
+
+    monkeypatch.setattr(egress_proxy_client, "span_open_tool", span_open_tool)
+    monkeypatch.setattr(egress_proxy_client, "span_redirect", lambda span_id, host: True)
+    monkeypatch.setattr(egress_proxy_client, "span_close", span_close)
+    server, received = _header_trickle_server()
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PROXY_PORT", str(server.getsockname()[1]))
+    try:
+        started = time.monotonic()
+        out = asyncio.run(ResearchWebPageTool().execute(START))
+        assert time.monotonic() - started < 2.0
+    finally:
+        server.close()
+    assert "could not fetch" in str(out).lower() or "TOOL_ERROR" in str(out)
+    assert received and received[0].startswith(b"CONNECT example.com:443")
+    assert opened and closed == opened
+    assert current_tool_call_id() is None
 
 
 def test_identity_encoding_requested_on_every_hop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,6 +276,25 @@ def test_identity_encoding_requested_on_every_hop(monkeypatch: pytest.MonkeyPatc
     requests = _mock_client(monkeypatch, handler)
     assert runtime.fetch_https_page_sync_result(START).text == "done"
     assert [r.headers["accept-encoding"] for r in requests] == ["identity", "identity"]
+
+
+def test_redirect_response_closed_before_redirect_bookkeeping(monkeypatch: pytest.MonkeyPatch) -> None:
+    redirect_body = _EndlessBody()
+    seen: list[bool] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"Location": "https://cdn.example.com/final"}, stream=redirect_body)
+        return httpx.Response(200, text="done")
+
+    def log_redirect(tool: str, from_host: str, to_host: str) -> None:
+        seen.append(redirect_body.closed.is_set())
+
+    _mock_client(monkeypatch, handler)
+    monkeypatch.setattr(runtime, "log_tool_redirect", log_redirect)
+    assert runtime.fetch_https_page_sync_result(START).text == "done"
+    assert seen == [True]
+    assert redirect_body.pulled == 0
 
 
 def test_declared_charset_still_decodes(monkeypatch: pytest.MonkeyPatch) -> None:

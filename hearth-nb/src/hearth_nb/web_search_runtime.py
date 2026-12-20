@@ -457,7 +457,12 @@ class _DeadlineNetworkStream(httpcore.NetworkStream):
         self._stream.close()
 
     def start_tls(self, ssl_context: Any, server_hostname: str | None = None, timeout: float | None = None):
-        return _DeadlineNetworkStream(self._stream.start_tls(ssl_context, server_hostname, _socket_timeout(timeout)))
+        try:
+            timeout = _socket_timeout(timeout)
+        except httpcore.TimeoutException:
+            self._stream.close()  # httpcore does not own this socket yet.
+            raise
+        return _DeadlineNetworkStream(self._stream.start_tls(ssl_context, server_hostname, timeout))
 
     def get_extra_info(self, info: str) -> Any:
         return self._stream.get_extra_info(info)
@@ -519,32 +524,34 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
                 return HttpsFetchResult(ok=False)
             # Identity keeps the byte cap meaningful; compressed bodies could expand per chunk.
             with client.stream("GET", current, headers={"Accept-Encoding": "identity"}) as response:
-                if response.status_code in _REDIRECT_STATUS_CODES:
-                    if web_step_timeout() <= 0:
+                if response.status_code not in _REDIRECT_STATUS_CODES:
+                    response.raise_for_status()
+                    if response.headers.get("content-encoding", "identity").strip().lower() not in {"", "identity"}:
                         return HttpsFetchResult(ok=False)
-                    location = response.headers.get("location")
-                    if not location:
-                        return HttpsFetchResult(ok=False, status_code=response.status_code)
-                    from_host = host_from_https_url(current)
-                    next_url = urljoin(current, location)
-                    to_host = host_from_https_url(next_url)
-                    if not to_host or not public_page_host_allowed(to_host):
-                        return HttpsFetchResult(ok=False, status_code=response.status_code)
-                    if from_host:
-                        log_tool_redirect("research_web_page", from_host, to_host)
-                    elif permit_ipc_configured():
-                        if not request_redirect_host(active_proxy_span_id(), to_host):
-                            return HttpsFetchResult(ok=False)
-                    if _url_origin(current) != _url_origin(next_url):
-                        if (cookies := getattr(client, "cookies", None)) is not None:
-                            cookies.clear()
-                    current = next_url
-                    continue
-                response.raise_for_status()
-                if response.headers.get("content-encoding", "identity").strip().lower() not in {"", "identity"}:
+                    text = _read_page_text(response, max_bytes)
+                    return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
+            # Closed before any blocking redirect bookkeeping; status and headers stay readable.
+            if response.status_code in _REDIRECT_STATUS_CODES:
+                if web_step_timeout() <= 0:
                     return HttpsFetchResult(ok=False)
-                text = _read_page_text(response, max_bytes)
-                return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
+                location = response.headers.get("location")
+                if not location:
+                    return HttpsFetchResult(ok=False, status_code=response.status_code)
+                from_host = host_from_https_url(current)
+                next_url = urljoin(current, location)
+                to_host = host_from_https_url(next_url)
+                if not to_host or not public_page_host_allowed(to_host):
+                    return HttpsFetchResult(ok=False, status_code=response.status_code)
+                if from_host:
+                    log_tool_redirect("research_web_page", from_host, to_host)
+                elif permit_ipc_configured():
+                    if not request_redirect_host(active_proxy_span_id(), to_host):
+                        return HttpsFetchResult(ok=False)
+                if _url_origin(current) != _url_origin(next_url):
+                    if (cookies := getattr(client, "cookies", None)) is not None:
+                        cookies.clear()
+                current = next_url
+                continue
     return HttpsFetchResult(ok=False)
 
 
@@ -555,11 +562,14 @@ def _read_page_text(response: httpx.Response, max_chars: int) -> str:
     parts: list[str] = []
     chars = read = 0
     for chunk in response.iter_bytes():
+        # Past the cap, one more chunk only tells us the body did not end there.
+        if read >= cap:
+            break
         chunk = chunk[: cap - read]
         read += len(chunk)
         parts.append(decoder.decode(chunk))
         chars += len(parts[-1])
-        if chars >= max_chars or read >= cap:
+        if chars >= max_chars:
             break
     else:
         parts.append(decoder.decode(b"", final=True))
