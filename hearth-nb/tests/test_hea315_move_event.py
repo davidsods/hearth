@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime, timedelta, tzinfo
@@ -737,3 +738,16 @@ def test_hea324_named_move_still_falls_through(
     assert not CalendarWriteEarlyHandler().match(ctx)
     assert asyncio.run(CalendarWriteEarlyHandler().handle(ctx)) is None
     assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
+
+
+@pytest.mark.parametrize("repeats", [500, 800])
+def test_hea324_many_alternatives_fail_closed_quickly(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, repeats: int,
+) -> None:
+    _create(gate, backend, "Trip to Mars")
+    text = "Move Trip to Mars to noon" + " or to 4" * repeats + " Sequels to 5pm"
+    started = time.perf_counter()
+    reply = _move_reply_without_approval(_ctx(text, gate), gate)
+    elapsed = time.perf_counter() - started
+    assert reply == MOVE_REFERENCE_QUESTION
+    assert elapsed < 1.0, f"{repeats} alternatives took {elapsed:.2f}s"

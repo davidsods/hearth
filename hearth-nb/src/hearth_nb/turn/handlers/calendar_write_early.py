@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from datetime import UTC, datetime, time
 
 from hearth_nb.calendar_read import (
@@ -297,8 +298,9 @@ def _move_reference_candidates(rest: str, reference: str) -> list[str]:
     if _quote_positions(reference):
         return [reference]
     candidates: list[str] = []
+    move_scan = None if _quote_positions(reference) else _MoveScan(rest)
     for index, match in enumerate(_MOVE_DESTINATION_SEPARATOR.finditer(rest)):
-        if not _move_text_after_cut_is_destination(rest[match.end():]):
+        if not _move_text_after_cut_is_destination(rest[match.end():], move_scan, match.end()):
             continue
         prefix = rest[:match.start()]
         if index == 0:
@@ -387,26 +389,58 @@ def _move_clause_is_time_phrase(clause: str) -> bool:
     return True
 
 
-def _move_alternative_boundary(scan: str) -> int | None:
-    """Start of the first "or" alternative whose own clause is a time and has no " to ".
+class _MoveScan:
+    """Clause boundaries, " to " separators, and valid "or" alternatives of one move text.
 
-    Alternatives are checked from the last one, so an alternative ends only at a
-    later alternative that is itself valid.
+    Each list is computed once, and alternatives are validated right-to-left in
+    one pass, so checking every " to " cut in a long message stays near linear.
+    Positions refer to the scan text, with month abbreviation dots removed.
     """
-    valid: list[int] = []
-    for alt in reversed(list(_MOVE_ALTERNATIVE.finditer(scan))):
-        rest = scan[alt.end():]
-        following = [m.start() for m in _MOVE_CLAUSE_BOUNDARY.finditer(rest)]
-        following += [start - alt.end() for start in valid]
-        segment = rest[:min(following)] if following else rest
-        if _MOVE_DESTINATION_SEPARATOR.search(segment) is None and _move_clause_is_time_phrase(
-            re.sub(r"^\s*to\b", "", segment, flags=re.IGNORECASE)
-        ):
-            valid.append(alt.start())
-    return min(valid) if valid else None
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        scan = self.scan = _MOVE_ABBREV_DOT.sub(lambda m: m.group(0)[:-1], text)
+        clause_starts = self.clause_starts = [m.start() for m in _MOVE_CLAUSE_BOUNDARY.finditer(scan)]
+        separator_starts = self.separator_starts = [
+            m.start() for m in _MOVE_DESTINATION_SEPARATOR.finditer(scan)
+        ]
+        self.text_separator_starts = [m.start() for m in _MOVE_DESTINATION_SEPARATOR.finditer(text)]
+        valid: list[int] = []
+        next_valid: int | None = None
+        for alt in reversed(list(_MOVE_ALTERNATIVE.finditer(scan))):
+            ends = []
+            if (clause := _first_at_or_after(clause_starts, alt.end())) is not None:
+                ends.append(clause)
+            if next_valid is not None:
+                ends.append(next_valid)
+            end = min(ends) if ends else len(scan)
+            # Whitespace after "or" is already consumed, so a leading "to" is not a separator.
+            index = bisect_left(separator_starts, alt.end())
+            if index < len(separator_starts) and separator_starts[index] < end:
+                continue
+            segment = re.sub(r"^\s*to\b", "", scan[alt.end():end], flags=re.IGNORECASE)
+            if _move_clause_is_time_phrase(segment):
+                valid.append(alt.start())
+                next_valid = alt.start()
+        self.valid_alternatives = valid[::-1]
+        # Start offset of each suffix in the scan text; removing abbreviation dots shifts offsets.
+        self.scan_offsets = [0] * (len(text) + 1)
+        removed = 0
+        dots = {m.end() - 1 for m in _MOVE_ABBREV_DOT.finditer(text)}
+        for index in range(len(text) + 1):
+            self.scan_offsets[index] = index - removed
+            if index in dots:
+                removed += 1
 
 
-def _move_text_after_cut_is_destination(after: str) -> bool:
+def _first_at_or_after(starts: list[int], position: int) -> int | None:
+    index = bisect_left(starts, position)
+    return starts[index] if index < len(starts) else None
+
+
+def _move_text_after_cut_is_destination(
+    after: str, move_scan: _MoveScan | None = None, offset: int = 0
+) -> bool:
     """The text after a cut is the destination when no further " to " comes
     before the first real clause boundary, and, when a boundary or a further
     " to " exists, the text before that boundary is a complete day or time.
@@ -415,17 +449,25 @@ def _move_text_after_cut_is_destination(after: str) -> bool:
     can continue a title ("... to Noon, the Sequel to 5pm"). An "or" ends it only
     when the alternative after it is itself a time. With no boundary and no
     further " to ", the whole text must be a time phrase.
+
+    move_scan is the analysis of the whole move text, with offset the start of
+    after in it; without it, after is analyzed on its own.
     """
-    scan = _MOVE_ABBREV_DOT.sub(lambda m: m.group(0)[:-1], after)
-    ends = [m.start() for m in (_MOVE_CLAUSE_BOUNDARY.search(scan),) if m]
-    if (alternative := _move_alternative_boundary(scan)) is not None:
-        ends.append(alternative)
-    if not ends and _MOVE_DESTINATION_SEPARATOR.search(after) is None:
-        return _move_clause_is_time_phrase(scan)
-    clause = scan[:min(ends)] if ends else scan
-    if _MOVE_DESTINATION_SEPARATOR.search(clause) is not None:
+    if move_scan is None or move_scan.text[offset:] != after:
+        move_scan, offset = _MoveScan(after), 0
+    scan = move_scan.scan
+    start = move_scan.scan_offsets[offset]
+    ends = [
+        position - start for starts in (move_scan.clause_starts, move_scan.valid_alternatives)
+        if (position := _first_at_or_after(starts, start)) is not None
+    ]
+    if not ends and _first_at_or_after(move_scan.text_separator_starts, offset) is None:
+        return _move_clause_is_time_phrase(scan[start:])
+    clause_end = start + min(ends) if ends else len(scan)
+    separator = _first_at_or_after(move_scan.separator_starts, start)
+    if separator is not None and separator < clause_end:
         return False
-    return _move_clause_is_when(clause)
+    return _move_clause_is_when(scan[start:clause_end])
 
 
 def _resolve_move_request(
