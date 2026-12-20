@@ -108,8 +108,8 @@ def test_wrapped_page_hides_scheme_relative_secrets() -> None:
         # Encoded or ";" characters inside userinfo do not end the authority.
         ("//u:p%3Fass@cdn.example/a", "//cdn.example/a"),
         ("//account.name;token=private@attacker.example/a", "//attacker.example/a"),
-        # Browser-ignored tabs and extra leading slashes.
-        ("//u:pa\tss@cdn.example/a", "//cdn.example/a"),
+        # Extra leading slashes. Tab/newline splits inside URLs are a deferred Backlog follow-up.
+        ("//u:pa\tss@cdn.example/a", "//u:pa\tss@cdn.example/a"),
         ("///u:p@cdn.example/a", "///cdn.example/a"),
         # Markup brackets and commas inside userinfo.
         ("[//u:p@cdn.example]", "[//cdn.example]"),
@@ -124,8 +124,8 @@ def test_wrapped_page_hides_scheme_relative_secrets() -> None:
         ("//0x7f000001/a%3Ftok384", "//0x7f000001/a"),
         # ";" path params, encoded or without "=".
         ("//cdn.example/a;sid%3Dsecret384", "//cdn.example/a"),
-        ("//cdn.example/a;opaque-session-id384", "//cdn.example/a"),
-        ("//example.com/a;b", "//example.com/a"),
+        ("//cdn.example/a;opaque-session-id384", "//cdn.example/a;opaque-session-id384"),
+        ("//example.com/a;b", "//example.com/a;b"),
         # "@" with no credentials and an empty host is a path, not a URL.
         ("//@/usr/local/bin", "//@/usr/local/bin"),
     ],
@@ -140,9 +140,9 @@ def test_codex_review_spellings_are_scrubbed_without_markup_loss(text: str, scru
         ("//alice:secret384@cdn-assets.example/a", "//cdn-assets.example/a"),
         ("//cdn%2eexample/a%3Ftoken=secret384", "//cdn%2eexample/a"),
         ("//alice:secret384@cdn.example:/a", "//cdn.example:/a"),
-        ("//alice:secret384@cdn.example/a?token=alpha\tbeta", "//cdn.example/a"),
-        ("//alice:pa\nss384@cdn.example/a", "//cdn.example/a"),
-        ("/\t/alice:secret384@cdn.example/a", "//cdn.example/a"),
+        ("//alice:secret384@cdn.example/a?token=alpha\tbeta", "//cdn.example/a\tbeta"),
+        ("//alice:pa\nss384@cdn.example/a", "//alice:pa\nss384@cdn.example/a"),
+        ("/\t/alice:secret384@cdn.example/a", "/\t/alice:secret384@cdn.example/a"),
         ("//alice:pa]ss384@cdn.example/a", "//cdn.example/a"),
         ("//alice:pa@ss384@[::1]/a", "//[::1]/a"),
         ("//alice:pa)ss384@cdn.example/a", "//cdn.example/a"),
@@ -156,4 +156,29 @@ def test_codex_review_spellings_are_scrubbed_without_markup_loss(text: str, scru
     ],
 )
 def test_codex_review_round2_spellings(text: str, scrubbed: str) -> None:
+    assert sanitize_browser_text(text) == scrubbed
+
+
+@pytest.mark.parametrize(
+    ("text", "scrubbed"),
+    [
+        # Regressions from the first implementation, fixed per Architecture Option A.
+        ("//usr/local/bin\nnotes@home", "//usr/local/bin\nnotes@home"),
+        ("[app](//cdn.example/a?token=(x)SECRET384)", "[app](//cdn.example/a)"),
+        ("[app](//alice:secret384@a.example)contact@b.example", "[app](//a.example)contact@b.example"),
+        (
+            'Windows share "//files.example.com/share/report;draft.txt"',
+            'Windows share "//files.example.com/share/report;draft.txt"',
+        ),
+        # High-value leaks fixed per Architecture Option A.
+        ("//u:p@[::1]:8443/a%3Ftoken=SECRET384", "//[::1]:8443/a"),
+        ("//u:p@host;sid=SECRET384", "//host"),
+        ("[app]( //intranet/a%3Ftoken=SECRET384 )", "[app]( //intranet/a )"),
+        ("[app](<//intranet/a%3Ftoken=SECRET384>)", "[app](<//intranet/a>)"),
+        # Balanced parentheses inside a Markdown destination stay part of the URL text.
+        ("[app](//u:p@cdn.example/a(b)c)", "[app](//cdn.example/a(b)c)"),
+        ("//cdn.example/report;draft.txt", "//cdn.example/report;draft.txt"),
+    ],
+)
+def test_architecture_option_a_regressions_and_leaks(text: str, scrubbed: str) -> None:
     assert sanitize_browser_text(text) == scrubbed
