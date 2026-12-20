@@ -1154,7 +1154,6 @@ class MergedCredentialStore:
 
 # HEA-53 stores this placeholder instead of the user line for outbound send turns.
 _SEND_PLACEHOLDER = "[send request redacted]"  # mirrors hearth_nb.send.privacy
-_SEND_REQUEST_WORD = re.compile(r"\b(?:send|text|email)\b", re.IGNORECASE)
 _TRACE_REDACTION_PLACEHOLDER = re.compile(
     r"<(?:REDACTED(?:_EMAIL|_PHONE)?|CHAT_ID)>|\[REDACTED\]|\[send request redacted\]",
     re.IGNORECASE,
@@ -1279,21 +1278,15 @@ class SqliteTraceSource:
                     self._used.add(chosen)
                     return store.full_trace(chosen)
                 return None
-            # Word-based placeholder match (HEA-53) applies only without lane chat_ref;
-            # lanes with chat_ref require explicit expect_send for redacted correlation.
-            allow_redacted_loop = (
-                self.chat_ref is None
-                and not expect_send
-                and not literal_placeholder
-                and bool(_SEND_REQUEST_WORD.search(want))
-            )
+            # HEA-265: without a chat_ref the word-based placeholder match cannot be
+            # scoped to a chat, so it is disabled; redacted sends then need expect_send
+            # with a known chat (_redacted_fallback).
             # Compare whole messages, including all text the writer leaves unmasked.
             # NB also masks OAuth-style assignments such as code=404.
             want_redacted = _lookup_redaction(user_message, nb=False, secrets=self._secrets, chat_id=self._chat_id)
             want_nb_redacted = _lookup_redaction(user_message, nb=True, secrets=self._secrets, chat_id=self._chat_id)
             exact_rows: list[tuple[float, str]] = []
             redacted_rows: list[tuple[float, str]] = []
-            placeholder_rows: list[tuple[float, str]] = []
             for turn in turns:
                 stored = (turn.get("user_message") or "").strip()
                 redacted = want_nb_redacted if turn.get("source") == "hearth-nb" else want_redacted
@@ -1315,8 +1308,7 @@ class SqliteTraceSource:
                     and redacted != want
                     and stored == redacted
                 )
-                placeholder_match = allow_redacted_loop and _is_send_placeholder(turn)
-                if not (exact or redacted_match or placeholder_match):
+                if not (exact or redacted_match):
                     continue
                 started = float(turn.get("started_at") or 0)
                 if started < (not_before - 2.0 if exact else not_before):
@@ -1332,8 +1324,6 @@ class SqliteTraceSource:
                 elif redacted_match:
                     # Count used rows too: a collision stays ambiguous after one is claimed.
                     redacted_rows.append((started, trace_id))
-                else:
-                    placeholder_rows.append((started, trace_id))
             chosen: str | None = None
             if exact_rows:
                 chosen = min(exact_rows)[1]
@@ -1342,8 +1332,6 @@ class SqliteTraceSource:
                 # (alice@ vs bob@, code=404 vs code=500). Accept a redacted row only
                 # when it is the single candidate in this chat and send window.
                 chosen = _sole_unused(redacted_rows, self._used)
-            elif placeholder_rows and len({tid for _, tid in placeholder_rows}) == 1:
-                chosen = next((tid for _, tid in placeholder_rows if tid not in self._used), None)
             matches: list[tuple[bool, float, str]] = []
             if chosen is not None:
                 matches.append((not exact_rows, 0.0, chosen))

@@ -2124,22 +2124,21 @@ def test_trace_exact_match_from_other_chat_does_not_outrank_redacted_row(tmp_pat
     assert found is not None and found["trace_id"] == "b" * 32
 
 
-def test_trace_word_fallback_without_chat_is_bounded_and_unambiguous(tmp_path: Path) -> None:
+def test_trace_word_fallback_without_chat_never_matches_send_placeholder(tmp_path: Path) -> None:
+    # HEA-265: without a chat_ref, a "[send request redacted]" row cannot be scoped
+    # to a chat, so an ordinary prompt never claims it (any chat, any time).
     prompt = "Search my email for receipts"
     stale = _trace_db(tmp_path, [("a" * 32, 5000.0, "telegram:other", _REDACTED)], source="hearth-nb")
     assert SqliteTraceSource(stale).find_trace(prompt, 100.0) is None
-    other = tmp_path / "two"
-    other.mkdir()
-    ambiguous = _trace_db(
-        other,
-        [("a" * 32, 101.0, "telegram:c1", _REDACTED), ("b" * 32, 102.0, "telegram:other", _REDACTED)],
-        source="hearth-nb",
-    )
-    assert SqliteTraceSource(ambiguous).find_trace(prompt, 100.0) is None
     only = tmp_path / "one"
     only.mkdir()
     single = _trace_db(only, [("a" * 32, 101.0, "telegram:c1", _REDACTED)], source="hearth-nb")
-    found = SqliteTraceSource(single).find_trace(prompt, 100.0)
+    assert SqliteTraceSource(single).find_trace(prompt, 100.0) is None
+    assert SqliteTraceSource(single).find_trace("Please send a message to Bob", 100.0) is None
+    # With the chat known and the send opt-in, the same-chat row is still found.
+    found = SqliteTraceSource(single, chat_ref="telegram:c1").find_trace(
+        "Please send a message to Bob", 100.0, expect_send=True
+    )
     assert found is not None and found["trace_id"] == "a" * 32
 
 

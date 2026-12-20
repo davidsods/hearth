@@ -50,8 +50,13 @@ def _source(tmp_path: Path, message: str) -> tuple[SqliteTraceSource, float]:
 
 
 def test_finds_redacted_send_turn(tmp_path: Path) -> None:
+    # HEA-265: a redacted send is found only for a known chat with the send opt-in.
     source, started = _source(tmp_path, "[send request redacted]")
-    trace = source.find_trace("Please send a message to Bob saying hello from me", started)
+    assert source.find_trace("Please send a message to Bob saying hello from me", started) is None
+    scoped = SqliteTraceSource(source.path, chat_ref="telegram:deadbeef00")
+    trace = scoped.find_trace(
+        "Please send a message to Bob saying hello from me", started, expect_send=True
+    )
     assert trace is not None
     assert trace["tools_invoked"] == ["send_outbound_message"]
 
