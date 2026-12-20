@@ -2110,6 +2110,16 @@ def test_trace_literal_placeholder_does_not_match_same_chat_redacted_turn(tmp_pa
     assert source.find_trace(literal, 101.5) is None  # 2s pre-send grace
 
 
+def test_trace_literal_placeholder_with_known_secret_is_not_exact(tmp_path: Path) -> None:
+    literal = "Look up <REDACTED_EMAIL> ref test-secret-value"
+    stored = _writer_message("Look up alice@example.com ref test-secret-value")
+    assert stored == "Look up <REDACTED_EMAIL> ref test-secret-value"
+    db = _trace_db(tmp_path, [("a" * 32, 100.0, "telegram:c1", stored)], source="hearth-nb")
+    source = SqliteTraceSource(db, chat_ref="telegram:c1", secrets=("test-secret-value",))
+    assert source.find_trace(literal, 100.0) is None
+    assert source.find_trace(literal, 101.5) is None  # 2s pre-send grace
+
+
 def test_trace_exact_match_from_other_chat_does_not_outrank_redacted_row(tmp_path: Path) -> None:
     sent = "Look up bob@example.com"
     db = _trace_db(

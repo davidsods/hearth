@@ -1289,7 +1289,8 @@ class SqliteTraceSource:
             redacted_rows: list[tuple[float, str]] = []
             for turn in turns:
                 stored = (turn.get("user_message") or "").strip()
-                redacted = want_nb_redacted if turn.get("source") == "hearth-nb" else want_redacted
+                nb_row = turn.get("source") == "hearth-nb"
+                redacted = want_nb_redacted if nb_row else want_redacted
                 same_chat = bool(self.chat_ref and turn.get("chat_ref") == self.chat_ref)
                 # With a known chat, every match (exact included) stays in that chat.
                 if self.chat_ref and not same_chat:
@@ -1298,9 +1299,12 @@ class SqliteTraceSource:
                 if literal_placeholder and not same_chat:
                     continue
                 exact = stored == want or (voice_turn and stored.casefold() == want_cmp)
-                # A literal placeholder that redaction leaves unchanged cannot be told
-                # apart from a writer-redacted turn, so it is never an exact hit.
-                if exact and literal_placeholder and redacted == want:
+                # A literal placeholder stored verbatim looks like a writer-redacted
+                # turn whenever the stored text is fully redacted, so it is never an
+                # exact hit. Only a stored row that still holds pattern-redactable
+                # content such as an email (which the writer would have masked)
+                # proves the literal text.
+                if exact and literal_placeholder and stored == _lookup_redaction(stored, nb=nb_row, secrets=(), chat_id=None):
                     exact = False
                 redacted_match = (
                     same_chat
