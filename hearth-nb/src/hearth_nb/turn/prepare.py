@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from collections.abc import Iterable
@@ -337,6 +338,7 @@ async def prepare_turn_context(
 
             # HEA-331: this path finishes inside prepare_turn_context, before app.chat
             # creates the turn provider and before the pipeline's cleanup owner exists.
+            cancellation: asyncio.CancelledError | None = None
             try:
                 start_turn()
                 with trace_chat_turn(ctx) as traced:
@@ -355,9 +357,16 @@ async def prepare_turn_context(
                         ),
                         handler_name="goal_request",
                     )
+            except asyncio.CancelledError as exc:
+                cancellation = exc
+                raise
             finally:
                 if not ctx.turn_torn_down:
-                    await finish_despite_cancellation(teardown_turn(ctx))
+                    pending = await finish_despite_cancellation(
+                        teardown_turn(ctx, cancellation=cancellation)
+                    )
+                    if cancellation is None and pending is not None:
+                        raise pending
             return ctx, None, False, reply
 
     from hearth_nb import app as hearth_app

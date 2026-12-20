@@ -853,6 +853,7 @@ async def chat(
         # HEA-331: these returns never reach the pipeline's cleanup owner, so reset in a
         # finally that still runs when the turn is cancelled before or during the reset.
         try:
+            await reset_prepare_turn_installations(ctx)
             if undo_immediate_reply is not None:
                 reply = undo_immediate_reply
             else:
@@ -871,6 +872,7 @@ async def chat(
             )
             return reply
         finally:
+            # Idempotent second reset: covers cancellation before or during the reset above.
             await reset_prepare_turn_installations(ctx)
     try:
         provider = _provider(config, settings)

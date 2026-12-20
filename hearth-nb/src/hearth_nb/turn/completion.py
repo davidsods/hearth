@@ -36,55 +36,78 @@ async def _close_browser_turn_session_if_enabled() -> None:
         await close_browser_turn_session()
 
 
-async def _reset_prepare_turn_installations(ctx: TurnContext) -> None:
-    set_reminder_turn_context(None)
-    try:
-        await _close_browser_turn_session_if_enabled()
-    finally:
-        if nb_briefing_enabled():
-            set_briefing_turn_context(None)
+async def _close_browser_session_object(session: object) -> None:
+    close = getattr(session, "close", None)
+    if close is None:
+        return
+    maybe = close()
+    if hasattr(maybe, "__await__"):
+        await maybe
 
 
 async def reset_prepare_turn_installations(ctx: TurnContext) -> None:
     """Clear side effects from ``prepare_turn_context`` when the pipeline never runs.
 
-    HEA-331: runs in its own task and keeps waiting through repeated cancellation,
-    then re-raises the cancellation once the reset has finished.
+    HEA-331: ContextVars are cleared in the task that ran the turn (a child task would
+    only clear its own copy). The browser close runs in a shielded task that this task
+    keeps waiting for through repeated cancellation; the cancellation is re-raised once
+    the reset has finished.
     """
-    await finish_despite_cancellation(_reset_prepare_turn_installations(ctx))
+    set_reminder_turn_context(None)
+    cancellation: asyncio.CancelledError | None = None
+    try:
+        if _browser_turn_enabled():
+            from hearth_nb.browser import runtime
+
+            session = runtime.browser_session()
+            runtime.set_browser_session(None)
+            runtime._BROWSER_SCOPE.set(None)
+            held = session is not None and any(session is h for h, _ in runtime._HELD.values())
+            if session is not None and not held:
+                cancellation = await finish_despite_cancellation(
+                    _close_browser_session_object(session)
+                )
+    finally:
+        if nb_briefing_enabled():
+            set_briefing_turn_context(None)
+    if cancellation is not None:
+        raise cancellation
 
 
-async def finish_despite_cancellation(coro: Any) -> None:
-    """Run coro in its own task and keep waiting for it through repeated cancellation.
+async def finish_despite_cancellation(
+    coro: Any,
+) -> asyncio.CancelledError | None:
+    """Run ``coro`` in its own task and keep waiting for it through repeated cancellation.
 
     Awaiting inside a finally of an already-cancelled task raises CancelledError at
     once, so each cancellation request is absorbed with uncancel() while waiting.
-    The absorbed cancellation is restored (and re-raised) once coro has finished.
+    Returns the absorbed cancellation (the caller re-raises it after its own cleanup)
+    instead of queueing another cancellation, so it is delivered exactly once.
+    Errors from ``coro`` propagate only when no cancellation was absorbed.
     """
     running = asyncio.ensure_future(coro)
     current = asyncio.current_task()
     cancellation: asyncio.CancelledError | None = None
-    absorbed = 0
     while True:
         try:
             await asyncio.shield(running)
             break
         except asyncio.CancelledError as exc:
             if running.cancelled():
+                cancellation = cancellation or exc
                 break
-            cancellation = exc
             if current is not None and current.cancelling() > 0:
+                cancellation = exc
                 current.uncancel()
-                absorbed += 1
         except Exception:
             if cancellation is None:
                 raise
             break
-    if current is not None:
-        for _ in range(absorbed):
-            current.cancel()
-    if cancellation is not None:
-        raise cancellation
+    if not running.cancelled() and running.done():
+        error = running.exception()
+        if error is not None and cancellation is None:
+            raise error
+    return cancellation
 
 
 async def teardown_browser_then_provider(

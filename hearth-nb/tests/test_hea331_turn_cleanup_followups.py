@@ -53,6 +53,7 @@ class _FakePlaywright:
         self.stopped = 0
 
     async def stop(self) -> None:
+        await asyncio.sleep(0.01)  # real Playwright stop suspends until the driver exits
         self.stopped += 1
 
 
@@ -192,11 +193,52 @@ def test_goal_request_normal_reply_unchanged(provider: Mock, monkeypatch: pytest
 # --- 3. approval-pending / undo returns in app.chat --------------------------------------
 
 
-def _install_turn_state(monkeypatch: pytest.MonkeyPatch) -> None:
+class _SlowCloseSession:
+    def __init__(self) -> None:
+        self.closing = asyncio.Event()
+        self.release = asyncio.Event()
+        self.closed = 0
+
+    async def close(self) -> None:
+        self.closing.set()
+        await self.release.wait()
+        self.closed += 1
+
+
+def _install_turn_state(monkeypatch: pytest.MonkeyPatch) -> _SlowCloseSession:
+    from hearth_nb.browser.runtime import set_browser_session
+
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     set_reminder_turn_context(
         ReminderTurnContext(chat_id="hea331", user_turn_text="undo", untrusted_document_text=None, source_message_id=None)
     )
+    session = _SlowCloseSession()
+    set_browser_session(session)
+    return session
+
+
+def _fake_early_prepare(monkeypatch: pytest.MonkeyPatch, path: str, seen: dict[str, Any]):
+    from hearth_nb.turn import prepare as prepare_mod
+
+    real_prepare = prepare_mod.prepare_turn_context
+
+    async def fake_prepare(*args, **kwargs):
+        ctx, _approval, _redact, _undo = await real_prepare(*args, **kwargs)
+        seen["session"] = _install_turn_state(monkeypatch)
+        if path == "undo":
+            return ctx, None, False, "Undone."
+        return ctx, "Approve?", False, None
+
+    monkeypatch.setattr(prepare_mod, "prepare_turn_context", fake_prepare)
+
+
+async def _chat_observing(seen: dict[str, Any]) -> str:
+    try:
+        return await app.chat("undo", chat_id="hea331")
+    finally:
+        # ContextVars belong to the task that ran chat; inspect them here.
+        seen["reminder"] = get_reminder_turn_context()
+        seen["browser"] = browser_session()
 
 
 @pytest.mark.parametrize("path", ["undo", "approval"])
@@ -204,73 +246,75 @@ def _install_turn_state(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cancel_during_early_return_reset_still_cleans(
     provider: Mock, monkeypatch: pytest.MonkeyPatch, path: str, cancels: int
 ) -> None:
-    from hearth_nb.turn import prepare as prepare_mod
-
-    closing = asyncio.Event()
-    release = asyncio.Event()
-    closed: list[int] = []
-
-    async def slow_close() -> None:
-        closing.set()
-        await release.wait()
-        closed.append(1)
-
-    monkeypatch.setattr(completion, "_close_browser_turn_session_if_enabled", slow_close)
-    real_prepare = prepare_mod.prepare_turn_context
-
-    async def fake_prepare(*args, **kwargs):
-        ctx, _approval, _redact, _undo = await real_prepare(*args, **kwargs)
-        _install_turn_state(monkeypatch)
-        if path == "undo":
-            return ctx, None, False, "Undone."
-        return ctx, "Approve?", False, None
-
-    monkeypatch.setattr(prepare_mod, "prepare_turn_context", fake_prepare)
+    seen: dict[str, Any] = {}
+    _fake_early_prepare(monkeypatch, path, seen)
 
     async def run() -> None:
-        task = asyncio.create_task(app.chat("undo", chat_id="hea331"))
-        await asyncio.wait_for(closing.wait(), timeout=5)
+        task = asyncio.create_task(_chat_observing(seen))
+        while "session" not in seen:
+            await asyncio.sleep(0)
+        session: _SlowCloseSession = seen["session"]
+        await asyncio.wait_for(session.closing.wait(), timeout=5)
         for _ in range(cancels):
             task.cancel()
             await asyncio.sleep(0)
         assert not task.done()
-        release.set()
+        session.release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert closed == [1]
-        assert get_reminder_turn_context() is None
-        assert browser_session() is None
+        assert session.closed == 1
+        assert seen["reminder"] is None
+        assert seen["browser"] is None
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("path", ["undo", "approval"])
-def test_early_return_normal_resets_once(
+def test_early_return_normal_cleans_caller_context(
     provider: Mock, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
-    from hearth_nb.turn import prepare as prepare_mod
-
-    resets: list[int] = []
-    real_reset = completion.reset_prepare_turn_installations
-
-    async def counting_reset(ctx):
-        resets.append(1)
-        await real_reset(ctx)
-
-    monkeypatch.setattr(completion, "reset_prepare_turn_installations", counting_reset)
-    real_prepare = prepare_mod.prepare_turn_context
-
-    async def fake_prepare(*args, **kwargs):
-        ctx, _approval, _redact, _undo = await real_prepare(*args, **kwargs)
-        if path == "undo":
-            return ctx, None, False, "Undone."
-        return ctx, "Approve?", False, None
-
-    monkeypatch.setattr(prepare_mod, "prepare_turn_context", fake_prepare)
+    seen: dict[str, Any] = {}
+    _fake_early_prepare(monkeypatch, path, seen)
 
     async def run() -> None:
-        reply = await app.chat("undo", chat_id="hea331")
+        task = asyncio.create_task(_chat_observing(seen))
+        while "session" not in seen:
+            await asyncio.sleep(0)
+        session: _SlowCloseSession = seen["session"]
+        await asyncio.wait_for(session.closing.wait(), timeout=5)
+        session.release.set()
+        reply = await task
         assert reply in {"Undone.", "Approve?"}
-        assert resets == [1]
+        assert session.closed == 1
+        assert seen["reminder"] is None
+        assert seen["browser"] is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", ["undo", "approval"])
+def test_cancel_during_early_return_reset_does_not_mark_delivered(
+    provider: Mock, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    seen: dict[str, Any] = {}
+    _fake_early_prepare(monkeypatch, path, seen)
+    marks: list[str] = []
+    monkeypatch.setattr(
+        app, "_mark_direct_chat_confirm_delivered_if_outbound", lambda *a, **k: marks.append("m")
+    )
+
+    async def run() -> None:
+        task = asyncio.create_task(_chat_observing(seen))
+        while "session" not in seen:
+            await asyncio.sleep(0)
+        session: _SlowCloseSession = seen["session"]
+        await asyncio.wait_for(session.closing.wait(), timeout=5)
+        task.cancel()
+        await asyncio.sleep(0)
+        session.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert marks == []
+        assert seen["reminder"] is None
 
     asyncio.run(run())

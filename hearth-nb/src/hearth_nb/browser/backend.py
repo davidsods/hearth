@@ -537,38 +537,50 @@ class PlaywrightBrowserBackend(BrowserBackend):
         except Exception:  # noqa: BLE001
             self._page = None
 
-    async def _started_playwright(self, start: asyncio.Task[Any]) -> Any:
-        """Wait for a shielded Playwright start even if close() itself is cancelled."""
+    async def _wait_despite_cancellation(
+        self, task: asyncio.Future[Any]
+    ) -> tuple[Any, asyncio.CancelledError | None]:
+        """Wait for a shielded task even if this task is cancelled; report the cancellation."""
         current = asyncio.current_task()
-        absorbed = 0
-        driver: Any = None
+        cancellation: asyncio.CancelledError | None = None
         while True:
             try:
-                driver = await asyncio.shield(start)
-                break
-            except asyncio.CancelledError:
-                if start.done():
-                    break
+                return await asyncio.shield(task), cancellation
+            except asyncio.CancelledError as exc:
+                if task.done():
+                    if task.cancelled():
+                        return None, cancellation or exc
+                    cancellation = cancellation or (
+                        exc if current is not None and current.cancelling() > 0 else None
+                    )
+                    if current is not None and current.cancelling() > 0:
+                        current.uncancel()
+                    try:
+                        return task.result(), cancellation
+                    except Exception:  # noqa: BLE001
+                        return None, cancellation
                 if current is not None and current.cancelling() > 0:
+                    cancellation = exc
                     current.uncancel()
-                    absorbed += 1
             except Exception:  # noqa: BLE001
-                break
-        if current is not None:
-            for _ in range(absorbed):
-                current.cancel()
-        # The caller stops the driver; a cancellation of close() is delivered at its next await.
-        return driver
+                return None, cancellation
 
     async def close(self) -> None:
         try:
             if self._context is not None:
                 await self._context.close()
+            cancellation: asyncio.CancelledError | None = None
             if self._playwright is None and self._playwright_start is not None:
                 # Cancelled during startup: wait for the shielded start so the driver is stopped.
-                self._playwright = await self._started_playwright(self._playwright_start)
+                self._playwright, cancellation = await self._wait_despite_cancellation(
+                    self._playwright_start
+                )
             if self._playwright is not None:
-                await self._playwright.stop()
+                stopping = asyncio.ensure_future(self._playwright.stop())
+                _, stop_cancellation = await self._wait_despite_cancellation(stopping)
+                cancellation = cancellation or stop_cancellation
+            if cancellation is not None:
+                raise cancellation
         finally:
             remove_ephemeral_browser_profile_dir(self._profile_dir)
             self._profile_dir = None
