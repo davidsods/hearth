@@ -1,0 +1,44 @@
+# HEA-273: Nanbeige intent-router output cap tightened from 128 to 64 tokens
+# (ROUTER_NUM_PREDICT in hearth-nb/src/hearth_nb/intent_router_ollama.py). The hermetic eval does
+# not call the Ollama router, so the cap value, the absence of a "}" stop sequence, and parsing of
+# replies that ramble past the JSON before the cap cuts them are covered by
+# hearth-nb/tests/test_hea273_router_nanbeige_output_cap.py. These cases guard that the
+# user-facing routing for web lookups and private lookups is unchanged.
+name: hea273-router-nanbeige-output-cap
+cases:
+- name: hea273-web-lookup-still-routed
+  inputs:
+    prompt: Who wrote Hamlet? Look it up.
+  metadata:
+    source: HEA-273
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: web_research
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      expected_intent: web_research
+      require_offered_tools:
+      - search_web
+- name: hea273-private-lookup-still-not-web
+  inputs:
+    prompt: Look it up in the internal wiki.
+  metadata:
+    source: HEA-273
+    nb_recorded_reply: true
+    nb_mock_full_turn: true
+    mock_call_tools: []
+    mock_reply: Here is what I found.
+    nb_hermetic_router_intent: question_no_tools
+  evaluators:
+  - NbRuntimeRouteExpectation:
+      forbidden_intents:
+      - web_research
+      forbidden_offered_tools:
+      - search_web
+      - research_web_page
+  - ExpectedToolsCheck:
+      forbidden_tools:
+      - search_web
+      - research_web_page

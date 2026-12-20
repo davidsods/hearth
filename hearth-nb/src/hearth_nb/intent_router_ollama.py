@@ -66,7 +66,10 @@ def router_prompt() -> str:
 
 OLLAMA_MIN_CONFIDENCE = 0.55
 INTENT_ROUTER_TIMEOUT_SEC_DEFAULT = 90.0
-ROUTER_NUM_PREDICT = 128
+# HEA-273: 64 (was 128, HEA-268). Normal Nanbeige router replies, including the
+# empty think stub and a pretty-printed fenced object, take 14-29 tokens; a reply
+# that rambles past the JSON is cut sooner (about 4-7 s instead of 7+ s here).
+ROUTER_NUM_PREDICT = 64
 
 
 def _ollama_native_base(settings: Any) -> str:

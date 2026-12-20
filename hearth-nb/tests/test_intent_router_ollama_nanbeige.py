@@ -58,7 +58,7 @@ def test_nanbeige_uses_prompt_json_path_and_strips_think_prefix() -> None:
 
     assert len(seen) == 1
     body = seen[0]
-    assert body["options"] == {"num_ctx": 8192, "num_predict": 128}
+    assert body["options"] == {"num_ctx": 8192, "num_predict": 64}
     assert "format" not in body
     assert body.get("think") is False
     assert "JSON schema" in body["messages"][0]["content"]
