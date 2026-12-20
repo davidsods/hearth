@@ -398,6 +398,12 @@ _SEND_CONFIRM_DELIVERY: contextvars.ContextVar[_SendConfirmDelivery | None] = co
 _BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
 
 
+# The bus message published by the current _handle_message call (task-local).
+_PUBLISHED_INBOUND: contextvars.ContextVar[InboundMessage | None] = contextvars.ContextVar(
+    "telegram_published_inbound", default=None
+)
+
+
 def _mint_text_adapter_prefetch_eligible(inbound: InboundMessage) -> None:
     """HEA-333: the only place a fresh prefetch grant is minted (strict Telegram text handler)."""
     _store_adapter_prefetch_eligible(inbound)
@@ -861,6 +867,7 @@ class HearthTelegramChannel(TelegramChannel):
         )
         if inbound is None:
             return False
+        _PUBLISHED_INBOUND.set(inbound)
         await self.bus.publish_inbound(inbound)
         return True
 
@@ -1001,14 +1008,23 @@ class HearthTelegramChannel(TelegramChannel):
         if reply_target_text:
             meta["reply_target_text"] = reply_target_text
         # HEA-333: only this text handler grants prefetch eligibility, and only for a
-        # message that passes the strict allowlist here. The shared _handle_message
-        # path (voice, callbacks, other callers) can never grant it.
-        inbound = self._build_inbound_message(str(chat_id), text, metadata=meta)
-        if inbound is None:
-            return
-        if _message_prefetch_eligible(message, user, int(chat_id)):
+        # message that passes the strict allowlist here. It publishes through the shared
+        # _handle_message (so callers that wrap it still see text turns) and mints the
+        # grant for the exact message object that call published.
+        published = _PUBLISHED_INBOUND.set(None)
+        try:
+            await self._handle_message(
+                sender_id=str(getattr(user, "id", chat_id)),
+                chat_id=str(chat_id),
+                content=text,
+                metadata=meta,
+                is_dm=is_private,
+            )
+            inbound = _PUBLISHED_INBOUND.get()
+        finally:
+            _PUBLISHED_INBOUND.reset(published)
+        if inbound is not None and _message_prefetch_eligible(message, user, int(chat_id)):
             _mint_text_adapter_prefetch_eligible(inbound)
-        await self.bus.publish_inbound(inbound)
 
     async def _process_inbound_voice(
         self, message: object, chat_id: int, voice: object
