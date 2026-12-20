@@ -1288,6 +1288,120 @@ def _link_only_answer_backed(
     return all(word in _LINK_ANSWER_WORDS for word in _words(rest))
 
 
+_NO_LINKS_REPLY = "There are no links on this page."
+# Words that may introduce a title ("The page title is ..."); only a leading run is dropped.
+_TITLE_LEAD_WORDS = frozenset("a called heading is its named page the title titles was".split())
+_PAGE_TEXT_TOOLS = frozenset({"browser_open", "browser_read", "browser_prefetch", "browser_extract"})
+
+
+def _asks_title_and_links(user_text: str) -> bool:
+    """HEA-335: the user asked for both the page title and its links."""
+    # HEA-335: URL tokens (e.g. a "/title" path) are not part of the ask.
+    words = {
+        word.casefold()
+        for token in (user_text or "").split()
+        if not token.lstrip("(<[\"'`").casefold().startswith(("http://", "https://", "www."))
+        for word in _words(token)
+    }
+    return bool(words & {"title", "titles"}) and bool(words & {"link", "links"})
+
+
+def _record_page_block(rec: ToolResultRecord) -> tuple[str, str] | None:
+    block = _listed_link_block(rec.content or "")
+    if block is None and rec.name == "browser_open":
+        # browser_open prefixes its listing with "Opened <url>".
+        head, _sep, rest = (rec.content or "").partition("\n\n")
+        if head.startswith("Opened "):
+            block = _listed_link_block(rest)
+    return block
+
+
+def _current_page_words(
+    tool_results: Sequence[ToolResultRecord], page_observations: Sequence[PageObservation]
+) -> list[str]:
+    """Words (original case) of the last text shown from the page left open, else [].
+
+    Only records since the last browser_open count, so an earlier page (even one with the
+    same display URL) cannot supply a title, and the page left open must have shown text.
+    """
+    from hearth_nb.browser.content import browser_display_url
+
+    page = _current_page_url(page_observations)
+    if page is None or any(obs.outcome == "filtered" for obs in page_observations):
+        return []
+    last_open = max(
+        (i for i, obs in enumerate(page_observations) if obs.tool == "browser_open"), default=0
+    )
+    if not any(
+        obs.outcome == "text" and obs.text_chars > 0 for obs in page_observations[last_open:]
+    ):
+        return []
+    shown_page = browser_display_url(page).strip()
+    last_open_rec = max(
+        (i for i, rec in enumerate(tool_results) if rec.name == "browser_open"), default=0
+    )
+    words: list[str] = []
+    for rec in tool_results[last_open_rec:]:
+        if rec.name not in _PAGE_TEXT_TOOLS or rec.status != "ok":
+            continue
+        block = _record_page_block(rec)
+        if block is not None and block[0] == shown_page and _words(block[1]):
+            words = _words(block[1])
+    return words
+
+
+def _title_prefix_ends_cleanly(title_words: Sequence[str], page_words: Sequence[str]) -> bool:
+    """The title words are the start of the page text, in order."""
+    size = len(title_words)
+    if size == 0 or size > len(page_words):
+        return False
+    if [w.casefold() for w in page_words[:size]] != [w.casefold() for w in title_words]:
+        return False
+    return True
+
+
+def _title_with_no_links_answer(
+    text: str,
+    tool_results: Sequence[ToolResultRecord],
+    page_observations: Sequence[PageObservation],
+) -> str | None:
+    """HEA-335: keep a grounded title answer next to the zero-links answer, else None.
+
+    The reply (minus a trailing no-links sentence) must name no URL, mention no links, and
+    have the shape "[lead-in] <title>". The title must be the start of
+    the text shown from the page left open. Anything else fails closed to the plain
+    zero-links answer.
+    """
+    title_part = text.strip()
+    low = title_part.casefold()
+    said_no_links = False
+    for tail in (_NO_LINKS_REPLY.casefold(), _NO_LINKS_REPLY.casefold().rstrip(".")):
+        if low.endswith(tail):
+            title_part = title_part[: len(title_part) - len(tail)].rstrip().rstrip(".;,:").rstrip()
+            said_no_links = True
+            break
+    if not title_part or _reply_url_spans(title_part):
+        return None
+    raw = _words(title_part)
+    if any(word.casefold() in {"link", "links"} for word in raw):
+        return None
+    lead = 0
+    while lead < len(raw) and raw[lead].casefold() in _TITLE_LEAD_WORDS:
+        lead += 1
+    title = raw[lead:]
+    page_words = _current_page_words(tool_results, page_observations)
+    if not title or not page_words:
+        return None
+    if not _title_prefix_ends_cleanly(title, page_words):
+        return None
+    if said_no_links:
+        return text.strip()
+    result = title_part
+    if result[-1] not in ".!?":
+        result += "."
+    return f"{result} {_NO_LINKS_REPLY}"
+
+
 def verify_claimed_actions(
     user_text: str,
     reply: str,
@@ -1496,43 +1610,50 @@ def verify_claimed_actions(
         and last_browser.status == "ok"
         and last_browser.content == "No links found on the page."
     ):
-        return "There are no links on this page."
-    # HEA-282: a failed/refused browser_find_links (or one whose links were unavailable)
-    # records link_count 0 without listing the page, so only a find_links call that
-    # actually returned "No links found on the page." counts as zero links.
-    find_links_listed_zero = any(
-        rec.name == "browser_find_links"
-        and rec.status == "ok"
-        and rec.content == "No links found on the page."
-        for rec in tool_results
-    )
-    zero_links_observed = find_links_listed_zero and any(
-        obs.tool == "browser_find_links"
-        and obs.link_count == 0
-        and obs.outcome not in {"failed", "refused"}
-        for obs in page_observations
-    )
-    links_unavailable = any(
-        rec.name == "browser_find_links" and _lookup_result_failed(rec) for rec in tool_results
-    ) and not any(
-        rec.name == "browser_find_links" and not _lookup_result_failed(rec) for rec in tool_results
-    )
-    if links_unavailable and not browser_failed:
-        page_urls = {u for obs in page_observations for u in (obs.requested_url, obs.final_url)}
-        if any(
-            url.rstrip(".,);]") not in page_urls
-            for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
-        ):
-            # HEA-282: links were never listed, and a later successful browser_read does not
-            # back a link the reply names, so fail closed instead of passing the invented link.
-            corrections.append(("lookup", MSG_WEB, "browser_links_unavailable"))
-    if zero_links_observed and not any(obs.link_count > 0 for obs in page_observations):
-        page_urls = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
-        if any(
-            url.rstrip(".,);]") not in page_urls
-            for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
-        ):
-            corrections.append(("lookup", "There are no links on this page.", "browser_zero_links"))
+        # HEA-335: queue instead of returning, so corrections queued above are not dropped.
+        message = _NO_LINKS_REPLY
+        if _asks_title_and_links(user_text):
+            message = (
+                _title_with_no_links_answer(text, tool_results, page_observations) or message
+            )
+        corrections.append(("lookup", message, "browser_zero_links"))
+    else:
+        # HEA-282: a failed/refused browser_find_links (or one whose links were unavailable)
+        # records link_count 0 without listing the page, so only a find_links call that
+        # actually returned "No links found on the page." counts as zero links.
+        find_links_listed_zero = any(
+            rec.name == "browser_find_links"
+            and rec.status == "ok"
+            and rec.content == "No links found on the page."
+            for rec in tool_results
+        )
+        zero_links_observed = find_links_listed_zero and any(
+            obs.tool == "browser_find_links"
+            and obs.link_count == 0
+            and obs.outcome not in {"failed", "refused"}
+            for obs in page_observations
+        )
+        links_unavailable = any(
+            rec.name == "browser_find_links" and _lookup_result_failed(rec) for rec in tool_results
+        ) and not any(
+            rec.name == "browser_find_links" and not _lookup_result_failed(rec) for rec in tool_results
+        )
+        if links_unavailable and not browser_failed:
+            page_urls = {u for obs in page_observations for u in (obs.requested_url, obs.final_url)}
+            if any(
+                url.rstrip(".,);]") not in page_urls
+                for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
+            ):
+                # HEA-282: links were never listed, and a later successful browser_read does not
+                # back a link the reply names, so fail closed instead of passing the invented link.
+                corrections.append(("lookup", MSG_WEB, "browser_links_unavailable"))
+        if zero_links_observed and not any(obs.link_count > 0 for obs in page_observations):
+            page_urls = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
+            if any(
+                url.rstrip(".,);]") not in page_urls
+                for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
+            ):
+                corrections.append(("lookup", "There are no links on this page.", "browser_zero_links"))
     if page_observations and not any(
         obs.outcome == "text" and obs.text_chars > 0 for obs in page_observations
     ):

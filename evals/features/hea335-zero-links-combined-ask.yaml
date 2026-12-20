@@ -1,0 +1,70 @@
+# HEA-335: HEA-287 follow-ups for the zero-links answer.
+# Item 2: a combined "title and links" ask whose last browser action is a zero-link
+# browser_find_links keeps a grounded title next to "There are no links on this page.";
+# an invented title still fails closed to the plain zero-links answer, and a links-only
+# ask is unchanged. Item 1 (earlier queued corrections kept) is covered by
+# hearth-nb/tests/test_hea335_zero_links_followups.py.
+name: hea335-zero-links-combined-ask
+cases:
+  - name: hea335-title-and-links-keeps-grounded-title
+    inputs:
+      prompt: Open https://nolinks.example/ in your browser and tell me the title and links on the page.
+    metadata:
+      source: HEA-335
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        nolinks.example: '<title>Quarterly Report</title><h1>Quarterly Report</h1><p>Revenue grew.</p>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_read, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://nolinks.example/'}
+        browser_read: {}
+        browser_find_links: {}
+      mock_reply: The title is Quarterly Report. There are no links on this page.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_read, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: The title is Quarterly Report. There are no links on this page.
+  - name: hea335-title-and-links-invented-title-fails-closed
+    inputs:
+      prompt: Open https://nolinks.example/ in your browser and tell me the title and links on the page.
+    metadata:
+      source: HEA-335
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        nolinks.example: '<title>Quarterly Report</title><h1>Quarterly Report</h1><p>Revenue grew.</p>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_read, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://nolinks.example/'}
+        browser_read: {}
+        browser_find_links: {}
+      mock_reply: The title is Secret Plans.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_read, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: There are no links on this page.
+  - name: hea335-links-only-ask-still-answers-no-links
+    inputs:
+      prompt: Open https://nolinks.example/ in your browser and tell me what links are on the page.
+    metadata:
+      source: HEA-335
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        nolinks.example: '<title>Quarterly Report</title><h1>Quarterly Report</h1><p>Revenue grew.</p>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://nolinks.example/'}
+        browser_find_links: {}
+      mock_reply: The title is Quarterly Report.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: There are no links on this page.
