@@ -54,6 +54,48 @@ def _negated_lookup_left_to_model(text: str) -> bool:
     if len(clauses) < 2 or not cancels or cancels[0] == 0:
         return False
     return any(_LOOKUP_REQUEST_CUE.search(c) for c in clauses[: cancels[0]])
+
+
+# HEA-380: a private/internal place the user wants looked in (quoted spans are masked).
+_PRIVATE_SOURCE_REF = re.compile(
+    r"\b(?:internal|company|intranet)\s+(?:wiki|docs?|documents?|portal|site|intranet)\b"
+    r"|\b(?:employee|staff|company)\s+handbook\b"
+    r"|\b(?:in|on|from|through)\s+(?:(?:our|the|my|this)\s+)?(?:chat|conversation)\b"
+    r"|\b(?:search|check|look\w*|find)\s+(?:in\s+|through\s+)?(?:our|the|this|my)\s+(?:chat|conversation)\b"
+    r"|\b(?:in|on|from|through)\s+(?:my|our)\s+(?:[\w-]+\s+){0,2}"
+    r"(?:notes?|files?|e-?mails?|inbox|drive|desktop|downloads?|folders?|documents?|calendar)\b",
+    re.IGNORECASE,
+)
+# HEA-380: a private place named as the lookup location ("in the internal wiki"), as
+# opposed to a private-sounding topic ("internal wiki software").
+_PRIVATE_SOURCE_LOCATION = re.compile(
+    r"\b(?:in|on|from|through|inside|within)\s+(?:(?:the|our|my|your|this)\s+)?"
+    r"(?:(?:internal|company|employee|staff|team)\s+)?(?:wiki|intranet|handbook)\b"
+    r"|\b(?:search|check|look\w*|find)\s+(?:in\s+|through\s+)?(?:our|the|this|my)\s+(?:chat|conversation)\b"
+    r"|\b(?:in|on|from|through)\s+(?:(?:our|the|this)\s+)?(?:chat|conversation)\b"
+    r"|\b(?:in|on|from|through)\s+(?:my|our)\s+(?:[\w-]+\s+){0,2}"
+    r"(?:notes?|files?|e-?mails?|inbox|drive|desktop|downloads?|folders?|documents?|calendar)\b",
+    re.IGNORECASE,
+)
+_PUBLIC_WEB_PHRASE = re.compile(
+    r"\bon\s+the\s+(?:web|internet)\b|\b(?:search|check|look\w*|browse)\s+(?:on\s+)?the\s+(?:web|internet)\b"
+    r"|\bgoogle\b",
+    re.IGNORECASE,
+)
+
+
+def _private_source_referenced(text: str) -> bool:
+    return bool(_PRIVATE_SOURCE_REF.search(_unquoted_lookup(text)))
+
+
+def _private_target_on_router_failure(text: str) -> bool:
+    """HEA-380: fail closed when a private source is referenced without a clear public-web target."""
+    unquoted = _unquoted_lookup(text)
+    if _PRIVATE_SOURCE_LOCATION.search(unquoted):
+        return True
+    return _private_source_referenced(text) and not _PUBLIC_WEB_PHRASE.search(unquoted)
+
+
 from enum import Enum
 from typing import Any
 
@@ -586,6 +628,9 @@ async def resolve_turn_route(
             and web_lookup_override(stripped) is True
             and _EXPLICIT_WEB_LOOKUP.search(stripped)
             and not _LOOKUP_NEGATED.search(_unquoted_lookup(stripped))
+            # HEA-380: "Look it up on the web in the internal wiki" mixes web and a
+            # private source; let the model resolve the contradiction.
+            and not _private_source_referenced(stripped)
         ):
             return build_turn_route(user_text, det)
         if (
@@ -593,6 +638,7 @@ async def resolve_turn_route(
             and det == TurnIntent.WEB_RESEARCH
             and web_lookup_override(stripped) is True
             and not _LOOKUP_NEGATED.search(_unquoted_lookup(stripped))
+            and not _private_source_referenced(stripped)
         ):
             return build_turn_route(user_text, det)
         if mode in ("ollama", "hybrid"):
@@ -611,6 +657,9 @@ async def resolve_turn_route(
                     ollama_intent = TurnIntent.QUESTION_NO_TOOLS
             if ollama_intent is not None:
                 return build_turn_route(user_text, ollama_intent)
+        # HEA-380: the model router timed out or returned invalid/low-confidence JSON.
+        if det == TurnIntent.WEB_RESEARCH and _private_target_on_router_failure(stripped):
+            return build_turn_route(user_text, TurnIntent.QUESTION_NO_TOOLS)
         if mode == "hybrid":
             return build_turn_route(user_text, det)
         if mode == "ollama":
