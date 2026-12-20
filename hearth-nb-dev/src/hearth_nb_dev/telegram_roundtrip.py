@@ -562,6 +562,7 @@ def _parse_case(
             tool
             or expect_no_tools
             or require_trace
+            or expect_trace_model
             or document_path is not None
             or voice_path is not None
         ):

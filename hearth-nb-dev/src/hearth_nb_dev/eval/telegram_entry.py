@@ -181,6 +181,18 @@ def _register_nanobot_handlers(channel: Any) -> None:
 _OFFLINE_START_LOCK: Any = None
 
 
+_EVAL_HOME_LOCK: Any = None
+
+
+def _eval_home_lock() -> Any:
+    global _EVAL_HOME_LOCK
+    import asyncio
+
+    if _EVAL_HOME_LOCK is None:
+        _EVAL_HOME_LOCK = asyncio.Lock()
+    return _EVAL_HOME_LOCK
+
+
 def _offline_start_lock() -> Any:
     global _OFFLINE_START_LOCK
     import asyncio
@@ -193,8 +205,9 @@ def _offline_start_lock() -> Any:
 async def _start_offline_application(channel: Any, sent: list[str]) -> Any:
     """Run the production Hearth startup (which registers /why) on an offline app.
 
-    Only this channel instance is touched: its parent (nanobot) startup is swapped
-    on the instance for the duration of the call, so no process-wide patch is used.
+    Nanobot startup is reached through super(), so the parent class method is
+    wrapped briefly; the wrapper sends only this eval channel through the offline
+    startup and delegates every other channel to the real nanobot startup.
     The replacement builds the PTB Application with offline Bot API transports and
     registers nanobot's own handlers in nanobot's order.
     """
@@ -232,7 +245,14 @@ async def _start_offline_application(channel: Any, sent: list[str]) -> Any:
     # always restore it.
     async with _offline_start_lock():
         prev_start = TelegramChannel.__dict__["_start_app"]
-        TelegramChannel._start_app = _offline_parent_start  # type: ignore[method-assign]
+
+        async def _selective_parent_start(this: Any) -> None:
+            if this is channel:
+                await _offline_parent_start(this)
+            else:
+                await prev_start(this)
+
+        TelegramChannel._start_app = _selective_parent_start  # type: ignore[method-assign]
         try:
             # Production HearthTelegramChannel._start_app: edit guard, then the
             # badreply/traces/why CommandHandlers (why only when why_enabled()).
@@ -246,7 +266,14 @@ async def _dispatch_registered_command(channel: Any, prompt: str, sent: list[str
     """Deliver a command update through the channel's registered PTB handlers."""
     from telegram import Update
 
-    app = await _start_offline_application(channel, sent)
+    try:
+        app = await _start_offline_application(channel, sent)
+    except BaseException:
+        # Startup failed partway (e.g. registration raised): still shut the app down.
+        partial = getattr(channel, "_app", None)
+        if partial is not None:
+            await _shutdown_app(partial)
+        raise
     if app is None:
         return ""
     command = prompt.split(maxsplit=1)[0]
@@ -262,10 +289,14 @@ async def _dispatch_registered_command(channel: Any, prompt: str, sent: list[str
     try:
         await app.process_update(Update.de_json({"update_id": 1, "message": message}, app.bot))
     finally:
-        if app.running:
-            await app.stop()
-        await app.shutdown()
+        await _shutdown_app(app)
     return sent[-1] if len(sent) > before else ""
+
+
+async def _shutdown_app(app: Any) -> None:
+    if app.running:
+        await app.stop()
+    await app.shutdown()
 
 async def run_eval_telegram_turn(
     settings: Any,
@@ -280,60 +311,63 @@ async def run_eval_telegram_turn(
     from hearth_nb.documents.types import InboundDocument
     from hearth_nb.why_command import why_enabled
 
-    with _eval_telegram_home(work_dir):
-        async with _capturing_channel(settings) as (channel, tg_settings, sent):
-            chat_id = _EVAL_TG_CHAT_ID
-            if inbound_document is not None:
-                if not isinstance(inbound_document, InboundDocument):
-                    raise TypeError("inbound_document must be InboundDocument")
-                await channel._deliver_document_turn(  # noqa: SLF001
-                    str(chat_id), prompt, inbound_document
-                )
-            else:
+    # HEA-275: the HOME / token-lookup swap is process-global, so overlapping
+    # eval Telegram turns must not interleave their save/restore.
+    async with _eval_home_lock():
+        with _eval_telegram_home(work_dir):
+            async with _capturing_channel(settings) as (channel, tg_settings, sent):
+                chat_id = _EVAL_TG_CHAT_ID
+                if inbound_document is not None:
+                    if not isinstance(inbound_document, InboundDocument):
+                        raise TypeError("inbound_document must be InboundDocument")
+                    await channel._deliver_document_turn(  # noqa: SLF001
+                        str(chat_id), prompt, inbound_document
+                    )
+                else:
 
-                class _Chat:
-                    id = chat_id
-                    type = "private"
+                    class _Chat:
+                        id = chat_id
+                        type = "private"
 
-                class _User:
-                    id = chat_id
-                    username = None
-                    first_name = "Eval"
-                    is_bot = False  # HEA-333: synthetic eval sender is the private chat owner, a human.
+                    class _User:
+                        id = chat_id
+                        username = None
+                        first_name = "Eval"
+                        is_bot = False  # HEA-333: synthetic eval sender is the private chat owner, a human.
 
-                class _Message:
-                    message_id = 1
-                    # Module constant, not the local: a class body can't read
-                    # an enclosing function's local it also assigns (HEA-221).
-                    chat_id = _EVAL_TG_CHAT_ID
-                    chat = _Chat()
-                    text = prompt
+                    class _Message:
+                        message_id = 1
+                        # Module constant, not the local: a class body can't read
+                        # an enclosing function's local it also assigns (HEA-221).
+                        chat_id = _EVAL_TG_CHAT_ID
+                        chat = _Chat()
+                        text = prompt
 
-                    async def reply_text(self, text: str) -> None:
-                        sent.append(text)
+                        async def reply_text(self, text: str) -> None:
+                            sent.append(text)
 
-                message = _Message()
-                update = SimpleNamespace(
-                    message=message,
-                    effective_message=message,
-                    effective_chat=message.chat,
-                    effective_user=_User(),
-                )
-                if prompt.split(maxsplit=1)[:1] == ["/why"] and why_enabled():
-                    # HEA-275: dispatch through the production PTB command
-                    # registration (HearthTelegramChannel._start_app adds
-                    # CommandHandler("why", ...)), so a removed or miswired
-                    # registration fails the /why cases instead of passing.
-                    return await _dispatch_registered_command(channel, prompt, sent)
-                await accept_telegram_update(channel, update)
-                if channel.bus.inbound.empty():
-                    return ""
-                message = await channel.bus.consume_inbound()
-                await deliver_turn(
-                    channel,
-                    tg_settings,
-                    _EVAL_TG_TOKEN,
-                    message,
-                    prior_messages=prior_messages,
-                )
-            return sent[-1] if sent else ""
+                    message = _Message()
+                    update = SimpleNamespace(
+                        message=message,
+                        effective_message=message,
+                        effective_chat=message.chat,
+                        effective_user=_User(),
+                    )
+                    if prompt.split(maxsplit=1)[:1] == ["/why"] and why_enabled():
+                        # HEA-275: dispatch through the production PTB command
+                        # registration (HearthTelegramChannel._start_app adds
+                        # CommandHandler("why", ...)), so a removed or miswired
+                        # registration fails the /why cases instead of passing.
+                        return await _dispatch_registered_command(channel, prompt, sent)
+                    await accept_telegram_update(channel, update)
+                    if channel.bus.inbound.empty():
+                        return ""
+                    message = await channel.bus.consume_inbound()
+                    await deliver_turn(
+                        channel,
+                        tg_settings,
+                        _EVAL_TG_TOKEN,
+                        message,
+                        prior_messages=prior_messages,
+                    )
+                return sent[-1] if sent else ""
