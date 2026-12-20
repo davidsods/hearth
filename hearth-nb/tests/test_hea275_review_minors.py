@@ -53,20 +53,27 @@ def _run_why(settings: Any, tmp_path: Path) -> str:
 def test_why_eval_turn_uses_registered_command_handler(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from hearth_nb_dev.eval import telegram_entry
+    from nanobot.channels.telegram.runtime import TelegramChannel
 
     monkeypatch.setenv("HEARTH_NB_WHY_ENABLED", "1")
+    parent_start = TelegramChannel.__dict__["_start_app"]
     reply = _run_why(_why_settings(tmp_path), tmp_path)
     assert reply == "No prior reply in this chat yet."
+    # The offline startup swap is restored afterwards.
+    assert TelegramChannel.__dict__["_start_app"] is parent_start
 
-    # Calling the handler directly must no longer be how /why is delivered.
-    async def _direct(*_a: Any, **_k: Any) -> None:
-        raise AssertionError("/why must go through command registration")
-
+    # The registered handler is what answers: wrapping it changes the reply,
+    # which a direct call that bypassed registration would not show.
     from hearth_nb.channels.telegram import HearthTelegramChannel
 
-    monkeypatch.setattr(HearthTelegramChannel, "_hearth_on_why", _direct)
-    assert telegram_entry is not None
+    registered = HearthTelegramChannel._hearth_on_why
+
+    async def _wrapped(self: Any, update: Any, context: Any) -> None:
+        await registered(self, update, context)
+        await update.effective_message.reply_text("registered-handler-marker")
+
+    monkeypatch.setattr(HearthTelegramChannel, "_hearth_on_why", _wrapped)
+    assert _run_why(_why_settings(tmp_path), tmp_path) == "registered-handler-marker"
 
 
 def test_why_eval_turn_fails_when_registration_is_removed(
@@ -195,7 +202,7 @@ def test_trace_model_assertion_passes_for_nanbeige(tmp_path: Path) -> None:
     assert _grade(tmp_path, {"model": "nanbeige/Nanbeige4.3-3B:q6_k", "spans": []}) == []
     assert _grade(
         tmp_path,
-        {"model": "", "spans": [{"kind": "model", "model": "Nanbeige4.3-3B"}]},
+        {"model": "", "spans": [{"kind": "model", "attrs": {"model": "Nanbeige4.3-3B"}}]},
     ) == []
 
 
@@ -206,8 +213,19 @@ def test_trace_model_assertion_fails_for_other_or_missing_model(tmp_path: Path) 
     assert failures and "records no model" in failures[0]
     failures = _grade(
         tmp_path,
-        {"model": "nanbeige/Nanbeige4.3-3B:q6_k", "spans": [{"kind": "model", "model": "llama3.2"}]},
+        {
+            "model": "nanbeige/Nanbeige4.3-3B:q6_k",
+            "spans": [{"kind": "model", "attrs": {"model": "gpt-oss:20b"}}],
+        },
     )
-    assert failures and "llama3.2" in failures[0]
+    assert failures and "gpt-oss:20b" in failures[0]
+    failures = _grade(
+        tmp_path,
+        {
+            "model": "",
+            "spans": [{"kind": "model", "attrs": {"response_model": "nanbeige/Nanbeige4.3-3B"}}],
+        },
+    )
+    assert failures == []
     failures = _grade(tmp_path, None)
     assert failures and "no HEA-77 trace" in failures[0]

@@ -691,8 +691,11 @@ def traced_models(trace: dict[str, Any]) -> list[str]:
     for span in trace.get("spans") or []:
         if not isinstance(span, dict) or str(span.get("kind") or "") != "model":
             continue
+        # Persisted spans keep the summarized model fields under attrs;
+        # accept top-level keys too for traces that were flattened.
+        attrs = span.get("attrs") if isinstance(span.get("attrs"), dict) else {}
         for key in ("model", "response_model"):
-            value = str(span.get(key) or "").strip()
+            value = str(attrs.get(key) or span.get(key) or "").strip()
             if value and value not in models:
                 models.append(value)
     return models

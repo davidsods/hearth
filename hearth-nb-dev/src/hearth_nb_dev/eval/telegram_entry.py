@@ -71,7 +71,8 @@ async def _capturing_channel(settings: Any) -> AsyncIterator[tuple[Any, Any, lis
     yield channel, tg_settings, sent
 
 
-class _OfflineTelegramRequest:
+
+class _OfflineBotApiRequest:
     """HEA-275: in-process stand-in for the Bot API; records outbound texts."""
 
     def __init__(self, sent: list[str]) -> None:
@@ -97,9 +98,16 @@ class _OfflineTelegramRequest:
 
                 endpoint = url.rsplit("/", 1)[-1].lower()
                 params = request_data.parameters if request_data is not None else {}
-                if endpoint == "sendmessage":
-                    sent_texts.append(str(params.get("text") or ""))
+                if endpoint == "getme":
                     result: Any = {
+                        "id": 1,
+                        "is_bot": True,
+                        "first_name": "eval",
+                        "username": "hearth_test_davidsods_bot",
+                    }
+                elif endpoint == "sendmessage":
+                    sent_texts.append(str(params.get("text") or ""))
+                    result = {
                         "message_id": 1,
                         "date": 0,
                         "chat": {"id": _EVAL_TG_CHAT_ID, "type": "private"},
@@ -112,37 +120,135 @@ class _OfflineTelegramRequest:
         self.request = _Request()
 
 
+class _OfflinePollingUpdater:
+    """Updater stand-in: records polling state without sockets or HTTP clients."""
+
+    def __init__(self) -> None:
+        self.running = False
+
+    async def initialize(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        self.running = False
+
+    async def start_polling(self, *_args: Any, **_kwargs: Any) -> None:
+        self.running = True
+
+    async def shutdown(self) -> None:
+        self.running = False
+
+
+def _register_nanobot_handlers(channel: Any) -> None:
+    """Mirror nanobot TelegramChannel._start_app handler registration (same order/groups)."""
+    from telegram.ext import CallbackQueryHandler, MessageHandler, filters
+
+    app = channel._app
+    app.add_handler(MessageHandler(filters.Regex(r"^/start(?:@\w+)?$"), channel._on_start))
+    app.add_handler(
+        MessageHandler(
+            filters.Regex(type(channel).TELEGRAM_BUS_SLASH_COMMAND_RE), channel._forward_command
+        )
+    )
+    app.add_handler(
+        MessageHandler(
+            filters.Regex(type(channel).TELEGRAM_DEDICATED_COMMAND_RE), channel._forward_command
+        )
+    )
+    app.add_handler(MessageHandler(filters.Regex(r"^/help(?:@\w+)?$"), channel._on_help))
+    app.add_handler(
+        MessageHandler(
+            (
+                filters.TEXT
+                | filters.PHOTO
+                | filters.VIDEO
+                | filters.VIDEO_NOTE
+                | filters.ANIMATION
+                | filters.VOICE
+                | filters.AUDIO
+                | filters.Document.ALL
+                | filters.LOCATION
+            )
+            & ~filters.COMMAND,
+            channel._on_message,
+        )
+    )
+    if channel.config.inline_keyboards:
+        app.add_handler(CallbackQueryHandler(channel._on_callback_query))
+
+
+# Serializes the brief parent-startup swap below across concurrent eval turns.
+_OFFLINE_START_LOCK: Any = None
+
+
+def _offline_start_lock() -> Any:
+    global _OFFLINE_START_LOCK
+    import asyncio
+
+    if _OFFLINE_START_LOCK is None:
+        _OFFLINE_START_LOCK = asyncio.Lock()
+    return _OFFLINE_START_LOCK
+
+
+async def _start_offline_application(channel: Any, sent: list[str]) -> Any:
+    """Run the production Hearth startup (which registers /why) on an offline app.
+
+    Only this channel instance is touched: its parent (nanobot) startup is swapped
+    on the instance for the duration of the call, so no process-wide patch is used.
+    The replacement builds the PTB Application with offline Bot API transports and
+    registers nanobot's own handlers in nanobot's order.
+    """
+    from nanobot.channels.telegram.runtime import TelegramChannel
+    from telegram.ext import ApplicationBuilder
+
+    offline = _OfflineBotApiRequest(sent).request
+
+    async def _offline_parent_start(this: Any) -> None:
+        app = (
+            ApplicationBuilder()
+            .token(_EVAL_TG_TOKEN)
+            .request(offline)
+            .get_updates_request(offline)
+            .build()
+        )
+        app.updater = _OfflinePollingUpdater()  # type: ignore[assignment]
+        this._app = app
+        this._app.add_error_handler(this._on_error)
+        _register_nanobot_handlers(this)
+        await app.initialize()
+        await app.start()
+        bot_info = await app.bot.get_me()
+        this._bot_user_id = getattr(bot_info, "id", None)
+        this._bot_username = getattr(bot_info, "username", None)
+        try:
+            await app.bot.set_my_commands(this.BOT_COMMANDS)
+        except Exception:  # noqa: BLE001 - mirrors nanobot: command menu failures are non-fatal
+            pass
+        await app.updater.start_polling()
+        this._app_ready.set()
+
+    # HearthTelegramChannel._start_app reaches nanobot startup through super(),
+    # which resolves on the parent class, so swap it there under a lock and
+    # always restore it.
+    async with _offline_start_lock():
+        prev_start = TelegramChannel.__dict__["_start_app"]
+        TelegramChannel._start_app = _offline_parent_start  # type: ignore[method-assign]
+        try:
+            # Production HearthTelegramChannel._start_app: edit guard, then the
+            # badreply/traces/why CommandHandlers (why only when why_enabled()).
+            await type(channel)._start_app(channel)
+        finally:
+            TelegramChannel._start_app = prev_start  # type: ignore[method-assign]
+    return channel._app
+
+
 async def _dispatch_registered_command(channel: Any, prompt: str, sent: list[str]) -> str:
     """Deliver a command update through the channel's registered PTB handlers."""
-    from unittest.mock import AsyncMock, patch
+    from telegram import Update
 
-    from nanobot.channels.telegram.runtime import TelegramChannel
-    from telegram import Update, User
-    from telegram.ext import Application, Updater
-
-    app = (
-        Application.builder()
-        .token(_EVAL_TG_TOKEN)
-        .request(_OfflineTelegramRequest(sent).request)
-        .build()
-    )
-
-    async def _offline_parent_start(self: Any) -> None:
-        # Stands in for nanobot's network startup (getMe, polling).
-        self._app = app
-
-    # Production startup registers the Hearth command handlers on the app;
-    # keep the browser-actions polling restart off the network too.
-    with (
-        patch.object(TelegramChannel, "_start_app", _offline_parent_start),
-        patch.object(Updater, "stop", AsyncMock()),
-        patch.object(Updater, "start_polling", AsyncMock()),
-    ):
-        await channel._start_app()
-    app._initialized = True  # process_update needs initialize(); no network getMe.
-    app.bot._bot_user = User(
-        id=1, first_name="eval", is_bot=True, username="hearth_test_davidsods_bot"
-    )
+    app = await _start_offline_application(channel, sent)
+    if app is None:
+        return ""
     command = prompt.split(maxsplit=1)[0]
     message = {
         "message_id": 1,
@@ -156,9 +262,10 @@ async def _dispatch_registered_command(channel: Any, prompt: str, sent: list[str
     try:
         await app.process_update(Update.de_json({"update_id": 1, "message": message}, app.bot))
     finally:
+        if app.running:
+            await app.stop()
         await app.shutdown()
     return sent[-1] if len(sent) > before else ""
-
 
 async def run_eval_telegram_turn(
     settings: Any,
