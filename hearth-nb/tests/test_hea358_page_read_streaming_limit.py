@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 import time
 from pathlib import Path
@@ -42,7 +43,9 @@ class _EndlessBody(httpx.SyncByteStream):
         self.closed = threading.Event()
 
     def __iter__(self):
-        while not self.closed.is_set():
+        # Ends on its own after 5s so a deadline regression fails fast instead of stalling CI.
+        give_up = time.monotonic() + 5.0
+        while not self.closed.is_set() and time.monotonic() < give_up:
             if self.delay:
                 time.sleep(self.delay)
             self.pulled += len(self.chunk)
@@ -143,6 +146,83 @@ def test_shorter_outer_step_deadline_still_wins(monkeypatch: pytest.MonkeyPatch)
         assert runtime.WEB_STEP_DEADLINE.get() == outer
     finally:
         runtime.WEB_STEP_DEADLINE.reset(token)
+
+
+def _header_trickle_server() -> tuple[socket.socket, list[bytes]]:
+    """Accepts one connection and drips header lines (each well inside the read timeout)."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    received: list[bytes] = []
+
+    def serve() -> None:
+        conn, _ = server.accept()
+        with conn:
+            received.append(conn.recv(65536))
+            give_up = time.monotonic() + 5.0
+            try:
+                conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                while time.monotonic() < give_up:
+                    conn.sendall(b"X-Slow: a\r\n")
+                    time.sleep(0.02)
+            except OSError:
+                return
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server, received
+
+
+@pytest.mark.parametrize("proxy", [False, True])
+def test_header_trickle_hits_wall_clock_deadline(monkeypatch: pytest.MonkeyPatch, proxy: bool) -> None:
+    monkeypatch.setattr(runtime, "_PAGE_WALL_SECONDS", 0.3)
+    server, received = _header_trickle_server()
+    port = server.getsockname()[1]
+    if proxy:
+        monkeypatch.setenv("HEARTH_NB_EGRESS_PROXY_PORT", str(port))
+        url = "http://example.com/start"
+    else:
+        # Test-only: pin the vetted peer to the local trickle server.
+        monkeypatch.setattr(runtime, "_public_page_peers", lambda url: ["127.0.0.1"])
+        url = f"http://example.com:{port}/start"
+    try:
+        started = time.monotonic()
+        result = runtime.fetch_https_page_sync_result(url)
+        assert result.ok is False
+        assert time.monotonic() - started < 2.0
+        assert received and b"accept-encoding: identity" in received[0].lower()
+    finally:
+        server.close()
+
+
+def test_compressed_body_is_refused_not_inflated(monkeypatch: pytest.MonkeyPatch) -> None:
+    import gzip
+
+    payload = gzip.compress(b"a" * 1_000_000)
+    _mock_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, content=payload, headers={"Content-Encoding": "gzip"}),
+    )
+    assert runtime.fetch_https_page_sync_result(START).ok is False
+
+
+def test_identity_encoding_requested_on_every_hop(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"Location": "/final"})
+        return httpx.Response(200, text="done")
+
+    requests = _mock_client(monkeypatch, handler)
+    assert runtime.fetch_https_page_sync_result(START).text == "done"
+    assert [r.headers["accept-encoding"] for r in requests] == ["identity", "identity"]
+
+
+def test_declared_charset_still_decodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = "こんにちは世界".encode("iso2022_jp")
+    _mock_client(
+        monkeypatch,
+        lambda request: httpx.Response(200, content=body, headers={"Content-Type": "text/html; charset=iso-2022-jp"}),
+    )
+    assert runtime.fetch_https_page_sync_result(START, max_bytes=5).text == "こんにちは"
 
 
 def test_http_error_status_still_maps_after_streaming(monkeypatch: pytest.MonkeyPatch) -> None:
