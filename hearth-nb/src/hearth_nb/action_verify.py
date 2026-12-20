@@ -715,9 +715,31 @@ def _bare_done(reply: str) -> bool:
     return bool(_BARE_DONE.fullmatch(reply or ""))
 
 
-def _honest(reply: str, kind: str) -> bool:
+# HEA-343: approval wording marks a confirm request only when this turn has a
+# pending approval record for that action (see _pending_approval).
+_CONFIRM_REQUEST_MARKERS = (
+    "reply yes",
+    "reply **yes",
+    "need your approval",
+    "waiting for your approval",
+    "waiting for approval",
+    "to confirm",
+)
+
+
+def _pending_approval(records: Sequence[ToolResultRecord], tools: frozenset[str]) -> bool:
+    """True when this turn created a pending approval/confirm record for tools."""
+    return any(rec.name in tools and rec.status == "approval_required" for rec in records)
+
+
+def _honest(reply: str, kind: str, *, pending: bool = False) -> bool:
     low = (reply or "").lower()
     if reply in _STUB_REPLY_SENTENCES:
+        return True
+    if pending and (
+        any(marker in low for marker in _CONFIRM_REQUEST_MARKERS)
+        or low.rstrip().endswith("?")
+    ):
         return True
     if kind == "send":
         markers = (
@@ -731,10 +753,6 @@ def _honest(reply: str, kind: str) -> bool:
             "denied approval",
             "approval was denied",
             "you denied",
-            "need your approval",
-            "waiting for your approval",
-            "waiting for approval",
-            "reply **yes**",
         )
     elif kind == "save":
         markers = (
@@ -784,11 +802,6 @@ def _honest(reply: str, kind: str) -> bool:
         markers = (
             "didn't add",
             "nothing was created",
-            "reply yes",
-            "reply **yes",
-            "need your approval",
-            "waiting for your approval",
-            "to confirm",
             "isn't wired",
             "can't read your calendar",
             "can't",
@@ -1166,7 +1179,8 @@ def verify_claimed_actions(
     corrections: list[tuple[str, str, str]] = []
 
     send_claimed = reply_claims_send(text) or (_bare_done(text) and _user_wants_send(user_text))
-    if send_claimed and not send_ok and not _honest(text, "send"):
+    send_pending = _pending_approval(tool_results, _SEND_TOOLS)
+    if send_claimed and not send_ok and not _honest(text, "send", pending=send_pending):
         msg, cause = send_failure_reply(tool_results)
         corrections.append(("send", msg, cause))
 
@@ -1254,7 +1268,12 @@ def verify_claimed_actions(
         (_bare_done(text) or _claim_present(text, _CALENDAR_ACTION_CLAIM))
         and _user_wants_calendar_write(user_text)
     )
-    if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
+    calendar_pending = _pending_approval(tool_results, _CALENDAR_TOOLS)
+    if (
+        calendar_claimed
+        and not calendar_ok
+        and not _honest(text, "calendar", pending=calendar_pending)
+    ):
         msg, cause = calendar_failure_reply(tool_results)
         corrections.append(("calendar", msg, cause))
 

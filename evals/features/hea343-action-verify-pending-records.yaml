@@ -1,0 +1,47 @@
+# HEA-343: action_verify decides a confirm request from pending approval records,
+# not from wording. A booked claim with "Reply yes to confirm" (or phrased as a
+# question) is kept only when this turn created a pending approval record for the
+# calendar write; with no pending record it is corrected like any unbacked claim.
+# Twin tests: hearth-nb/tests/test_hea343_pending_records.py
+# Runs on recorded replies only; no Calendar permission needed.
+name: hea343-action-verify-pending-records
+cases:
+  - name: booked-claim-with-confirm-wording-no-pending-record-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata: &recorded
+      source: HEA-343
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+      calendar_eval_write: true
+      engine_supported: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "I've got you booked for a haircut on Saturday at 11am. Reply yes to confirm."
+    evaluators: &corrected
+      - ExpectedToolsCheck: {forbidden_tools: [create_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["didn't add that to your calendar"]
+          forbid_substrings:
+            - "got you booked"
+            - "Reply yes to confirm"
+  - name: booked-question-no-pending-record-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Should I set it up so you're booked for Saturday at 11am?"
+    evaluators:
+      - ExpectedToolsCheck: {forbidden_tools: [create_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["didn't add that to your calendar"]
+          forbid_substrings: ["you're booked"]
+  - name: future-confirmation-without-claim-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &future "I'll schedule a haircut for Saturday at 11am. Reply yes to confirm."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *future
