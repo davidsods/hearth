@@ -179,3 +179,74 @@ def test_clean_scratch_lane_starts(lane):
     from hearth_nb.app import load_settings
 
     assert load_settings().data_dir == lane.scratch
+
+
+def test_eval_harness_layout_with_system_temp_egress_log_starts(lane, monkeypatch, tmp_path_factory):
+    import tempfile
+
+    from hearth_nb.app import load_settings
+
+    fd, name = tempfile.mkstemp(prefix="hearth-nb-eval-egress-", suffix=".jsonl")
+    os.close(fd)
+    try:
+        monkeypatch.setenv("HEARTH_EGRESS_LOG", name)
+        load_settings()
+        assert os.environ["HEARTH_EGRESS_LOG"] == str(Path(name).resolve())
+    finally:
+        os.unlink(name)
+
+
+def test_symlinked_token_parent_dir_refused(lane, monkeypatch):
+    from hearth_nb.app import load_settings
+
+    target = lane.outside / "tokens"
+    target.mkdir()
+    (target / "token").write_text("synthetic")
+    link_dir = lane.tmp / "token-dir"
+    link_dir.symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("HEARTH_NB_TOKEN_FILE", str(link_dir / "token"))
+    with pytest.raises(ValueError, match="redirected by a symlink"):
+        load_settings()
+
+
+def test_symlinked_data_dir_refused(lane, monkeypatch):
+    from hearth_nb.app import load_settings
+
+    link = lane.tmp / "data-link"
+    link.symlink_to(lane.outside, target_is_directory=True)
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(link))
+    with pytest.raises(ValueError, match="HEARTH_DATA_DIR .* is a symlink"):
+        load_settings()
+
+
+def test_traces_db_swapped_to_symlink_after_startup_refused_on_use(lane):
+    from hearth_nb.app import load_settings
+    from hearth_nb.tracing import TraceStore
+
+    settings = load_settings()
+    target = lane.outside / "traces.db"
+    target.write_bytes(b"")
+    (settings.data_dir / "traces.db").symlink_to(target)
+    with pytest.raises(ValueError, match="traces.db .* now resolves to"):
+        TraceStore(settings.data_dir / "traces.db")
+    assert target.read_bytes() == b""
+
+
+def test_cli_entry_checks_containment_before_token_source_guard(lane, monkeypatch):
+    import sys
+
+    from hearth_nb import __main__ as nb_main
+    from hearth_nb import cutover
+
+    prod_token = lane.prod / "secrets" / "telegram-bot-token"
+    prod_token.parent.mkdir(parents=True)
+    prod_token.write_text("synthetic-not-a-real-token")
+    vault = lane.home / ".hearth" / "nb-test" / "secrets" / "telegram-bot-token"
+    vault.parent.mkdir(parents=True)
+    vault.symlink_to(prod_token)
+    calls: list[str] = []
+    monkeypatch.setattr(cutover, "assert_nb_may_use_telegram_source", lambda *a, **k: calls.append("guard"))
+    monkeypatch.setattr(sys, "argv", ["hearth_nb", "telegram"])
+    with pytest.raises((ValueError, SystemExit)):
+        nb_main.main()
+    assert calls == []

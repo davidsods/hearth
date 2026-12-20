@@ -213,6 +213,9 @@ class TraceStore:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        from hearth_nb.research_fixture import recheck_research_fixture_path
+
+        recheck_research_fixture_path(self.path, label="traces.db")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=5.0)
