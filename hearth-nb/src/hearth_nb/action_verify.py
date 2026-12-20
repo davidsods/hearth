@@ -1113,21 +1113,92 @@ def _log_correction(kinds: list[str], cause: str, records: Sequence[ToolResultRe
 
 
 
-_LISTED_LINK_ROW = re.compile(r"^- (?P<label>.*?): (?P<href>https?://\S+)$")
-_LISTED_LINK_BLOCK = re.compile(
-    r"\AContent from (?P<page>\S+):\n\n"
-    r"HEARTH_UNTRUSTED_PAGE_START:[0-9a-f]+\n(?P<body>.*)\nHEARTH_UNTRUSTED_PAGE_END:[0-9a-f]+\Z",
-    re.DOTALL,
-)
-_REPLY_URL = re.compile(r"""https?://[^\s<>"'`]+""", re.IGNORECASE)
+_LINK_START = "HEARTH_UNTRUSTED_PAGE_START:"
+_LINK_END = "HEARTH_UNTRUSTED_PAGE_END:"
+_HEX = frozenset("0123456789abcdef")
+_URL_STOP = frozenset("<>\"'`")
+
 _LINK_TOOLS = frozenset({"browser_find_links", "browser_read"})
-_WORD = re.compile(r"[^\W_]+")
 # Words a reply may use besides the URLs and labels of links the page listing showed.
 _LINK_ANSWER_WORDS = frozenset(
     "a an and are as at below by for found from here i in is it its link links list listed of on "
     "or page pages see that the there these this to with you your".split()
 )
 _PAGE_OPEN_TOOLS = frozenset({"browser_open", "browser_prefetch"})
+
+
+def _is_hex(token: str) -> bool:
+    return bool(token) and all(ch in _HEX for ch in token)
+
+
+def _listed_link_block(content: str) -> tuple[str, str] | None:
+    """Page and body of a complete link listing "Content from <page>:\n\n<nonce block>", else None."""
+    lines = content.strip().split("\n")
+    if len(lines) < 5 or lines[1] != "" or not lines[0].startswith("Content from "):
+        return None
+    if not lines[0].endswith(":"):
+        return None
+    page = lines[0][len("Content from ") : -1]
+    if not page or any(ch.isspace() for ch in page):
+        return None
+    start, end = lines[2], lines[-1]
+    if not start.startswith(_LINK_START) or not end.startswith(_LINK_END):
+        return None
+    nonce = start[len(_LINK_START) :]
+    if not _is_hex(nonce) or end[len(_LINK_END) :] != nonce:
+        return None
+    return page, "\n".join(lines[3:-1])
+
+
+def _listed_link_row(line: str) -> tuple[str, str] | None:
+    """Label and href of a listing row "- <label>: <href>", else None."""
+    if not line.startswith("- "):
+        return None
+    rest = line[2:]
+    pos = rest.find(": ")
+    while pos != -1:
+        href = rest[pos + 2 :]
+        if href.startswith(("http://", "https://")) and href not in {"http://", "https://"} \
+                and not any(ch.isspace() for ch in href):
+            return rest[:pos], href
+        pos = rest.find(": ", pos + 1)
+    return None
+
+
+def _reply_url_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of http(s) URLs in a reply, ending at whitespace or <>"'` ."""
+    spans: list[tuple[int, int]] = []
+    low = text.lower()
+    i = 0
+    while (start := _next_url_start(low, i)) is not None:
+        scheme = 8 if low.startswith("https://", start) else 7
+        end = start + scheme
+        while end < len(text) and not text[end].isspace() and text[end] not in _URL_STOP:
+            end += 1
+        if end > start + scheme:
+            spans.append((start, end))
+        i = max(end, start + 1)
+    return spans
+
+
+def _next_url_start(low: str, i: int) -> int | None:
+    found = [p for p in (low.find("http://", i), low.find("https://", i)) if p != -1]
+    return min(found) if found else None
+
+
+def _words(text: str) -> list[str]:
+    """Maximal runs of letters and digits (underscore separates words)."""
+    words: list[str] = []
+    current: list[str] = []
+    for ch in text:
+        if ch.isalnum():
+            current.append(ch)
+        elif current:
+            words.append("".join(current))
+            current = []
+    if current:
+        words.append("".join(current))
+    return words
 
 
 def _reply_url(token: str, text: str) -> str:
@@ -1187,24 +1258,30 @@ def _link_only_answer_backed(
     for rec in tool_results[last_open + 1 :]:
         if rec.name not in _LINK_TOOLS or rec.status != "ok":
             continue
-        block = _LISTED_LINK_BLOCK.match((rec.content or "").strip())
-        if block is None or block["page"] != shown_page:
+        block = _listed_link_block(rec.content or "")
+        if block is None or block[0] != shown_page:
             continue
-        for line in block["body"].splitlines():
-            if match := _LISTED_LINK_ROW.match(line):
-                listed[match["href"]] = match["label"]
+        for line in block[1].splitlines():
+            if (row := _listed_link_row(line)) is not None:
+                listed[row[1]] = row[0]
     if not listed:
         return False
-    tokens = _REPLY_URL.findall(text)
-    urls = [_reply_url(token, text) for token in tokens]
+    spans = _reply_url_spans(text)
+    urls = [_reply_url(text[a:b], text) for a, b in spans]
     if not urls or not all(url in listed for url in urls):
         return False
-    rest = _REPLY_URL.sub(" ", text).casefold()
+    parts: list[str] = []
+    cursor = 0
+    for a, b in spans:
+        parts.extend((text[cursor:a], " "))
+        cursor = b
+    parts.append(text[cursor:])
+    rest = "".join(parts).casefold()
     for url in urls:
         label = listed[url].casefold()
         if label and label != "(link)":
             rest = rest.replace(label, " ")
-    return all(word in _LINK_ANSWER_WORDS for word in _WORD.findall(rest))
+    return all(word in _LINK_ANSWER_WORDS for word in _words(rest))
 
 
 def verify_claimed_actions(
