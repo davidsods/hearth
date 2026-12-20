@@ -60,10 +60,10 @@ def _negated_lookup_left_to_model(text: str) -> bool:
 _PRIVATE_SOURCE_REF = re.compile(
     r"\b(?:internal|company|intranet)\s+(?:wiki|docs?|documents?|portal|site|intranet)\b"
     r"|\b(?:employee|staff|company)\s+handbook\b"
-    r"|\b(?:in|on|from|through)\s+(?:(?:our|the|my|this)\s+)?(?:chat|conversation)\b"
+    r"|\b(?:in|on|from|through)\s+(?:our|the|my|this)\s+(?:chat|conversation)\b"
     r"|\b(?:search|check|look\w*|find)\s+(?:in\s+|through\s+)?(?:our|the|this|my)\s+(?:chat|conversation)\b"
     r"|\b(?:in|on|from|through)\s+(?:my|our)\s+(?:[\w-]+\s+){0,2}"
-    r"(?:notes?|files?|e-?mails?|inbox|drive|desktop|downloads?|folders?|documents?|calendar)\b",
+    r"(?:notes?|files?|e-?mails?|inbox|drive|desktop|downloads?|folders?|documents?|calendar|wiki)\b",
     re.IGNORECASE,
 )
 # HEA-380: a private place named as the lookup location ("in the internal wiki"), as
@@ -71,8 +71,10 @@ _PRIVATE_SOURCE_REF = re.compile(
 _PRIVATE_SOURCE_LOCATION = re.compile(
     r"\b(?:in|on|from|through|inside|within)\s+(?:(?:the|our|my|your|this)\s+)?"
     r"(?:(?:internal|company|employee|staff|team)\s+)?(?:wiki|intranet|handbook)\b"
+    r"|\b(?:in|on|from|through|inside|within)\s+(?:(?:the|our|my|your)\s+)?"
+    r"(?:internal|company)\s+(?:docs?|documents?|portal|site)\b"
     r"|\b(?:search|check|look\w*|find)\s+(?:in\s+|through\s+)?(?:our|the|this|my)\s+(?:chat|conversation)\b"
-    r"|\b(?:in|on|from|through)\s+(?:(?:our|the|this)\s+)?(?:chat|conversation)\b"
+    r"|\b(?:in|on|from|through)\s+(?:our|the|my|this)\s+(?:chat|conversation)\b"
     r"|\b(?:in|on|from|through)\s+(?:my|our)\s+(?:[\w-]+\s+){0,2}"
     r"(?:notes?|files?|e-?mails?|inbox|drive|desktop|downloads?|folders?|documents?|calendar)\b",
     re.IGNORECASE,
@@ -85,7 +87,8 @@ _PUBLIC_WEB_PHRASE = re.compile(
 
 
 def _private_source_referenced(text: str) -> bool:
-    return bool(_PRIVATE_SOURCE_REF.search(_unquoted_lookup(text)))
+    unquoted = _unquoted_lookup(text)
+    return bool(_PRIVATE_SOURCE_REF.search(unquoted) or _PRIVATE_SOURCE_LOCATION.search(unquoted))
 
 
 def _private_target_on_router_failure(text: str) -> bool:

@@ -104,3 +104,39 @@ def test_deterministic_mode_unchanged(text: str, monkeypatch: pytest.MonkeyPatch
 
     assert _route(text, "deterministic") == classify_turn_intent(text)
     assert calls == []
+
+
+# Codex round 1: "our wiki", "company docs" locations, and "in chat" as a public topic.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Look it up on the web in our wiki",
+        "Look it up on the web in the company docs",
+        "Look it up on the internet in the company documents",
+    ],
+)
+def test_codex_private_locations_skip_bypass_and_fail_closed(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _router(monkeypatch, TurnIntent.QUESTION_NO_TOOLS)
+    assert _route(text) == TurnIntent.QUESTION_NO_TOOLS
+    assert calls == [text]
+
+    _router(monkeypatch, None)
+    assert _route(text) == TurnIntent.QUESTION_NO_TOOLS
+    assert _route(text, "ollama") == TurnIntent.QUESTION_NO_TOOLS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Search the web for how to use emoji in chat",
+        "Look it up on the web: etiquette in chat",
+    ],
+)
+def test_codex_public_topic_mentioning_chat_keeps_web_fallback(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _router(monkeypatch, None)
+
+    assert _route(text) == classify_turn_intent(text)
