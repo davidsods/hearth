@@ -13,6 +13,7 @@ import contextvars
 import inspect
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import socket
@@ -366,12 +367,22 @@ def user_egress_tool(
     else:
         log_tool_phase("start", tool, call_id=call_id, egress_hosts=declared_hosts)
     token = _TOOL_CALL_ID.set(call_id)
+    failed = True
     try:
         with tool_enforce_context(tool, declared_hosts=declared_hosts, local_only=local_only):
             yield
+        failed = False
     finally:
         _TOOL_CALL_ID.reset(token)
-        log_tool_phase("end", tool, call_id=call_id)
+        try:
+            log_tool_phase("end", tool, call_id=call_id)
+        except Exception:
+            if not failed:
+                raise
+            # HEA-357: never let the audit end record mask the tool's own error.
+            logging.getLogger(__name__).warning(
+                "egress audit end record failed for %s", tool, exc_info=True
+            )
 
 
 @contextmanager

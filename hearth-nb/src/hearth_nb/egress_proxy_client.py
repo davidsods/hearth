@@ -54,21 +54,26 @@ def dup_permit_socket_to_fd(target_fd: int) -> None:
 def send_permit_ipc_line(sock: socket.socket, payload: dict[str, object]) -> dict[str, object]:
     line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
     sock.sendall(line)
+    req = payload.get("req")
     data = b""
-    while b"\n" not in data and len(data) < 65_536:
-        chunk = sock.recv(4096)
-        if not chunk:
-            break
-        data += chunk
-    if not data:
-        return {"ok": False}
-    try:
-        response = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return {"ok": False}
-    if not isinstance(response, dict):
-        return {"ok": False}
-    return response
+    while True:
+        while b"\n" not in data and len(data) < 65_536:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        if not data:
+            return {"ok": False}
+        raw, _, data = data.partition(b"\n")
+        try:
+            response = json.loads(raw.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return {"ok": False}
+        if not isinstance(response, dict):
+            return {"ok": False}
+        # HEA-357: skip a late reply to an earlier timed-out request on this stream.
+        if req is None or response.get("req", req) == req:
+            return response
 
 
 def perform_permit_ipc_handoff(sock: socket.socket, token: str) -> bool:
@@ -141,11 +146,9 @@ def _borrow_ipc_socket() -> socket.socket | None:
                 stream.detach()
             global _inherited_stream_authenticated
             _inherited_stream_authenticated = True
-        return socket.socket(fileno=os.dup(fd))
-    stream = _open_path_stream()
-    if stream is None:
-        return None
-    return socket.socket(fileno=os.dup(stream.fileno()))
+        # HEA-357: wrap without os.dup so close IPC still works at the fd limit.
+        return socket.socket(fileno=fd)
+    return _open_path_stream()
 
 
 def mark_inherited_permit_ipc_authenticated_for_tests() -> None:
@@ -166,16 +169,20 @@ def reset_permit_ipc_client_for_tests() -> None:
 
 def _send(payload: dict[str, object]) -> bool:
     with _send_lock:
-        sock = _borrow_ipc_socket()
+        try:
+            sock = _borrow_ipc_socket()
+        except OSError:
+            return False
         if sock is None:
             return False
         try:
             sock.settimeout(2.0)
-            response = send_permit_ipc_line(sock, payload)
+            response = send_permit_ipc_line(sock, {**payload, "req": os.urandom(8).hex()})
         except OSError:
             return False
         finally:
-            sock.close()
+            if sock is not _path_stream:
+                sock.detach()  # borrowed inherited fd; never close it
         return bool(response.get("ok"))
 
 

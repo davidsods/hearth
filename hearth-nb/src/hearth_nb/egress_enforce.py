@@ -144,6 +144,14 @@ def _close_proxy_span(span_id: str) -> None:
     span_close(span_id)
 
 
+def _close_proxy_span_quietly(span_id: str) -> None:
+    """Best-effort permit close that never masks the caller's error (HEA-357)."""
+    try:
+        _close_proxy_span(span_id)
+    except Exception:
+        pass
+
+
 def uninstall_egress_enforce_for_tests() -> None:
     """Restore stock socket hooks (hermetic tests only)."""
     global _guard_installed
@@ -330,17 +338,21 @@ def _tool_enforce_context(
     span_id = uuid.uuid4().hex
     span_token = _ACTIVE_TOOL.set(span)
     proxy_token = _ACTIVE_PROXY_SPAN_ID.set(span_id)
-    registered = False
+    # Set before the request: a timed-out or partial registration may still
+    # have opened the proxy permit, so always close it (HEA-357).
+    permit_requested = False
     try:
         if not local_only:
+            permit_requested = True
             _register_tool_span_proxy(span_id, tool, declared_hosts)
-            registered = True
         yield
     finally:
-        if registered:
-            _close_proxy_span(span_id)
-        _ACTIVE_PROXY_SPAN_ID.reset(proxy_token)
-        _ACTIVE_TOOL.reset(span_token)
+        try:
+            if permit_requested:
+                _close_proxy_span_quietly(span_id)
+        finally:
+            _ACTIVE_PROXY_SPAN_ID.reset(proxy_token)
+            _ACTIVE_TOOL.reset(span_token)
 
 
 @contextmanager
@@ -362,16 +374,15 @@ def _channel_enforce_context(
     span_id = uuid.uuid4().hex
     channel_token = _ACTIVE_CHANNEL.set(span)
     proxy_token = _ACTIVE_PROXY_SPAN_ID.set(span_id)
-    registered = False
     try:
         _register_channel_span_proxy(span_id, channel, declared_hosts)
-        registered = True
         yield
     finally:
-        if registered:
-            _close_proxy_span(span_id)
-        _ACTIVE_PROXY_SPAN_ID.reset(proxy_token)
-        _ACTIVE_CHANNEL.reset(channel_token)
+        try:
+            _close_proxy_span_quietly(span_id)
+        finally:
+            _ACTIVE_PROXY_SPAN_ID.reset(proxy_token)
+            _ACTIVE_CHANNEL.reset(channel_token)
 
 
 @contextmanager

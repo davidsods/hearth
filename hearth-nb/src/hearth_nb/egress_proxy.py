@@ -610,6 +610,7 @@ class _PermitUnixServer:
     def _handle_client(self, conn: socket.socket) -> None:
         authenticated = False
         buffer = b""
+        owned: set[str] = set()  # HEA-357: spans this connection opened; revoked on disconnect
         try:
             while True:
                 while b"\n" not in buffer and len(buffer) < 65_536:
@@ -659,6 +660,14 @@ class _PermitUnixServer:
                         break
                 else:
                     response = _handle_permit_request(payload, authenticated=True)
+                    span_id = str(payload.get("span_id") or "")
+                    if op == "close":
+                        owned.discard(span_id)
+                    elif op.startswith("open_") and response.get("ok"):
+                        owned.add(span_id)
+                req = payload.get("req")
+                if isinstance(req, str) and len(req) <= 64:
+                    response = {**response, "req": req}
                 conn.sendall(
                     (json.dumps(response, separators=(",", ":")) + "\n").encode("utf-8")
                 )
@@ -667,6 +676,8 @@ class _PermitUnixServer:
         except OSError:
             pass
         finally:
+            for span_id in owned:
+                _get_registry().close(span_id)
             conn.close()
 
 
