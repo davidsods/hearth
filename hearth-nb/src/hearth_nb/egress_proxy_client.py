@@ -6,8 +6,10 @@ import json
 import os
 import socket
 import threading
+import time
 from collections.abc import Iterable
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from hearth_nb.egress_proxy_handoff import HANDOFF_TOKEN_ENV as _HANDOFF_ENV
 
@@ -17,6 +19,19 @@ _FD_ENV = "HEARTH_NB_EGRESS_PERMIT_FD"
 _send_lock = threading.Lock()
 _path_stream: socket.socket | None = None
 _inherited_stream_authenticated = False
+_IPC_TIMEOUT = 2.0
+_CLOSE_RETRY_TIMEOUT = 0.25
+
+
+@dataclass
+class _PendingClose:
+    connection: socket.socket | tuple[int, int, int]
+    span_id: object
+    req: str
+    remaining: bytes
+
+
+_pending_close: _PendingClose | None = None
 
 
 def permit_ipc_configured() -> bool:
@@ -51,10 +66,16 @@ def dup_permit_socket_to_fd(target_fd: int) -> None:
     sock.close()
 
 
+def _ipc_line(payload: dict[str, object]) -> bytes:
+    return (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+
+
 def send_permit_ipc_line(sock: socket.socket, payload: dict[str, object]) -> dict[str, object]:
-    line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
-    sock.sendall(line)
-    req = payload.get("req")
+    sock.sendall(_ipc_line(payload))
+    return _read_ipc_reply(sock, payload.get("req"))
+
+
+def _read_ipc_reply(sock: socket.socket, req: object) -> dict[str, object]:
     data = b""
     while True:
         while b"\n" not in data and len(data) < 65_536:
@@ -157,7 +178,7 @@ def mark_inherited_permit_ipc_authenticated_for_tests() -> None:
 
 
 def reset_permit_ipc_client_for_tests() -> None:
-    global _path_stream, _inherited_stream_authenticated
+    global _path_stream, _inherited_stream_authenticated, _pending_close
     if _path_stream is not None:
         try:
             _path_stream.close()
@@ -165,9 +186,45 @@ def reset_permit_ipc_client_for_tests() -> None:
             pass
     _path_stream = None
     _inherited_stream_authenticated = False
+    _pending_close = None
+
+
+def _connection_identity(sock: socket.socket) -> socket.socket | tuple[int, int, int]:
+    if sock is _path_stream:
+        return sock
+    fd = sock.fileno()
+    stat = os.fstat(fd)
+    return fd, stat.st_dev, stat.st_ino
+
+
+def _write_close(sock: socket.socket, pending: _PendingClose) -> bool:
+    """Resume at the unsent byte; never prepend another frame to a partial close."""
+    deadline = time.monotonic() + _IPC_TIMEOUT
+    retried = False
+    try:
+        while pending.remaining:
+            try:
+                budget = deadline - time.monotonic()
+                if budget <= 0:
+                    raise TimeoutError
+                sock.settimeout(budget)
+                sent = sock.send(pending.remaining)
+            except TimeoutError:
+                if retried:
+                    return False
+                retried = True
+                deadline = time.monotonic() + _CLOSE_RETRY_TIMEOUT
+                continue
+            if not sent:
+                raise BrokenPipeError("permit IPC stream is closed")
+            pending.remaining = pending.remaining[sent:]
+        return True
+    finally:
+        sock.settimeout(_IPC_TIMEOUT)
 
 
 def _send(payload: dict[str, object]) -> bool:
+    global _pending_close
     with _send_lock:
         try:
             sock = _borrow_ipc_socket()
@@ -176,7 +233,32 @@ def _send(payload: dict[str, object]) -> bool:
         if sock is None:
             return False
         try:
-            sock.settimeout(2.0)
+            sock.settimeout(_IPC_TIMEOUT)
+            is_close = payload.get("op") == "close"
+            if _pending_close is not None or is_close:
+                connection = _connection_identity(sock)
+                if _pending_close is not None:
+                    previous = _pending_close
+                    if previous.connection != connection:
+                        # A replacement connection must never inherit the old stream's bytes.
+                        _pending_close = None
+                    else:
+                        if not _write_close(sock, previous):
+                            return False
+                        _pending_close = None
+                        if is_close and previous.span_id == payload.get("span_id"):
+                            return bool(_read_ipc_reply(sock, previous.req).get("ok"))
+                        # The next request has its own id; its reader discards the old reply.
+                if is_close:
+                    req = os.urandom(8).hex()
+                    pending = _PendingClose(
+                        connection, payload.get("span_id"), req, _ipc_line({**payload, "req": req})
+                    )
+                    _pending_close = pending
+                    if not _write_close(sock, pending):
+                        return False
+                    _pending_close = None
+                    return bool(_read_ipc_reply(sock, req).get("ok"))
             response = send_permit_ipc_line(sock, {**payload, "req": os.urandom(8).hex()})
         except OSError:
             return False
