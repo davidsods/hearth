@@ -123,32 +123,14 @@ load_receipt_or_defaults() {
   [[ -n "${CLONE_DIR}" ]] || CLONE_DIR="${DEFAULT_CLONE}"
 }
 
-safe_removal_path() {
-  local path="$1"
-  [[ "${path}" == /* && "${path}/" != *//* && "${path}/" != */../* && "${path}/" != */./* ]] || return 1
-  while [[ -n "${path}" ]]; do
-    [[ ! -L "${path}" ]] || return 1
-    path="${path%/*}"
-  done
-}
-
-validate_app_path() {
-  local info="${APP_PATH}/Contents/Info.plist"
-  if safe_removal_path "${info}" && [[ "${APP_PATH}" == *.app ]]; then
-    [[ -e "${APP_PATH}" ]] || return 0
-    [[ -f "${info}" ]] && python3 -c 'import plistlib, sys; sys.exit(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleIdentifier") != sys.argv[2])' \
-      "${info}" "${APP_BUNDLE_ID}" 2>/dev/null && return 0
-  fi
-  warn "Refusing to remove an unsafe or unrecognized Hearth app path: ${APP_PATH}"
-  return 1
-}
-
 quit_hearth_app() {
-  if pgrep -xq "Hearth" 2>/dev/null; then
+  if hearth_app_is_running; then
     log "Quitting Hearth.app"
     osascript -e 'quit app "Hearth"' 2>/dev/null || true
     sleep 1
-    pkill -x "Hearth" 2>/dev/null || true
+    pkill -x "${HEARTH_APP_PROCESS_NAME}" 2>/dev/null || true
+    sleep 1
+    ! hearth_app_is_running || { warn "Hearth.app is still running. Uninstall stopped."; return 1; }
   fi
 }
 
@@ -316,9 +298,7 @@ run_remove_everything() {
     hearth_uninstall_purge_data_protection "${APP_PATH}/Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost"
   fi
   hearth_uninstall_purge_keychain_items
-  if on_macos; then
-    remove_protected_runtime
-  fi
+  on_macos && remove_protected_runtime
   remove_app_support_purge
   remove_app
   remove_prefs_caches
@@ -434,7 +414,10 @@ main() {
   if [[ "${HEARTH_UNINSTALL_PLAN_ONLY}" == "1" ]]; then
     exit 0
   fi
-  validate_app_path
+  hearth_app_path_is_safe "${APP_PATH}" "${APP_BUNDLE_ID}" || {
+    warn "Refusing to remove an unsafe or unrecognized Hearth app path: ${APP_PATH}"
+    return 1
+  }
   case "${HEARTH_UNINSTALL_MODE}" in
     keep-data) run_keep_data ;;
     remove-everything) run_remove_everything ;;

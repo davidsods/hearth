@@ -237,11 +237,12 @@ hearth_uninstall_data_protection_active() {
 
 hearth_uninstall_purge_data_protection() {
   local host="$1"
+  safe_removal_path "${host}" || { hearth_uninstall_warn "Refusing unsafe HearthNBHost path: ${host}"; return 1; }
   if [[ ! -e "${host}" ]]; then
     hearth_uninstall_warn "Signed HearthNBHost is absent. Data protection Keychain items could not be purged."
     return 0
   fi
-  if [[ ! -x "${host}" ]] || ! "${host}" keychain purge-data-protection; then
+  if [[ ! -f "${host}" || ! -x "${host}" ]] || ! "${host}" keychain purge-data-protection; then
     hearth_uninstall_warn "Data protection Keychain purge failed. A signed HearthNBHost with the Keychain entitlement is required."
     return 1
   fi

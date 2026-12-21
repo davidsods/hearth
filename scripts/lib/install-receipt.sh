@@ -22,6 +22,22 @@ hearth_data_protection_requested() {
   esac
 }
 
+safe_removal_path() {
+  local path="$1"
+  [[ "${path}" == /* && "${path}/" != *//* && "${path}/" != */../* && "${path}/" != */./* ]] || return 1
+  while [[ -n "${path}" ]]; do
+    [[ ! -L "${path}" ]] || return 1
+    path="${path%/*}"
+  done
+}
+
+hearth_app_path_is_safe() {
+  local info="$1/Contents/Info.plist"
+  [[ "$1" == *.app ]] && safe_removal_path "${info}" || return 1
+  [[ ! -e "$1" ]] || { [[ -f "${info}" ]] && python3 -c 'import plistlib, sys; sys.exit(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleIdentifier") != sys.argv[2])' \
+    "${info}" "$2" 2>/dev/null; }
+}
+
 hearth_receipt_path() {
   printf '%s/%s' "${HOME}" "${HEARTH_RECEIPT_REL}"
 }

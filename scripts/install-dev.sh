@@ -420,7 +420,7 @@ from datetime import datetime, timezone
 print(json.dumps({
     "receipt_version": 1,
     "install_mode": os.environ.get("RECEIPT_INSTALL_MODE", "bundled"),
-    "protected_runtime": os.environ["DAEMON_MODE"] == "nb-protected",
+    "protected_runtime": os.environ["RECEIPT_DAEMON_MODE"] == "nb-protected",
     "installed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "repo_slug": os.environ["REPO_SLUG"],
     "app_path": os.environ["APP_INSTALL"],
@@ -454,6 +454,7 @@ export_receipt_env() {
 }
 
 sync_install_receipt() {
+  local -x RECEIPT_DAEMON_MODE="${1:-}"
   export_receipt_env
   write_install_receipt
 }
@@ -655,7 +656,6 @@ ensure_hearth_ollama_variant() {
     log "Ollama model ${MODEL} already matches tier (num_ctx=${HEARTH_OLLAMA_NUM_CTX})"
   fi
   hearth_patch_ollama_env
-  sync_install_receipt
 }
 
 marker_clone_managed() {
@@ -787,7 +787,10 @@ install_hearth_app_from_zip() {
 
   quit_hearth_app_before_replace
 
-  if [[ -d "${APP_INSTALL}" ]]; then
+  if [[ -e "${APP_INSTALL}" || -L "${APP_INSTALL}" ]]; then
+    local target="${APP_INSTALL}"
+    [[ "${target}" == /* ]] || target="$(pwd -P)/${target#./}"
+    hearth_app_path_is_safe "${target}" "${APP_BUNDLE_ID}" || die "Refusing to replace an unsafe or unrecognized Hearth app path: ${APP_INSTALL}"
     log "Replacing existing ${APP_INSTALL}"
     rm -rf "${APP_INSTALL}"
   fi
@@ -864,20 +867,16 @@ resolve_daemon_mode() {
   DAEMON_MODE=legacy
   if nb_engine_explicitly_selected; then
     DAEMON_MODE=nb
-    if hearth_data_protection_requested; then
-      DAEMON_MODE=nb-protected
-    fi
+    hearth_data_protection_requested && DAEMON_MODE=nb-protected
   fi
   export DAEMON_MODE
 }
 
 install_protected_runtime_if_enabled() (
-  [[ "${DAEMON_MODE}" == "nb-protected" && "${HEARTH_INSTALL_DRY_RUN:-0}" != "1" ]] || return 0
-  require_macos
+  [[ "${DAEMON_MODE}" == "nb-protected" ]] || return 0
   local host="${APP_INSTALL}/Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost"
   local bootstrap="${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh"
   [[ -x "${host}" && -f "${bootstrap}" ]] || die "Protected runtime requires a bundled Hearth.app with HearthNBHost"
-
   local staged release runtime path owner permissions tmp
   staged="$(bash "${bootstrap}" "${BUNDLED_NB_ROOT}" "${HOME}/Library/Application Support/Hearth" "${APP_INSTALL}/Contents/Info.plist")"
   release="${staged##*/}"
@@ -896,15 +895,12 @@ install_protected_runtime_if_enabled() (
   python3 - "${staged}/release.json" "${runtime}" >"${tmp}/release.json" <<'PY'
 import json, sys
 from pathlib import Path
-
 stamp = json.loads(Path(sys.argv[1]).read_text())
 stamp["runtime_dir"] = sys.argv[2]
 print(json.dumps(stamp))
 PY
   local -a install=(/usr/bin/install)
-  if [[ "${EUID}" != "0" ]]; then
-    install=(sudo "${install[@]}")
-  fi
+  [[ "${EUID}" == "0" ]] || install=(sudo "${install[@]}")
   log "Installing protected hearth-nb runtime at ${runtime}"
   "${install[@]}" -d -o root -g wheel -m 0755 "${runtime}"
   # Open the staged stamp as the invoking user before crossing the privilege boundary.
@@ -924,17 +920,15 @@ sync_launch_agent_if_ready() {
   local nb_py="${sup}/venv-nb/bin/python"
   local legacy_py="${sup}/venv/bin/python"
   local sync_legacy="${CLONE_DIR}/scripts/hearth-sync-launch-agent.sh"
-  local sync_nb="${CLONE_DIR}/scripts/hearth-sync-nb-launch-agent.sh"
-  if [[ ! -f "${sync_nb}" && -n "${SCRIPT_DIR:-}" ]]; then
-    sync_nb="${SCRIPT_DIR}/hearth-sync-nb-launch-agent.sh"
-  fi
-  if [[ ! -f "${sync_nb}" ]]; then sync_nb="${BUNDLED_NB_ROOT}/scripts/hearth-sync-nb-launch-agent.sh"; fi
+  local sync_nb="${BUNDLED_NB_ROOT}/scripts/hearth-sync-nb-launch-agent.sh"
   if [[ "${DAEMON_MODE}" != "legacy" ]]; then
-    if [[ "${DAEMON_MODE}" == "nb" && ! -x "${nb_py}" ]]; then
-      die "hearthEngine=nb is set but venv-nb is missing at ${nb_py}"
+    if [[ "${DAEMON_MODE}" == "nb" ]]; then
+      [[ -x "${nb_py}" ]] || die "hearthEngine=nb is set but venv-nb is missing at ${nb_py}"
+      [[ -f "${sync_nb}" ]] || sync_nb="${CLONE_DIR}/scripts/hearth-sync-nb-launch-agent.sh"
+      [[ -f "${sync_nb}" || -z "${SCRIPT_DIR:-}" ]] || sync_nb="${SCRIPT_DIR}/hearth-sync-nb-launch-agent.sh"
     fi
     if [[ ! -f "${sync_nb}" ]]; then
-      if [[ -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
+      if [[ "${DAEMON_MODE}" == "nb" && -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
         log "com.hearth.nb sync deferred to Hearth.app"
         return 0
       fi
@@ -942,7 +936,7 @@ sync_launch_agent_if_ready() {
     fi
     log "Syncing com.hearth.nb after hearth-nb health check (hearthEngine=nb)"
     local nb_app=""
-    if [[ -f "${BUNDLED_NB_ROOT}/manifest.json" ]]; then nb_app="${APP_INSTALL}"; fi
+    if [[ "${DAEMON_MODE}" == "nb-protected" || -f "${BUNDLED_NB_ROOT}/manifest.json" ]]; then nb_app="${APP_INSTALL}"; fi
     if ! HEARTH_APP_PATH="${nb_app}" HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync_nb}"; then
       die "hearth-nb LaunchAgent sync failed; com.hearth.daemon stays loaded when nb is not healthy"
     fi
@@ -1078,13 +1072,14 @@ main() {
   fi
   install_hearth_app
   ensure_hearth_ollama_variant
+  sync_install_receipt
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     write_python_hint_for_bootstrap
   fi
   configure_dev_test_app_defaults
   ensure_telegram_token_preserved
   install_protected_runtime_if_enabled
-  sync_install_receipt
+  sync_install_receipt "${DAEMON_MODE}"
   hearth_write_install_state
   log "Wrote install state to $(hearth_install_state_path)"
   bootstrap_nb_venv_if_selected

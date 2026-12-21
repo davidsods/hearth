@@ -69,7 +69,7 @@ def _fake_hearth_home(base: Path) -> None:
 # A temp HOME does not isolate these: launchctl targets gui/<uid>, osascript/pkill hit the
 # running Hearth.app, defaults/ollama/brew touch real user state. Running this suite on a
 # dev Mac used to boot out the real com.hearth.daemon and quit Hearth.app (PIP-54).
-_HOST_COMMANDS = ("launchctl", "osascript", "pkill", "killall", "ollama", "brew", "defaults", "security")
+_HOST_COMMANDS = ("launchctl", "osascript", "pgrep", "pkill", "killall", "ollama", "brew", "defaults", "security")
 
 
 def _sandboxed_uninstall(dest: Path, protected: Path) -> Path:
@@ -85,6 +85,13 @@ def _stub_host_commands(bin_dir: Path) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     log = bin_dir / "calls.log"
     behavior = {
+        "pgrep": f'''
+case "${{TEST_HEARTH_PROCESS:-stopped}}" in
+    stuck) exit 0 ;;
+    quitting) ! grep -q '^osascript ' {shlex.quote(str(log))}; exit $? ;;
+    *) exit 1 ;;
+esac
+''',
         "security": '''
 status="${TEST_LOGIN_KEYCHAIN_STATUS:-0}"
 [ "$status" -eq 0 ] || echo "security: simulated deletion error" >&2
@@ -287,7 +294,10 @@ def test_uninstall_keeps_unrelated_clone_with_managed_receipt(tmp_path):
     assert other.is_dir()
 
 
-@pytest.mark.parametrize("mode", ["keep-data", "keep-then-purge", "remove-everything", "purge-error", "unsafe-runtime"])
+@pytest.mark.parametrize("mode", [
+    "keep-data", "keep-then-purge", "remove-everything", "purge-error", "unsafe-runtime",
+    "symlink-host", "symlink-helper-bundle", "nonregular-host", "stuck-app",
+])
 def test_uninstall_protected_runtime_and_keychain(tmp_path, mode):
     from hearth_nb.keychain import HEARTH_KEYCHAIN_ITEMS
 
@@ -310,7 +320,6 @@ def test_uninstall_protected_runtime_and_keychain(tmp_path, mode):
     releases = shlex.quote(str(runtime.parent))
     for name, command in {
         "uname": "echo Darwin",
-        "pgrep": "exit 0",
         "stat": f'[[ "$*" == "-f %u "{releases} ]] && echo 0',
         "sudo": f'[[ "$*" == "/bin/rm -rf "{releases} ]] || exit 99\n'
                 f'echo "sudo remove releases" >> {shlex.quote(str(stubs / "calls.log"))}\nexec "$@"',
@@ -349,8 +358,19 @@ main()
 ''')
     host.write_text(f'#!/bin/bash\nexec {shlex.quote(sys.executable)} {shlex.quote(str(runner))} "$@"\n')
     host.chmod(0o755)
+    if mode in {"symlink-host", "symlink-helper-bundle"}:
+        link = host if mode == "symlink-host" else host.parents[2]
+        external = tmp_path / link.name
+        link.rename(external)
+        link.symlink_to(external, target_is_directory=external.is_dir())
+    elif mode == "nonregular-host":
+        host.unlink()
+        host.mkdir()
     keep_first = mode in {"keep-data", "keep-then-purge"}
-    env = {"HOME": str(home), "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": "0", "HEARTH_UNINSTALL_PURGE": "1"}
+    env = {
+        "HOME": str(home), "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": "0", "HEARTH_UNINSTALL_PURGE": "1",
+        "TEST_HEARTH_PROCESS": "stuck" if mode == "stuck-app" else "quitting",
+    }
     proc = _run_uninstall(env, "--keep-data" if keep_first else "--remove-everything",
                           "--yes", script=script)
     calls = (stubs / "calls.log").read_text().splitlines()
@@ -365,6 +385,21 @@ main()
         calls = (stubs / "calls.log").read_text().splitlines()
 
     dp_calls = [call for call in calls if call.startswith("DP ")]
+    if mode in {"symlink-host", "symlink-helper-bundle", "nonregular-host", "stuck-app"}:
+        assert proc.returncode == 1
+        assert not dp_calls
+        assert app.exists() and support.exists() and runtime.exists()
+        assert all(not call.startswith("security ") for call in calls)
+        if mode == "stuck-app":
+            assert "Hearth.app is still running" in proc.stderr
+            assert 'osascript -e quit app "Hearth"' in calls
+            assert any(call.startswith("pkill -x ") for call in calls)
+            assert not any(call.startswith("launchctl ") for call in calls)
+        elif mode == "nonregular-host":
+            assert "Data protection Keychain purge failed" in proc.stderr
+        else:
+            assert "Refusing unsafe HearthNBHost path" in proc.stderr
+        return
     if mode == "keep-then-purge":
         assert proc.returncode == 0, proc.stderr or proc.stdout
         assert "Signed HearthNBHost is absent" in proc.stderr

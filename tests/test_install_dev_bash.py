@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shlex
 import shutil
 import subprocess
@@ -67,11 +68,15 @@ def test_install_dev_checkout_dry_run():
     assert "unbound variable" not in (proc.stderr or "")
 
 
-@pytest.mark.parametrize(("engine", "flag"), [("legacy", ""), ("legacy", "1"), ("nb", ""), ("nb", "1")])
-def test_install_dev_selects_daemon_mode(tmp_path, engine, flag):
+@pytest.mark.parametrize(("engine", "flag", "fail_at"), [
+    ("legacy", "", ""), ("legacy", "1", ""), ("nb", "", ""), ("nb", "1", ""),
+    ("nb", "1", "-d"), ("nb", "1", "-S"),
+])
+def test_install_dev_selects_daemon_mode(tmp_path, engine, flag, fail_at):
     home = tmp_path / "home"
     support = home / "Library/Application Support/Hearth"
     app = home / "Applications/Hearth.app"
+    receipt_path = support / "install-receipt.json"
     stubs = tmp_path / "bin"
     stubs.mkdir()
     marker = tmp_path / "sudo-called"
@@ -108,13 +113,20 @@ def test_install_dev_selects_daemon_mode(tmp_path, engine, flag):
         bundle = app / "Contents/Resources/hearth-nb/scripts"
         bundle.mkdir(parents=True)
         stub("hearth-nb-bootstrap-bundled.sh", f"echo {shlex.quote(str(staged))}", bundle)
+        stub("hearth-sync-nb-launch-agent.sh",
+             f'[[ "$HEARTH_APP_PATH" == {shlex.quote(str(app))} ]] || exit 99\n'
+             'echo "bundled nb sync: $DAEMON_MODE"', bundle)
         host_dir = app / "Contents/Helpers/HearthNBHost.app/Contents/MacOS"
         host_dir.mkdir(parents=True)
         stub("HearthNBHost", '[[ "$2" == --check && "${1##*/}" == "$HEARTH_RELEASE_ID" ]] || exit 99\n'
              'echo "host checked $1"', host_dir)
 
         # Run the real install flow with a temporary system path and a stub for the privileged writes.
-        stub("install", 'dest="${!#}"\ncase "$1" in\n'
+        receipt_flag = 'import json, sys; print(json.load(open(sys.argv[1]))["protected_runtime"])'
+        stub("install", f'flag="$(python3 -c {shlex.quote(receipt_flag)} {shlex.quote(str(receipt_path))})"\n'
+             '[[ "$flag" == False ]] || exit 98\n'
+             f'[[ "$1" != {shlex.quote(fail_at)} ]] || exit 97\n'
+             'dest="${!#}"\ncase "$1" in\n'
              '  -d) mkdir -p "$dest" ;;\n'
              '  -S) cat > "$dest" ;;\n'
              '  *) exit 99 ;;\nesac')
@@ -125,6 +137,8 @@ def test_install_dev_selects_daemon_mode(tmp_path, engine, flag):
         shutil.copytree(INSTALL.parent / "lib", tmp_path / "lib")
         lib = tmp_path / "lib/install-receipt.sh"
         lib.write_text(lib.read_text().replace('"/Library/Application Support/Hearth"', shlex.quote(str(protected_root))))
+        if fail_at == "-S":
+            receipt_path.write_text(json.dumps({"protected_runtime": True}))
 
     proc = _run_bash(script, env={
         "HOME": str(home),
@@ -140,18 +154,62 @@ def test_install_dev_selects_daemon_mode(tmp_path, engine, flag):
         "HEARTH_OPEN_APP": "0",
         "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": flag,
     })
-    assert proc.returncode == 0, proc.stderr or proc.stdout
     assert marker.exists() == (protected and os.geteuid() != 0)
-    receipt = json.loads((support / "install-receipt.json").read_text())
+    receipt = json.loads(receipt_path.read_text())
+    if fail_at:
+        assert proc.returncode == 97, proc.stderr or proc.stdout
+        assert receipt["protected_runtime"] is False
+        assert not (runtime / "release.json").exists()
+        assert "nb sync:" not in proc.stdout
+        return
+
+    assert proc.returncode == 0, proc.stderr or proc.stdout
     assert receipt["protected_runtime"] is protected
     assert (support / "venv-nb/bin/python").exists() == (engine == "nb" and not protected)
-    assert ("stub nb sync" in proc.stdout) == (engine == "nb")
+    assert ("stub nb sync" in proc.stdout) == (engine == "nb" and not protected)
     if protected:
         assert [line for line in proc.stdout.splitlines() if line.startswith("host checked ")] == [
             f"host checked {staged}", f"host checked {runtime}",
         ]
-        assert f"stub nb sync: nb-protected" in proc.stdout
+        assert "bundled nb sync: nb-protected" in proc.stdout
         assert json.loads((runtime / "release.json").read_text())["runtime_dir"] == str(runtime)
+
+
+@pytest.mark.parametrize(("name", "bundle_id", "replace"), [
+    ("no-extension", "com.hearth.app", False),
+    ("Hearth.app", "com.unrelated.app", False),
+    ("Renamed.app", "com.hearth.app", True),
+])
+def test_install_dev_replaces_only_a_hearth_app(tmp_path, name, bundle_id, replace):
+    app = tmp_path / name
+    info = app / "Contents/Info.plist"
+    info.parent.mkdir(parents=True)
+    info.write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+    # Load the installer functions without the rest of the install entrypoint.
+    script = '''
+source "$1"
+quit_hearth_app_before_replace() { :; }
+ditto() {
+  if [[ "$1" == -x ]]; then mkdir -p "$4/Hearth.app"; else mkdir -p "$2"; fi
+}
+xattr() { :; }
+install_hearth_app_from_zip "$2"
+'''
+    source = INSTALL.read_text()
+    entrypoint = 'main "$@"\n'
+    assert source.endswith(entrypoint)
+    installer = tmp_path / "install-dev.sh"
+    installer.write_text(source.removesuffix(entrypoint))
+    shutil.copytree(INSTALL.parent / "lib", tmp_path / "lib")
+    proc = subprocess.run(
+        ["bash", "-c", script, "bash", str(installer), str(tmp_path / "release.zip")],
+        env={**os.environ, "HEARTH_APP_PATH": str(app)}, text=True, capture_output=True, check=False,
+    )
+    assert (proc.returncode == 0) is replace, proc.stderr or proc.stdout
+    assert app.is_dir()
+    assert info.exists() is not replace
+    if not replace:
+        assert "unrecognized Hearth app path" in proc.stderr
 
 
 def test_uninstall_dev_checkout_dry_run():
