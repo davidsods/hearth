@@ -91,6 +91,12 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(mail_read_tools())
     if nb_briefing_enabled():
         tools.extend(briefing_tools())
+    from hearth_nb.scheduled_tasks import scheduled_tasks_enabled
+
+    if scheduled_tasks_enabled():
+        from hearth_nb.tools.scheduled_tasks import scheduled_task_tools
+
+        tools.extend(scheduled_task_tools())
     if nb_notes_enabled():
         tools.extend(notebook_tools())
     if nb_lists_enabled():
