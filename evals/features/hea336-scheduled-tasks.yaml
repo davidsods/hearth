@@ -1,5 +1,6 @@
 # HEA-336 scheduled tasks. Slice 2 cases: ask-first parsing, list, and the honest "runner not ready" refusal.
-# Slice 3b adds the create -> fire -> list -> remove round trip once the runner is wired to cron.
+# Slice 3b wired the cron tick. These cases run with no tick service, so "runner not ready" stays the right answer here;
+# the clock-driven create -> fire -> remove round trip is hearth-nb/tests/test_hea336_scheduled_service.py (the eval engine can't advance a clock).
 # The unattended-runner case (write held for approval) is driven by hearth-nb/tests/fixtures/hea336_runner_cases.yaml,
 # because the nb eval engine only drives interactive turns.
 # Hermetic twin with full approval flows: hearth-nb/tests/test_hea336_scheduled_flow.py
