@@ -16,8 +16,10 @@ def scheduled_tasks_enabled() -> bool:
 
 
 def runner_ready() -> bool:
-    """False until slice 3 ships the unattended runner. Slice 2 must not promise runs it cannot make."""
-    return False
+    """True only while the tick service is running, so a job is never promised without a clock."""
+    from hearth_nb.scheduled_tasks.service import service_running
+
+    return service_running()
 
 
 __all__ = [

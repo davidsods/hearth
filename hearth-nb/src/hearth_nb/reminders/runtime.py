@@ -319,6 +319,9 @@ async def stop_reminder_cron() -> None:
     from hearth_nb.watch.service import stop_watch_cron
 
     await stop_watch_cron()
+    from hearth_nb.scheduled_tasks.service import stop_scheduled_task_cron
+
+    await stop_scheduled_task_cron()
     from hearth_nb.package_tracking import stop_package_watch
 
     stop_package_watch()
@@ -367,6 +370,9 @@ async def ensure_reminder_delivery(
     from hearth_nb.watch.service import ensure_watch_delivery
 
     await ensure_watch_delivery(settings, deliver)  # HEA-88; no-op when its flag is off
+    from hearth_nb.scheduled_tasks.service import ensure_scheduled_task_delivery
+
+    await ensure_scheduled_task_delivery(settings, deliver)  # HEA-336; no-op when flag off
     from hearth_nb.package_tracking import start_package_watch  # HEA-100, even with reminders off
 
     start_package_watch(settings, deliver)
