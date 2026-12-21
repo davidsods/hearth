@@ -37,8 +37,15 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
 )
 
 
+def _skipped_in_scheduled_run(handler) -> bool:
+    """A scheduled run (HEA-336) may only use the agent loop, never early direct-write handlers."""
+    from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+
+    return scheduled_run_active() and handler.name != "agent_loop"
+
+
 async def _run_matched_handler(ctx: TurnContext, handler) -> str | None:
-    if not handler.match(ctx):
+    if _skipped_in_scheduled_run(handler) or not handler.match(ctx):
         return None
     outcome = await handler.handle(ctx)
     if outcome is None:
@@ -180,7 +187,7 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         for handler in handlers:
             if handler.name in _PRE_TRACE_HANDLER_NAMES | _BEFORE_FETCH_HANDLER_NAMES:
                 continue
-            if not handler.match(ctx):
+            if _skipped_in_scheduled_run(handler) or not handler.match(ctx):
                 continue
             outcome = await handler.handle(ctx)
             if outcome is None:

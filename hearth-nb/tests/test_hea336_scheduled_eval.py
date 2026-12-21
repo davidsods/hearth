@@ -12,7 +12,7 @@ from hearth_nb.scheduled_tasks.turn import handle_scheduled_task_turn
 from hearth_nb.store.db import drop_hearth_db_handle
 
 _YAML = Path(__file__).resolve().parents[2] / "evals/features/hea336-scheduled-tasks.yaml"
-_CASES = yaml.safe_load(_YAML.read_text(encoding="utf-8"))["cases"]
+_CASES = [c for c in yaml.safe_load(_YAML.read_text(encoding="utf-8"))["cases"] if not c["metadata"].get("runner")]
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda c: c["name"])

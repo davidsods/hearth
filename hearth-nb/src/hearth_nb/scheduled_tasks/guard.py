@@ -1,0 +1,123 @@
+"""Unattended-run guard for scheduled tasks (HEA-336 slice 3a).
+
+Two invariants, both fail closed:
+
+1. Only an explicit allowlist of read-only tools is registered for a scheduled run,
+   and only the agent loop runs (no early handlers that can write directly).
+2. Every approval a scheduled run creates goes through :class:`ScheduledRunGate`:
+   at most one per run, never replacing a confirm that is already pending, and a
+   scheduled run can never answer (auto-approve) an approval.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
+
+from nanobot.agent.tools.base import Tool
+from nanobot.agent.tools.registry import ToolRegistry
+
+from hearth_nb.approvals import NO_PATTERNS, YES_PATTERNS, ImpactTag
+from hearth_nb.tools.registry import assert_registry_wrapped, wrap_tool
+from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
+
+# Hand-listed on purpose. Several writes (add_note, add_reminder, save_preference, ...) carry no
+# approval tag, so this must never be derived from TOOL_IMPACT.
+READ_ONLY_TOOLS: frozenset[str] = frozenset({
+    "list_calendar_events", "mail_list_recent", "mail_read", "mail_search", "search_email",
+    "gmail_read_recent", "search_web", "research_web_page", "list_reminders", "list_notes",
+    "search_notes", "read_list", "find_contact", "travel_time", "search_nearby",
+    "everyday_compute", "query_spreadsheet", "list_preferences", "list_shortcuts",
+})
+# A write the model may attempt; it becomes one pending approval and never executes unattended.
+HOLDABLE_WRITE_TOOLS: frozenset[str] = frozenset({
+    "send_outbound_message", "send_email", "create_event", "update_event",
+})
+
+_ACTIVE: ContextVar[bool] = ContextVar("hearth_nb_scheduled_run_active", default=False)
+_BUTTON_REPLY = re.compile(r"^\s*(?:yes|no)\s*:", re.IGNORECASE)
+
+
+@contextmanager
+def scheduled_run() -> Iterator[None]:
+    token = _ACTIVE.set(True)
+    try:
+        yield
+    finally:
+        _ACTIVE.reset(token)
+
+
+def scheduled_run_active() -> bool:
+    return _ACTIVE.get()
+
+
+def preflight_refusal(request_text: str) -> str | None:
+    """Reasons a saved request must not run unattended, else None."""
+    from hearth_nb.tools.apple_notes import apple_notes_request
+    from hearth_nb.undo_turn import user_message_requests_undo
+
+    text = request_text or ""
+    if YES_PATTERNS.match(text) or NO_PATTERNS.match(text) or _BUTTON_REPLY.match(text):
+        return "That saved request reads like an approval reply, so I did not run it."
+    if user_message_requests_undo(text):
+        return "That saved request would undo an action, so I did not run it."
+    if apple_notes_request(text) is not None:
+        return "That saved request would change Apple Notes, so I did not run it."
+    return None
+
+
+class ScheduledRunGate:
+    """Wraps the real gate for one scheduled run; see the module docstring."""
+
+    def __init__(self, real: Any) -> None:
+        self._real = real
+        self.held_prompt: str | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+    # The turn pipeline must not see or answer pending approvals during a scheduled run.
+    def has_pending(self, chat_id: str) -> bool:
+        return False
+
+    def get_pending(self, chat_id: str) -> None:
+        return None
+
+    def handle_user_reply(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    def execute_approved(self, *_a: Any, **_k: Any) -> str:
+        raise RuntimeError("a scheduled run can never execute an approved action")
+
+    def execute_approved_row(self, *_a: Any, **_k: Any) -> str:
+        raise RuntimeError("a scheduled run can never execute an approved action")
+
+    def request(
+        self, chat_id: str, *, action_type: str, impact: ImpactTag, summary: str,
+        payload: dict[str, Any] | None = None, user_id: str | None = None, private_plan: Any = None,
+    ) -> str:
+        if self.held_prompt is not None:
+            return "I did not do this: another change from this scheduled run is already waiting for approval."
+        if self._real.has_pending(chat_id):
+            return "I did not do this: you already have an approval waiting, and I did not replace it."
+        prompt = self._real.request(
+            chat_id, action_type=action_type, impact=impact, summary=summary,
+            payload=payload, user_id=user_id, private_plan=private_plan,
+        )
+        self.held_prompt = prompt
+        return prompt
+
+
+def build_scheduled_registry(pool: Iterable[Tool], gate: ScheduledRunGate, chat_id: str) -> ToolRegistry:
+    """Registry of allowlisted reads plus holdable writes; everything else is dropped."""
+    registry = ToolRegistry()
+    for tool in pool:
+        if tool.name in READ_ONLY_TOOLS and tool.name not in TOOL_IMPACT_BY_NAME:
+            registry.register(wrap_tool(tool, gate=gate, chat_id=chat_id))
+        elif tool.name in HOLDABLE_WRITE_TOOLS and tool.name in TOOL_IMPACT_BY_NAME:
+            registry.register(wrap_tool(tool, gate=gate, chat_id=chat_id))
+    assert_registry_wrapped(registry)
+    return registry
