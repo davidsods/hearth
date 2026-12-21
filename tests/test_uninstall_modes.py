@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shlex
 import shutil
 import subprocess
@@ -50,6 +51,7 @@ def _fake_hearth_home(base: Path) -> None:
     hearth_app = apps / "Hearth.app"
     hearth_app.mkdir()
     (hearth_app / "Contents").mkdir()
+    (hearth_app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.hearth.app"}))
     (base / ".hearth").mkdir()
     (base / ".hearth" / "telegram-bot-token").write_text(FAKE_TOKEN + "\n", encoding="utf-8")
     receipt = {
@@ -70,22 +72,55 @@ def _fake_hearth_home(base: Path) -> None:
 _HOST_COMMANDS = ("launchctl", "osascript", "pkill", "killall", "ollama", "brew", "defaults", "security")
 
 
+def _sandboxed_uninstall(dest: Path, protected: Path) -> Path:
+    script = dest / "uninstall-dev.sh"
+    shutil.copy2(UNINSTALL, script)
+    shutil.copytree(UNINSTALL.parent / "lib", dest / "lib", dirs_exist_ok=True)
+    lib = dest / "lib/install-receipt.sh"
+    lib.write_text(lib.read_text().replace('"/Library/Application Support/Hearth"', shlex.quote(str(protected))))
+    return script
+
+
 def _stub_host_commands(bin_dir: Path) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     log = bin_dir / "calls.log"
+    behavior = {
+        "security": '''
+status="${TEST_LOGIN_KEYCHAIN_STATUS:-0}"
+[ "$status" -eq 0 ] || echo "security: simulated deletion error" >&2
+exit "$status"
+''',
+        "launchctl": '''
+label="${TEST_LAUNCHCTL_LABEL:-}"
+if [ -n "$label" ]; then
+    case "$*" in
+        "bootout "*"/$label"|"unload "*"/$label.plist") exit 5 ;;
+        "print "*"/$label") exit "${TEST_LAUNCHCTL_PRINT_EXIT:-0}" ;;
+    esac
+fi
+''',
+    }
     for name in _HOST_COMMANDS:
         stub = bin_dir / name
         stub.write_text(
-            f'#!/bin/sh\necho "{name} $*" >> "{log}"\nexit 0\n',
+            f'#!/bin/sh\necho "{name} $*" >> "{log}"\n{behavior.get(name, "")}exit 0\n',
             encoding="utf-8",
         )
         stub.chmod(0o755)
 
 
-def _run_uninstall(env: dict[str, str], *args: str, script: Path = UNINSTALL) -> subprocess.CompletedProcess[str]:
-    merged = {**os.environ, **env}
+def _run_uninstall(env: dict[str, str], *args: str, script: Path | None = None) -> subprocess.CompletedProcess[str]:
+    merged = {
+        **os.environ,
+        "HEARTH_UNINSTALL_APP_PATH": "",
+        "HEARTH_UNINSTALL_PURGE": "0",
+        "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": "0",
+        **env,
+    }
     stub_root = Path(merged.get("HOME", tempfile.gettempdir())) / ".test-host-stubs"
     _stub_host_commands(stub_root)
+    if script is None:
+        script = _sandboxed_uninstall(stub_root, stub_root / "system/Hearth")
     merged["PATH"] = f"{stub_root}{os.pathsep}{merged.get('PATH', '')}"
     return subprocess.run(
         ["bash", str(script), *args],
@@ -100,7 +135,7 @@ def _run_uninstall(env: dict[str, str], *args: str, script: Path = UNINSTALL) ->
 
 def test_uninstall_never_touches_real_launchd_or_apps() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        home = Path(tmp)
+        home = Path(tmp).resolve()
         _fake_hearth_home(home)
         _run_uninstall({"HOME": str(home)}, "--keep-data", "--yes")
         calls = (home / ".test-host-stubs" / "calls.log").read_text(encoding="utf-8")
@@ -109,7 +144,7 @@ def test_uninstall_never_touches_real_launchd_or_apps() -> None:
 
 def test_keep_data_removes_app_and_agent_only():
     with tempfile.TemporaryDirectory() as tmp:
-        home = Path(tmp)
+        home = Path(tmp).resolve()
         _fake_hearth_home(home)
         proc = _run_uninstall({"HOME": str(home)}, "--keep-data", "--yes")
         assert proc.returncode == 0, proc.stderr or proc.stdout
@@ -132,7 +167,7 @@ def test_keep_data_removes_app_and_agent_only():
 
 def test_uninstall_removes_nb_launch_agent():
     with tempfile.TemporaryDirectory() as tmp:
-        home = Path(tmp)
+        home = Path(tmp).resolve()
         _fake_hearth_home(home)
         proc = _run_uninstall({"HOME": str(home)}, "--keep-data", "--yes")
         assert proc.returncode == 0, proc.stderr or proc.stdout
@@ -145,7 +180,7 @@ def test_uninstall_removes_nb_launch_agent():
 
 def test_remove_everything_wipes_data_and_secrets():
     with tempfile.TemporaryDirectory() as tmp:
-        home = Path(tmp)
+        home = Path(tmp).resolve()
         _fake_hearth_home(home)
         proc = _run_uninstall({"HOME": str(home)}, "--remove-everything", "--yes")
         assert proc.returncode == 0, proc.stderr or proc.stdout
@@ -159,7 +194,100 @@ def test_remove_everything_wipes_data_and_secrets():
         assert not (home / ".hearth/telegram-bot-token").exists()
 
 
-@pytest.mark.parametrize("mode", ["keep-data", "remove-everything", "purge-error"])
+@pytest.mark.parametrize("status", [0, 44, 51])
+def test_ordinary_nb_purges_login_keychain(tmp_path, status):
+    from hearth_nb.keychain import HEARTH_KEYCHAIN_ITEMS
+
+    home = tmp_path / "home"
+    _fake_hearth_home(home)
+    support = home / "Library/Application Support/Hearth"
+    _update_receipt(home, protected_runtime=False)
+    login = home / "Library/Keychains/login.keychain-db"
+    login.parent.mkdir()
+    login.touch()
+    proc = _run_uninstall({
+        "HOME": str(home),
+        "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": "0",
+        "TEST_LOGIN_KEYCHAIN_STATUS": str(status),
+    }, "--remove-everything", "--yes")
+    calls = (home / ".test-host-stubs/calls.log").read_text().splitlines()
+    login_calls = [call for call in calls if call.startswith("security ")]
+    assert [tuple(call.split()[3:6:2]) for call in login_calls if " -s " in call] == list(HEARTH_KEYCHAIN_ITEMS)
+    assert all(call.endswith(str(login)) for call in login_calls)
+    if status == 51:
+        assert proc.returncode != 0
+        assert "Login Keychain deletion failed (exit 51)" in proc.stderr
+        assert "security: simulated deletion error" in proc.stderr
+        assert "Hearth uninstall finished" not in proc.stdout
+        assert support.is_dir()
+    else:
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "simulated deletion error" not in proc.stderr
+        assert not support.exists()
+
+
+def _update_receipt(home: Path, **updates) -> None:
+    path = home / "Library/Application Support/Hearth/install-receipt.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **updates}))
+
+
+@pytest.mark.parametrize("state", ["loaded-with-plist", "loaded-without-plist", "unloaded"])
+def test_uninstall_checks_launch_agent_state_after_failed_bootout(tmp_path, state):
+    home = tmp_path / "home"
+    _fake_hearth_home(home)
+    plist = home / "Library/LaunchAgents/com.hearth.daemon.plist"
+    if state == "loaded-without-plist":
+        plist.unlink()
+    proc = _run_uninstall({
+        "HOME": str(home),
+        "TEST_LAUNCHCTL_LABEL": "com.hearth.daemon",
+        "TEST_LAUNCHCTL_PRINT_EXIT": "113" if state == "unloaded" else "0",
+    }, "--keep-data", "--yes")
+    calls = (home / ".test-host-stubs/calls.log").read_text()
+    assert f"launchctl print gui/{os.getuid()}/com.hearth.daemon" in calls
+    assert f"launchctl bootout gui/{os.getuid()}/com.hearth.nb" in calls
+    if state == "unloaded":
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert not plist.exists()
+    else:
+        assert proc.returncode != 0
+        assert "LaunchAgent com.hearth.daemon is still loaded" in proc.stderr
+        assert "Hearth uninstall finished" not in proc.stdout
+        assert (home / "Applications/Hearth.app").is_dir()
+        assert plist.exists() == (state == "loaded-with-plist")
+
+
+@pytest.mark.parametrize("source", ["receipt", "environment"])
+def test_uninstall_refuses_unrelated_app_path(tmp_path, source):
+    home = tmp_path / "home"
+    _fake_hearth_home(home)
+    other = tmp_path / "unrelated/Hearth.app/Contents/Info.plist"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.unrelated.app"}))
+    env = {"HOME": str(home)}
+    if source == "receipt":
+        _update_receipt(home, app_path=str(other.parent.parent))
+    else:
+        env["HEARTH_UNINSTALL_APP_PATH"] = str(other.parent.parent)
+    proc = _run_uninstall(env, "--keep-data", "--yes")
+    assert proc.returncode != 0
+    assert "unrecognized Hearth app path" in proc.stderr
+    assert other.is_file()
+
+
+def test_uninstall_keeps_unrelated_clone_with_managed_receipt(tmp_path):
+    home = tmp_path / "home"
+    _fake_hearth_home(home)
+    other = tmp_path / "unrelated"
+    (other / ".git").mkdir(parents=True)
+    _update_receipt(home, clone_dir=str(other), clone_managed_by_hearth=True)
+    proc = _run_uninstall({"HOME": str(home), "HEARTH_UNINSTALL_REMOVE_CLONE": "1"}, "--remove-everything", "--yes")
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert "unrecognized installer clone path" in proc.stderr
+    assert other.is_dir()
+
+
+@pytest.mark.parametrize("mode", ["keep-data", "keep-then-purge", "remove-everything", "purge-error", "unsafe-runtime"])
 def test_uninstall_protected_runtime_and_keychain(tmp_path, mode):
     from hearth_nb.keychain import HEARTH_KEYCHAIN_ITEMS
 
@@ -172,12 +300,11 @@ def test_uninstall_protected_runtime_and_keychain(tmp_path, mode):
     runtime.mkdir(parents=True)
     (runtime / "release.json").write_text("{}")
 
-    # Redirect the compiled-in system path in isolated copies, with no override in production.
-    script = tmp_path / "uninstall-dev.sh"
-    shutil.copy2(UNINSTALL, script)
-    shutil.copytree(UNINSTALL.parent / "lib", tmp_path / "lib")
-    lib = tmp_path / "lib/install-receipt.sh"
-    lib.write_text(lib.read_text().replace('"/Library/Application Support/Hearth"', shlex.quote(str(protected))))
+    script = _sandboxed_uninstall(tmp_path, protected)
+    if mode == "unsafe-runtime":
+        unrelated = tmp_path / "unrelated"
+        runtime.parent.rename(unrelated)
+        runtime.parent.symlink_to(unrelated, target_is_directory=True)
     stubs = home / ".test-host-stubs"
     stubs.mkdir()
     releases = shlex.quote(str(runtime.parent))
@@ -222,18 +349,31 @@ main()
 ''')
     host.write_text(f'#!/bin/bash\nexec {shlex.quote(sys.executable)} {shlex.quote(str(runner))} "$@"\n')
     host.chmod(0o755)
-    proc = _run_uninstall({"HOME": str(home), "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": "0"},
-                          "--keep-data" if mode == "keep-data" else "--remove-everything",
+    keep_first = mode in {"keep-data", "keep-then-purge"}
+    env = {"HOME": str(home), "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": "0", "HEARTH_UNINSTALL_PURGE": "1"}
+    proc = _run_uninstall(env, "--keep-data" if keep_first else "--remove-everything",
                           "--yes", script=script)
     calls = (stubs / "calls.log").read_text().splitlines()
-    if mode == "keep-data":
+    if keep_first:
         assert proc.returncode == 0, proc.stderr or proc.stdout
         assert not app.exists()
         assert support.exists() and runtime.exists()
         assert all(not call.startswith(("DP ", "security ", "sudo ")) for call in calls)
-        return
+        if mode == "keep-data":
+            return
+        proc = _run_uninstall(env, "--remove-everything", "--yes", script=script)
+        calls = (stubs / "calls.log").read_text().splitlines()
 
     dp_calls = [call for call in calls if call.startswith("DP ")]
+    if mode == "keep-then-purge":
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "Signed HearthNBHost is absent" in proc.stderr
+        assert "Data protection Keychain items could not be purged" in proc.stderr
+        assert not dp_calls
+        assert not support.exists() and not runtime.parent.exists()
+        assert [tuple(call.split()[3:6:2]) for call in calls if call.startswith("security ") and " -s " in call] == list(HEARTH_KEYCHAIN_ITEMS)
+        return
+
     assert dp_calls == [f"DP {service} {account}" for service, account in HEARTH_KEYCHAIN_ITEMS], proc.stderr
     assert calls.index('osascript -e quit app "Hearth"') < calls.index(dp_calls[0])
     for label in ("com.hearth.nb", "com.hearth.daemon"):
@@ -244,6 +384,11 @@ main()
         assert "Data protection Keychain purge failed" in proc.stderr
         assert app.exists() and support.exists() and runtime.exists()
         assert all(not call.startswith("security ") for call in calls)
+        return
+    if mode == "unsafe-runtime":
+        assert proc.returncode != 0
+        assert "unsafe protected runtime path" in proc.stderr
+        assert (unrelated / runtime.name / "release.json").is_file()
         return
 
     assert proc.returncode == 0, proc.stderr or proc.stdout
@@ -257,7 +402,7 @@ main()
 
 def test_plan_only_prints_paths_without_deleting():
     with tempfile.TemporaryDirectory() as tmp:
-        home = Path(tmp)
+        home = Path(tmp).resolve()
         _fake_hearth_home(home)
         proc = _run_uninstall(
             {"HOME": str(home)},
@@ -275,7 +420,7 @@ def test_plan_only_prints_paths_without_deleting():
 
 def test_remove_everything_plan_ignores_orphan_clone_marker():
     with tempfile.TemporaryDirectory() as tmp:
-        home = Path(tmp)
+        home = Path(tmp).resolve()
         _fake_hearth_home(home)
         clone = home / "hearth"
         clone.mkdir(parents=True)
