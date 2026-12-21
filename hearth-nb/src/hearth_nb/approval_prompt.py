@@ -81,6 +81,10 @@ def render_shortcut_input_for_confirm(value: Any) -> str | None:
 
 def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> str:
     """Build approval summary from tool call args only — never model ``summary`` text."""
+    if tool_name in {"schedule_task", "unschedule_task"}:
+        from hearth_nb.scheduled_tasks.summary import scheduled_task_approval_summary
+
+        return scheduled_task_approval_summary(tool_name, kwargs)
     if tool_name == "send_outbound_message":
         from hearth_nb.send.flags import nb_send_enabled
         from hearth_nb.tools.outbound_send import format_tool_args_for_approval

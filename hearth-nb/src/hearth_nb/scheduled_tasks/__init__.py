@@ -15,6 +15,11 @@ def scheduled_tasks_enabled() -> bool:
     return flag_env_value("HEARTH_NB_SCHEDULED_TASKS_ENABLED")
 
 
+def runner_ready() -> bool:
+    """False until slice 3 ships the unattended runner. Slice 2 must not promise runs it cannot make."""
+    return False
+
+
 __all__ = [
     "ParsedJob",
     "ScheduleClarify",
@@ -22,5 +27,6 @@ __all__ = [
     "SQLiteScheduledJobStore",
     "due_slot_ms",
     "parse_scheduled_request",
+    "runner_ready",
     "scheduled_tasks_enabled",
 ]

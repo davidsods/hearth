@@ -22,6 +22,7 @@ _DIRECTIONS_TOOLS = frozenset({"travel_time", "search_nearby"})
 _MAIL_READ_TOOLS = frozenset({"mail_list_recent", "mail_read", "mail_search"})
 _GOOGLE_READ_TOOLS = frozenset({"gmail_read_recent"})
 _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
+_SCHEDULED_TASK_TOOLS = frozenset({"schedule_task", "unschedule_task"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
 _SHORTCUT_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
@@ -199,6 +200,16 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "disabled",
         "Daily briefing when HEARTH_NB_BRIEFING_ENABLED.",
     ),
+    ToolCatalogEntry(
+        "schedule_task",
+        "disabled",
+        "Save a request to run on a schedule (approval-gated) when HEARTH_NB_SCHEDULED_TASKS_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "unschedule_task",
+        "disabled",
+        "Remove a scheduled request (approval-gated) when HEARTH_NB_SCHEDULED_TASKS_ENABLED.",
+    ),
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
     ToolCatalogEntry("invoke_skill", "real", "Run enabled skill playbook."),
@@ -324,6 +335,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.briefing.runtime import nb_briefing_enabled
 
         return nb_briefing_enabled()
+    if entry.name in _SCHEDULED_TASK_TOOLS:
+        from hearth_nb.scheduled_tasks import scheduled_tasks_enabled
+
+        return scheduled_tasks_enabled()
     if entry.name in _LIST_TOOLS:
         return nb_lists_enabled()
     if entry.name == "send_outbound_message":

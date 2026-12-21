@@ -71,6 +71,7 @@ def test_handler_order_pinned() -> None:
         "capabilities_help",
         "permission_check",
         "greeting",
+        "scheduled_tasks",
         "watch_early",
         "meal_early",
         "list_add_early",
@@ -124,6 +125,9 @@ async def _exercise_handler(
         ctx.user_text = "check permissions"
     if handler_name == "greeting":
         ctx.user_text = "Hello"
+    if handler_name == "scheduled_tasks":
+        monkeypatch.setenv("HEARTH_NB_SCHEDULED_TASKS_ENABLED", "true")
+        ctx.user_text = "what do I have scheduled?"
     if handler_name == "package_tracking_early":
         monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
         monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "true")

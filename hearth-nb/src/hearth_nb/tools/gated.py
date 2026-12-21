@@ -22,6 +22,7 @@ from hearth_nb.file_organize import (
 from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES
 
 _ORGANIZE_TOOL_NAME = APPLY_FILE_ORGANIZE_PLAN_TOOL_NAME
+_SCHEDULED_TOOL_NAMES = frozenset({"schedule_task", "unschedule_task"})
 
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hearth-nb-approval")
 _AGENT_LOOP: contextvars.ContextVar[asyncio.AbstractEventLoop | None] = contextvars.ContextVar(
@@ -140,6 +141,8 @@ class ApprovalGatedTool(Tool):
                 "_hearth_shortcut_approved",
                 "_hearth_send_delivery_token",
             }
+            if self._inner.name in _SCHEDULED_TOOL_NAMES:
+                keep_hearth.add("_hearth_chat_id")  # server-injected; binds the job to its chat
             if self._inner.name == _ORGANIZE_TOOL_NAME:
                 keep_hearth |= {
                     "_hearth_chat_id",
@@ -163,7 +166,7 @@ class ApprovalGatedTool(Tool):
     def _run_after_yes(self, payload: dict[str, Any]) -> str:
         if self._inner.name == "run_shortcut":
             skip = _APPROVAL_PAYLOAD_META | {"_hearth_chat_id"}
-        elif self._inner.name == _ORGANIZE_TOOL_NAME:
+        elif self._inner.name == _ORGANIZE_TOOL_NAME or self._inner.name in _SCHEDULED_TOOL_NAMES:
             skip = {"impact", "summary"}
         else:
             skip = {"impact", "summary", "_hearth_chat_id"}
