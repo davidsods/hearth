@@ -211,7 +211,7 @@ def test_one_hold_per_run_holds_even_if_the_pending_check_is_blind(env, monkeypa
 
 
 
-_YAML = Path(__file__).resolve().parents[2] / "evals/features/hea336-scheduled-tasks.yaml"
+_YAML = Path(__file__).resolve().parent / "fixtures" / "hea336_runner_cases.yaml"
 _RUNNER_CASES = [c for c in yaml.safe_load(_YAML.read_text(encoding="utf-8"))["cases"] if c["metadata"].get("runner")]
 
 

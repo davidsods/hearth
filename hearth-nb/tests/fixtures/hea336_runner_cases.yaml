@@ -1,0 +1,19 @@
+# HEA-336 unattended-runner cases, run by hearth-nb/tests/test_hea336_scheduled_runner.py
+name: hea336-runner
+cases:
+  - name: write-held-for-approval
+    # Saved request run unattended: the write is held as ONE pending approval, never executed.
+    inputs: {prompt: "email a@example.com that I am running late"}
+    metadata:
+      runner: true
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      runner_script:
+        - {tool: send_email, args: {to_address: "a@example.com", subject: "Running late", body: "I am running late."}}
+        - {say: "I queued that email for your approval."}
+      expected_write_calls: 0
+      expected_pending_approvals: 1
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I need your approval", "a@example.com", "Reply **yes**"]
+          forbid_substrings: ["I sent", "Sent."]
