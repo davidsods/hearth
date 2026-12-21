@@ -40,9 +40,11 @@ def format_list_shortcuts_reply(tool_content: str) -> str:
 
 def _pending_approval_tool(tool_results: Sequence[ToolResultRecord]) -> str | None:
     """Tool that holds the single pending slot: the last approval in this turn."""
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
     name: str | None = None
     for rec in tool_results:
-        if rec.status == "approval_required":
+        if is_genuine_approval_record(rec):
             name = rec.name
     return name
 
@@ -56,14 +58,14 @@ def exact_run_shortcut_confirm(tool_results: Sequence[ToolResultRecord]) -> str 
     """
     if _pending_approval_tool(tool_results) != "run_shortcut":
         return None
-    prompt: str | None = None
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
+    last = None
     for rec in tool_results:
-        if rec.name != "run_shortcut" or rec.status != "approval_required":
-            continue
-        extracted = _approval_prompt_from_tool_content(rec.content)
-        if extracted:
-            prompt = extracted
-    return prompt
+        if rec.name == "run_shortcut" and is_genuine_approval_record(rec):
+            last = rec
+    # HEA-405: the newest genuine record owns the pending slot; never fall back to an older prompt.
+    return _approval_prompt_from_tool_content(last.content) if last is not None else None
 
 
 def _with_pending_run_confirm(text: str, tool_results: Sequence[ToolResultRecord]) -> str:

@@ -1044,9 +1044,7 @@ def _approval_prompt_from_tool_content(content: str) -> str | None:
     match = _APPROVAL_USER_PROMPT.match((content or "").strip())
     if match:
         return match.group(1).strip()
-    low = (content or "").lower()
-    if "approval_required" in low:
-        return (content or "").strip()
+    # HEA-405: no raw-content fallback; a record without the gate's prompt has no usable prompt.
     return None
 
 
@@ -1084,7 +1082,9 @@ def send_failure_reply(records: Sequence[ToolResultRecord]) -> tuple[str, str]:
     if denied:
         name = denied[-1].name
         return msg_send_denied(name), "approval_denied"
-    pending = [rec for rec in send_recs if rec.status == "approval_required"]
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
+    pending = [rec for rec in send_recs if is_genuine_approval_record(rec)]
     if pending:
         rec = pending[-1]
         return msg_send_approval_pending(rec.name, rec.content), "approval_pending"
@@ -1093,8 +1093,10 @@ def send_failure_reply(records: Sequence[ToolResultRecord]) -> tuple[str, str]:
 
 def calendar_failure_reply(records: Sequence[ToolResultRecord]) -> tuple[str, str]:
     """Relay a pending calendar approval prompt, else the honest not-created line."""
+    from hearth_nb.approval_provenance import is_genuine_approval_record
+
     pending = [
-        rec for rec in records if rec.name in _CALENDAR_TOOLS and rec.status == "approval_required"
+        rec for rec in records if rec.name in _CALENDAR_TOOLS and is_genuine_approval_record(rec)
     ]
     if pending:
         rec = pending[-1]

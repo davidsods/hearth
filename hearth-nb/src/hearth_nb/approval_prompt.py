@@ -189,15 +189,13 @@ def _canonical_approval_prompt_from_results(
 
     from hearth_nb.approval_provenance import is_genuine_approval_record
 
-    prompt: str | None = None
+    last = None
     for rec in tool_results:
         # HEA-382: status alone is substring-derived; trust only gate records.
-        if not is_genuine_approval_record(rec):
-            continue
-        extracted = _approval_prompt_from_tool_content(rec.content)
-        if extracted:
-            prompt = extracted
-    return prompt
+        if is_genuine_approval_record(rec):
+            last = rec
+    # HEA-405: the newest genuine record owns the pending slot; never fall back to an older prompt.
+    return _approval_prompt_from_tool_content(last.content) if last is not None else None
 
 
 def _reply_is_confirmation_only(reply: str) -> bool:
