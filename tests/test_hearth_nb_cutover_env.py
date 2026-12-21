@@ -124,10 +124,13 @@ if [[ -n "${{HEARTH_ALLOWED_TEST_BOT_IDS+x}}" ]]; then printf 'IDS_SET\\n'; else
 def _launch_wrapper_script() -> str:
     """The bash launchd runs, which is the Swift string after `\\\\` becomes `\\`."""
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
-    marker = 'let script = """'
-    start = swift.index(marker, swift.index("private func ensureNbLaunchWrapper"))
-    body = swift[swift.index("\n", start) + 1 : swift.index('\n        """', start)]
-    return textwrap.dedent(body).replace("\\\\", "\\")
+    wrapper = swift.split("private func ensureNbLaunchWrapper", 1)[1]
+    header = wrapper.split('var script = """\n', 1)[1]
+    body, launch = header.split('\n        """', 1)
+    # HEA-354 appends the selected invocation after the shared shell prelude.
+    # These tests exercise the default, unpinned invocation.
+    fallback = launch.split('} ?? #"', 1)[1].split('"#', 1)[0]
+    return textwrap.dedent(body).replace("\\\\", "\\") + "\n" + fallback + "\n"
 
 
 def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:

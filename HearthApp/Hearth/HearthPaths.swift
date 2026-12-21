@@ -14,8 +14,11 @@ struct HearthPaths {
     let launchAgentPlist: URL
     let launchAgentLabel = "com.hearth.daemon"
 
-    init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    let appBundleURL: URL
+
+    init(support: URL? = nil, appBundleURL: URL = Bundle.main.bundleURL) {
+        self.appBundleURL = appBundleURL
+        let base = support ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("Hearth", isDirectory: true)
         appSupportDirectory = base
         envFile = base.appendingPathComponent(".env")
@@ -30,8 +33,7 @@ struct HearthPaths {
     }
 
     func bundledNbRoot() -> URL? {
-        guard let resources = Bundle.main.resourceURL else { return nil }
-        let root = resources.appendingPathComponent("hearth-nb", isDirectory: true)
+        let root = appBundleURL.appendingPathComponent("Contents/Resources/hearth-nb", isDirectory: true)
         let manifest = root.appendingPathComponent("manifest.json")
         guard FileManager.default.fileExists(atPath: manifest.path) else { return nil }
         return root

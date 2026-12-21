@@ -47,6 +47,105 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .legacy)
     }
 
+    func testBundledReleaseUsesInfoPlistAndManifestBytes() throws {
+        let app = home.appendingPathComponent("Hearth.app")
+        let support = home.appendingPathComponent("Application Support")
+        let bundled = app.appendingPathComponent("Contents/Resources/hearth-nb")
+        try FileManager.default.createDirectory(at: bundled, withIntermediateDirectories: true)
+        let info = app.appendingPathComponent("Contents/Info.plist")
+        func writeBuild(_ build: String) throws {
+            try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": build],
+                format: .binary, options: 0
+            ).write(to: info)
+        }
+        try writeBuild("42")
+        let wheel = String(repeating: "abcd1234", count: 8)
+        let manifest = bundled.appendingPathComponent("manifest.json")
+        let payload = "{\"hearth_nb_wheel_sha256\":\"\(wheel)\"}"
+        let release = "1.2.3-42-eed9a949"
+        try Data(payload.utf8).write(to: manifest)
+        let pin = try DaemonManager.resolveNbRelease(app: app, support: support)
+        XCTAssertEqual(pin.id, release)
+        XCTAssertEqual(pin.runtime.path, support.appendingPathComponent("releases/\(release)").path)
+        try Data((payload + "\n").utf8).write(to: manifest)
+        XCTAssertEqual(try DaemonManager.resolveNbRelease(app: app, support: support).id, "1.2.3-42-5c65d60a")
+        try writeBuild("43")
+        XCTAssertEqual(try DaemonManager.resolveNbRelease(app: app, support: support).id, "1.2.3-43-5c65d60a")
+    }
+
+    func testStartupStagesMissingUpgradeBeforeReplacingSavedPin() async throws {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        HearthEngineStore.writeKind(.nb, defaults: defaults)
+        let app = home.appendingPathComponent("Hearth.app")
+        let support = home.appendingPathComponent("Support")
+        let bundled = app.appendingPathComponent("Contents/Resources/hearth-nb")
+        let scripts = bundled.appendingPathComponent("scripts")
+        try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+        let info = app.appendingPathComponent("Contents/Info.plist")
+        let buildA = ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "41"]
+        let buildB = ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "42"]
+        func writePlist(_ value: [String: Any], to url: URL) throws {
+            try PropertyListSerialization.data(fromPropertyList: value, format: .xml, options: 0).write(to: url)
+        }
+        try #"{"hearth_nb_wheel_sha256":"synthetic"}"#.write(
+            to: bundled.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8
+        )
+        try writePlist(buildA, to: info)
+        let old = try DaemonManager.resolveNbRelease(app: app, support: support)
+        try writePlist(buildB, to: info)
+        let target = try DaemonManager.resolveNbRelease(app: app, support: support)
+        let stamp = target.runtime.appendingPathComponent("release.json")
+        let engine = HearthEngineConfig(kind: .nb)
+        let wrapper = engine.daemonLaunchWrapper(appSupport: support)
+        try FileManager.default.createDirectory(at: wrapper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let oldWrapper = "#!/bin/bash\n# HearthNBHost release \(old.id)\n"
+        try oldWrapper.write(to: wrapper, atomically: true, encoding: .utf8)
+        let plist = engine.launchAgentPlist(home: home)
+        try writePlist(["EnvironmentVariables": ["HEARTH_RELEASE_ID": old.id]], to: plist)
+        let oldPlist = try Data(contentsOf: plist)
+        let bootstrap = scripts.appendingPathComponent("hearth-nb-bootstrap-bundled.sh")
+        let daemon = DaemonManager(paths: HearthPaths(support: support, appBundleURL: app))
+
+        try "#!/bin/bash\nexit 1\n".write(to: bootstrap, atomically: true, encoding: .utf8)
+        await daemon.refreshNbReleasePinAtLaunch()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stamp.path))
+        XCTAssertEqual(try String(contentsOf: wrapper, encoding: .utf8), oldWrapper)
+        XCTAssertEqual(try Data(contentsOf: plist), oldPlist)
+
+        try """
+        #!/bin/bash
+        set -eu
+        [[ "$1" == "\(bundled.path)" && "$2" == "\(support.path)" && "$3" == "\(info.path)" ]]
+        mkdir -p "$2/releases/\(target.id)"
+        printf '{}\\n' > "$2/releases/\(target.id)/release.json"
+        """.write(to: bootstrap, atomically: true, encoding: .utf8)
+        await daemon.refreshNbReleasePinAtLaunch()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stamp.path))
+        let launch = try String(contentsOf: wrapper, encoding: .utf8)
+        XCTAssertTrue(launch.contains("export HEARTH_RELEASE_ID='\(target.id)'"))
+        XCTAssertTrue(launch.contains(target.runtime.path))
+        XCTAssertFalse(launch.contains(old.id))
+        let updated = try XCTUnwrap(NSDictionary(contentsOf: plist)?["EnvironmentVariables"] as? [String: String])
+        XCTAssertEqual(updated["HEARTH_RELEASE_ID"], target.id)
+        XCTAssertEqual(updated["HEARTH_RUNTIME_DIR"], target.runtime.path)
+
+        let host = app.appendingPathComponent("Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost")
+        try FileManager.default.createDirectory(at: host.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/bash\nprintf '%s\\n' \"$HEARTH_RELEASE_ID\"\n".write(to: host, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: host.path)
+        let process = Process()
+        process.executableURL = wrapper
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": home.path, "HEARTH_RELEASE_ID": old.id]
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "\(target.id)\n")
+    }
+
     func testRoundTripPersistence() {
         HearthEngineStore.writeKind(.nb, defaults: defaults)
         XCTAssertEqual(HearthEngineStore.readKind(defaults: defaults), .nb)
@@ -364,6 +463,7 @@ final class HearthEngineStoreTests: XCTestCase {
             "PATH=/evil/bin",
             "HOME=/evil/home",
             "PYTHONPATH=/evil/py",
+            "__PYVENV_LAUNCHER__=/evil/python",
             "HEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb-test",
             "HEARTH_NB_TEST_DAEMON=1",
             "HEARTH_NB_PRODUCTION_TOKEN=1",
@@ -399,6 +499,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertNil(env["HEARTH_NB_PRODUCTION_TOKEN"])
         XCTAssertNil(env["HEARTH_ALLOWED_TEST_BOT_IDS"])
         XCTAssertNil(env["PYTHONPATH"])
+        XCTAssertNil(env["__PYVENV_LAUNCHER__"])
         XCTAssertNil(env["DYLD_INSERT_LIBRARIES"])
         XCTAssertNil(env["DYLD_PRINT_LIBRARIES"])
         XCTAssertNil(env["_hearth_line"])

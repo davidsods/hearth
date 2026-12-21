@@ -450,3 +450,11 @@ def test_explicit_test_token_file_under_dp_never_falls_through_to_production(mon
     with pytest.raises(KeychainError) as caught:
         source.resolve_nb_telegram_token_source(tmp_path, cutover_enabled=True)
     assert caught.value.status == -34018
+
+
+def test_default_acl_trusts_the_running_mach_o_not_sys_executable() -> None:
+    """Embedded in HearthNBHost, sys.executable is the bundled python, not the running image."""
+    fake = FakeSecurityModule()
+    SecurityFrameworkBackend(security_module=fake).set(GOOGLE_OAUTH_SERVICE, "synthetic-account", b"synthetic-bytes")
+    assert fake.trusted_paths == [None]
+    assert fake.access_create_trusted_lists[0] == ["trusted:None"]

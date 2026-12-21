@@ -51,8 +51,7 @@ enum OnboardingDetection {
             modelOK = false
         }
         let telegramOK = TelegramTokenStore.isConfigured()
-        let enginePython = HearthEngineConfig.current().venvPython(appSupport: paths.appSupportDirectory)
-        let venvOK = FileManager.default.fileExists(atPath: enginePython.path)
+        let venvOK = DaemonManager.shared.environmentIsInstalled(HearthEngineConfig.current())
         let daemonUp = await DaemonManager.shared.isDaemonProcessRunning()
         let envOK = FileManager.default.fileExists(atPath: paths.envFile.path)
             && envHasTelegramToken()

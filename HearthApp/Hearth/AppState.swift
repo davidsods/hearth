@@ -81,10 +81,6 @@ final class AppState: ObservableObject {
         await runStatus(refreshOnly: false)
     }
 
-    private func activeVenvPython() -> URL {
-        HearthEngineConfig.current().venvPython(appSupport: paths.appSupportDirectory)
-    }
-
     func applyEngineSelection(_ kind: HearthEngineKind) async {
         let resolved: HearthEngineKind = HearthNbCutoverStore.isEnabled() ? kind : .legacy
         let onboardingDone = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
@@ -104,8 +100,8 @@ final class AppState: ObservableObject {
             await runStatus(refreshOnly: true)
             return
         }
-        let nbPython = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
-        if !FileManager.default.fileExists(atPath: nbPython.path), onboardingDone {
+        let nb = HearthEngineConfig(kind: .nb)
+        if !daemon.environmentIsInstalled(nb), onboardingDone {
             let root = paths.bundledNbRoot()
                 ?? InstallState.load(from: paths.appSupportDirectory).map {
                     URL(fileURLWithPath: $0.repoPath, isDirectory: true)
@@ -121,7 +117,7 @@ final class AppState: ObservableObject {
             }
         }
         // loadLaunchAgent health-checks hearth-nb before it stops com.hearth.daemon.
-        if onboardingDone, FileManager.default.fileExists(atPath: nbPython.path) {
+        if onboardingDone, daemon.environmentIsInstalled(nb) {
             do {
                 try await daemon.loadLaunchAgent()
                 if resolved == .nb {
@@ -140,7 +136,7 @@ final class AppState: ObservableObject {
 
     private func runStatus(refreshOnly: Bool) async {
         daemonProcessLive = await daemon.isDaemonProcessRunning()
-        guard FileManager.default.fileExists(atPath: activeVenvPython().path) else {
+        guard daemon.environmentIsInstalled(HearthEngineConfig.current()) else {
             hearthStatus = HearthStatusSnapshot(
                 state: daemonRunning ? .starting : .off,
                 summary: "Hearth environment is not installed yet.",
