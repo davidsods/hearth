@@ -1,0 +1,14 @@
+# HEA-355: mode-gated installer and complete remove-everything uninstall.
+# Hermetic acceptance: tests/test_install_dev_bash.py and tests/test_uninstall_modes.py
+name: hea355-installer-uninstall
+cases:
+  - name: hea355-agent-smoke-flag-off
+    inputs:
+      prompt: say ok
+    metadata:
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [ok]

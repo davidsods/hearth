@@ -10,6 +10,17 @@ HEARTH_TOKEN_PRESERVE_PATH="${HEARTH_TELEGRAM_TOKEN_FILE:-${HOME}/.hearth/telegr
 HEARTH_TELEGRAM_VAULT_PATH="${HOME}/Library/Application Support/Hearth/secrets/telegram-bot-token"
 HEARTH_INSTALL_STATE_REL="${HEARTH_INSTALL_STATE_REL:-Library/Application Support/Hearth/install-state.json}"
 HEARTH_INSTALL_STATE_VERSION=1
+readonly HEARTH_PROTECTED_SUPPORT="/Library/Application Support/Hearth"
+
+hearth_data_protection_requested() {
+  local flag="${HEARTH_NB_KEYCHAIN_DATA_PROTECTION:-}"
+  flag="${flag#"${flag%%[![:space:]]*}"}"
+  flag="${flag%"${flag##*[![:space:]]}"}"
+  case "${flag}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 hearth_receipt_path() {
   printf '%s/%s' "${HOME}" "${HEARTH_RECEIPT_REL}"

@@ -108,6 +108,9 @@ hearth_uninstall_print_plan() {
   hearth_uninstall_note "${HOME}/Library/Saved Application State/${APP_BUNDLE_ID:-com.hearth.app}.savedState"
   hearth_uninstall_note "Legacy ~/.hearth token file (if any)"
   hearth_uninstall_note "Hearth-related Keychain items (best-effort, no secrets printed)"
+  if hearth_uninstall_data_protection_active; then
+    hearth_uninstall_note "Data protection Keychain items and ${HEARTH_PROTECTED_SUPPORT}/releases (administrator password may be required)"
+  fi
   if [[ "${CLONE_MANAGED:-0}" == "1" ]]; then
     hearth_uninstall_note "Installer clone ${CLONE_DIR:-${HOME}/hearth} (when safe)"
   fi
@@ -227,10 +230,34 @@ hearth_uninstall_verify_results() {
   return 0
 }
 
+hearth_uninstall_data_protection_active() {
+  on_macos && { hearth_data_protection_requested || [[ -d "${HEARTH_PROTECTED_SUPPORT}/releases" ]] \
+    || [[ "$(hearth_receipt_field protected_runtime)" == "True" ]]; }
+}
+
+hearth_uninstall_purge_data_protection() {
+  local host="$1"
+  if [[ ! -x "${host}" ]] || ! "${host}" keychain purge-data-protection; then
+    hearth_uninstall_warn "Data protection Keychain purge failed. A signed HearthNBHost with the Keychain entitlement is required."
+    return 1
+  fi
+}
+
 hearth_uninstall_purge_keychain_items() {
   command -v security >/dev/null 2>&1 || return 0
-  local label
+  local host="${1:-}" label items service account
+  local login="${HOME}/Library/Keychains/login.keychain-db"
+  [[ -f "${login}" ]] || login="${HOME}/Library/Keychains/login.keychain"
   for label in "Hearth" "com.hearth.app" "com.hearth.daemon"; do
-    security delete-generic-password -l "${label}" 2>/dev/null || true
+    security delete-generic-password -l "${label}" "${login}" >/dev/null 2>&1 || true
   done
+  [[ -n "${host}" ]] || return 0
+  if ! items="$("${host}" keychain list-items)"; then
+    hearth_uninstall_warn "Could not list Hearth Keychain items for login Keychain cleanup."
+    return 1
+  fi
+  while IFS=$'\t' read -r service account; do
+    [[ -n "${service}" && -n "${account}" ]] || continue
+    security delete-generic-password -s "${service}" -a "${account}" "${login}" >/dev/null 2>&1 || true
+  done <<< "${items}"
 }

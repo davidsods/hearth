@@ -158,7 +158,8 @@ final class DaemonManager {
 
     private func nbRelease() throws -> (id: String, runtime: URL)? {
         guard paths.bundledNbRoot() != nil || paths.usesBundledDaemon() || FileManager.default.fileExists(atPath: nbHost.path) else { return nil }
-        return try Self.resolveNbRelease(app: paths.appBundleURL, support: paths.appSupportDirectory)
+        let support = paths.usesProtectedNbRuntime ? HearthPaths.protectedSupport : paths.appSupportDirectory
+        return try Self.resolveNbRelease(app: paths.appBundleURL, support: support)
     }
 
     func environmentIsInstalled(_ engine: HearthEngineConfig) -> Bool {
@@ -211,6 +212,12 @@ final class DaemonManager {
             throw DaemonManagerError.bootstrapFailed("hearth-nb bootstrap requires cutover to be enabled")
         }
         if let bundled = paths.bundledNbRoot() {
+            if paths.usesProtectedNbRuntime {
+                guard environmentIsInstalled(HearthEngineConfig(kind: .nb)) else {
+                    throw DaemonManagerError.bootstrapFailed("Run install-dev.sh with data protection enabled to install this protected release")
+                }
+                return
+            }
             let script = bundled.appendingPathComponent("scripts/hearth-nb-bootstrap-bundled.sh")
             guard FileManager.default.fileExists(atPath: script.path) else {
                 throw DaemonManagerError.bootstrapFailed("bundled hearth-nb bootstrap script missing")
@@ -340,7 +347,8 @@ final class DaemonManager {
         mkdir -p "${HEARTH_DATA_DIR}"
         """
         let launch = pin.map { pin in
-            return "export HEARTH_RELEASE_ID=\(quote(pin.id))\nexec \(quote(nbHost.path)) \(quote(pin.runtime.path))"
+            let enableProtection = paths.usesProtectedNbRuntime ? "export HEARTH_NB_KEYCHAIN_DATA_PROTECTION=1\n" : ""
+            return enableProtection + "export HEARTH_RELEASE_ID=\(quote(pin.id))\nexec \(quote(nbHost.path)) \(quote(pin.runtime.path))"
         } ?? #"exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram"#
         script += "\n" + launch + "\n"
         let data = Data(script.utf8)
@@ -1348,6 +1356,7 @@ final class DaemonManager {
         // Existing data directory. hearth-nb appends /nb, so this must not already end in nb.
         env["HEARTH_DATA_DIR"] = paths.dataDirectory.path
         env["HEARTH_RELEASE_ID"] = (try? nbRelease())?.id
+        if paths.usesProtectedNbRuntime { env["HEARTH_NB_KEYCHAIN_DATA_PROTECTION"] = "1" }
         return env
     }
 

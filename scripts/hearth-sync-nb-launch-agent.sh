@@ -33,6 +33,7 @@ BOOTOUT_GONE_TIMEOUT="${HEARTH_BOOTOUT_GONE_TIMEOUT:-10}"
 APP="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
 RELEASE_ID=""
 RUNTIME_DIR=""
+PROTECTED=0
 if [[ -n "${HEARTH_APP_PATH:-}" || -d "${APP}/Contents/Helpers" ]]; then
   APP="$(cd "${APP}" && pwd -P)"
   NB_PY="${APP}/Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost"
@@ -40,6 +41,14 @@ if [[ -n "${HEARTH_APP_PATH:-}" || -d "${APP}/Contents/Helpers" ]]; then
   NB="${APP}/Contents/Resources/hearth-nb"
   RUNTIME_DIR="$(bash "${NB}/scripts/hearth-nb-bootstrap-bundled.sh" "${NB}" "${SUP}" "${APP}/Contents/Info.plist")"
   RELEASE_ID="${RUNTIME_DIR##*/}"
+  if [[ -f "${SUP}/install-receipt.json" ]] && python3 -c '
+import json, sys
+with open(sys.argv[1]) as receipt:
+    sys.exit(json.load(receipt).get("protected_runtime") is not True)
+' "${SUP}/install-receipt.json"; then
+    PROTECTED=1
+    RUNTIME_DIR="/Library/Application Support/Hearth/releases/${RELEASE_ID}"
+  fi
   HEARTH_RELEASE_ID="${RELEASE_ID}" "${NB_PY}" "${RUNTIME_DIR}" --check
 fi
 
@@ -281,6 +290,9 @@ export HEARTH_DATA_DIR="${SUP}/data"
 mkdir -p "${HEARTH_DATA_DIR}"
 EOF
 if [[ -n "${RELEASE_ID}" ]]; then
+  if [[ "${PROTECTED}" == "1" ]]; then
+    printf '%s\n' 'export HEARTH_NB_KEYCHAIN_DATA_PROTECTION=1' >> "${wrapper_tmp}"
+  fi
   printf 'export HEARTH_RELEASE_ID="${HEARTH_RELEASE_ID-%s}"\nexec %q %q\n' \
     "${RELEASE_ID}" "${NB_PY}" "${RUNTIME_DIR}" >> "${wrapper_tmp}"
 else
@@ -297,6 +309,7 @@ run_nb_doctor() {
   (
     set -euo pipefail
     hearth_nb_environment_for_nb_status "${SUP}"
+    if [[ "${PROTECTED}" == "1" ]]; then export HEARTH_NB_KEYCHAIN_DATA_PROTECTION=1; fi
     if [[ -n "${RELEASE_ID}" ]]; then
       HEARTH_RELEASE_ID="${RELEASE_ID}" exec "${NB_PY}" "${RUNTIME_DIR}" doctor
     fi

@@ -119,7 +119,7 @@ load_receipt_or_defaults() {
     BREW_PYTHON_INSTALLED=0
     HAS_RECEIPT=0
   fi
-  [[ -n "${APP_PATH}" ]] || APP_PATH="${DEFAULT_APP}"
+  APP_PATH="${HEARTH_UNINSTALL_APP_PATH:-${APP_PATH:-${DEFAULT_APP}}}"
   [[ -n "${CLONE_DIR}" ]] || CLONE_DIR="${DEFAULT_CLONE}"
 }
 
@@ -285,6 +285,15 @@ run_remove_everything() {
   HEARTH_UNINSTALL_PURGE=1
   quit_hearth_app
   stop_launch_agent
+  local host=""
+  if hearth_uninstall_data_protection_active; then
+    host="${APP_PATH}/Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost"
+    hearth_uninstall_purge_data_protection "${host}"
+  fi
+  hearth_uninstall_purge_keychain_items "${host}"
+  if [[ -n "${host}" ]]; then
+    remove_protected_runtime
+  fi
   remove_app_support_purge
   remove_app
   remove_prefs_caches
@@ -293,7 +302,21 @@ run_remove_everything() {
   remove_ollama_if_installed_by_hearth
   remove_brew_python_if_installed
   remove_legacy_token_files
-  hearth_uninstall_purge_keychain_items
+}
+
+remove_protected_runtime() {
+  local releases="${HEARTH_PROTECTED_SUPPORT}/releases"
+  [[ -d "${releases}" ]] || return 0
+  if [[ -L "${HEARTH_PROTECTED_SUPPORT%/*}" || -L "${HEARTH_PROTECTED_SUPPORT}" || -L "${releases}" ]]; then
+    warn "Refusing to remove a symlinked protected runtime path: ${releases}"
+    return 1
+  fi
+  log "Removing protected hearth-nb releases (including release receipts)"
+  if [[ "${EUID}" != "0" && "$(stat -f '%u' "${releases}")" == "0" ]]; then
+    sudo /bin/rm -rf "${releases}"
+  else
+    /bin/rm -rf "${releases}"
+  fi
 }
 
 print_summary() {

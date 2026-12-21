@@ -75,7 +75,11 @@ wchar_t *Py_DecodeLocale(const char *s, size_t *n) {
     return home;
 }
 void Py_SetPythonHome(const wchar_t *path) { (void)path; }
-int Py_BytesMain(int argc, char **argv) { printf("started %s\\n", argv[argc - 1]); return 0; }
+int Py_BytesMain(int argc, char **argv) {
+    if (argc == 8) printf("started %s %s\\n", argv[argc - 2], argv[argc - 1]);
+    else printf("started %s\\n", argv[argc - 1]);
+    return 0;
+}
 """)
     dylib = python.parent.parent / "lib/libpython3.12.dylib"
     dylib.parent.mkdir()
@@ -200,6 +204,16 @@ def test_host_strips_python_environment_before_loading_python(pinned_app):
     })
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == "started telegram\n"
+
+
+@pytest.mark.parametrize("command", ["list-items", "purge-data-protection"])
+def test_host_runs_keychain_maintenance_without_release_stamp(pinned_app, command):
+    env, _, runtime, *_ = pinned_app
+    host = Path(env["HEARTH_APP_PATH"]) / HOST
+    assert not runtime.exists()
+    proc = subprocess.run([host, "keychain", command], env=env, capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == f"started keychain {command}\n"
 
 
 def test_manifest_bytes_change_release_even_with_same_wheel(pinned_app):
