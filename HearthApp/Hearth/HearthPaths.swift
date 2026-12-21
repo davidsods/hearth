@@ -2,6 +2,7 @@ import Foundation
 
 struct HearthPaths {
     static let shared = HearthPaths()
+    static let protectedSupport = URL(fileURLWithPath: "/Library/Application Support/Hearth", isDirectory: true)
 
     let appSupportDirectory: URL
     let envFile: URL
@@ -15,6 +16,12 @@ struct HearthPaths {
     let launchAgentLabel = "com.hearth.daemon"
 
     let appBundleURL: URL
+
+    var usesProtectedNbRuntime: Bool {
+        guard let data = try? Data(contentsOf: appSupportDirectory.appendingPathComponent("install-receipt.json")),
+              let receipt = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return receipt["protected_runtime"] as? Bool == true
+    }
 
     init(support: URL? = nil, appBundleURL: URL = Bundle.main.bundleURL) {
         self.appBundleURL = appBundleURL

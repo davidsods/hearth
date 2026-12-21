@@ -119,16 +119,18 @@ load_receipt_or_defaults() {
     BREW_PYTHON_INSTALLED=0
     HAS_RECEIPT=0
   fi
-  [[ -n "${APP_PATH}" ]] || APP_PATH="${DEFAULT_APP}"
+  APP_PATH="${HEARTH_UNINSTALL_APP_PATH:-${APP_PATH:-${DEFAULT_APP}}}"
   [[ -n "${CLONE_DIR}" ]] || CLONE_DIR="${DEFAULT_CLONE}"
 }
 
 quit_hearth_app() {
-  if pgrep -xq "Hearth" 2>/dev/null; then
+  if hearth_app_is_running; then
     log "Quitting Hearth.app"
     osascript -e 'quit app "Hearth"' 2>/dev/null || true
     sleep 1
-    pkill -x "Hearth" 2>/dev/null || true
+    pkill -x "${HEARTH_APP_PROCESS_NAME}" 2>/dev/null || true
+    sleep 1
+    ! hearth_app_is_running || { warn "Hearth.app is still running. Uninstall stopped."; return 1; }
   fi
 }
 
@@ -138,22 +140,25 @@ stop_one_launch_agent() {
   local domain
   domain="gui/$(id -u)/${label}"
   launchctl enable "${domain}" 2>/dev/null || true
+  log "Stopping LaunchAgent ${label}"
+  if ! launchctl bootout "${domain}" 2>/dev/null; then
+    [[ ! -f "${plist}" ]] || launchctl unload -w "${plist}" 2>/dev/null || true
+    if launchctl print "${domain}" >/dev/null 2>&1; then
+      warn "LaunchAgent ${label} is still loaded after bootout failed."
+      return 1
+    fi
+  fi
   if [[ -f "${plist}" ]]; then
-    log "Stopping LaunchAgent ${label}"
-    launchctl bootout "${domain}" 2>/dev/null \
-      || launchctl unload -w "${plist}" 2>/dev/null \
-      || true
-    rm -f "${plist}"
+    rm -f "${plist}" || return 1
     removed "${plist}"
-  else
-    # The job can still be loaded after its plist was removed.
-    launchctl bootout "${domain}" 2>/dev/null || true
   fi
 }
 
 stop_launch_agent() {
-  stop_one_launch_agent "${LAUNCH_AGENT_LABEL}"
-  stop_one_launch_agent "${NB_LAUNCH_AGENT_LABEL}"
+  local failed=0
+  stop_one_launch_agent "${LAUNCH_AGENT_LABEL}" || failed=1
+  stop_one_launch_agent "${NB_LAUNCH_AGENT_LABEL}" || failed=1
+  return "${failed}"
 }
 
 remove_app_support_purge() {
@@ -197,8 +202,12 @@ clone_safe_to_remove() {
     if [[ -f "${marker}" ]]; then
       warn "Clone ${CLONE_DIR} has an old installer marker but the receipt says it is not Hearth-managed — not removing."
     else
-      warn "Clone ${CLONE_DIR} is not Hearth-managed — not removing (set HEARTH_UNINSTALL_REMOVE_CLONE=1 to override)."
+      warn "Clone ${CLONE_DIR} is not Hearth-managed — not removing."
     fi
+    return 1
+  fi
+  if ! safe_removal_path "${CLONE_DIR}" || [[ ! -d "${CLONE_DIR}/.git" || ! -f "${marker}" || -L "${marker}" ]]; then
+    warn "Refusing to remove an unsafe or unrecognized installer clone path: ${CLONE_DIR}"
     return 1
   fi
   if has_cmd git && [[ -d "${CLONE_DIR}/.git" ]]; then
@@ -285,6 +294,11 @@ run_remove_everything() {
   HEARTH_UNINSTALL_PURGE=1
   quit_hearth_app
   stop_launch_agent
+  if hearth_uninstall_data_protection_active; then
+    hearth_uninstall_purge_data_protection "${APP_PATH}/Contents/Helpers/HearthNBHost.app/Contents/MacOS/HearthNBHost"
+  fi
+  hearth_uninstall_purge_keychain_items
+  on_macos && remove_protected_runtime
   remove_app_support_purge
   remove_app
   remove_prefs_caches
@@ -293,7 +307,21 @@ run_remove_everything() {
   remove_ollama_if_installed_by_hearth
   remove_brew_python_if_installed
   remove_legacy_token_files
-  hearth_uninstall_purge_keychain_items
+}
+
+remove_protected_runtime() {
+  local releases="${HEARTH_PROTECTED_SUPPORT}/releases"
+  if ! safe_removal_path "${releases}" || [[ -e "${releases}" && ! -d "${releases}" ]]; then
+    warn "Refusing to remove an unsafe protected runtime path: ${releases}"
+    return 1
+  fi
+  [[ -d "${releases}" ]] || return 0
+  log "Removing protected hearth-nb releases (including release receipts)"
+  if [[ "${EUID}" != "0" && "$(stat -f '%u' "${releases}")" == "0" ]]; then
+    sudo /bin/rm -rf "${releases}"
+  else
+    /bin/rm -rf "${releases}"
+  fi
 }
 
 print_summary() {
@@ -339,7 +367,7 @@ parse_uninstall_args() {
   local arg
   for arg in "$@"; do
     case "${arg}" in
-      --keep-data) HEARTH_UNINSTALL_MODE="keep-data" ;;
+      --keep-data) HEARTH_UNINSTALL_MODE="keep-data"; HEARTH_UNINSTALL_PURGE=0 ;;
       --remove-everything|--purge)
         HEARTH_UNINSTALL_MODE="remove-everything"
         HEARTH_UNINSTALL_PURGE=1
@@ -386,6 +414,10 @@ main() {
   if [[ "${HEARTH_UNINSTALL_PLAN_ONLY}" == "1" ]]; then
     exit 0
   fi
+  hearth_app_path_is_safe "${APP_PATH}" "${APP_BUNDLE_ID}" || {
+    warn "Refusing to remove an unsafe or unrecognized Hearth app path: ${APP_PATH}"
+    return 1
+  }
   case "${HEARTH_UNINSTALL_MODE}" in
     keep-data) run_keep_data ;;
     remove-everything) run_remove_everything ;;

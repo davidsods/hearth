@@ -8,6 +8,17 @@ enum HearthUninstallMode: String, Equatable {
 }
 
 enum HearthUninstallService {
+    private static var protectionRequested: Bool {
+        let flag = ProcessInfo.processInfo.environment["HEARTH_NB_KEYCHAIN_DATA_PROTECTION"] ?? ""
+        return ["1", "true", "yes", "on"].contains(flag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    private static var protectedUninstall: Bool {
+        protectionRequested || HearthPaths.shared.usesProtectedNbRuntime || FileManager.default.fileExists(
+            atPath: HearthPaths.protectedSupport.appendingPathComponent("releases").path
+        )
+    }
+
     static func uninstallScriptURL() -> URL? {
         let fm = FileManager.default
         let paths = HearthPaths.shared
@@ -46,6 +57,7 @@ enum HearthUninstallService {
             • Preferences, caches, and saved app state
             • Installer-managed clone, Homebrew Ollama/python (when receipt says so)
             • Legacy token files and Hearth Keychain items (if any)
+            \(protectedUninstall ? "• Protected runtime and its Keychain items. Terminal may ask for your administrator password." : "")
 
             Ollama models: only if you confirm removing them in the script.
             """
@@ -71,6 +83,10 @@ enum HearthUninstallService {
             args.append("--remove-ollama-models")
         }
         do {
+            if mode == .removeEverything, protectedUninstall {
+                try openUninstallInTerminal(arguments: args)
+                return nil
+            }
             let output = try await runBashScript(executable: "/bin/bash", arguments: args)
             let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if mode == .removeEverything {
@@ -79,6 +95,26 @@ enum HearthUninstallService {
             return trimmed.isEmpty ? "Uninstall finished." : String(trimmed.suffix(2000))
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    // Terminal keeps the sudo prompt and purge errors visible after Hearth quits.
+    private static func openUninstallInTerminal(arguments: [String]) throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let command = dir.appendingPathComponent("Uninstall Hearth.command")
+        func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let enable = protectionRequested ? "export HEARTH_NB_KEYCHAIN_DATA_PROTECTION=1\n" : ""
+        let appPath = quote(HearthPaths.shared.appBundleURL.path)
+        let launch = "#!/bin/bash\n/bin/rm -f -- \"$0\"\n/bin/rmdir \(quote(dir.path))\n\(enable)export HEARTH_UNINSTALL_APP_PATH=\(appPath)\nexec /bin/bash \(arguments.map(quote).joined(separator: " "))\n"
+        do {
+            try launch.write(to: command, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
+            guard NSWorkspace.shared.open(command) else { throw CocoaError(.fileReadUnknown) }
+        } catch {
+            try? fm.removeItem(at: dir)
+            throw error
         }
     }
 

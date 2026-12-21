@@ -147,6 +147,7 @@ PY
     "${lock}" "${nb}/wheels"
   cp "${REPO_ROOT}/scripts/hearth-nb-bootstrap.sh" "${nb}/scripts/"
   cp "${REPO_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${nb}/scripts/"
+  cp "${REPO_ROOT}/scripts/hearth-sync-nb-launch-agent.sh" "${nb}/scripts/"
   cp "${REPO_ROOT}/scripts/com.hearth.nb.plist.template" "${nb}/scripts/"
   cp "${REPO_ROOT}/scripts/lib/hearth-nb-cutover-env.sh" "${nb}/scripts/lib/"
   cp "${REPO_ROOT}/scripts/lib/hearth-nb-python.sh" "${nb}/scripts/lib/"
@@ -247,6 +248,9 @@ for dep in data['project']['dependencies']:
 done
 
 cp "${REPO_ROOT}/scripts/hearth-daemon-bootstrap-bundled.sh" "${BUNDLE}/scripts/"
+mkdir -p "${BUNDLE}/scripts/lib"
+cp "${SCRIPT_DIR}/uninstall-dev.sh" "${BUNDLE}/scripts/"
+cp "${SCRIPT_DIR}/lib/"{hearth-script-bootstrap,install-receipt,hearth-app-lifecycle,hearth-uninstall-lib}.sh "${BUNDLE}/scripts/lib/"
 chmod +x "${BUNDLE}/scripts/hearth-daemon-bootstrap-bundled.sh"
 
 PLIST="${REPO_ROOT}/HearthApp/Hearth/Info.plist"

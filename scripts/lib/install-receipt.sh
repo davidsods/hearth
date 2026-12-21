@@ -10,6 +10,33 @@ HEARTH_TOKEN_PRESERVE_PATH="${HEARTH_TELEGRAM_TOKEN_FILE:-${HOME}/.hearth/telegr
 HEARTH_TELEGRAM_VAULT_PATH="${HOME}/Library/Application Support/Hearth/secrets/telegram-bot-token"
 HEARTH_INSTALL_STATE_REL="${HEARTH_INSTALL_STATE_REL:-Library/Application Support/Hearth/install-state.json}"
 HEARTH_INSTALL_STATE_VERSION=1
+readonly HEARTH_PROTECTED_SUPPORT="/Library/Application Support/Hearth"
+
+hearth_data_protection_requested() {
+  local flag="${HEARTH_NB_KEYCHAIN_DATA_PROTECTION:-}"
+  flag="${flag#"${flag%%[![:space:]]*}"}"
+  flag="${flag%"${flag##*[![:space:]]}"}"
+  case "${flag}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+safe_removal_path() {
+  local path="$1"
+  [[ "${path}" == /* && "${path}/" != *//* && "${path}/" != */../* && "${path}/" != */./* ]] || return 1
+  while [[ -n "${path}" ]]; do
+    [[ ! -L "${path}" ]] || return 1
+    path="${path%/*}"
+  done
+}
+
+hearth_app_path_is_safe() {
+  local info="$1/Contents/Info.plist"
+  [[ "$1" == *.app ]] && safe_removal_path "${info}" || return 1
+  [[ ! -e "$1" ]] || { [[ -f "${info}" ]] && python3 -c 'import plistlib, sys; sys.exit(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleIdentifier") != sys.argv[2])' \
+    "${info}" "$2" 2>/dev/null; }
+}
 
 hearth_receipt_path() {
   printf '%s/%s' "${HOME}" "${HEARTH_RECEIPT_REL}"
