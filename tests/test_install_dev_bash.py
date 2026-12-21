@@ -122,7 +122,7 @@ def test_install_dev_selects_daemon_mode(tmp_path, engine, flag, fail_at):
              'echo "host checked $1"', host_dir)
 
         # Run the real install flow with a temporary system path and a stub for the privileged writes.
-        receipt_flag = 'import json, sys; print(json.load(open(sys.argv[1]))["protected_runtime"])'
+        receipt_flag = 'import json, os, sys; p=sys.argv[1]; print(False if not os.path.exists(p) else json.load(open(p)).get("protected_runtime", False))'
         stub("install", f'flag="$(python3 -c {shlex.quote(receipt_flag)} {shlex.quote(str(receipt_path))})"\n'
              '[[ "$flag" == False ]] || exit 98\n'
              f'[[ "$1" != {shlex.quote(fail_at)} ]] || exit 97\n'
@@ -137,8 +137,6 @@ def test_install_dev_selects_daemon_mode(tmp_path, engine, flag, fail_at):
         shutil.copytree(INSTALL.parent / "lib", tmp_path / "lib")
         lib = tmp_path / "lib/install-receipt.sh"
         lib.write_text(lib.read_text().replace('"/Library/Application Support/Hearth"', shlex.quote(str(protected_root))))
-        if fail_at == "-S":
-            receipt_path.write_text(json.dumps({"protected_runtime": True}))
 
     proc = _run_bash(script, env={
         "HOME": str(home),
@@ -155,15 +153,15 @@ def test_install_dev_selects_daemon_mode(tmp_path, engine, flag, fail_at):
         "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": flag,
     })
     assert marker.exists() == (protected and os.geteuid() != 0)
-    receipt = json.loads(receipt_path.read_text())
     if fail_at:
         assert proc.returncode == 97, proc.stderr or proc.stdout
-        assert receipt["protected_runtime"] is False
+        assert not receipt_path.exists()
         assert not (runtime / "release.json").exists()
         assert "nb sync:" not in proc.stdout
         return
 
     assert proc.returncode == 0, proc.stderr or proc.stdout
+    receipt = json.loads(receipt_path.read_text())
     assert receipt["protected_runtime"] is protected
     assert (support / "venv-nb/bin/python").exists() == (engine == "nb" and not protected)
     assert ("stub nb sync" in proc.stdout) == (engine == "nb" and not protected)

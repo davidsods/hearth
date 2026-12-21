@@ -366,7 +366,7 @@ select_python_for_legacy_venv() {
 }
 
 bootstrap_nb_venv_if_selected() {
-  [[ "${DAEMON_MODE}" == "nb" ]] || return 0
+  if [[ -n "${DAEMON_MODE:-}" ]]; then [[ "${DAEMON_MODE}" == "nb" ]] || return 0; else nb_engine_explicitly_selected || return 0; fi
   local sup="${HOME}/Library/Application Support/Hearth"
   local venv="${sup}/venv-nb"
   local helper=""
@@ -1072,7 +1072,6 @@ main() {
   fi
   install_hearth_app
   ensure_hearth_ollama_variant
-  sync_install_receipt
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     write_python_hint_for_bootstrap
   fi
