@@ -1352,6 +1352,34 @@ def _current_page_words(
     return words
 
 
+def _current_page_title_words(page_observations: Sequence[PageObservation]) -> list[str] | None:
+    """Words of the document title the backend reported for the page left open, else None."""
+    if _current_page_url(page_observations) is None:
+        return None
+    last_open = max(
+        (i for i, obs in enumerate(page_observations) if obs.tool == "browser_open"), default=0
+    )
+    title: str | None = None
+    for obs in page_observations[last_open:]:
+        if obs.outcome in {"text", "no_text", "not_shown"} and obs.page_title:
+            title = obs.page_title
+    words = _words(title or "")
+    return words or None
+
+
+def _lead_plus_exact_title(raw: Sequence[str], max_lead: int, title: Sequence[str]) -> bool:
+    """raw is [lead-in words] + title (casefolded, in order); the lead-in has only lead words."""
+    size = len(title)
+    if size == 0 or size > len(raw):
+        return False
+    start = len(raw) - size
+    if start > max_lead:
+        return False
+    if any(word.casefold() in {"link", "links"} for word in raw[:start]):
+        return False
+    return [w.casefold() for w in raw[start:]] == [w.casefold() for w in title]
+
+
 def _title_prefix_ends_cleanly(title_words: Sequence[str], page_words: Sequence[str]) -> bool:
     """The title words are the start of the page text, in order."""
     size = len(title_words)
@@ -1385,17 +1413,24 @@ def _title_with_no_links_answer(
     if not title_part or _reply_url_spans(title_part):
         return None
     raw = _words(title_part)
-    if any(word.casefold() in {"link", "links"} for word in raw):
-        return None
     lead = 0
     while lead < len(raw) and raw[lead].casefold() in _TITLE_LEAD_WORDS:
         lead += 1
-    title = raw[lead:]
     page_words = _current_page_words(tool_results, page_observations)
-    if not title or not page_words:
-        return None
-    if not _title_prefix_ends_cleanly(title, page_words):
-        return None
+    structured = _current_page_title_words(page_observations)
+    if structured is not None:
+        # HEA-403: the claim must be a lead-in plus the document's own title, word for word. A title
+        # may itself contain "Links" or lead-in words; only the lead-in must not mention links.
+        if not page_words or not _lead_plus_exact_title(raw, lead, structured):
+            return None
+    else:
+        if any(word.casefold() in {"link", "links"} for word in raw):
+            return None
+        title = raw[lead:]
+        if not title or not page_words:
+            return None
+        if not _title_prefix_ends_cleanly(title, page_words):
+            return None
     if said_no_links:
         return text.strip()
     result = title_part

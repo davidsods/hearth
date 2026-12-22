@@ -48,6 +48,7 @@ from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 _NAV_TIMEOUT_MS = 25_000
 _MAX_PAGE_BYTES = 2_000_000
 _MAX_PAGE_LINKS = 40
+_MAX_TITLE_CHARS = 300
 
 _TEST_BACKEND: BrowserBackend | None = None
 
@@ -58,6 +59,8 @@ class BrowserPageState:
     html: str = ""
     text: str = ""
     links: tuple[tuple[str, str], ...] | None = None  # None means extraction failed.
+    # HEA-403: the document's own title (document.title); None when unavailable. Never shown to the model.
+    title: str | None = None
 
 
 def _redirect_chain_urls(response: Any) -> list[str]:
@@ -96,6 +99,49 @@ class _LinkParser(HTMLParser):
             self.links.append((self._href, text))
             self._href = None
             self._parts = []
+
+
+class _TitleParser(HTMLParser):
+    """First HTML-namespace <title>, like document.title: not inside <svg>, <iframe> or <template>."""
+
+    _OPAQUE = frozenset({"svg", "iframe", "template", "noscript"})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.title: str | None = None
+        self._opaque = 0
+        self._in_title = False
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag in self._OPAQUE:
+            self._opaque += 1
+        elif tag == "title" and self.title is None and not self._opaque:
+            self._in_title = True
+            self._parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self._parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in self._OPAQUE:
+            self._opaque = max(0, self._opaque - 1)
+        elif tag == "title" and self._in_title:
+            self._in_title = False
+            self.title = " ".join("".join(self._parts).split())
+
+
+def document_title_from_html(html: str) -> str | None:
+    parser = _TitleParser()
+    try:
+        parser.feed(html or "")
+        parser.close()
+    except Exception:  # noqa: BLE001 — a malformed page just has no structured title
+        return None
+    return (parser.title or "")[:_MAX_TITLE_CHARS] or None
 
 
 def visible_text_from_html(html: str) -> str:
@@ -164,7 +210,9 @@ class FakeBrowserBackend(BrowserBackend):
             links = tuple(extract_links(url, html)[:_MAX_PAGE_LINKS])
         except Exception:  # noqa: BLE001
             links = None
-        self.page = BrowserPageState(url=url, html=html, text=text, links=links)
+        self.page = BrowserPageState(
+            url=url, html=html, text=text, links=links, title=document_title_from_html(html)
+        )
         return self.page
 
     async def close(self) -> None:
@@ -478,7 +526,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
             final_url = str(self._page.url or current)
             links = await self._capture_links()
-            self.page = BrowserPageState(url=final_url, html=html, text=text, links=links)
+            try:
+                title = " ".join(str(await self._page.title() or "").split())[:_MAX_TITLE_CHARS] or None
+            except Exception:  # noqa: BLE001
+                title = None
+            self.page = BrowserPageState(url=final_url, html=html, text=text, links=links, title=title)
             success = True
             return self.page
         except Exception:  # noqa: BLE001

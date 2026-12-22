@@ -1,0 +1,47 @@
+# HEA-403: a combined "title and links" ask is verified against the page's own document title
+# (backend metadata), so a title that contains "Links" is kept, while the visible heading cannot
+# vouch for a different title. Twin tests: hearth-nb/tests/test_hea403_structured_title.py.
+name: hea403-structured-page-title
+cases:
+  - name: hea403-title-containing-links-is-kept
+    inputs:
+      prompt: Open https://golf.example/ in your browser and tell me the title and links on the page.
+    metadata:
+      source: HEA-403
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        golf.example: '<title>U.S. Golf Links Guide</title><h1>U.S. Golf Links Guide</h1><p>Courses by state.</p>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_read, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://golf.example/'}
+        browser_read: {}
+        browser_find_links: {}
+      mock_reply: The title is U.S. Golf Links Guide. There are no links on this page.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_read, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: The title is U.S. Golf Links Guide. There are no links on this page.
+  - name: hea403-heading-cannot-vouch-for-a-different-title
+    inputs:
+      prompt: Open https://golf.example/ in your browser and tell me the title and links on the page.
+    metadata:
+      source: HEA-403
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        golf.example: '<title>Acme Reports</title><h1>Quarterly Report</h1><p>Revenue grew.</p>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_read, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://golf.example/'}
+        browser_read: {}
+        browser_find_links: {}
+      mock_reply: The title is Quarterly Report.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_read, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: There are no links on this page.

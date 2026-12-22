@@ -19,6 +19,8 @@ class PageObservation:
     outcome: PageOutcome
     text_chars: int = 0
     link_count: int = 0
+    # HEA-403: the page's document title from the backend, for verifying title claims. Not model-visible.
+    page_title: str | None = None
 
 
 # Blank-rendering characters outside Cf/Cc/Z*: Hangul fillers, combining grapheme
