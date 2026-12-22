@@ -25,6 +25,7 @@ from hearth_nb.approvals_store import (
     BROWSER_APPROVAL_TOOLS,
     CALENDAR_APPROVAL_TOOLS,
     PERSISTED_ONLY_APPROVAL_TOOLS,
+    SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS,
     SEND_APPROVAL_TTL_SECONDS,
     ApprovalRow,
     ApprovalsStore,
@@ -1125,6 +1126,8 @@ class ApprovalGate:
             ttl_seconds = _CALENDAR_APPROVAL_TTL_SECONDS
         elif action_type == "send_outbound_message":
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
+        elif action_type == "schedule_page_watch":
+            ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
         approval_id = store.insert_pending(
             tool=action_type,
             args=tool_args,

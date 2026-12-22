@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from hearth_nb import approvals_store
 from hearth_nb.app import chat, load_settings
 from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.channels.telegram_approvals import _GATES, approval_gate_for
@@ -125,6 +126,40 @@ def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkey
         now, price = at(2, 18), 180
         await service.check_due()
         assert len(fetched) == 3 and len(sent) == 1  # still below, so the alert is not repeated
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("older_row", [False, True])
+def test_yes_after_five_minutes_does_not_create_a_watch(env, monkeypatch, older_row):
+    now = datetime(2026, 11, 1, 16, tzinfo=UTC)
+    monkeypatch.setattr(approvals_store, "_utc_now", lambda: now)
+    monkeypatch.setenv("HEARTH_NB_APPROVAL_TTL_SECONDS", "3600")
+    service = watch.WatchService(env.data_dir)
+    monkeypatch.setattr(watch, "_ACTIVE", service)
+
+    async def say(text):
+        return await chat(text, settings=env, chat_id=CHAT, user_id=USER, trace_channel="telegram")
+
+    async def run():
+        nonlocal now
+        assert "Reply **yes**" in await say(PROMPT)
+        gate = approval_gate_for(env)
+        gate.mark_confirm_shown(CHAT)
+        row = gate._approval_row_by_id(gate.get_pending(CHAT).action_id)
+        assert datetime.fromisoformat(row.expires_at) == now + timedelta(seconds=300)
+        if older_row:
+            db = get_hearth_db(env.data_dir)
+            with db.lock, db.conn:
+                db.conn.execute(
+                    "UPDATE approvals SET expires_at=? WHERE id=?",
+                    ((now + timedelta(hours=1)).isoformat(), row.id),
+                )
+
+        now += timedelta(seconds=301)
+        assert "expired" in await say("yes")
+        assert gate.get_pending(CHAT) is None
+        assert service.list_for_chat(CHAT) == []
 
     asyncio.run(run())
 

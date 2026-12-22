@@ -29,6 +29,7 @@ BROWSER_APPROVAL_EXPIRED = "That browser approval has expired. Request it again.
 BROWSER_NOT_EXECUTED = "TOOL_ERROR: Browser action could not be verified. No action was run."
 _BROWSER_PLANS: dict[str, dict[str, Any]] = {}
 SEND_APPROVAL_TTL_SECONDS = 300
+SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS = 300
 _SEND_APPROVAL_TTL_KEY = "send_approval_ttl_seconds"
 
 
@@ -224,6 +225,11 @@ def approval_deadline_elapsed(row: ApprovalRow) -> bool:
         )
         return _utc_now() >= deadline
     deadline, now = _parse_iso(row.expires_at), _utc_now()
+    if row.tool == "schedule_page_watch":
+        return now >= min(
+            deadline,
+            _parse_iso(row.created_at) + timedelta(seconds=SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS),
+        )
     return now > deadline or (now == deadline and row.tool in CALENDAR_APPROVAL_TOOLS)
 
 
