@@ -115,6 +115,8 @@ def build_scheduled_registry(pool: Iterable[Tool], gate: ScheduledRunGate, chat_
     """Registry of allowlisted reads plus holdable writes; everything else is dropped."""
     registry = ToolRegistry()
     for tool in pool:
+        if tool.name.startswith("browser_"):
+            continue  # Browser reads and actions require an interactive turn.
         if tool.name in READ_ONLY_TOOLS and tool.name not in TOOL_IMPACT_BY_NAME:
             registry.register(wrap_tool(tool, gate=gate, chat_id=chat_id))
         elif tool.name in HOLDABLE_WRITE_TOOLS and tool.name in TOOL_IMPACT_BY_NAME:

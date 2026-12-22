@@ -109,6 +109,44 @@ def test_non_allowlisted_write_tools_are_never_offered_or_executed(env, monkeypa
     assert not result.held_approval and env.get_pending(CHAT) is None
 
 
+@pytest.mark.parametrize("name", [
+    "browser_open", "browser_read", "browser_extract", "browser_find_links",
+    "browser_click", "browser_fill", "browser_submit",
+])
+def test_browser_reads_and_actions_fail_closed_even_with_browser_enabled(name, env, monkeypatch) -> None:
+    from hearth_nb.browser.tools import browser_tools
+    from hearth_nb.scheduled_tasks import guard
+    from hearth_nb.turn_policy import TurnRoute
+
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    names = {tool.name for tool in browser_tools()}
+    assert name in names and not names & (READ_ONLY_TOOLS | HOLDABLE_WRITE_TOOLS)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("An unattended run reached browser execution")
+
+    async def route_to_browser(*args, **kwargs):
+        return TurnRoute(tool_allowlist=names)
+
+    monkeypatch.setattr("hearth_nb.browser.tools.get_browser_backend", unexpected)
+    monkeypatch.setattr("hearth_nb.browser.prefetch.prefetch_browser_for_turn", unexpected)
+    monkeypatch.setattr("hearth_nb.app.resolve_turn_route", route_to_browser)
+    attempted = _Fake(name)
+    # Even a future mistaken allowlist entry must not put a browser tool in the scheduled registry.
+    monkeypatch.setattr(guard, "READ_ONLY_TOOLS", READ_ONLY_TOOLS | names)
+    seen = _script(
+        monkeypatch,
+        _call(name, {}),
+        LLMResponse(content="Browser unavailable.", finish_reason="stop"),
+    )
+    result = _run(_job("Use browser_open https://example.com/ then browser_read."), [attempted], env)
+    assert len(seen) == 2
+    assert attempted.calls == []
+    assert all("browser_" not in str(turn.get("tools") or "") for turn in seen)
+    assert not result.held_approval and env.get_pending(CHAT) is None
+
+
 def test_write_attempt_is_held_as_exactly_one_approval_with_no_side_effect(env, monkeypatch) -> None:
     send = _Fake("send_email", params=_MAIL)
     _script(

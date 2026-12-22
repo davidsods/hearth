@@ -325,6 +325,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     ),
     FlagSpec("HEARTH_NB_ROUTINES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-56"),
     FlagSpec("HEARTH_NB_SCHEDULED_TASKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-336"),
+    FlagSpec("HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-414"),
     FlagSpec("HEARTH_NB_SEARCH_READS_PAGE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-191"),
     FlagSpec(
         "HEARTH_NB_SEND_ENABLED",

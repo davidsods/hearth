@@ -81,6 +81,10 @@ def render_shortcut_input_for_confirm(value: Any) -> str | None:
 
 def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> str:
     """Build approval summary from tool call args only — never model ``summary`` text."""
+    if tool_name == "schedule_page_watch":
+        from hearth_nb.watch.scheduled import scheduled_watch_summary
+
+        return scheduled_watch_summary(kwargs)
     if tool_name in {"schedule_task", "unschedule_task"}:
         from hearth_nb.scheduled_tasks.summary import scheduled_task_approval_summary
 

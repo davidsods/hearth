@@ -1,0 +1,178 @@
+"""Scheduled page checks use the real approval gate and watch tick, without network."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from hearth_nb.app import chat, load_settings
+from hearth_nb.channels.telegram_approvals import _GATES, approval_gate_for
+from hearth_nb.scheduled_tasks.access import open_store
+from hearth_nb.store.db import drop_hearth_db_handle
+from hearth_nb.watch import service as watch
+
+CHAT, USER = "fixture-chat", "fixture-user"
+URL = "https://shop.example/lamp"
+PROMPT = f"Check {URL} every evening and tell me if the price drops below $200."
+FIXTURE = Path(__file__).with_name("fixtures") / "hea414_shop.html"
+
+
+def at(day: int, hour: int) -> float:
+    return datetime(2026, 11, day, hour, tzinfo=ZoneInfo("America/New_York")).timestamp()
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    for key, value in {
+        "HEARTH_DATA_DIR": str(tmp_path),
+        "HEARTH_USER_TIMEZONE": "America/New_York",
+        "HEARTH_NB_PERSISTED_APPROVALS_ENABLED": "1",
+        "HEARTH_NB_SCHEDULED_TASKS_ENABLED": "1",
+        "HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED": "1",
+        "HEARTH_NB_WATCH_PAGE_ENABLED": "1",
+        "HEARTH_WEB_RESEARCH_ENABLED": "true",
+        "HEARTH_INTENT_ROUTER": "deterministic",
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:1/v1",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Scheduled page-watch setup must not use the network or model")
+
+    monkeypatch.setattr("hearth_nb.app.resolve_turn_route", unexpected)
+    monkeypatch.setattr("hearth_nb.app.HearthOllamaProvider.chat", unexpected)
+    monkeypatch.setattr(watch, "fetch_page_html", unexpected)
+    settings = load_settings()
+    yield settings
+    _GATES.pop(str(settings.data_dir.resolve()), None)
+    drop_hearth_db_handle(tmp_path / "nb" / "hearth.db")
+
+
+def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkeypatch):
+    fetched, sent = [], []
+    now, price = at(1, 16), 225
+    html = FIXTURE.read_text(encoding="utf-8")
+
+    async def fetch(url):
+        assert url == URL
+        fetched.append((now, url))
+        return html.replace("PRICE", str(price))
+
+    async def deliver(chat_id, reply):
+        sent.append((chat_id, reply))
+
+    async def say(text, sender=USER):
+        return await chat(text, settings=env, chat_id=CHAT, user_id=sender, trace_channel="telegram")
+
+    service = watch.WatchService(env.data_dir, fetch=fetch, deliver=deliver, clock=lambda: now)
+    monkeypatch.setattr(watch, "_ACTIVE", service)
+
+    async def run():
+        nonlocal now, price
+        gate = approval_gate_for(env)
+        prompt = await say(PROMPT)
+        assert "Reply **yes**" in prompt
+        assert "Every day at 6:00 PM (America/New_York)" in prompt and "below 200" in prompt
+        assert gate.get_pending(CHAT).action_type == "schedule_page_watch"
+        await say("yes")  # The confirm has not been marked delivered.
+        assert service.list_for_chat(CHAT) == [] and fetched == []
+        gate.mark_confirm_shown(CHAT)
+        await say("yes", sender="other-user")
+        assert service.list_for_chat(CHAT) == [] and fetched == []
+        assert "Cancelled" in await say("no")
+        assert service.list_for_chat(CHAT) == [] and fetched == []
+
+        await say(PROMPT)
+        gate.mark_confirm_shown(CHAT)
+        _GATES.pop(str(env.data_dir.resolve()))  # A replacement gate must execute the persisted yes.
+        assert "Watching (#1)" in await say("yes")
+        (watch_row,) = service.list_for_chat(CHAT)
+        assert watch_row["next_check"] == at(1, 18) and fetched == [(at(1, 16), URL)]
+        assert open_store(env.data_dir).list_for_chat(CHAT) == []
+
+        assert "Reply **yes**" in await say(f"Every day at 6pm, tell me if the price at {URL} falls below $200")
+        gate = approval_gate_for(env)
+        gate.mark_confirm_shown(CHAT)
+        assert "Already watching that (#1)" in await say("yes")
+        assert len(fetched) == 1
+        (reused,) = service.list_for_chat(CHAT)
+        assert dict(reused) == dict(watch_row)
+        assert "Every day at 6:00 PM" in await say("list watches")
+
+        now, price = at(1, 18) - 1, 195
+        await service.check_due()
+        assert len(fetched) == 1 and sent == []
+        now = at(1, 18)
+        await service.check_due()
+        await service.check_due()
+        assert fetched[-1] == (at(1, 18), URL) and len(fetched) == 2
+        ((recipient, alert),) = sent
+        assert recipient == CHAT and "Current value: 195" in alert
+        assert service.list_for_chat(CHAT)[0]["next_check"] == at(2, 18)
+        now, price = at(2, 18), 180
+        await service.check_due()
+        assert len(fetched) == 3 and len(sent) == 1  # still below, so the alert is not repeated
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        ("Check this page every evening and tell me if the price drops below $200.", "Send me one page link"),
+        (f"Every day at 5, check {URL} for changes.", "5 AM or 5 PM"),
+        (f"Check {URL}?signature=fixture-secret every evening for changes.", "Remove the credential"),
+        (f"Every evening check {URL} and tell me if a good deal shows up.", "couldn't read that page condition"),
+    ],
+)
+def test_missing_ambiguous_or_credential_inputs_save_nothing(env, prompt, expected):
+    reply = asyncio.run(chat(prompt, settings=env, chat_id=CHAT, user_id=USER))
+    assert expected in reply and "fixture-secret" not in reply
+    assert approval_gate_for(env).get_pending(CHAT) is None
+    assert open_store(env.data_dir).list_for_chat(CHAT) == []
+
+
+def test_existing_interval_watch_is_rescheduled_only_after_yes(env, monkeypatch):
+    fetched = []
+
+    async def fetch(url):
+        fetched.append(url)
+        return FIXTURE.read_text(encoding="utf-8").replace("PRICE", "225")
+
+    service = watch.WatchService(env.data_dir, fetch=fetch, clock=lambda: at(1, 16))
+    monkeypatch.setattr(watch, "_ACTIVE", service)
+
+    async def run():
+        async def say(text):
+            return await chat(text, settings=env, chat_id=CHAT, user_id=USER)
+
+        assert "Watching (#1)" in await say(f"Tell me if the price at {URL} drops below $200")
+        assert "Reply **yes**" in await say(PROMPT)
+        (before,) = service.list_for_chat(CHAT)
+        assert before["next_check"] == at(1, 17)
+        assert "Already watching that (#1)" in await say("yes")
+        (after,) = service.list_for_chat(CHAT)
+        assert after["id"] == before["id"] and after["content"] == before["content"]
+        assert after["next_check"] == at(1, 18) and fetched == [URL]
+
+    asyncio.run(run())
+
+
+def test_disabling_feature_before_yes_prevents_creation(env, monkeypatch):
+    from hearth_nb.watch.scheduled import scheduled_watch_request
+
+    async def run():
+        prompt = await chat(PROMPT, settings=env, chat_id=CHAT, user_id=USER)
+        assert "Reply **yes**" in prompt
+        monkeypatch.delenv("HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED")
+        assert scheduled_watch_request(PROMPT) is None
+        reply = await chat("yes", settings=env, chat_id=CHAT, user_id=USER)
+        assert "disabled" in reply
+        assert open_store(env.data_dir).list_for_chat(CHAT) == []
+
+    asyncio.run(run())

@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import ValidationError
 
+from hearth_nb.scheduled_tasks.schedule import (
+    ParsedJob,
+    ScheduleClarify,
+    parse_scheduled_request,
+    schedule_request_start,
+)
 from hearth_nb.watch.privacy import PAGE_URL, redact_watch_text, watch_url_label
 from hearth_nb.watch.service import (
     CREDENTIAL_URL_MESSAGE,
@@ -14,6 +21,7 @@ from hearth_nb.watch.service import (
     WatchArgs,
     describe,
     get_watch_service,
+    watch_cadence,
     watch_page_enabled,
 )
 
@@ -63,9 +71,15 @@ _PERIODIC_NOTICE = re.compile(
     re.I,
 )
 _FILLER = re.compile(r"\b(?:url|this|the|that|page|website|site|link|for|me|at|on|and|please)\b|\W", re.I)
+_CALENDAR_START = re.compile(r'"[^"]*"|\b(?:every|each)\b', re.I)
+_CHECK_CONDITION = re.compile(
+    r"\s*(?:(?:URL|this|the|that|page|website|site|link|price|cost|at|on|of)\b[\s,:]*)*"
+    r"(?:for\b|(?P<conditional>if\b|whether\b|and (?:tell me|let me know|alert me|notify me) (?:if|when)\b))",
+    re.I,
+)
 
 
-def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
+def parse_watch_request(text: str, *, scheduled: bool = False) -> tuple[dict[str, Any] | None, str] | None:
     """``(args, reply)``; args None means create nothing and send reply. None: not a watch request."""
     text = text.strip().replace("“", '"').replace("”", '"')
     lead = _LEAD.match(text)
@@ -82,7 +96,10 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
         unit = (unit or once_unit or {"hourly": "hour", "daily": "day"}[word.lower()]).lower()
         seconds = int(count or 1) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit[0]]
         rest = rest[: every.start()] + rest[every.end() :]
-    if lead["check"]:
+    if lead["check"] and scheduled:
+        if not _CHECK_CONDITION.match(rest):
+            return None
+    elif lead["check"]:
         # A one-off page check belongs to web research. Require an explicit cadence
         # and allow only a bare link or an explicit change notification after it.
         if not every or not urls or _FILLER.sub("", _PERIODIC_NOTICE.sub("", rest)):
@@ -107,7 +124,7 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
         args.update(kind="below" if low else "above", value=limit[3].replace(",", ""), number_is_price=price)
     elif _STOCK.search(bare):
         args["kind"] = "in_stock"
-    elif lead["check"] or _CHANGE.search(bare) or (lead["watch"] and not _FILLER.sub("", bare)):
+    elif (lead["check"] and not scheduled) or _CHANGE.search(bare) or (lead["watch"] and not _FILLER.sub("", bare)):
         args["kind"] = "change"
     else:
         return None
@@ -128,6 +145,43 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
     if seconds < MIN_INTERVAL_MIN * 60:
         return None, too_often
     return None, "Send me one page link in the same message and I'll watch it."
+
+
+def parse_scheduled_watch(text: str, timezone: Callable[[], str]) -> tuple[ParsedJob, dict[str, Any]] | str | None:
+    """Recognize calendar-style timing before or within a page-watch request."""
+    text = text.strip().replace("“", '"').replace("”", '"')
+    masked = PAGE_URL.sub(lambda match: "x" * len(match[0]), text)
+    for start in _CALENDAR_START.finditer(masked):
+        if start[0].startswith('"') or (end := schedule_request_start(masked[start.start() :])) is None:
+            continue
+        cut = start.start() + end
+        request = f"{text[: start.start()].rstrip(' ,:')} {text[cut:]}".strip()
+        watch = parse_watch_request(request, scheduled=True)
+        if watch is None:
+            lead = _LEAD.match(request)
+            if lead is not None and lead["check"] and PAGE_URL.search(request):
+                notice = _CHECK_CONDITION.match(PAGE_URL.sub(" URL ", request[lead.end() :]))
+                if notice and notice["conditional"]:
+                    return "I couldn't read that page condition. Try a price limit, a stock alert, or quoted text."
+            continue
+        args, reply = watch
+        if args is None:
+            return reply
+        schedule = parse_scheduled_request(f"{text[start.start() : cut]} {request}", timezone())
+        if isinstance(schedule, ScheduleClarify):
+            return schedule.question
+        if isinstance(schedule, ParsedJob):
+            return schedule, args
+    return None
+
+
+def validate_watch_args(args: dict[str, Any]) -> WatchArgs | str:
+    try:
+        return WatchArgs(**args)
+    except ValidationError as exc:
+        if any(error["type"] == "watch_url_credential" for error in exc.errors(include_input=False)):
+            return CREDENTIAL_URL_MESSAGE
+        return "I couldn't set that watch. Check the link, the text or number, and use at most 7 days."
 
 
 def _stop(settings: Any, chat_id: str, target: str) -> str:
@@ -153,6 +207,10 @@ def _stop(settings: Any, chat_id: str, target: str) -> str:
 
 
 def user_message_might_be_watch_turn(user_text: str) -> bool:
+    from hearth_nb.watch.scheduled import scheduled_watch_request
+
+    if scheduled_watch_request(user_text) is not None:
+        return True
     if not watch_page_enabled():
         return False
     text = user_text.strip()
@@ -174,7 +232,7 @@ async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -
             return "You have no page watches."
         return "Page watches:\n" + "\n".join(
             f"#{r['id']} {describe(r['kind'], r['value'], bool(r['price']))}, "
-            f"every {r['interval_min']} minutes: {watch_url_label(r['url'])}"
+            f"{watch_cadence(r['schedule'], r['interval_min'])}: {watch_url_label(r['url'])}"
             for r in rows
         )
     if stop := _STOP.fullmatch(text):
@@ -189,10 +247,7 @@ async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -
 
     if not web_research_enabled_from_env():
         return "Web research is disabled, so I can't watch pages."
-    try:
-        validated = WatchArgs(**args)
-    except ValidationError as exc:
-        if any(error["type"] == "watch_url_credential" for error in exc.errors(include_input=False)):
-            return CREDENTIAL_URL_MESSAGE
-        return "I couldn't set that watch. Check the link, the text or number, and use at most 7 days."
+    validated = validate_watch_args(args)
+    if isinstance(validated, str):
+        return validated
     return await get_watch_service(settings).create(chat_id, validated)

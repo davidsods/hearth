@@ -33,13 +33,18 @@ class _ScheduleTask(Tool):
     async def execute(self, **kw: Any) -> ToolResult:
         if not st.scheduled_tasks_enabled():
             return ToolResult(_OFF)
+        from hearth_nb.watch.scheduled import scheduled_watch_request
+
+        text = str(kw.get("text") or "")
+        if scheduled_watch_request(text) is not None:
+            return ToolResult("Send the page link, condition and schedule in one message to approve a page watch.")
         if not st.runner_ready():
             return ToolResult(NOT_READY)
         chat_id = str(kw.get("_hearth_chat_id") or "")
         if not chat_id:
             return ToolResult("TOOL_ERROR: no chat to schedule this in.")
         # Re-parse here: the approved text, not model-supplied cron fields, defines the job.
-        parsed = parse_scheduled_request(str(kw.get("text") or ""), default_user_timezone())
+        parsed = parse_scheduled_request(text, default_user_timezone())
         if isinstance(parsed, ScheduleClarify):
             return ToolResult(parsed.question)
         if not isinstance(parsed, ParsedJob):
