@@ -39,7 +39,7 @@ CREDENTIAL_URL_MESSAGE = "Remove the credential from the URL and send the page l
 _FAILURES_BEFORE_ALERT = 3
 _TICK_MS = 60_000
 _MAX_HTML_CHARS = 2_000_000
-_SAME = "chat_id=? AND url=? AND kind=? AND value=? AND price=?"
+_SAME = "chat_id=? AND url=? AND kind=? AND price=?"
 _ACTIVE: WatchService | None = None
 
 Fetch = Callable[[str], Awaitable["str | None"]]
@@ -124,6 +124,12 @@ def condition_met(kind: str, value: str, price: bool, text: str) -> bool | None:
     return False
 
 
+def _watch_key_value(kind: str, value: str) -> str:
+    if kind in ("below", "above"):
+        return repr(float(value) or 0.0).removesuffix(".0")
+    return value
+
+
 async def fetch_page_html(url: str) -> str | None:
     """The research_web_page fetch under the same egress span; None on failure."""
     host = host_from_https_url(url)
@@ -190,25 +196,29 @@ class WatchService:
             return None
 
     async def create(self, chat_id: str, args: WatchArgs, *, schedule: WatchSchedule | None = None) -> str:
-        key = (str(chat_id), args.url, args.kind, args.value, int(args.number_is_price))
+        key = (str(chat_id), args.url, args.kind, int(args.number_is_price))
+        value = _watch_key_value(args.kind, args.value)
         link = watch_url_label(args.url)
         what = describe(args.kind, args.value, args.number_is_price)
         stored_schedule = json.dumps(asdict(schedule)) if schedule else ""
         every = watch_cadence(stored_schedule, args.interval_minutes).replace("Every ", "every ", 1)
 
         def reuse() -> str | None:
+            candidates = self._rows(f"SELECT id, value FROM page_watches WHERE {_SAME} ORDER BY id", key)
+            match = next((row for row in candidates if _watch_key_value(args.kind, row["value"]) == value), None)
+            if match is None:
+                return None
             # Keep the current baseline and next slot when approving an identical watch again.
-            found = self._db.conn.execute(
+            self._db.conn.execute(
                 "UPDATE page_watches SET interval_min=?, schedule=?,"
-                f" next_check=CASE WHEN schedule<>? THEN ? ELSE next_check END WHERE {_SAME} RETURNING id",
+                " next_check=CASE WHEN schedule<>? THEN ? ELSE next_check END WHERE id=?",
                 (args.interval_minutes, stored_schedule, stored_schedule,
-                 self._next_check(stored_schedule, args.interval_minutes), *key),
-            ).fetchone()
-            if found is not None:
-                return f"Already watching that (#{found['id']}): {what}, checked {every}.\n{link}"
-            return None
+                 self._next_check(stored_schedule, args.interval_minutes), match["id"]),
+            )
+            return f"Already watching that (#{match['id']}): {what}, checked {every}.\n{link}"
 
-        with self._db.lock, self._db.conn:
+        with self._db.lock, self._db.conn as conn:
+            conn.execute("BEGIN IMMEDIATE")
             if existing := reuse():
                 return existing
         text = await self._read(args.url)
@@ -223,9 +233,9 @@ class WatchService:
             if existing := reuse():
                 return existing  # a concurrent approval created it during the fetch
             cursor = conn.execute(
-                "INSERT INTO page_watches (chat_id, url, kind, value, price, interval_min,"
+                "INSERT INTO page_watches (chat_id, url, kind, price, value, interval_min,"
                 " content, met, next_check, schedule) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (*key, args.interval_minutes, text, int(met),
+                (*key, value, args.interval_minutes, text, int(met),
                  self._next_check(stored_schedule, args.interval_minutes), stored_schedule),
             )
             watch_id = cursor.lastrowid

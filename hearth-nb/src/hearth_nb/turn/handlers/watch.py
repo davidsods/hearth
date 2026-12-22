@@ -29,7 +29,7 @@ class WatchHandler:
         safe_user = redact_watch_text(ctx.user_text, omit_query=True)
         return HandlerResult(
             reply=watch_reply,
-            run_finalize_reply=scheduled is None,
+            run_finalize_reply=True,
             reset_briefing=True,
             tools_invoked=[ACTION if scheduled is not None else "watch_page"],
             trace_user_message=safe_user,

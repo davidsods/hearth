@@ -10,9 +10,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from hearth_nb.app import chat, load_settings
+from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.channels.telegram_approvals import _GATES, approval_gate_for
 from hearth_nb.scheduled_tasks.access import open_store
-from hearth_nb.store.db import drop_hearth_db_handle
+from hearth_nb.reply_prompt_guard import SAFE_SYSTEM_PROMPT_LEAK_REPLY
+from hearth_nb.store.db import drop_hearth_db_handle, get_hearth_db
 from hearth_nb.watch import service as watch
 
 CHAT, USER = "fixture-chat", "fixture-user"
@@ -53,7 +55,8 @@ def env(tmp_path, monkeypatch):
     drop_hearth_db_handle(tmp_path / "nb" / "hearth.db")
 
 
-def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkeypatch):
+@pytest.mark.parametrize("request_text", [PROMPT, f"Watch {URL} daily at 6pm for a price below 200"])
+def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkeypatch, request_text):
     fetched, sent = [], []
     now, price = at(1, 16), 225
     html = FIXTURE.read_text(encoding="utf-8")
@@ -75,7 +78,7 @@ def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkey
     async def run():
         nonlocal now, price
         gate = approval_gate_for(env)
-        prompt = await say(PROMPT)
+        prompt = await say(request_text)
         assert "Reply **yes**" in prompt
         assert "Every day at 6:00 PM (America/New_York)" in prompt and "below 200" in prompt
         assert gate.get_pending(CHAT).action_type == "schedule_page_watch"
@@ -87,15 +90,16 @@ def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkey
         assert "Cancelled" in await say("no")
         assert service.list_for_chat(CHAT) == [] and fetched == []
 
-        await say(PROMPT)
+        await say(request_text)
         gate.mark_confirm_shown(CHAT)
         _GATES.pop(str(env.data_dir.resolve()))  # A replacement gate must execute the persisted yes.
         assert "Watching (#1)" in await say("yes")
         (watch_row,) = service.list_for_chat(CHAT)
         assert watch_row["next_check"] == at(1, 18) and fetched == [(at(1, 16), URL)]
+        assert watch_row["value"] == "200"
         assert open_store(env.data_dir).list_for_chat(CHAT) == []
 
-        assert "Reply **yes**" in await say(f"Every day at 6pm, tell me if the price at {URL} falls below $200")
+        assert "Reply **yes**" in await say(f"Every day at 6pm, tell me if the price at {URL} falls below $200.00")
         gate = approval_gate_for(env)
         gate.mark_confirm_shown(CHAT)
         assert "Already watching that (#1)" in await say("yes")
@@ -152,6 +156,9 @@ def test_existing_interval_watch_is_rescheduled_only_after_yes(env, monkeypatch)
             return await chat(text, settings=env, chat_id=CHAT, user_id=USER)
 
         assert "Watching (#1)" in await say(f"Tell me if the price at {URL} drops below $200")
+        db = get_hearth_db(env.data_dir)
+        with db.lock, db.conn:
+            db.conn.execute("UPDATE page_watches SET value='200.00' WHERE id=1")
         assert "Reply **yes**" in await say(PROMPT)
         (before,) = service.list_for_chat(CHAT)
         assert before["next_check"] == at(1, 17)
@@ -161,6 +168,91 @@ def test_existing_interval_watch_is_rescheduled_only_after_yes(env, monkeypatch)
         assert after["next_check"] == at(1, 18) and fetched == [URL]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("condition", ["no longer in stock", "out of stock", "not back in stock"])
+def test_negated_stock_condition_does_not_offer_a_restock_watch(env, condition):
+    reply = asyncio.run(chat(
+        f"Every day at 6pm, watch {URL} for when it is {condition}.",
+        settings=env, chat_id=CHAT, user_id=USER,
+    ))
+    assert "I can watch for a page change" in reply
+    assert approval_gate_for(env).get_pending(CHAT) is None
+
+
+def test_confirmation_and_outcome_scrub_quoted_condition(env, monkeypatch):
+    secret = "fixture-credential"
+    markup = "<|fixture-tool-body|>"
+
+    async def fetch(url):
+        return FIXTURE.read_text(encoding="utf-8").replace("PRICE", "225")
+
+    service = watch.WatchService(env.data_dir, fetch=fetch)
+    monkeypatch.setattr(watch, "_ACTIVE", service)
+
+    async def say(text):
+        return await chat(text, settings=env, chat_id=CHAT, user_id=USER)
+
+    async def run():
+        prompt = await say(f'Every evening, watch {URL} for when "api_key={secret} {markup} sale" appears.')
+        assert "Reply **yes**" in prompt and "<REDACTED>" in prompt
+        gate = approval_gate_for(env)
+        pending = gate.get_pending(CHAT)
+        row = gate._approval_row_by_id(pending.action_id)
+        assert "api_key=<REDACTED>" in row.args["watch"]["value"]
+        reissued = await say("please continue")
+        assert "Reply **yes**" in reissued
+        outcome = await say("yes")
+        assert "Watching (#1)" in outcome
+        approved = gate._approval_row_by_id(pending.action_id)
+        assert approved.outcome_message is not None
+        for text in (prompt, reissued, outcome, repr(row), repr(approved)):
+            assert secret not in text
+        for reply in (prompt, reissued, outcome, approved.outcome_message):
+            assert "fixture-tool-body" not in reply
+
+    asyncio.run(run())
+
+
+def test_legacy_pending_watch_is_sanitized_when_reshown(env):
+    value = "api_key=fixture-legacy-credential <|fixture-tool-body|> sale"
+    store = ApprovalsStore.open(data_dir=env.data_dir)
+    store.insert_pending(
+        tool="schedule_page_watch",
+        args={
+            "watch": {"url": URL, "kind": "appears", "value": value},
+            "schedule": {"cron_expr": "0 18 * * *", "tz": "America/New_York", "label": "Every day at 6:00 PM"},
+        },
+        description=f'Watch for "{value}" appearing.',
+        impact="outbound",
+        chat_id=CHAT,
+        user_id=USER,
+        extra={"confirm_prompt": f'Watch for "{value}" appearing. Reply **yes** or **no**.'},
+    )
+    reply = asyncio.run(chat("yes", settings=env, chat_id=CHAT, user_id=USER, trace_channel="telegram"))
+    assert "Reply **yes**" in reply and "6:00 PM" in reply
+    assert "<REDACTED>" in reply and "fixture-legacy-credential" not in reply
+    assert "fixture-tool-body" not in reply
+
+
+def test_confirmation_blocks_system_prompt_excerpt(env):
+    excerpt = "You are Hearth, a private personal assistant running only on this Mac."
+    reply = asyncio.run(chat(
+        f'Every evening, watch {URL} for when "{excerpt}" appears.',
+        settings=env, chat_id=CHAT, user_id=USER,
+    ))
+    assert reply == SAFE_SYSTEM_PROMPT_LEAK_REPLY
+    assert approval_gate_for(env).get_pending(CHAT) is None
+
+
+def test_disabled_scheduled_tasks_do_not_turn_calendar_watch_into_interval_watch(env, monkeypatch):
+    monkeypatch.delenv("HEARTH_NB_SCHEDULED_TASKS_ENABLED")
+    reply = asyncio.run(chat(
+        f"Watch {URL} daily at 6pm for a price below 200",
+        settings=env, chat_id=CHAT, user_id=USER,
+    ))
+    assert "Scheduled page watches are disabled" in reply
+    assert approval_gate_for(env).get_pending(CHAT) is None
 
 
 def test_disabling_feature_before_yes_prevents_creation(env, monkeypatch):

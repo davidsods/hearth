@@ -63,6 +63,10 @@ _LIMIT = re.compile(
     re.I,
 )
 _STOCK = re.compile(r"\b(?:in stock|restock(?:s|ed)?|(?:is|becomes) available)\b", re.I)
+_NEGATED_STOCK = re.compile(
+    r"\b(?:out\s+of\s+stock|(?:not|no\s+longer|isn['’]t|aren['’]t|never)\s+"
+    r"(?:(?:yet|currently|back)\s+)?(?:in\s+stock|available))\b", re.I,
+)
 _CHANGE = re.compile(r"\b(?:chang\w*|updat\w*|(?:is|are|gets?) (?:posted|published))\b", re.I)
 _GONE = re.compile(r"\b(?:disappears?|is gone|goes away|removed|no longer|vanishes)\b", re.I)
 _SHOWS = re.compile(r"\b(?:appears?|shows? up|says|mentions|contains|is (?:listed|added|posted))\b", re.I)
@@ -71,7 +75,7 @@ _PERIODIC_NOTICE = re.compile(
     re.I,
 )
 _FILLER = re.compile(r"\b(?:url|this|the|that|page|website|site|link|for|me|at|on|and|please)\b|\W", re.I)
-_CALENDAR_START = re.compile(r'"[^"]*"|\b(?:every|each)\b', re.I)
+_CALENDAR_START = re.compile(r'"[^"]*"|\b(?:every|each|daily(?=\s+at\b))\b', re.I)
 _CHECK_CONDITION = re.compile(
     r"\s*(?:(?:URL|this|the|that|page|website|site|link|price|cost|at|on|of)\b[\s,:]*)*"
     r"(?:for\b|(?P<conditional>if\b|whether\b|and (?:tell me|let me know|alert me|notify me) (?:if|when)\b))",
@@ -122,6 +126,8 @@ def parse_watch_request(text: str, *, scheduled: bool = False) -> tuple[dict[str
         low = limit[1].lower() in ("below", "under", "less than", "lower than")
         price = bool(limit[2] or re.search(r"\b(?:price|cost)", bare, re.I))
         args.update(kind="below" if low else "above", value=limit[3].replace(",", ""), number_is_price=price)
+    elif _NEGATED_STOCK.search(bare):
+        return None, "I can watch for a page change. For a stock alert, ask me to watch for restocks."
     elif _STOCK.search(bare):
         args["kind"] = "in_stock"
     elif (lead["check"] and not scheduled) or _CHANGE.search(bare) or (lead["watch"] and not _FILLER.sub("", bare)):
@@ -152,9 +158,13 @@ def parse_scheduled_watch(text: str, timezone: Callable[[], str]) -> tuple[Parse
     text = text.strip().replace("“", '"').replace("”", '"')
     masked = PAGE_URL.sub(lambda match: "x" * len(match[0]), text)
     for start in _CALENDAR_START.finditer(masked):
-        if start[0].startswith('"') or (end := schedule_request_start(masked[start.start() :])) is None:
+        if start[0].startswith('"'):
             continue
-        cut = start.start() + end
+        prefix = "every day" if start[0].lower() == "daily" else start[0]
+        end = schedule_request_start(prefix + masked[start.end() :])
+        if end is None:
+            continue
+        cut = start.end() + end - len(prefix)
         request = f"{text[: start.start()].rstrip(' ,:')} {text[cut:]}".strip()
         watch = parse_watch_request(request, scheduled=True)
         if watch is None:
@@ -167,7 +177,7 @@ def parse_scheduled_watch(text: str, timezone: Callable[[], str]) -> tuple[Parse
         args, reply = watch
         if args is None:
             return reply
-        schedule = parse_scheduled_request(f"{text[start.start() : cut]} {request}", timezone())
+        schedule = parse_scheduled_request(f"{prefix}{text[start.end() : cut]} {request}", timezone())
         if isinstance(schedule, ScheduleClarify):
             return schedule.question
         if isinstance(schedule, ParsedJob):

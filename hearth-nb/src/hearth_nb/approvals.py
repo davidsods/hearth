@@ -1166,7 +1166,11 @@ class ApprovalGate:
         payload = dict(row.args)
         payload.update(row.extra)
         payload["impact"] = impact.value
-        payload["summary"] = row.description
+        summary = row.description
+        if row.tool == "schedule_page_watch":
+            summary = approval_summary_for_gated_tool(row.tool, row.args)
+            payload["confirm_prompt"] = _approval_prompt_text(impact, summary, replaced_summary=None)
+        payload["summary"] = summary
         payload["action_id"] = row.id
         payload.setdefault("confirm_shown", False)
         payload.setdefault("confirm_delivered_at", "")
@@ -1182,7 +1186,7 @@ class ApprovalGate:
         return PendingAction(
             row.tool,
             impact,
-            row.description,
+            summary,
             payload,
             action_id=row.id,
             supersedes_action_id=str(row.extra.get("supersedes_action_id") or ""),
