@@ -187,6 +187,8 @@ async def _execute_page_tool(
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
             state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
         observation = acquired
+        if not isinstance(state, str):
+            observation = replace(observation, page_title=state.title)
         if isinstance(state, str):
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
