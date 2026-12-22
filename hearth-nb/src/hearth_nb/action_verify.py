@@ -680,7 +680,23 @@ def reply_claims_reminder_update(reply: str) -> bool:
 
 
 def reply_claims_calendar_write(reply: str) -> bool:
-    return _claim_present(reply, _CALENDAR_CLAIM)
+    for match in _CALENDAR_CLAIM.finditer(reply or ""):
+        window = reply[max(0, match.start() - 32) : match.start()]
+        if _NEG_PREFIX.search(window):
+            continue
+        # A directly embedded statement of uncertainty is not a booking
+        # assertion. Keep this local to the matched event clause; a second,
+        # affirmative calendar claim is still examined independently.
+        prefix = window.casefold().replace("’", "'")
+        if match.group(0).casefold() == "event is on your calendar" and any(
+            prefix.endswith(f"i {modal} {verb} {article}")
+            for modal in ("can't", "cannot")
+            for verb in ("confirm", "verify")
+            for article in ("the ", "that the ")
+        ):
+            continue
+        return True
+    return False
 
 
 def reply_claims_lookup_success(reply: str) -> bool:
