@@ -60,6 +60,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_RESEARCH_ENABLED` | off | HEA-98 |  |
 | `HEARTH_NB_REWRITE_ENABLED` | off | HEA-171 |  |
 | `HEARTH_NB_ROUTINES_ENABLED` | off | HEA-56 |  |
+| `HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED` | off | HEA-414 |  |
 | `HEARTH_NB_SCHEDULED_TASKS_ENABLED` | off | HEA-336 |  |
 | `HEARTH_NB_SEARCH_MY_FILES` | off | HEA-96 |  |
 | `HEARTH_NB_SEARCH_READS_PAGE_ENABLED` | off | HEA-191 |  |

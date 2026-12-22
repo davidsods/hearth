@@ -6,13 +6,18 @@ retried at the next check and a saved change never alerts again after restart.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
+from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
+from croniter import croniter
 from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -20,6 +25,7 @@ from pydantic_core import PydanticCustomError
 
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db
 from hearth_nb.watch.extract import diff_excerpt, has_phrase, looks_in_stock, main_text, read_number
@@ -34,7 +40,7 @@ CREDENTIAL_URL_MESSAGE = "Remove the credential from the URL and send the page l
 _FAILURES_BEFORE_ALERT = 3
 _TICK_MS = 60_000
 _MAX_HTML_CHARS = 2_000_000
-_SAME = "chat_id=? AND url=? AND kind=? AND value=? AND price=?"
+_SAME = "chat_id=? AND url=? AND kind=? AND price=?"
 _ACTIVE: WatchService | None = None
 
 Fetch = Callable[[str], Awaitable["str | None"]]
@@ -45,6 +51,21 @@ def watch_page_enabled() -> bool:
     from hearth_nb.flags import flag_env_value
 
     return flag_env_value("HEARTH_NB_WATCH_PAGE_ENABLED")
+
+
+@dataclass(frozen=True)
+class WatchSchedule:
+    cron_expr: str
+    tz: str
+    label: str
+
+    def next_check(self, now: float) -> float:
+        start = datetime.fromtimestamp(now, tz=ZoneInfo(self.tz))
+        return croniter(self.cron_expr, start).get_next(datetime).timestamp()
+
+
+def watch_cadence(schedule: str, interval_min: int) -> str:
+    return json.loads(schedule)["label"] if schedule else f"every {interval_min} minutes"
 
 
 class WatchArgs(BaseModel):
@@ -104,6 +125,12 @@ def condition_met(kind: str, value: str, price: bool, text: str) -> bool | None:
     return False
 
 
+def _watch_key_value(kind: str, value: str) -> str:
+    if kind in ("below", "above"):
+        return repr(float(value) or 0.0).removesuffix(".0")
+    return " ".join(value.split()).casefold() if kind in ("appears", "disappears") else value
+
+
 async def fetch_page_html(url: str) -> str | None:
     """The research_web_page fetch under the same egress span; None on failure."""
     host = host_from_https_url(url)
@@ -135,8 +162,14 @@ class WatchService:
             " chat_id TEXT NOT NULL, url TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,"
             " price INTEGER NOT NULL, interval_min INTEGER NOT NULL, content TEXT NOT NULL,"
             " met INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, next_check REAL NOT NULL,"
+            " schedule TEXT NOT NULL DEFAULT '',"
             " UNIQUE (chat_id, url, kind, value, price))"
         )
+        with self._db.lock, self._db.conn as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            columns = self._rows("PRAGMA table_info(page_watches)")
+            if not any(column["name"] == "schedule" for column in columns):
+                conn.execute("ALTER TABLE page_watches ADD COLUMN schedule TEXT NOT NULL DEFAULT ''")
 
     def _write(self, sql: str, args: tuple = ()) -> None:
         with self._db.lock:
@@ -163,17 +196,36 @@ class WatchService:
             logger.warning("page watch fetch failed: %s", type(exc).__name__)
             return None
 
-    async def create(self, chat_id: str, args: WatchArgs) -> str:
-        key = (str(chat_id), args.url, args.kind, args.value, int(args.number_is_price))
+    async def create(self, chat_id: str, args: WatchArgs, *, schedule: WatchSchedule | None = None) -> str:
+        key = (str(chat_id), args.url, args.kind, int(args.number_is_price))
+        value = _watch_key_value(args.kind, args.value)
         link = watch_url_label(args.url)
         what = describe(args.kind, args.value, args.number_is_price)
-        every = f"every {args.interval_minutes} minutes"
-        if found := self._rows(f"SELECT id FROM page_watches WHERE {_SAME}", key):
-            self._write(
-                "UPDATE page_watches SET interval_min=? WHERE id=?",
-                (args.interval_minutes, found[0]["id"]),
-            )
-            return f"Already watching that (#{found[0]['id']}): {what}, checked {every}.\n{link}"
+        stored_schedule = json.dumps(asdict(schedule)) if schedule else ""
+        every = watch_cadence(stored_schedule, args.interval_minutes).replace("Every ", "every ", 1)
+
+        def reuse() -> str | None:
+            candidates = self._rows(f"SELECT id, value, schedule, interval_min FROM page_watches"
+                                    f" WHERE {_SAME} ORDER BY id", key)
+            match = next((row for row in candidates if _watch_key_value(args.kind, row["value"]) == value), None)
+            if match is None:
+                return None
+            cadence = every
+            if schedule is None and match["schedule"]:
+                cadence = watch_cadence(match["schedule"], match["interval_min"]).replace("Every ", "every ", 1)
+            else:
+                self._db.conn.execute(
+                    "UPDATE page_watches SET interval_min=?, schedule=?,"
+                    " next_check=CASE WHEN schedule<>? THEN ? ELSE next_check END WHERE id=?",
+                    (args.interval_minutes, stored_schedule, stored_schedule,
+                     self._next_check(stored_schedule, args.interval_minutes), match["id"]),
+                )
+            return f"Already watching that (#{match['id']}): {what}, checked {cadence}.\n{link}"
+
+        with self._db.lock, self._db.conn as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if existing := reuse():
+                return existing
         text = await self._read(args.url)
         if text is None:
             return f"I couldn't load readable text from that page, so I did not create a watch.\n{link}"
@@ -181,18 +233,26 @@ class WatchService:
         if met is None:
             noun = "price" if args.number_is_price else "number"
             return f"I couldn't find a {noun} on that page, so I did not create a watch.\n{link}"
-        self._write(
-            "INSERT OR IGNORE INTO page_watches (chat_id, url, kind, value, price, interval_min,"
-            " content, met, next_check) VALUES (?,?,?,?,?,?,?,?,?)",
-            (*key, args.interval_minutes, text, int(met), self._clock() + args.interval_minutes * 60),
-        )
-        watch_id = self._rows(f"SELECT id FROM page_watches WHERE {_SAME}", key)[0]["id"]
+        with self._db.lock, self._db.conn as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if existing := reuse():
+                return existing  # a concurrent approval created it during the fetch
+            watch_id = conn.execute(
+                "INSERT INTO page_watches (chat_id, url, kind, price, value, interval_min,"
+                " content, met, next_check, schedule) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (*key, args.value if args.kind in ("appears", "disappears") else value, args.interval_minutes,
+                 text, int(met), self._next_check(stored_schedule, args.interval_minutes), stored_schedule),
+            ).lastrowid
         reply = f"Watching (#{watch_id}) for {what}, checked {every}."
         if args.kind in ("below", "above"):
             reply += f" I read the current value as {read_number(text, price=args.number_is_price):g}."
         if met:
             reply += " That already looks true now; I'll alert you if it becomes true again."
         return f"{reply}\n{link}"
+
+    def _next_check(self, schedule: str, interval_min: int) -> float:
+        now = self._clock()
+        return WatchSchedule(**json.loads(schedule)).next_check(now) if schedule else now + interval_min * 60
 
     async def check_due(self) -> None:
         from hearth_nb.prompts.loader import web_research_enabled_from_env
@@ -205,15 +265,16 @@ class WatchService:
             except Exception as exc:  # noqa: BLE001 — state unsaved, so retried next interval
                 logger.warning("page watch check failed: %s", type(exc).__name__)
                 self._write(
-                    "UPDATE page_watches SET next_check=? WHERE id=?",
-                    (self._clock() + row["interval_min"] * 60, row["id"]),
+                    "UPDATE page_watches SET next_check=? WHERE id=? AND next_check=? AND schedule=?",
+                    (self._next_check(row["schedule"], row["interval_min"]), row["id"], row["next_check"], row["schedule"]),
                 )
 
     async def _check(self, row: sqlite3.Row) -> None:
         kind, value, price = row["kind"], row["value"], bool(row["price"])
         text = await self._read(row["url"])
-        if not self._rows("SELECT 1 FROM page_watches WHERE id=?", (row["id"],)):
-            return  # stopped while fetching
+        slot = (row["id"], row["next_check"], row["schedule"])
+        if not self._rows("SELECT 1 FROM page_watches WHERE id=? AND next_check=? AND schedule=?", slot):
+            return  # stopped or rescheduled while fetching
         alert = ""
         content = redact_watch_text(row["content"])
         was_met, failures = row["met"], row["failures"]
@@ -239,10 +300,12 @@ class WatchService:
                 )
         if alert:
             link = watch_url_label(row["url"])
+            alert = redact_watch_text(sanitize_assistant_reply(alert))
             await self.deliver(row["chat_id"], f"Page watch #{row['id']}: {alert}\n{link}")
         self._write(
-            "UPDATE page_watches SET content=?, met=?, failures=?, next_check=? WHERE id=?",
-            (content, was_met, failures, self._clock() + row["interval_min"] * 60, row["id"]),
+            "UPDATE page_watches SET content=?, met=?, failures=?, next_check=?"
+            " WHERE id=? AND next_check=? AND schedule=?",
+            (content, was_met, failures, self._next_check(row["schedule"], row["interval_min"]), *slot),
         )
 
     async def start(self) -> None:

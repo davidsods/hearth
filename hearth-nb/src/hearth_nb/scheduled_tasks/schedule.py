@@ -55,6 +55,12 @@ def _clock(h: int, m: int) -> str:
     return f"{(h % 12) or 12}:{m:02d} {suffix}"
 
 
+def schedule_request_start(text: str) -> int | None:
+    """Find where the request starts after a calendar-style schedule prefix."""
+    match = _RE.match(text)
+    return match.start("req") if match is not None and (match["day"] or match["part"]) else None
+
+
 def parse_scheduled_request(text: str, tz: str) -> ParsedJob | ScheduleClarify | None:
     """Return None when ``text`` is not an "every ..." request at all."""
     match = _RE.match(text or "")

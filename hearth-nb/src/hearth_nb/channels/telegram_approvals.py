@@ -70,6 +70,10 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             from hearth_nb.tools.registry import wrap_tool
 
             wrap_tool(SendOutboundMessageTool(), gate=gate, chat_id="")
+        if gate._persisted:
+            from hearth_nb.watch.scheduled import register_scheduled_watch_executor
+
+            register_scheduled_watch_executor(gate, settings)
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
 
         if skills_enabled_from_env():

@@ -7,7 +7,7 @@ import contextvars
 import inspect
 import secrets
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, Coroutine
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
@@ -54,6 +54,19 @@ def shortcut_execution_is_approved(token: object) -> bool:
 
 def bind_agent_event_loop(loop: asyncio.AbstractEventLoop | None) -> contextvars.Token[asyncio.AbstractEventLoop | None]:
     return _AGENT_LOOP.set(loop)
+
+
+def run_async_approval(coro: Coroutine[Any, Any, str]) -> str:
+    """Run async work from a synchronous approval executor."""
+    if (agent_loop := _AGENT_LOOP.get()) is not None:
+        future = asyncio.run_coroutine_threadsafe(coro, agent_loop)
+        return future.result(timeout=120)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    ctx = contextvars.copy_context()
+    return _pool.submit(lambda: ctx.run(asyncio.run, coro)).result()
 
 
 _UNTRUSTED_HEARTH_TOOL_KEYS = frozenset({
@@ -178,19 +191,7 @@ class ApprovalGatedTool(Tool):
 
             token = mint_send_delivery_token_for_claimed_approval(args)
             args["_hearth_send_delivery_token"] = token
-        coro = self._run_inner(**args)
-        agent_loop = _AGENT_LOOP.get()
-        if agent_loop is not None:
-            future = asyncio.run_coroutine_threadsafe(coro, agent_loop)
-            return str(future.result(timeout=120))
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(coro)
-        if loop.is_running():
-            ctx = contextvars.copy_context()
-            return _pool.submit(lambda: ctx.run(asyncio.run, coro)).result()
-        return loop.run_until_complete(coro)
+        return run_async_approval(self._run_inner(**args))
 
     def validate_params(self, params: dict[str, Any]) -> list[str]:
         if isinstance(self._inner, _BrowserActionTool):

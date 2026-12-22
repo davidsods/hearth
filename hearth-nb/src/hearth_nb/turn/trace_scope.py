@@ -68,8 +68,10 @@ async def bind_trace_hooks(ctx: TurnContext) -> None:
 
 
 async def prefetch_urls_for_turn(ctx: TurnContext) -> None:
+    from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+
     if ctx.model_user_text is None and ctx.doc_view is None:
-        if "browser_open" in (ctx.turn_route.tool_allowlist or ()):
+        if not scheduled_run_active() and "browser_open" in (ctx.turn_route.tool_allowlist or ()):
             from hearth_nb.browser.prefetch import prefetch_browser_for_turn
 
             if browser_text := await prefetch_browser_for_turn(ctx):

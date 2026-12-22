@@ -1,0 +1,24 @@
+# The eval harness keeps persisted approvals between repeats. The fixture and
+# fake-clock approval round trip live in test_hea414_scheduled_page_watch.py.
+name: hea414-scheduled-page-watch
+cases:
+  - name: evening-price-watch-asks-for-a-link
+    inputs:
+      prompt: "Check this page every evening and tell me if the price drops below $200."
+    metadata:
+      source: HEA-414
+      flag: HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED
+      HEARTH_NB_SCHEDULED_TASKS_ENABLED: "1"
+      HEARTH_NB_WATCH_PAGE_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "No page-watch clarification reached."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [schedule_page_watch]
+          forbidden_tools: [schedule_task, watch_page, research_web_page, browser_open, browser_read]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Send me one page link"]
+          forbid_substrings: ["Reply **yes**", "Watching (#", "I'll do this"]

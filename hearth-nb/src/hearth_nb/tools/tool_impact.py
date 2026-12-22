@@ -14,6 +14,7 @@ TOOL_IMPACT_BY_NAME: dict[str, str] = {
     "run_shortcut": "outbound",
     "apple_reminders_add": "outbound",
     "schedule_task": "outbound",
+    "schedule_page_watch": "outbound",
     "unschedule_task": "destructive",
     "propose_skill": "behavior",
     "cancel_reminder": "destructive",
