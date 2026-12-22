@@ -68,6 +68,17 @@ def test_synthetic_disk_matches_acceptance_case(sandbox, scenario: str) -> None:
     if scenario in {"collision-refused", "outside-folder-refused"}:
         assert pending is None
         assert "APPROVAL_REQUIRED" not in response
+        # The actual tool outcome, not merely the unchanged tree, must
+        # distinguish the two refusal scenarios.
+        collision = "Destination already exists:"
+        outside = "I won't change files outside your approved folders."
+        if scenario == "collision-refused":
+            assert collision in response
+            assert "a.txt" in response
+            assert outside not in response
+        else:
+            assert outside in response
+            assert collision not in response
         assert _snapshot(root.parent) == before
         return
 
