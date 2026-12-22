@@ -25,6 +25,7 @@ from pydantic_core import PydanticCustomError
 
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db
 from hearth_nb.watch.extract import diff_excerpt, has_phrase, looks_in_stock, main_text, read_number
@@ -127,7 +128,7 @@ def condition_met(kind: str, value: str, price: bool, text: str) -> bool | None:
 def _watch_key_value(kind: str, value: str) -> str:
     if kind in ("below", "above"):
         return repr(float(value) or 0.0).removesuffix(".0")
-    return value
+    return " ".join(value.split()).casefold() if kind in ("appears", "disappears") else value
 
 
 async def fetch_page_html(url: str) -> str | None:
@@ -204,18 +205,22 @@ class WatchService:
         every = watch_cadence(stored_schedule, args.interval_minutes).replace("Every ", "every ", 1)
 
         def reuse() -> str | None:
-            candidates = self._rows(f"SELECT id, value FROM page_watches WHERE {_SAME} ORDER BY id", key)
+            candidates = self._rows(f"SELECT id, value, schedule, interval_min FROM page_watches"
+                                    f" WHERE {_SAME} ORDER BY id", key)
             match = next((row for row in candidates if _watch_key_value(args.kind, row["value"]) == value), None)
             if match is None:
                 return None
-            # Keep the current baseline and next slot when approving an identical watch again.
-            self._db.conn.execute(
-                "UPDATE page_watches SET interval_min=?, schedule=?,"
-                " next_check=CASE WHEN schedule<>? THEN ? ELSE next_check END WHERE id=?",
-                (args.interval_minutes, stored_schedule, stored_schedule,
-                 self._next_check(stored_schedule, args.interval_minutes), match["id"]),
-            )
-            return f"Already watching that (#{match['id']}): {what}, checked {every}.\n{link}"
+            cadence = every
+            if schedule is None and match["schedule"]:
+                cadence = watch_cadence(match["schedule"], match["interval_min"]).replace("Every ", "every ", 1)
+            else:
+                self._db.conn.execute(
+                    "UPDATE page_watches SET interval_min=?, schedule=?,"
+                    " next_check=CASE WHEN schedule<>? THEN ? ELSE next_check END WHERE id=?",
+                    (args.interval_minutes, stored_schedule, stored_schedule,
+                     self._next_check(stored_schedule, args.interval_minutes), match["id"]),
+                )
+            return f"Already watching that (#{match['id']}): {what}, checked {cadence}.\n{link}"
 
         with self._db.lock, self._db.conn as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -232,13 +237,12 @@ class WatchService:
             conn.execute("BEGIN IMMEDIATE")
             if existing := reuse():
                 return existing  # a concurrent approval created it during the fetch
-            cursor = conn.execute(
+            watch_id = conn.execute(
                 "INSERT INTO page_watches (chat_id, url, kind, price, value, interval_min,"
                 " content, met, next_check, schedule) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (*key, value, args.interval_minutes, text, int(met),
-                 self._next_check(stored_schedule, args.interval_minutes), stored_schedule),
-            )
-            watch_id = cursor.lastrowid
+                (*key, args.value if args.kind in ("appears", "disappears") else value, args.interval_minutes,
+                 text, int(met), self._next_check(stored_schedule, args.interval_minutes), stored_schedule),
+            ).lastrowid
         reply = f"Watching (#{watch_id}) for {what}, checked {every}."
         if args.kind in ("below", "above"):
             reply += f" I read the current value as {read_number(text, price=args.number_is_price):g}."
@@ -296,6 +300,7 @@ class WatchService:
                 )
         if alert:
             link = watch_url_label(row["url"])
+            alert = redact_watch_text(sanitize_assistant_reply(alert))
             await self.deliver(row["chat_id"], f"Page watch #{row['id']}: {alert}\n{link}")
         self._write(
             "UPDATE page_watches SET content=?, met=?, failures=?, next_check=?"

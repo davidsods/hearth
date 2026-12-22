@@ -62,6 +62,8 @@ _LIMIT = re.compile(
     r"(\d+(?:,\d{3})*(?:\.\d+)?)",
     re.I,
 )
+_LIMIT_NEGATION = re.compile(r"\b(?:not|never|no\s+longer|\w+n['’]t)\s+"
+                             r"(?:(?:yet|currently|go(?:es)?|drops?|falls?|rises?|gets?)\s+)*$", re.I)
 _STOCK = re.compile(r"\b(?:in stock|restock(?:s|ed)?|(?:is|becomes) available)\b", re.I)
 _NEGATED_STOCK = re.compile(
     r"\b(?:out\s+of\s+stock|(?:not|no\s+longer|isn['’]t|aren['’]t|never)\s+"
@@ -123,6 +125,8 @@ def parse_watch_request(text: str, *, scheduled: bool = False) -> tuple[dict[str
         else:
             return None
     elif limit := _LIMIT.search(bare):
+        if _LIMIT_NEGATION.search(bare[: limit.start()]):
+            return None, "I couldn't read that price condition. Try a limit with below or above and a number."
         low = limit[1].lower() in ("below", "under", "less than", "lower than")
         price = bool(limit[2] or re.search(r"\b(?:price|cost)", bare, re.I))
         args.update(kind="below" if low else "above", value=limit[3].replace(",", ""), number_is_price=price)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -107,6 +108,9 @@ def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkey
         (reused,) = service.list_for_chat(CHAT)
         assert dict(reused) == dict(watch_row)
         assert "Every day at 6:00 PM" in await say("list watches")
+        ordinary = await say(f"Watch {URL} for a price below $200 every 30 minutes")
+        assert "Already watching that (#1)" in ordinary and "every day at 6:00 PM" in ordinary
+        assert [dict(row) for row in service.list_for_chat(CHAT)] == [dict(watch_row)]
 
         now, price = at(1, 18) - 1, 195
         await service.check_due()
@@ -180,21 +184,52 @@ def test_negated_stock_condition_does_not_offer_a_restock_watch(env, condition):
     assert approval_gate_for(env).get_pending(CHAT) is None
 
 
-def test_confirmation_and_outcome_scrub_quoted_condition(env, monkeypatch):
-    secret = "fixture-credential"
-    markup = "<|fixture-tool-body|>"
+@pytest.mark.parametrize("condition", ["is not below $200", "is not   under $200", "doesn't drop below $200"])
+def test_negated_price_condition_does_not_offer_a_watch(env, condition):
+    reply = asyncio.run(chat(
+        f"Every evening, watch {URL} for when the price {condition}.",
+        settings=env, chat_id=CHAT, user_id=USER,
+    ))
+    assert "couldn't read that price condition" in reply
+    assert approval_gate_for(env).get_pending(CHAT) is None
 
+
+def test_text_condition_deduplicates_case_and_whitespace(env):
     async def fetch(url):
-        return FIXTURE.read_text(encoding="utf-8").replace("PRICE", "225")
+        return "Upcoming offers"
 
     service = watch.WatchService(env.data_dir, fetch=fetch)
+
+    async def run():
+        for phrase, expected in [("Sale starts", "Watching (#1)"), ("sale   starts", "Already watching that (#1)")]:
+            reply = await service.create(CHAT, watch.WatchArgs(url=URL, kind="appears", value=phrase))
+            assert expected in reply
+        assert [row["value"] for row in service.list_for_chat(CHAT)] == ["Sale starts"]
+
+    asyncio.run(run())
+
+
+def test_confirmation_outcome_and_alert_scrub_quoted_condition(env, monkeypatch):
+    secret = "fixture-credential"
+    markup = "<|fixture-tool-body|>"
+    condition = f"api_key={secret} {markup} sale"
+    now, sent = at(1, 16), []
+
+    async def fetch(url):
+        return f"<main>{escape(condition)}</main>" if now == at(1, 18) else "Upcoming offers"
+
+    async def deliver(chat_id, reply):
+        sent.append((chat_id, reply))
+
+    service = watch.WatchService(env.data_dir, fetch=fetch, deliver=deliver, clock=lambda: now)
     monkeypatch.setattr(watch, "_ACTIVE", service)
 
     async def say(text):
         return await chat(text, settings=env, chat_id=CHAT, user_id=USER)
 
     async def run():
-        prompt = await say(f'Every evening, watch {URL} for when "api_key={secret} {markup} sale" appears.')
+        nonlocal now
+        prompt = await say(f'Every evening, watch {URL} for when "{condition}" appears.')
         assert "Reply **yes**" in prompt and "<REDACTED>" in prompt
         gate = approval_gate_for(env)
         pending = gate.get_pending(CHAT)
@@ -210,6 +245,11 @@ def test_confirmation_and_outcome_scrub_quoted_condition(env, monkeypatch):
             assert secret not in text
         for reply in (prompt, reissued, outcome, approved.outcome_message):
             assert "fixture-tool-body" not in reply
+        now = at(1, 18)
+        await service.check_due()
+        ((recipient, alert),) = sent
+        assert recipient == CHAT and 'sale" appearing' in alert and "<REDACTED>" in alert
+        assert secret not in alert and "fixture-tool-body" not in alert
 
     asyncio.run(run())
 
