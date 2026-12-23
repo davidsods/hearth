@@ -200,7 +200,7 @@ async def _execute_page_tool(
         if url and scope.may_open_url(url)[0]:
             labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
             step = navigation_barrier(url, labels)
-            if not step and tool == "browser_open" and scope.actions_enabled and scope.is_followed_link(url):
+            if not step and tool == "browser_open" and scope.action_tools_offered and scope.is_followed_link(url):
                 step = ACTION_LINK
             if step:
                 return ToolResult.error(scope.stop(url, step))

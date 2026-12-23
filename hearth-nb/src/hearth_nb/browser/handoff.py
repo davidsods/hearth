@@ -89,18 +89,27 @@ def page_barrier(url: str, html: str, text: str = "") -> str:
 
 
 def secret_request_step(text: str) -> str:
-    prose = re.sub(r"[*_`]", "", text.casefold().replace("’", "'"))
-    request = (r"\b(?<!not )(?<!never )(?<!don't )(?:send|share|give|provide|tell|paste|type|enter|"
-               r"reply (?:with|using)|respond with|what is|what's|(?:could|can|may) i have|i need)\s+(?=(.+))")
-    destination = r"\b(?:on|into|at|via|using) (?:the |your |this )?(?:website|site|page|form|browser)\b"
-    for sentence in re.split(r"[.!?\n]+", prose):
+    need = r"(?:(?:could|can|may) i have|i need)"
+    request = (rf"\b(?<!not )(?<!never )(?<!don't )(?:(?P<direct>what is|what's|{need})|"
+               r"send|share|give|provide|tell|paste|type|enter|reply (?:with|using)|respond with)"
+               r"\s+(?!\s|(?:you to )?(?:not|never|avoid)\b)(?=(?P<target>.+))")
+    destination = r"\b(?:on|into|at|via|using)\s+(?:the|your|this)\s+(?:[a-z0-9-]+\s+){0,2}(?:website|site|page|form|browser)\b"
+    chat = r"\b(?:here|chat|telegram|(?:to|with)\s+me)\b"
+    direct_object = r"^(?:(?!\b(?:on|about|for|of|regarding)\b)[a-z0-9'-]+\s+){0,5}"
+    meta = (r"(?!\s+(?:[a-z0-9-]+\s+){0,1}(?:policy|policies|length|requirement|requirements|rule|rules|"
+            r"strength|format|complexity|criteria|guidelines?)\b)")
+    for sentence in re.split(r"[.!?\n]+", re.sub(r"[*_`]", "", text.casefold().replace("’", "'"))):
+        if re.search(destination, sentence) and not re.search(chat, sentence):
+            continue
+        for pattern, step in _SECRETS:
+            if re.fullmatch(rf"\s*(?:(?:your |the )?{pattern}[ ,]+please|"
+                            rf"as for (?:your |the )?{pattern},\s*{need} it)\s*", sentence):
+                return step
         for ask in re.finditer(request, sentence):
-            if re.match(r"(?:you to )?(?:not|never|avoid)\b", ask[1]):
-                continue
-            if not re.search(destination, ask[1]) or re.search(r"\b(?:me|here|chat)\b", ask[1]):
-                named = sentence if re.match(r"(?:it|that|them)\b", ask[1]) else ask[1]
-                if step := control_barrier(named, _SECRETS):
-                    return step
+            target = sentence if not ask["direct"] and re.match(r"(?:it|that|them)\b", ask["target"]) else ask["target"]
+            prefix = direct_object if ask["direct"] else ""
+            if step := control_barrier(target, tuple((prefix + pattern + meta, step) for pattern, step in _SECRETS)):
+                return step
     return ""
 
 

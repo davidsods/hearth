@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 from dataclasses import asdict, replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -18,7 +22,9 @@ from hearth_nb.browser.actions import (
 )
 from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, PlaywrightBrowserBackend
 from hearth_nb.browser.evidence import PageObservation
-from hearth_nb.browser.profile import new_ephemeral_browser_profile_dir
+from hearth_nb.browser.profile import (
+    cleanup_stale_browser_profiles, new_ephemeral_browser_profile_dir, remove_ephemeral_browser_profile_dir,
+)
 from hearth_nb.browser.runtime import (
     begin_browser_turn, browser_host_scope, browser_session, close_browser_turn_session, hold_browser_session,
     set_browser_session, take_browser_session,
@@ -396,6 +402,11 @@ def test_wall_stops_model_with_sanitized_handoff(monkeypatch, html, step):
 
 @pytest.mark.parametrize(("reply", "step"), [
     ("Please send me your password in this chat.", "Enter your password on the website"),
+    ("Please share your password in our chat so I can sign in on the website.", "Enter your password on the website"),
+    ("Please share your password with me so I can sign in on the website.", "Enter your password on the website"),
+    ("Send your verification code via Telegram after signing in on the website.",
+     "Complete the two-factor or verification-code step"),
+    ("Send your password to me so I can sign in on the website.", "Enter your password on the website"),
     ("Reply with the code we emailed you.", "Complete the two-factor or verification-code step"),
     ("Please paste your debit card details here.", "Review the payment details and complete checkout"),
     ("I reached the account page. What is your password?", "Enter your password on the website"),
@@ -405,10 +416,25 @@ def test_wall_stops_model_with_sanitized_handoff(monkeypatch, html, step):
     ("May I have the code we emailed you?", "Complete the two-factor or verification-code step"),
     ("As for your password, may I have it?", "Enter your password on the website"),
     ("I need your password to continue.", "Enter your password on the website"),
+    ("Your password, please?", "Enter your password on the website"),
+    ("Could I have your current account password?", "Enter your password on the website"),
+    ("Can I have your current work account password?", "Enter your password on the website"),
+    ("What is the policy on password length?", ""),
+    ("What is the password policy?", ""),
+    ("What is the password reset policy?", ""),
+    ("What is the password-length requirement?", ""),
+    ("I need information about your password policies.", ""),
+    ("I need the password complexity requirements", ""),
     ("I need you to enter your password on the website.", ""),
     ("I need you to never send your password in chat.", ""),
     ("The website needs your password. Could I have the page title?", ""),
     ("Enter your password on the website.", ""),
+    ("Enter your password on the login page", ""),
+    ("Enter your password on the website, then tell me what happens", ""),
+    ("Enter your password, then enter the verification code on the website.", ""),
+    ("Enter the password on the website, then tell me if it worked", ""),
+    ("Enter the password on the website and let me know if it worked.", ""),
+    ("Enter the password on the website, then send it to me.", "Enter your password on the website"),
     ("Never send your password in chat.", ""),
 ])
 def test_final_reply_replaces_chat_secret_requests_without_page_wall(monkeypatch, reply, step):
@@ -427,7 +453,6 @@ def test_final_reply_replaces_chat_secret_requests_without_page_wall(monkeypatch
     ("Proceed to checkout", "complete checkout"),
     ("Confirm booking", "confirm the booking"),
     ("Submit", "submit it on the website"),
-    ("More information", "activate the link yourself"),
 ])
 def test_sensitive_link_is_blocked_before_navigation(monkeypatch, label, step):
     backend = BrowserFixture({HOME: f'<p>Start</p><a href="{WALL}">{label}</a>'})
@@ -569,14 +594,22 @@ def test_ordinals_use_the_listing_that_reached_the_model():
 
 
 @pytest.mark.parametrize("displayed", [True, False])
-def test_action_mode_does_not_open_cross_host_link(monkeypatch, displayed):
+@pytest.mark.parametrize("with_actions", [True, False])
+def test_shown_cross_host_link_respects_turn_tool_mode(monkeypatch, displayed, with_actions):
     target = "https://partner.example/detail"
-    backend = BrowserFixture({HOME: f'<a href="{target}">Details</a>', target: FORM})
+    backend = BrowserFixture({HOME: f'<a href="{target}">Details</a>', target: FINAL_PAGE})
+    prompt = f"Use your browser to open {HOME}, follow the link"
+    if with_actions:
+        prompt += " and fill in the form"
     reply, _, _, _ = run_turn(monkeypatch, backend, [
-        opening(HOME), *([LINKS] if displayed else []), opening(target), "The form is open.",
-    ], prompt=f"Use your browser to open {HOME}, follow the link and fill in the form.")
-    assert backend.opened == [HOME]
-    assert ("activate the link yourself" in reply) == displayed
+        opening(HOME), *([LINKS] if displayed else []), opening(target), "Gold weighs 24 grams.",
+    ], prompt=prompt + ".")
+    if displayed and not with_actions:
+        assert backend.opened == [HOME, target]
+        assert reply == "Gold weighs 24 grams."
+    else:
+        assert backend.opened == [HOME]
+    assert ("activate the link yourself" in reply) == (displayed and with_actions)
 
 
 def test_local_edit_binds_to_the_actual_page_after_a_redirect():
@@ -653,6 +686,7 @@ def test_profile_is_fresh_and_wiped_on_close(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="context close failed"):
         asyncio.run(backend.close())
     assert not first.exists() and second.exists()
+    assert remove_ephemeral_browser_profile_dir(second)
 
 
 def test_profile_wipe_retries_at_daemon_startup(monkeypatch, tmp_path, caplog):
@@ -666,11 +700,13 @@ def test_profile_wipe_retries_at_daemon_startup(monkeypatch, tmp_path, caplog):
     path.mkdir()
     (path / "Cookies").write_text("synthetic session state")
     live = new_ephemeral_browser_profile_dir()
+    reused_pid = tmp_path / f"hearth-browser-{os.getpid()}-leftover"
+    reused_pid.mkdir()
     target = tmp_path / "unrelated"
     target.mkdir()
     symlink = tmp_path / "hearth-browser-symlink"
     symlink.symlink_to(target)
-    remove = Mock(side_effect=[PermissionError("busy")] * 2 + [None])
+    remove = Mock(side_effect=[PermissionError("busy")] * 2 + [None, None])
 
     def wipe(directory):
         remove(directory)
@@ -690,14 +726,45 @@ def test_profile_wipe_retries_at_daemon_startup(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(telegram, "load_settings", Mock())
 
     def stop_at_channel_build(*args):
-        assert not path.exists()
+        assert not path.exists() and not reused_pid.exists()
         assert live.is_dir() and target.is_dir() and symlink.is_symlink()
         raise RuntimeError("stop before channel startup")
 
     monkeypatch.setattr(telegram, "build_telegram_channel", stop_at_channel_build)
     with pytest.raises(RuntimeError, match="stop before channel startup"):
         asyncio.run(telegram.run_telegram_bot())
-    assert remove.call_count == 3
+    assert remove.call_count == 4
+    monkeypatch.setattr("hearth_nb.browser.profile.shutil.rmtree", rmtree)
+    assert remove_ephemeral_browser_profile_dir(live)
+
+
+def test_profile_sweep_respects_lock_until_owner_exits(monkeypatch, tmp_path):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    source = Path(__file__).resolve().parents[1] / "src"
+    script = """
+import sys
+import tempfile
+sys.path.insert(0, sys.argv[1])
+tempfile.tempdir = sys.argv[2]
+from hearth_nb.browser.profile import new_ephemeral_browser_profile_dir
+print(new_ephemeral_browser_profile_dir(), flush=True)
+sys.stdin.read()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(source), str(tmp_path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as owner:
+        try:
+            profile = Path(owner.stdout.readline().strip())
+            assert profile.parent == tmp_path and profile.is_dir()
+            (profile / "Cookies").write_text("synthetic session state")
+            cleanup_stale_browser_profiles()
+            assert (profile / "Cookies").exists()
+        finally:
+            owner.kill()
+            owner.communicate(timeout=5)
+    cleanup_stale_browser_profiles()
+    assert not profile.exists()
 
 
 def test_playwright_blocks_anchor_before_approval_egress(monkeypatch):

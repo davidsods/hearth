@@ -278,6 +278,7 @@ class BrowserHostScope:
         from hearth_nb.flags import nb_browser_actions_enabled
 
         self.actions_enabled = nb_browser_actions_enabled()
+        self.action_tools_offered = False
         intent_text = user_turn_text
         if self.actions_enabled:
             intent_text = _LOCAL_ACTION.sub(r"\g<lead>browser_\g<kind>", intent_text)
