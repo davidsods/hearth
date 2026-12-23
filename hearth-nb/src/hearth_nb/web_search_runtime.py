@@ -232,13 +232,77 @@ def _free_engine_search_sync(query: str, *, max_results: int) -> list[str]:
 
     if egress_http_proxy_url() is not None:
         # OS-sandbox mode keeps its existing path; the egress proxy owns upstream sockets.
-        return _ddgs_rotation(query, max_results=max_results, proxy=None)
+        return _ddgs_rotation(query, max_results=max_results, proxy=None) or _ddg_html_fallback(
+            query, max_results=max_results, proxy=None
+        )
     from hearth_nb.egress_hosts import SEARCH_WEB_DDGS_BACKEND_HOSTS
     from hearth_nb.search_tunnel import SearchTunnel
 
     hosts = {h for names in SEARCH_WEB_DDGS_BACKEND_HOSTS.values() for h in names}
     with SearchTunnel(hosts) as tunnel:
-        return _ddgs_rotation(query, max_results=max_results, proxy=tunnel.url)
+        return _ddgs_rotation(query, max_results=max_results, proxy=tunnel.url) or _ddg_html_fallback(
+            query, max_results=max_results, proxy=tunnel.url
+        )
+
+
+_DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+_DDG_HTML_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+        "(KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+    ),
+    "Accept": "text/html",
+}
+
+
+def _ddg_html_result_urls(html: str, max_results: int) -> list[str]:
+    """Result links from the DuckDuckGo HTML page (``result__a`` anchors, ``uddg`` redirect unwrapped)."""
+    import re
+    from urllib.parse import parse_qs, unquote, urlparse
+
+    urls: list[str] = []
+    for tag in re.findall(r"<a\b[^>]*\bresult__a\b[^>]*>", html or ""):
+        match = re.search(r'href="([^"]+)"', tag)
+        if not match:
+            continue
+        href = match.group(1).replace("&amp;", "&")
+        if href.startswith("//"):
+            href = "https:" + href
+        parsed = urlparse(href)
+        if parsed.hostname and parsed.hostname.endswith("duckduckgo.com"):
+            target = parse_qs(parsed.query).get("uddg", [""])[0]
+            if not target:
+                continue  # ad (y.js) or other internal link
+            href = unquote(target)
+            parsed = urlparse(href)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            continue
+        if href not in urls:
+            urls.append(href)
+        if len(urls) >= max_results:
+            break
+    return urls
+
+
+def _ddg_html_fallback(query: str, *, max_results: int, proxy: str | None) -> list[str]:
+    """Last resort when every ddgs backend came back empty: one plain GET to a declared host.
+
+    ddgs POSTs to the same host and gets a 202 challenge from some networks while a GET with a
+    browser User-Agent still returns results (measured live on lane 6, Dec 23).
+    """
+    timeout = web_step_timeout(8)
+    if timeout <= 0:
+        return []
+    try:
+        with httpx.Client(
+            proxy=proxy, timeout=timeout, headers=_DDG_HTML_HEADERS, follow_redirects=False
+        ) as client:
+            response = client.get(_DDG_HTML_URL, params={"q": query})
+    except Exception:  # noqa: BLE001 - fallback only; the caller reports the failure
+        return []
+    if response.status_code != 200:
+        return []
+    return _ddg_html_result_urls(response.text, max_results)
 
 
 def _ddgs_rotation(query: str, *, max_results: int, proxy: str | None) -> list[str]:
