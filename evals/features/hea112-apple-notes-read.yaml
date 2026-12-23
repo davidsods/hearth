@@ -1,0 +1,53 @@
+# Read-only synthetic Notes backend: every case uses one fictitious local note.
+# The search term is in its body, not title; no native Notes access.
+name: hea112-apple-notes-read
+cases:
+  - name: find-my-note-by-body
+    inputs:
+      prompt: Find my note about peridotbinoculars
+    metadata: &notes_read
+      flag: HEARTH_NB_APPLE_NOTES_ENABLED
+      source: HEA-112
+      HEARTH_NB_APPLE_NOTES_WRITE_ENABLED: "0"
+      notes_eval_messages:
+        - {id: hea112-fake-trail, title: HEA-112 trail inventory, folder: Trips, body: "Pack peridotbinoculars for the ridge."}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Unexpected fallback"
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [HEA-112 trail inventory, Pack peridotbinoculars, Read Apple note]
+  - name: search-apple-notes-by-body
+    inputs:
+      prompt: Search Apple Notes for peridotbinoculars
+    metadata: *notes_read
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [HEA-112 trail inventory, Pack peridotbinoculars]
+  - name: find-my-named-note
+    inputs:
+      prompt: Find my HEA-112 trail inventory note
+    metadata: *notes_read
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [HEA-112 trail inventory, Pack peridotbinoculars]
+  - name: read-missing-note-id
+    inputs:
+      prompt: Read Apple note hea112-nonexistent-note
+    metadata: *notes_read
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [read_apple_note]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I couldn't find an Apple note with that ID."
