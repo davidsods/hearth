@@ -17,6 +17,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EVALS = ROOT / "evals"
 SOURCE_PATHS = (ROOT / "src", ROOT / "hearth-nb" / "src")
+NB_DEV_SOURCE = ROOT / "hearth-nb-dev" / "src"
+NIGHTLY_LOCAL_SUITE = EVALS / "features" / "hea216-simulated-user.yaml"
+NB_EVAL_PYTHON = ROOT / ".venv-hearth-nb-eval" / "bin" / "python"
+NIGHTLY_HEARTH_MODEL = "nanbeige/Nanbeige4.3-3B:q6_k"
 SEED = 42
 POSTMERGE_MODELS = ("llama3.2", "gpt-oss:20b")
 POSTMERGE_ARGS = (
@@ -109,6 +113,7 @@ NETWORK_EVENTS = {
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tier", choices=("smoke", "postmerge", "nightly"))
+    parser.add_argument("--nb-python", type=Path, default=NB_EVAL_PYTHON, help="nb eval interpreter for nightly")
     return parser.parse_args(argv)
 
 
@@ -266,6 +271,46 @@ async def nightly(work: Path, trend: Path, sha: str) -> int:
     return int(failed)
 
 
+def nightly_local(work: Path, trend: Path, sha: str, nb_python: Path) -> int:
+    """Run the local-model suite in its own process before the offline socket guard."""
+    # Keep the virtualenv launcher path while changing the child's working directory.
+    nb_python = nb_python.expanduser().absolute()
+    if not nb_python.is_file() or not os.access(nb_python, os.X_OK):
+        print(f"{NIGHTLY_LOCAL_SUITE.name}: nb eval interpreter is unavailable at {nb_python}", file=sys.stderr)
+        return 1
+
+    work.mkdir()
+    env = clean_env(work)
+    log = work / "egress.jsonl"
+    env.update(
+        PYTHONPATH=os.pathsep.join(map(str, (*SOURCE_PATHS, NB_DEV_SOURCE))),
+        HEARTH_OLLAMA_BASE_URL="http://127.0.0.1:11434/v1",
+        HEARTH_OLLAMA_MODEL=NIGHTLY_HEARTH_MODEL,
+        HEARTH_EGRESS_LOG=str(log),
+        HEARTH_EGRESS_EVAL_MODE="1",
+        HEARTH_USER_TIMEZONE="UTC",
+        TZ="UTC",
+    )
+    env["PATH"] += os.pathsep + "/usr/sbin"
+    start = time.monotonic()
+    result = subprocess.run(
+        [str(nb_python), "-m", "hearth_nb.eval", "--dataset", str(NIGHTLY_LOCAL_SUITE),
+         "--repeat", "1", "--seed", str(SEED), "--case-timeout", "240"],
+        cwd=work, env=env, check=False,
+    )
+    summary_path = next(work.glob("hearth-eval-*/run-summary.json"), None)
+    summary = json.loads(summary_path.read_text()) if summary_path else {"passed": 0, "total": 0}
+    append_trend(trend, sha=sha, suite=NIGHTLY_LOCAL_SUITE.name, passed=summary["passed"],
+                 n=summary["total"], duration=time.monotonic() - start)
+    if summary_path is None or not log.is_file() or not log.stat().st_size:
+        print(f"{NIGHTLY_LOCAL_SUITE.name}: local eval did not produce a summary and egress log", file=sys.stderr)
+        return result.returncode or 1
+    verdict = subprocess.run(
+        [str(nb_python), "-m", "hearth_nb.egress", "summarize", str(log)], cwd=work, env=env, check=False,
+    )
+    return result.returncode or verdict.returncode or int(summary["total"] == 0)
+
+
 def offline(tier: str, work: Path, trend: Path, sha: str) -> int:
     env = clean_env(work)
     os.environ.clear()
@@ -308,7 +353,11 @@ def main(argv: list[str] | None = None) -> int:
         work = Path(directory).resolve()
         if args.tier == "postmerge":
             return postmerge(work)
-        return offline(args.tier, work, trend, sha)
+        local_status = 0
+        if args.tier == "nightly":
+            local_status = nightly_local(work / "local", trend, sha, args.nb_python)
+        offline_status = offline(args.tier, work, trend, sha)
+        return local_status or offline_status
 
 
 if __name__ == "__main__":

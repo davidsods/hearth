@@ -552,9 +552,11 @@ def install_nb_eval_runtime() -> None:
 
     install_pdf_form_fixture()
     from hearth_nb_dev.eval.shortcuts_fixture import ensure_shortcuts_eval_multiturn_allowed
+    from hearth_nb_dev.eval.simulated_user import install_simulated_user
 
     ensure_shortcuts_eval_multiturn_allowed()
     install_nb_mock_replay()
+    install_simulated_user()
 
 
 def with_effective_nb_num_ctx(settings_cls):
