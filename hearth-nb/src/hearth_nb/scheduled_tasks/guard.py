@@ -57,6 +57,7 @@ def scheduled_run_active() -> bool:
 def preflight_refusal(request_text: str) -> str | None:
     """Reasons a saved request must not run unattended, else None."""
     from hearth_nb.tools.apple_notes import apple_notes_request
+    from hearth_nb.tools.apple_notes_write import notes_write_request
     from hearth_nb.undo_turn import user_message_requests_undo
 
     text = request_text or ""
@@ -64,7 +65,7 @@ def preflight_refusal(request_text: str) -> str | None:
         return "That saved request reads like an approval reply, so I did not run it."
     if user_message_requests_undo(text):
         return "That saved request would undo an action, so I did not run it."
-    if apple_notes_request(text) is not None:
+    if apple_notes_request(text) is not None or notes_write_request(text) is not None:
         return "That saved request would change Apple Notes, so I did not run it."
     return None
 

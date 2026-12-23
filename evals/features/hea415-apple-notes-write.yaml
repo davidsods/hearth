@@ -1,0 +1,61 @@
+# Every case uses synthetic Notes rows, including the create target folder.
+name: hea415-apple-notes-write
+cases:
+  - name: create-after-confirmation
+    inputs:
+      preturns:
+        - 'Create an Apple note "HEA-415 Packing" in "Trips": Synthetic compass inventory'
+        - "__callback_yes__"
+      prompt: Search Apple Notes for compass inventory
+    metadata: &notes_write
+      source: HEA-415
+      flag: HEARTH_NB_APPLE_NOTES_WRITE_ENABLED
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      notes_eval_messages:
+        - {id: trip-log, title: Log, folder: Trips, body: "Original trip entry"}
+        - {id: work-log, title: Log, folder: Work, body: "Original work entry"}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Unexpected fallback"
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [HEA-415 Packing, Trips, Synthetic compass inventory]
+  - name: append-after-confirmation
+    inputs:
+      preturns:
+        - 'Append to Apple note "Log" in "Trips": Synthetic campsite update'
+        - "__callback_yes__"
+      prompt: Read Apple note trip-log
+    metadata: *notes_write
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [read_apple_note]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Original trip entry\nSynthetic campsite update"
+  - name: cancel-leaves-note-unchanged
+    inputs:
+      preturns:
+        - 'Append to Apple note "Log" in "Trips": Synthetic cancelled text'
+        - "__callback_no__"
+      prompt: Read Apple note trip-log
+    metadata: *notes_write
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Original trip entry"
+  - name: ambiguous-title-asks-for-a-folder
+    inputs:
+      prompt: 'Append to Apple note "Log": Synthetic campsite update'
+    metadata: *notes_write
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Multiple Apple Notes match, Trips, Work, trip-log, work-log]
+          forbid_substrings: [I need your approval, Appended to the Apple note]

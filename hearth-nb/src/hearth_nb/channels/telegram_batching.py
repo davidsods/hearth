@@ -121,8 +121,9 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     for msg in messages:
         msg_meta = msg.metadata or {}
         # Approval checks must see untrusted provenance from every message.
-        if msg_meta.get("telegram_forwarded"):
-            meta["telegram_forwarded"] = True
+        for key in ("telegram_forwarded", "inbound_voice", "inbound_audio", "voice_low_confidence"):
+            if msg_meta.get(key):
+                meta[key] = True
         if not msg_meta.get("user_id", msg.sender_id):
             meta["user_id"] = None
         raw = msg_meta.get("message_id")

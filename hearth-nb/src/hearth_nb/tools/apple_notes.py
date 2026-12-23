@@ -39,8 +39,7 @@ _QUERY_BOUNDARY = re.compile(r"\b(?:and|or|then|but|also)\b|\s&\s|[;,!?\r\n]|\.(
 _OTHER_NOTE_TYPE = re.compile(r"\b(?:voice|audio|video|sticky)\Z", re.I)
 _TRAILING_PUNCTUATION = " \t\r\n.,!?;:"
 
-# Require a false passwordProtected value even if the user unlocked the note in Notes.
-_SCRIPT = """
+_TRASH_LOOKUP = """
 function recentlyDeletedName() {
     ObjC.import("Foundation");
     const bundle = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/NotesShared.framework");
@@ -49,7 +48,10 @@ function recentlyDeletedName() {
         "Recently Deleted", "Recently Deleted", "Localizable"
     ));
 }
+"""
 
+# Require a false passwordProtected value even if the user unlocked the note in Notes.
+_SCRIPT = _TRASH_LOOKUP + """
 function run(argv) {
     const args = JSON.parse(argv[0]);
     const notes = Application("com.apple.Notes").notes;
@@ -224,20 +226,24 @@ def _invoke(arguments: dict[str, Any]) -> Any:
                     return {"text": str(row.get("body") or ""), "truncated": False}
             return {"locked": False}
         return _fixture_search(arguments)
+    return _invoke_live(_SCRIPT, arguments)
+
+
+def _invoke_live(script: str, arguments: dict[str, Any], *, unavailable: str = UNAVAILABLE) -> Any:
     if sys.platform != "darwin":
         raise NotesError("Apple Notes access requires macOS.")
     try:
         proc = subprocess.run(
-            ["/usr/bin/osascript", "-l", "JavaScript", "-e", _SCRIPT, json.dumps(arguments)],
+            ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, json.dumps(arguments)],
             capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
         )
         if proc.returncode:
             if re.search(r"\bnot authorized to send apple events\b|\(-1743\)", proc.stderr, re.I):
                 raise NotesError(_notes_denied_copy())
-            raise NotesError(UNAVAILABLE)
+            raise NotesError(unavailable)
         return json.loads(proc.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        raise NotesError(UNAVAILABLE) from None
+        raise NotesError(unavailable) from None
 
 
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 512, "pattern": r"\S"}

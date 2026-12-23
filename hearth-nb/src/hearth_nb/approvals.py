@@ -21,6 +21,7 @@ from hearth_nb.approval_prompt import (
     format_gate_approval_prompt,
 )
 from hearth_nb.approvals_store import (
+    APPLE_NOTES_WRITE_ACTION,
     BROWSER_APPROVAL_EXPIRED,
     BROWSER_APPROVAL_TOOLS,
     CALENDAR_APPROVAL_TOOLS,
@@ -48,6 +49,7 @@ _APPROVAL_USER_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 _TELEGRAM_REPLY_IDS: contextvars.ContextVar[tuple[int | None, int | None] | None] = (
     contextvars.ContextVar("hearth_nb_telegram_reply_ids", default=None)
 )
+_TELEGRAM_VOICE_REPLY = contextvars.ContextVar("hearth_nb_telegram_voice_reply", default=False)
 _TELEGRAM_CALLBACK_PROOF: contextvars.ContextVar[tuple[str, str, int, str] | None] = (
     contextvars.ContextVar("hearth_nb_telegram_callback_proof", default=None)
 )
@@ -275,7 +277,7 @@ def _side_store_binding(action_type: str) -> bool:
     """Tools that use the shared persisted ApprovalsStore with the global flag off."""
     if action_type in BROWSER_APPROVAL_TOOLS:
         return nb_browser_actions_enabled()
-    return action_type == "send_outbound_message" or _legacy_bound_reply(action_type)
+    return action_type in PERSISTED_ONLY_APPROVAL_TOOLS or _legacy_bound_reply(action_type)
 
 
 def _approval_prompt_text(
@@ -613,6 +615,7 @@ class ApprovalGate:
 
             if (
                 action_type not in TOOL_IMPACT
+                and action_type not in PERSISTED_ONLY_APPROVAL_TOOLS
                 and action_type != "skill_enable"
                 and not action_type.startswith("mcp_")
             ):
@@ -778,6 +781,9 @@ class ApprovalGate:
                 return _FORGED_MESSAGE
             subject = self._pending_from_row(current)
             if not approved:
+                if current.tool == APPLE_NOTES_WRITE_ACTION:
+                    reply = self._deny_row(current, user_id=uid)
+                    return _TELEGRAM_EXPIRED_MESSAGE if reply == _EXPIRED_MESSAGE else reply
                 if current.status == ApprovalStatus.EXECUTED.value:
                     return current.outcome_message or _FORGED_MESSAGE
                 if current.status == ApprovalStatus.DENIED.value:
@@ -946,6 +952,8 @@ class ApprovalGate:
             if store is None:
                 if action_type == "send_outbound_message":
                     return "I can't save a send approval right now. I did not send anything."
+                if action_type == APPLE_NOTES_WRITE_ACTION:
+                    return "I can't save an Apple Notes approval right now."
                 return "I can't save a calendar approval right now. I did not change your calendar."
             return self._persisted_request(
                 chat_id,
@@ -1126,7 +1134,7 @@ class ApprovalGate:
             ttl_seconds = _CALENDAR_APPROVAL_TTL_SECONDS
         elif action_type == "send_outbound_message":
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
-        elif action_type == "schedule_page_watch":
+        elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION}:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
         approval_id = store.insert_pending(
             tool=action_type,
@@ -1152,6 +1160,7 @@ class ApprovalGate:
         if (
             _organize_binding(action_type)
             or action_type == "apple_reminders_add"
+            or action_type == APPLE_NOTES_WRITE_ACTION
             or action_type in CALENDAR_APPROVAL_TOOLS
         ):
             final_prompt = _approval_prompt_text(
@@ -1203,7 +1212,7 @@ class ApprovalGate:
         if self._persisted:
             from hearth_nb.tools.registry import TOOL_IMPACT
 
-            if tool in approvable_tool_names():
+            if tool in approvable_tool_names() or tool in PERSISTED_ONLY_APPROVAL_TOOLS:
                 return self._executors[tool]
             if tool in TOOL_IMPACT or tool == "skill_enable" or tool.startswith("mcp_"):
                 return self._executors[tool]
@@ -1399,9 +1408,24 @@ class ApprovalGate:
             return "TOOL_ERROR: Browser actions are disabled. No action was run."
         if browser_id and reply_to is not None and (pending is None or browser_id != pending.action_id):
             expected_approval_id = browser_id
+        decision = parse_bound_confirmation(text)
+        store = self._organize_store
+        cancel_id = (decision[1] or expected_approval_id) if decision and not decision[0] else None
+        if store is not None and not browser_id and cancel_id and (pending is None or cancel_id != pending.action_id):
+            row = store.get_by_id(cancel_id)
+            if (row is not None and row.tool == APPLE_NOTES_WRITE_ACTION
+                    and row.chat_id == str(chat_id) and row.status != ApprovalStatus.PENDING.value):
+                uid = str(user_id or current_approval_user_id(chat_id))
+                return self._with_persisted_store(store, lambda: self._deny_row(row, user_id=uid))
         if expected_approval_id is not None and (
             not expected_approval_id or pending is None or pending.action_id != expected_approval_id
         ):
+            row = self._approval_row_by_id(expected_approval_id) if pending is None else None
+            if row and row.tool == APPLE_NOTES_WRITE_ACTION and row.chat_id == str(chat_id):
+                if decision is None:
+                    return None
+                if decision[1] == row.id:
+                    return self.handle_user_reply(chat_id, text, user_id=user_id)
             if pending is not None and pending.action_type in BROWSER_APPROVAL_TOOLS:
                 return f"That browser approval changed. Review the current request and reply yes:{pending.action_id}."
             return _APPROVAL_CHANGED_MESSAGE
@@ -1504,6 +1528,10 @@ class ApprovalGate:
                 parsed = parse_bound_confirmation(text)
                 if parsed is not None and parsed[1] is not None:
                     row = self._organize_store.get_by_id(parsed[1])
+                    if row is not None and row.tool == APPLE_NOTES_WRITE_ACTION:
+                        return self._with_persisted_store(
+                            self._organize_store, lambda: self._persisted_handle_user_reply(chat_id, None, text, user_id=user_id),
+                        )
                     if row is not None and row.tool == "send_outbound_message":
                         return _FORGED_MESSAGE
             return self._legacy_handle_user_reply(chat_id, pending, text, user_id=user_id)
@@ -1649,6 +1677,8 @@ class ApprovalGate:
         row = self._store.get_by_id(approval_id)  # type: ignore[union-attr]
         if row is None:
             return _FORGED_MESSAGE
+        if row.tool == APPLE_NOTES_WRITE_ACTION and approved and _TELEGRAM_VOICE_REPLY.get():
+            return "Type your reply or tap the approval button to confirm Apple Notes changes."
         if not approved:
             if pending is not None and approval_id == pending.action_id:
                 return self._deny_row(row, user_id=user_id)
@@ -1743,6 +1773,8 @@ class ApprovalGate:
             from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
 
             return MSG_SEND_APPROVAL_OWNER_ONLY
+        if pending.action_type == APPLE_NOTES_WRITE_ACTION:
+            return _shortcut_confirm_reply(pending)
         if bound_id is None and _organize_binding(pending.action_type):
             return (
                 f"I still need an explicit yes or no with this plan id before I "
@@ -1826,6 +1858,8 @@ class ApprovalGate:
         )
         if kind == "expired":
             return _EXPIRED_MESSAGE
+        if kind == "gone" and denied is not None and row.tool == APPLE_NOTES_WRITE_ACTION:
+            return denied.outcome_message or (_IN_FLIGHT_MESSAGE if denied.status == ApprovalStatus.APPROVED else _APPROVAL_CHANGED_MESSAGE)
         if kind == "forged":
             return _FORGED_MESSAGE
         pending = self._pending_from_row(denied) if denied else None
@@ -1840,13 +1874,15 @@ class ApprovalGate:
         *,
         user_id: str,
     ) -> str:
-        kind, _ = self._store.claim_for_deny(  # type: ignore[union-attr]
+        kind, row = self._store.claim_for_deny(  # type: ignore[union-attr]
             pending.action_id,
             chat_id=str(chat_id),
             user_id=user_id,
         )
         if kind == "expired":
             return _EXPIRED_MESSAGE
+        if kind == "gone" and row is not None and pending.action_type == APPLE_NOTES_WRITE_ACTION:
+            return row.outcome_message or (_IN_FLIGHT_MESSAGE if row.status == ApprovalStatus.APPROVED else _APPROVAL_CHANGED_MESSAGE)
         if kind == "forged":
             return _FORGED_MESSAGE
         return self._denied_copy(pending)
@@ -1862,6 +1898,8 @@ class ApprovalGate:
         abandon_calendar_approval_reservation(pending.action_type, pending.action_id)
         if pending.action_type == "apple_reminders_add":
             abandon_apple_reminder_approval(pending.action_id)
+        if pending.action_type == APPLE_NOTES_WRITE_ACTION:
+            return "Cancelled. Apple Notes was left unchanged."
 
         if denied_reply_enabled():
             return approval_denied_reply_for_action(pending.action_type)

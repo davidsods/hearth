@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Sequence
 
-from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
+from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS
 
 if TYPE_CHECKING:
     from hearth_nb.action_verify import ToolResultRecord
@@ -81,6 +81,10 @@ def render_shortcut_input_for_confirm(value: Any) -> str | None:
 
 def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> str:
     """Build approval summary from tool call args only — never model ``summary`` text."""
+    if tool_name == APPLE_NOTES_WRITE_ACTION:
+        from hearth_nb.tools.apple_notes_write import notes_write_summary
+
+        return notes_write_summary(kwargs)
     if tool_name == "schedule_page_watch":
         from hearth_nb.watch.scheduled import scheduled_watch_summary
 
@@ -178,11 +182,12 @@ def format_gate_approval_prompt(pending: "PendingAction") -> str:
     if pending.supersedes_action_id:
         replaced = pending.summary if pending.action_type == "run_shortcut" else None
     summary = approval_summary_for_gated_tool(pending.action_type, pending.payload)
+    bound = _organize_binding(pending.action_type) or pending.action_type == APPLE_NOTES_WRITE_ACTION
     return _approval_prompt_text(
         pending.impact,
         summary,
         replaced_summary=replaced,
-        approval_id=pending.action_id if _organize_binding(pending.action_type) else None,
+        approval_id=pending.action_id if bound else None,
     )
 
 
