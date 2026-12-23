@@ -522,7 +522,7 @@ def install_nb_eval_runtime() -> None:
         DocumentTextInProviderPromptCheck,
         OllamaProviderRequestCheck,
     )
-    from hearth_nb_dev.eval.reminder_evaluators import NbReminderStatusCheck
+    from hearth_nb_dev.eval.reminder_evaluators import NbReminderAddArgumentsCheck, NbReminderStatusCheck
     from hearth_nb_dev.eval.shortcuts_evaluators import ShortcutRunCountCheck
     from hearth_nb_dev.eval.send_evaluators import OutboundSendCountCheck
 
@@ -536,6 +536,7 @@ def install_nb_eval_runtime() -> None:
         DocumentTextInProviderPromptCheck,
         OllamaProviderRequestCheck,
         NbReminderStatusCheck,
+        NbReminderAddArgumentsCheck,
     ):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)

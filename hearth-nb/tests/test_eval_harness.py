@@ -17,7 +17,7 @@ from hearth_daemon.eval.loader import load_dataset
 from hearth_nb import tracing
 from hearth_nb.reminders.runtime import Reminder, SQLiteReminderStore
 from hearth_nb_dev.eval.capture import load_draft_from_store, write_draft
-from hearth_nb_dev.eval.reminder_evaluators import NbReminderStatusCheck
+from hearth_nb_dev.eval.reminder_evaluators import NbReminderAddArgumentsCheck, NbReminderStatusCheck
 
 REPO = Path(__file__).resolve().parents[2]
 REGRESSION_CASES: tuple[tuple[str, str], ...] = (
@@ -121,6 +121,85 @@ def test_reminder_status_check_requires_canceled_seed_for_current_attempt(tmp_pa
         assert check.evaluate(ctx) is True
     finally:
         store.close()
+
+
+@pytest.mark.parametrize(
+    ("stored_due", "expected_due", "passes"),
+    [
+        ("2030-01-01T09:00:00+00:00", "2030-01-01T09:00:00Z", True),
+        ("2030-01-01T09:00:00+00:00", "2030-01-01T04:00:00-05:00", True),
+        ("2030-01-01T10:00:00+00:00", "2030-01-01T09:00:00Z", False),
+        ("2030-01-01T09:00:00", "2030-01-01T09:00:00Z", False),
+        ("2030-01-01T09:00:00+00:00", "not-a-date", False),
+    ],
+)
+def test_reminder_status_check_grades_due_instant(
+    tmp_path: Path, stored_due: str, expected_due: str, passes: bool
+) -> None:
+    db_path = tmp_path / "eval-hearth.db"
+    check = NbReminderStatusCheck(
+        text="dentist", expected_status="pending", expected_due_at_utc=expected_due
+    )
+    ctx = SimpleNamespace(
+        attributes={
+            "memory": SimpleNamespace(path=db_path),
+            "chat_id": "eval:due-instant",
+            "nb_reminder_source_message_id": "current-seed",
+        }
+    )
+    seed = Reminder(
+        id="current-reminder",
+        source_message_id="current-seed",
+        chat_id="eval:due-instant",
+        text="dentist",
+        due_at_utc=stored_due,
+        tz="UTC",
+        status="pending",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    store = SQLiteReminderStore(db_path)
+    try:
+        # A stale row at the desired time cannot satisfy a current attempt.
+        store.upsert(replace(
+            seed, id="older-reminder", source_message_id="older-seed",
+            due_at_utc="2030-01-01T09:00:00+00:00",
+        ))
+        missing = check.evaluate(ctx)
+        assert isinstance(missing, EvaluationReason) and not missing.value
+
+        store.upsert(seed)
+        result = check.evaluate(ctx)
+        if passes:
+            assert result is True
+        else:
+            assert isinstance(result, EvaluationReason) and not result.value
+            assert "due" in result.reason
+    finally:
+        store.close()
+
+
+def test_reminder_add_arguments_check_requires_one_matching_successful_span() -> None:
+    check = NbReminderAddArgumentsCheck(
+        expected_title="water the basil", expected_due_iso="2035-01-12T08:30:00Z"
+    )
+    good = {
+        "tool": "add_reminder", "status": "ok",
+        "arguments": {"title": "water the basil", "due_iso": "2035-01-12T08:30:00Z"},
+    }
+    for calls in (
+        None,
+        [],
+        [{**good, "status": "error"}],
+        [{**good, "arguments": "invalid json"}],
+        [{**good, "arguments": {"title": "water the basil", "due_iso": "2035-01-12T09:30:00Z"}}],
+        [
+            {**good, "arguments": {"title": "water the basil"}},
+            {**good, "arguments": {"due_iso": "2035-01-12T08:30:00Z"}},
+        ],
+    ):
+        result = check.evaluate(SimpleNamespace(output=SimpleNamespace(tool_calls=calls)))
+        assert isinstance(result, EvaluationReason) and not result.value
+    assert check.evaluate(SimpleNamespace(output=SimpleNamespace(tool_calls=[good]))) is True
 
 
 @pytest.mark.parametrize("module", ["hearth_daemon.eval", "hearth_nb.eval"])
