@@ -142,9 +142,10 @@ def test_osascript_invocation_passes_json_argv_only(monkeypatch: pytest.MonkeyPa
     assert cmd[0] == "osascript"
     assert cmd[1] == "-l"
     assert cmd[2] == "JavaScript"
-    assert cmd[3] is SEARCH_MAIL_JXA
-    assert json.loads(cmd[4])["query"] == evil
-    assert evil not in cmd[3]
+    assert cmd[3] == "-e"
+    assert cmd[4] is SEARCH_MAIL_JXA
+    assert json.loads(cmd[5])["query"] == evil
+    assert evil not in cmd[4]
     assert kwargs.get("shell") is False
 
 

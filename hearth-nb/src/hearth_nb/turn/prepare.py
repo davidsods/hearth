@@ -386,12 +386,10 @@ async def prepare_turn_context(
         and not uploaded_file_context
         and user_message_might_be_watch_turn(user_text)
     )
-    if (
+    if (meal is not None and not meal.urls) or (
         model_user_text is None and inbound_document_view is None and not uploaded_file_context
         and local_order_request(user_text) is not None
     ):
-        turn_route = TurnRoute(tool_profile="none")
-    elif meal is not None and not meal.urls:
         turn_route = TurnRoute(tool_profile="none")
     elif not watch_request:
         route_text = (

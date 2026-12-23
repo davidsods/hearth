@@ -123,8 +123,7 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         if searched:
             ctx.tracing_hook.record_deterministic_tool("search_local_files", status="ok")
 
-        early = await _run_matched_handler(ctx, by_name["orders_early"])
-        if early is not None:
+        if (early := await _run_matched_handler(ctx, by_name["orders_early"])) is not None:
             return early
 
         meal_handler = by_name["meal_early"]

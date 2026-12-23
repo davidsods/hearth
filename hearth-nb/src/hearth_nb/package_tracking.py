@@ -39,15 +39,17 @@ _CANDIDATE = re.compile(
 )
 _C = r"(?:(?:ups|usps|fedex|dhl|amazon) )?"
 _THING = r"(?:package|parcel|shipment|order)"
+_POLITE = r"(?:please[, ]+)?(?:(?:can|could|would) you (?:please )?)?"
+_LABELED_ASK = (
+    rf"{_POLITE}(?:(?:where(?:'s| is)|(?:what(?:'s| is) (?:the )?)?status (?:of|for)"
+    rf"|(?:check(?: on)?|show|find|look up)(?: me)?|track) (?:(?:my|the|this) )?"
+    rf"(?:{_C}{_THING}(?: (?:id|number))?[ ,.?!:]+(?:with |using )?)?)?"
+    rf"{_C}tracking(?: (?:id|number))?[ ,:#-]+"
+)
 _ASK = (
-    rf"(?:please[, ]+)?(?:(?:can|could|would) you (?:please )?)?"
-    rf"(?:(?:track|check(?: on)?)(?: this| my)? {_C}(?:{_THING} |(?:tracking )?number )?:? ?#"
-    rf"|where(?:'s| is) (?:(?:my|this|the) )?{_C}(?:{_THING}(?: (?:id|number))?)?"
-    rf"[?:,]?(?: ?# ?| tracking(?: number)? ?:? ?(?:# ?)?#)?"
-    rf"|(?:what's the )?status (?:of|for) #"
-    rf"|(?:(?:what(?:'s| is) (?:the )?)?status (?:of|for)|(?:check|show|find|look up)(?: me)?) "
-    rf"(?:my |the )?order"
-    rf"(?: (?:id|number))?[ :]+(?:# ?)?#)"
+    rf"(?:(?:please |can you )?(?:track|check(?: on)?)(?: this| my)? {_C}(?:{_THING} |(?:tracking )?number )?:? ?#"
+    rf"|where(?:'s| is) (?:(?:my|this) )?{_C}(?:{_THING})?[?:,]?(?: ?#| tracking(?: number)? ?:? ?(?:# ?)?#)?"
+    rf"|(?:what's the )?status (?:of|for) #)"
 )
 _BARE = rf"{_C}(?:tracking(?: number)? ?:? ?)?#"
 _NOTIFY = (
@@ -75,6 +77,14 @@ def detect_carrier(number: str) -> str | None:
     return next((name for name, rx, _ in _CARRIERS if re.fullmatch(rx, cleaned)), None)
 
 
+def explicit_tracking_id(text: str) -> str | None:
+    text = " ".join(text.replace("’", "'").split()).rstrip(" .!?")
+    match = re.fullmatch(
+        rf"{_LABELED_ASK}({_CANDIDATE.pattern}|(?=[A-Z0-9-]*[0-9])[A-Z0-9-]+)", text, re.I | re.ASCII,
+    )
+    return match[1].replace(" ", "").upper() if match else None
+
+
 def parse_request(text: str) -> tuple[str, str | None] | None:
     """(action, number) for the fixed phrasings; None leaves the turn to the model."""
     found = [m for m in _CANDIDATE.finditer(text) if detect_carrier(m.group())]
@@ -83,9 +93,13 @@ def parse_request(text: str) -> tuple[str, str | None] | None:
     number = re.sub(r"\s", "", found[0].group()).upper() if found else None
     shape = text[: found[0].start()] + "#" + text[found[0].end() :] if found else text
     shape = " ".join(shape.replace("’", "'").lower().split()).rstrip(" .!?")
-    for action, pattern in (("stop", _STOP), ("watch", _WATCH), ("status", _ASK)):
+    for action, pattern in (("stop", _STOP), ("watch", _WATCH)):
         if re.fullmatch(pattern, shape):
             return action, number
+    if labeled := explicit_tracking_id(text):
+        return ("status", labeled) if detect_carrier(labeled) else None
+    if re.fullmatch(_ASK, shape):
+        return "status", number
     # A lone 10-digit number is more likely a phone number than a DHL waybill.
     if number and re.fullmatch(_BARE, shape) and (shape != "#" or not re.fullmatch(r"\d{10}", number)):
         return "status", number
@@ -115,7 +129,6 @@ def _url(number: str) -> str:
 
 
 def tracking_link(number: str) -> str | None:
-    """Build a carrier link from a tracking number without contacting the carrier."""
     number = "".join(number.split()).upper()
     return _url(number) if detect_carrier(number) else None
 
@@ -157,6 +170,8 @@ async def handle_package_turn(
 ) -> str | None:
     request = parse_request(text)
     if request is None:
+        if explicit_tracking_id(text):
+            return "Send me the tracking number (UPS, USPS, FedEx, DHL or Amazon TBA)."
         return None
     action, number = request
     with closing(_db(data_dir)) as db, db:
@@ -180,11 +195,13 @@ async def handle_package_turn(
     delivered = status.state == "delivered"
     with closing(_db(data_dir)) as db, db:
         db.execute("INSERT OR IGNORE INTO packages (chat_id, number) VALUES (?,?)", key)
+        # An active watch's state is the poller's baseline for delivery alerts.
         db.execute(
-            "UPDATE packages SET seen=?, state=COALESCE(?, state) WHERE chat_id=? AND number=?",
-            (time.time(), status.state, *key),
+            "UPDATE packages SET seen=?, state=COALESCE(?, state) WHERE chat_id=? AND number=?"
+            " AND (watching=0 OR ?='watch')",
+            (time.time(), status.state, *key, action),
         )
-        if delivered:
+        if action == "watch" and delivered:
             db.execute("UPDATE packages SET watching=0 WHERE chat_id=? AND number=?", key)
         elif action == "watch":
             db.execute(

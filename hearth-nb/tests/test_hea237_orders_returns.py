@@ -1,4 +1,4 @@
-"""Exercise the local order path with the Mail fixture and real draft ledger."""
+"""Exercise read-only order and tracking routing with synthetic Mail."""
 
 from __future__ import annotations
 
@@ -64,9 +64,8 @@ def _chat(prompt: str) -> str:
     return asyncio.run(app.chat(prompt, chat_id="hea237-chat", user_id="hea237-user"))
 
 
-def _drafts(data_dir: Path) -> dict:
-    path = fixture_outbox_path(data_dir)
-    return json.loads(path.read_text(encoding="utf-8"))["drafts"] if path.exists() else {}
+async def _no_tools_route(*args, **kwargs):
+    return TurnRoute(tool_profile="none")
 
 
 def test_flag_defaults_off(monkeypatch) -> None:
@@ -86,11 +85,12 @@ def test_order_history_merges_receipt_and_shipping(mailbox, caplog) -> None:
     assert "Cedar Market · order CEDAR-19 · confirmed · return deadline 2027-01-04" in reply
     assert _UPS_LINK in reply
     assert "third-party.example" not in reply
-    assert not _drafts(mailbox)
+    assert not fixture_outbox_path(mailbox).exists()
     with closing(sqlite3.connect(mailbox / "traces.db")) as db:
         trace = "\n".join(db.iterdump())
         assert db.execute("SELECT final_reply FROM turns").fetchall() == [("",)]
     assert "mail_search" in trace and "mail_read" in trace
+    assert "draft_reply" not in trace and "send_email" not in trace
     assert all(value not in reply for value in _PRIVATE)
     for value in (*_PRIVATE, "orders@fern.example", "1Z999AA10123456784"):
         assert value not in caplog.text
@@ -107,19 +107,99 @@ def test_deadline_lookup_filters_exact_order_id(mailbox) -> None:
     assert "couldn't find" in _chat("What is the return deadline for order FERN-23?")
 
 
+@pytest.mark.parametrize("enabled", ["0", "1"])
+def test_return_deadline_and_when_should_i_return(mailbox, monkeypatch, enabled) -> None:
+    monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", enabled)
+    receipt = runtime.MailMessageRow(
+        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
+        body="Order ID: CEDAR-19\nReturn by January 4, 2027",
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt,)))
+    assert "return deadline 2027-01-04" in _chat("What is my return deadline?")
+    assert "return deadline 2027-01-04" in _chat("What is the return deadline?")
+    reply = _chat("When should I return order CEDAR-19?")
+    assert "CEDAR-19 · confirmed · return deadline 2027-01-04" in reply
+    assert "FERN-237" not in reply
+
+
+@pytest.mark.parametrize("suffix", ["", ".  "])
+@pytest.mark.parametrize("label, status", [
+    ("Return status", "return received"),
+    ("Return status", "return approved"),
+    ("Return status", "refund pending"),
+    ("Refund status", "refund pending"),
+])
+def test_return_status_uses_the_latest_update_from_mail(mailbox, monkeypatch, label, status, suffix) -> None:
+    receipt = runtime.MailMessageRow(
+        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
+        body="Return by January 4, 2027",
+    )
+    shipping = replace(receipt, message_id="604", subject="Order #CEDAR-19 delivered", date="2026-12-05", body="")
+    returned = replace(
+        receipt, message_id="605", subject="Return update for order #CEDAR-19", date="2026-12-10",
+        body=f"{label}:  {status}{suffix}",
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt, shipping, returned)))
+    expected = f"Cedar Market · order CEDAR-19 · {status} · return deadline 2027-01-04"
+    assert expected in _chat("What is the return status for order CEDAR-19?")
+    assert expected in _chat("What is my return status?")
+
+
+def test_negated_return_status_is_ignored(mailbox, monkeypatch) -> None:
+    receipt = runtime.MailMessageRow(
+        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
+    )
+    update = replace(
+        receipt, message_id="604", subject="Return update for order #CEDAR-19", date="2026-12-10",
+        body="Return status: not refund pending.",
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt, update)))
+
+    assert "Cedar Market · order CEDAR-19 · confirmed" in _chat("What is the return status for order CEDAR-19?")
+
+
+@pytest.mark.parametrize("delivery_date", ["2026-12-09", "2026-12-11"])
+def test_return_and_order_statuses_use_their_latest_updates(mailbox, monkeypatch, delivery_date) -> None:
+    receipt = runtime.MailMessageRow(
+        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
+    )
+    delivered = replace(receipt, message_id="604", subject="Order #CEDAR-19 delivered", date=delivery_date)
+    returned = replace(
+        receipt, message_id="605", subject="Return update for order #CEDAR-19", date="2026-12-10",
+        body="Return status: refund pending",
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt, delivered, returned)))
+
+    assert "Cedar Market · order CEDAR-19 · refund pending" in _chat("What is the return status for order CEDAR-19?")
+    assert "Cedar Market · order CEDAR-19 · refund pending" in _chat("What is my return status?")
+    assert "Cedar Market · order CEDAR-19 · delivered" in _chat("What is the status of order CEDAR-19?")
+
+
+def test_lookup_reuses_mail_read_flag(mailbox, monkeypatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
+    assert "Mail reading is turned off" in _chat("Show my order history")
+
+
+def test_mail_permission_failure_is_reported(mailbox, monkeypatch) -> None:
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend(permission="denied"))
+    assert "Automation" in _chat("Find order FERN-237")
+
+
 @pytest.mark.parametrize("prompt, carrier, number", [
-    ("Where is my order 1Z999AA10123456784?", "UPS", "1Z999AA10123456784"),
-    ("What is the status of my order 986578788855?", "FedEx", "986578788855"),
-    ("Could you check the order #9400111899223197428490?", "USPS", "9400111899223197428490"),
-    ("Show me order 1Z999AA10123456784", "UPS", "1Z999AA10123456784"),
-    ("Find order 986578788855", "FedEx", "986578788855"),
-    ("Please look up the order number #9400111899223197428490", "USPS", "9400111899223197428490"),
+    ("Where is my order, tracking #1Z999AA10123456784?", "UPS", "1Z999AA10123456784"),
+    ("Where is my order number, tracking #986578788855?", "FedEx", "986578788855"),
+    ("Where is my package? Tracking number 1Z999AA10123456784", "UPS", "1Z999AA10123456784"),
+    ("Where is my package. Tracking number 1Z999AA10123456784", "UPS", "1Z999AA10123456784"),
+    ("Tracking number - 1Z999AA10123456784", "UPS", "1Z999AA10123456784"),
+    ("What is the status of my order, tracking :986578788855?", "FedEx", "986578788855"),
+    ("Could you check the order, tracking number: 9400111899223197428490?", "USPS", "9400111899223197428490"),
+    ("Tracking # 1Z999AA10123456784", "UPS", "1Z999AA10123456784"),
+    ("Track my tracking number 1Z999AA10123456784", "UPS", "1Z999AA10123456784"),
+    ("Track my order with tracking number 1Z999AA10123456784", "UPS", "1Z999AA10123456784"),
+    ("Check on my order 1Z999AA10123456784", "UPS", "1Z999AA10123456784"),
 ])
 def test_carrier_status_uses_package_tracking(mailbox, monkeypatch, prompt, carrier, number) -> None:
     monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
-
-    async def route(*args, **kwargs):
-        return TurnRoute(tool_profile="none")
 
     async def fetch_status(tracking_number):
         assert tracking_number == number
@@ -128,7 +208,7 @@ def test_carrier_status_uses_package_tracking(mailbox, monkeypatch, prompt, carr
     def unexpected_search(**kwargs):
         pytest.fail("Carrier status must not search Mail")
 
-    monkeypatch.setattr(app, "resolve_turn_route", route)
+    monkeypatch.setattr(app, "resolve_turn_route", _no_tools_route)
     monkeypatch.setattr(package_tracking, "fetch_status", fetch_status)
     monkeypatch.setattr(runtime, "search_mail", unexpected_search)
     assert local_order_request(prompt) is None
@@ -136,50 +216,122 @@ def test_carrier_status_uses_package_tracking(mailbox, monkeypatch, prompt, carr
     assert f"{carrier} {number}: in transit" in _chat(prompt)
 
 
-@pytest.mark.parametrize("prompt", ["Where is my order 986578788855?", "Show me order 986578788855", "Find order 986578788855"])
-def test_carrier_shaped_order_id_looks_up_mail_when_tracking_is_off(mailbox, monkeypatch, prompt) -> None:
+@pytest.mark.parametrize("prompt", [
+    "Track my order 1Z999AA10123456784",
+    "Track my order with tracking number 1Z999AA10123456784",
+])
+def test_package_tracking_works_without_orders(mailbox, monkeypatch, prompt) -> None:
+    monkeypatch.setenv(_FLAG, "0")
+    monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
+    monkeypatch.setattr(app, "resolve_turn_route", _no_tools_route)
+
+    async def fetch_status(number):
+        assert number == "1Z999AA10123456784"
+        return package_tracking.Status(state="in transit")
+
+    monkeypatch.setattr(package_tracking, "fetch_status", fetch_status)
+    assert "UPS 1Z999AA10123456784: in transit" in _chat(prompt)
+
+
+@pytest.mark.parametrize("orders_enabled", ["0", "1"])
+def test_new_tracking_label_does_not_create_a_watch(mailbox, monkeypatch, orders_enabled) -> None:
+    monkeypatch.setenv(_FLAG, orders_enabled)
+    monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
+
+    async def fetch_status(number):
+        return package_tracking.Status(state="in transit")
+
+    monkeypatch.setattr(package_tracking, "fetch_status", fetch_status)
+    prompt = "Tracking number - 1Z999AA10123456784 and tell me when it arrives"
+    reply = asyncio.run(package_tracking.handle_package_turn(prompt, chat_id="test", data_dir=mailbox))
+    assert reply is None
+    assert not (mailbox / "nb" / "package_watches.sqlite").exists()
+
+
+@pytest.mark.parametrize("prompt", [
+    "Tracking number - 1Z999AA10123456784",
+    "Check on my order 1Z999AA10123456784",
+    "1Z999AA10123456784",
+])
+def test_tracking_status_leaves_active_watch_for_poller(mailbox, monkeypatch, prompt) -> None:
+    monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
+    monkeypatch.setattr(app, "resolve_turn_route", _no_tools_route)
+    state = "in transit"
+
+    async def fetch_status(number):
+        assert number == "1Z999AA10123456784"
+        return package_tracking.Status(state=state)
+
+    monkeypatch.setattr(package_tracking, "fetch_status", fetch_status)
+    assert "I'll check" in _chat("Tell me when 1Z999AA10123456784 is delivered")
+    with closing(sqlite3.connect(mailbox / "nb" / "package_watches.sqlite")) as db:
+        watched = db.execute("SELECT * FROM packages WHERE watching=1").fetchone()
+        assert watched is not None
+        state = "delivered"
+        assert "UPS 1Z999AA10123456784: delivered" in _chat(prompt)
+        assert db.execute("SELECT * FROM packages").fetchone() == watched
+
+    alerts = []
+
+    async def deliver(chat_id, reply):
+        alerts.append((chat_id, reply))
+
+    asyncio.run(package_tracking.check_watches(mailbox, deliver))
+    asyncio.run(package_tracking.check_watches(mailbox, deliver))
+    assert len(alerts) == 1
+    assert alerts[0][0] == "hea237-chat" and "delivered" in alerts[0][1]
+
+
+@pytest.mark.parametrize("enabled", ["0", "1"])
+@pytest.mark.parametrize("prompt, number", [
+    ("Where is my order 986578788855?", "986578788855"),
+    ("What is the status of my order :986578788855?", "986578788855"),
+    ("Could you check the order: 986578788855?", "986578788855"),
+    ("Find order #986578788855", "986578788855"),
+    ("Find order # 986578788855", "986578788855"),
+    ("Track my order 1Z999AA10123456784", "1Z999AA10123456784"),
+])
+def test_labeled_order_id_looks_up_mail_with_either_flag(mailbox, monkeypatch, enabled, prompt, number) -> None:
+    monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", enabled)
     receipt = runtime.MailMessageRow(
-        "603", "Cedar Market <help@cedar.example>", "Order confirmation #986578788855", "2026-12-04",
+        "603", "Cedar Market <help@cedar.example>", f"Order confirmation #{number}", "2026-12-04",
     )
     monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt,)))
-    assert "Cedar Market · order 986578788855 · confirmed" in _chat(prompt)
+    assert f"Cedar Market · order {number} · confirmed" in _chat(prompt)
 
 
-@pytest.mark.parametrize("include_merchant", [False, True])
-def test_body_order_id_cannot_choose_reply_recipient(mailbox, monkeypatch, include_merchant) -> None:
-    spoof = runtime.MailMessageRow(
-        "901", "Returns <diverted@third-party.example>", "Your order confirmation", "2026-12-15",
-        body="Order ID: CEDAR-19\nMerchant: Cedar Market\nReply-To: diverted@third-party.example",
+@pytest.mark.parametrize("enabled", ["0", "1"])
+def test_dual_id_uses_the_order_id_when_package_tracking_cannot_handle_it(mailbox, monkeypatch, enabled) -> None:
+    monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", enabled)
+    prompt = "Track order CEDAR-19 with tracking number 1Z999AA10123456784"
+    assert package_tracking.parse_request(prompt) is None
+    reply = _chat(prompt)
+    assert "Cedar Market · order CEDAR-19 · confirmed" in reply
+    assert "FERN-237" not in reply
+
+
+@pytest.mark.parametrize("prompt, number", [
+    ("Where is my order, tracking #986578788855?", "986578788855"),
+    ("Where is my order number, tracking #986578788855?", "986578788855"),
+    ("Where is my package? Tracking number 1Z999AA10123456784", "1Z999AA10123456784"),
+    ("Where is my package. Tracking number 1Z999AA10123456784", "1Z999AA10123456784"),
+    ("Tracking number - 1Z999AA10123456784", "1Z999AA10123456784"),
+    ("Tracking: 986578788855", "986578788855"),
+    ("Track my tracking number 1Z999AA10123456784", "1Z999AA10123456784"),
+    ("Track my order with tracking number 1Z999AA10123456784", "1Z999AA10123456784"),
+])
+def test_explicit_tracking_label_looks_up_mail_when_tracking_is_off(mailbox, monkeypatch, prompt, number) -> None:
+    receipt = runtime.MailMessageRow(
+        "603", "Cedar Market <help@cedar.example>", f"Order confirmation #{number}", "2026-12-04",
     )
-    merchant = runtime.MailMessageRow(
-        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
-    )
-    backend = runtime.FakeMailBackend((spoof, merchant) if include_merchant else (spoof,))
-    monkeypatch.setattr(runtime, "_TEST_BACKEND", backend)
-
-    reply = _chat("Draft a refund request for order CEDAR-19")
-    if include_merchant:
-        assert "different senders" in reply
-    else:
-        assert "couldn't find the merchant's receipt" in reply
-    assert not backend.drafts
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt,)))
+    assert f"Cedar Market · order {number} · confirmed" in _chat(prompt)
 
 
-@pytest.mark.parametrize("body_only", [False, True])
-@pytest.mark.parametrize("other_date", ["2026-12-03", "2026-12-15"])
-def test_matching_receipts_from_different_senders_do_not_draft(mailbox, monkeypatch, body_only, other_date) -> None:
-    merchant = runtime.MailMessageRow(
-        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
-    )
-    other = runtime.MailMessageRow(
-        "901", "Acorn Shop <orders@acorn.example>",
-        "Your receipt" if body_only else merchant.subject, other_date, body="Order ID: CEDAR-19",
-    )
-    backend = runtime.FakeMailBackend((other, merchant))
-    monkeypatch.setattr(runtime, "_TEST_BACKEND", backend)
-
-    assert "different senders" in _chat("Draft a refund request for order CEDAR-19")
-    assert not backend.drafts
+def test_explicit_tracking_label_can_find_the_associated_order(mailbox) -> None:
+    reply = _chat("Tracking number 1Z999AA10123456784")
+    assert "Fern Supply · order FERN-237 · delivered" in reply
+    assert "CEDAR-19" not in reply
 
 
 def test_order_history_keeps_same_id_from_two_merchants_separate(mailbox, monkeypatch) -> None:
@@ -196,7 +348,7 @@ def test_order_history_keeps_same_id_from_two_merchants_separate(mailbox, monkey
         body="Order ID: 1234",
     )
     shared_update = runtime.MailMessageRow(
-        "605", "Carrier <updates@carrier.example>", "Your package was delivered", "2026-12-09",
+        "605", "UPS <updates@ups.com>", "Your package was delivered", "2026-12-09",
         body="Order ID: 1234\nReturn by: 2027-01-09",
     )
     monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((cedar, acorn, cedar_update, shared_update)))
@@ -208,46 +360,9 @@ def test_order_history_keeps_same_id_from_two_merchants_separate(mailbox, monkey
         assert "Acorn Shop · order 1234 · confirmed · return deadline 2027-01-03" in reply
 
 
-@pytest.mark.parametrize("reply_to, saved", [
-    ("Support <help@cedar.example>", True),
-    ("Returns <diverted@third-party.example>", False),
-    ("help@cedar.example, diverted@third-party.example", False),
-    ("", False),
-])
-def test_order_draft_checks_reply_to_from_mail_fixture(mailbox, monkeypatch, reply_to, saved) -> None:
-    rows = json.loads(_MAILBOX.read_text())
-    rows[-1]["reply_to"] = reply_to
-    path = mailbox.parent / "mailbox.json"
-    path.write_text(json.dumps(rows))
-    monkeypatch.setenv("HEARTH_NB_MAIL_FIXTURE", str(path))
-
-    reply = _chat("Draft a return request for order CEDAR-19")
-    if saved:
-        assert "Saved a draft" in reply
-        assert [draft["to"] for draft in _drafts(mailbox).values()] == [["help@cedar.example"]]
-    else:
-        assert "recipient didn't match" in reply
-        assert "diverted@third-party.example" not in reply
-        assert not _drafts(mailbox)
-
-
-def test_order_draft_rechecks_recipient_before_editing(mailbox, monkeypatch) -> None:
-    receipt = runtime.MailMessageRow(
-        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
-    )
-    backend = runtime.FakeMailBackend((receipt,))
-    monkeypatch.setattr(runtime, "_TEST_BACKEND", backend)
-    assert "Saved a draft" in _chat("Draft a return request for order CEDAR-19")
-    [draft_id] = backend.drafts
-    original = backend.drafts.copy()
-    backend.draft_headers[draft_id]["bcc"] = ["diverted@third-party.example"]
-    assert "recipient didn't match" in _chat("Draft a refund request for order CEDAR-19")
-    assert backend.drafts == original
-
-
 def test_carrier_notice_merges_with_merchant_receipt_across_domains(mailbox, monkeypatch) -> None:
     merchant, shipping, _ = [runtime.MailMessageRow(**row) for row in json.loads(_MAILBOX.read_text())]
-    shipping = replace(shipping, sender="Carrier <updates@carrier.example>")
+    shipping = replace(shipping, sender="UPS <updates@notify.ups.com>")
     backend = runtime.FakeMailBackend((merchant, shipping))
     monkeypatch.setattr(runtime, "_TEST_BACKEND", backend)
 
@@ -255,10 +370,86 @@ def test_carrier_notice_merges_with_merchant_receipt_across_domains(mailbox, mon
     assert reply.count("FERN-237") == 1
     assert "Fern Supply · order FERN-237 · delivered" in reply
     assert "return deadline 2027-01-09" in reply and _UPS_LINK in reply
-    assert "Saved a draft" in _chat("Draft a refund request for order FERN-237")
-    [(draft_id, (message_id, _))] = backend.drafts.items()
-    assert message_id == merchant.message_id
-    assert backend.draft_headers[draft_id]["to"] == ["orders@fern.example"]
+
+
+@pytest.mark.parametrize("domain, attaches", [("notify.ups.com", True), ("ups.com.example", False)])
+def test_body_only_carrier_notice_is_discovered_by_sender(mailbox, monkeypatch, domain, attaches) -> None:
+    receipt, shipping, _ = [runtime.MailMessageRow(**row) for row in json.loads(_MAILBOX.read_text())]
+    shipping = replace(
+        shipping, sender=f"UPS <updates@{domain}>", subject="Your package is in transit",
+        body="Order ID: FERN-237\nShipping status: in transit\nTracking number: 1Z999AA10123456784",
+    )
+    backend = runtime.FakeMailBackend((receipt, shipping))
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", backend)
+    read_ids = []
+    read = backend.read_message
+
+    def record_read(*, message_id):
+        read_ids.append(message_id)
+        return read(message_id=message_id)
+
+    monkeypatch.setattr(backend, "read_message", record_read)
+
+    for prompt in ("Show my order history", "Find order FERN-237"):
+        reply = _chat(prompt)
+        assert reply.count("FERN-237") == 1
+        expected = "in transit" if attaches else "confirmed"
+        assert f"Fern Supply · order FERN-237 · {expected}" in reply
+        assert (_UPS_LINK in reply) is attaches
+    assert (shipping.message_id in read_ids) is attaches
+    if attaches:
+        assert _UPS_LINK in _chat("Track my tracking number 1Z999AA10123456784")
+
+
+def test_carrier_search_does_not_crowd_receipts_out_of_order_history(mailbox, monkeypatch) -> None:
+    receipt, _, _ = [runtime.MailMessageRow(**row) for row in json.loads(_MAILBOX.read_text())]
+    notices = tuple(
+        runtime.MailMessageRow(str(index), "UPS <updates@ups.com>", "Notification", "2026-12-11")
+        for index in range(30)
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((*notices, receipt)))
+    assert "Fern Supply · order FERN-237 · confirmed" in _chat("Show my order history")
+
+
+@pytest.mark.parametrize("domain, attaches", [("notify.ups.com", True), ("ups.com.example", False)])
+def test_body_only_notice_below_newer_carrier_bulletins(mailbox, monkeypatch, domain, attaches) -> None:
+    receipt, shipping, _ = [runtime.MailMessageRow(**row) for row in json.loads(_MAILBOX.read_text())]
+    shipping = replace(
+        shipping, sender=f"UPS <updates@{domain}>", subject="Your package is in transit",
+        body="Order ID: FERN-237\nShipping status: in transit\nTracking number: 1Z999AA10123456784",
+    )
+    bulletins = tuple(
+        runtime.MailMessageRow(f"bulletin-{index}", "UPS <updates@notify.ups.com>", "Service bulletin", "2026-12-11")
+        for index in range(30)
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((*bulletins, shipping, receipt)))
+
+    reply = _chat("Find order FERN-237")
+    status = "in transit" if attaches else "confirmed"
+    assert f"Fern Supply · order FERN-237 · {status}" in reply
+    assert (_UPS_LINK in reply) is attaches
+
+
+@pytest.mark.parametrize("domain", ["acorn.example", "notups.com", "ups.com.example"])
+def test_cross_domain_shipping_from_another_merchant_stays_separate(mailbox, monkeypatch, domain) -> None:
+    merchant, shipping, _ = [runtime.MailMessageRow(**row) for row in json.loads(_MAILBOX.read_text())]
+    shipping = replace(shipping, sender=f"Acorn Shop <orders@{domain}>")
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((merchant, shipping)))
+
+    reply = _chat("Find order FERN-237")
+    assert "Fern Supply · order FERN-237 · confirmed" in reply
+    assert "Acorn Shop · order FERN-237 · delivered" in reply
+    assert "Fern Supply · order FERN-237 · delivered" not in reply
+
+
+def test_carrier_notice_with_an_order_id_in_the_subject_stays_separate(mailbox, monkeypatch) -> None:
+    merchant, shipping, _ = [runtime.MailMessageRow(**row) for row in json.loads(_MAILBOX.read_text())]
+    shipping = replace(shipping, sender="UPS <updates@ups.com>", subject="Order #FERN-237 delivered")
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((merchant, shipping)))
+
+    reply = _chat("Find order FERN-237")
+    assert "Fern Supply · order FERN-237 · confirmed" in reply
+    assert "UPS · order FERN-237 · delivered" in reply
 
 
 def test_your_receipt_subject_is_found_in_history_and_lookup(mailbox, monkeypatch) -> None:
@@ -274,51 +465,13 @@ def test_your_receipt_subject_is_found_in_history_and_lookup(mailbox, monkeypatc
     assert expected in _chat("Where is my order ACORN-701?")
 
     notice = runtime.MailMessageRow(
-        "702", "Carrier <updates@carrier.example>", "Your package was shipped", "2026-12-05",
+        "702", "UPS <updates@ups.com>", "Your package was shipped", "2026-12-05",
         body="Order ID: ACORN-701",
     )
     backend.messages = (receipt, notice)
     reply = _chat("Where is my order ACORN-701?")
     assert reply.count("ACORN-701") == 1
     assert expected.replace("confirmed", "shipped") in reply
-    assert "No draft was saved" in _chat("Draft a return request for order ACORN-701")
-    assert not backend.drafts
-
-
-@pytest.mark.parametrize("kind, order_id, recipient, message_id", [
-    ("return", "CEDAR-19", "help@cedar.example", "603"),
-    ("refund", "FERN-237", "orders@fern.example", "601"),
-])
-def test_draft_on_merchant_receipt_without_sending(mailbox, kind, order_id, recipient, message_id) -> None:
-    reply = _chat(f"Could you draft a {kind} request for order {order_id}?")
-    assert "Saved a draft in Mail. It has not been sent." in reply
-    [(draft_id, draft)] = _drafts(mailbox).items()
-    assert draft["to"] == [recipient]
-    assert draft["cc"] == draft["bcc"] == []
-    assert draft["message_id"] == message_id
-    assert f"request a {kind} for order {order_id}" in draft["body"]
-    assert all(value not in draft["body"] for value in _PRIVATE)
-    assert "Updated the draft" in _chat(f"Draft a {kind} request for order {order_id}")
-    assert list(_drafts(mailbox)) == [draft_id]
-
-
-def test_ambiguous_or_send_request_never_creates_draft(mailbox) -> None:
-    assert "Which order should I use?" in _chat("Draft a return request")
-    assert "Nothing was sent" in _chat("Send a refund request for order FERN-237")
-    assert not _drafts(mailbox)
-
-
-@pytest.mark.parametrize("flag", ["HEARTH_NB_MAIL_READ_ENABLED", "HEARTH_NB_MAIL_DRAFT_ENABLED"])
-def test_reuses_mail_capability_flags(mailbox, monkeypatch, flag) -> None:
-    monkeypatch.setenv(flag, "0")
-    assert "turned off" in _chat("Draft a refund request for order FERN-237")
-    assert not _drafts(mailbox)
-
-
-def test_mail_permission_failure_does_not_draft(mailbox, monkeypatch) -> None:
-    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend(permission="denied"))
-    assert "Automation" in _chat("Draft a refund request for order FERN-237")
-    assert not _drafts(mailbox)
 
 
 def test_shipping_notice_without_receipt_or_delivery_does_not_infer_deadline(mailbox, monkeypatch) -> None:
@@ -330,5 +483,3 @@ def test_shipping_notice_without_receipt_or_delivery_does_not_infer_deadline(mai
     monkeypatch.setattr(runtime, "_TEST_BACKEND", backend)
     reply = _chat("Where is order DEMO-101?")
     assert "return deadline not shown in Mail" in reply
-    assert "couldn't find the merchant's receipt" in _chat("Draft a return request for order DEMO-101")
-    assert not backend.drafts

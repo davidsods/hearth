@@ -147,22 +147,6 @@ function run(argv) {
     }
     draft = Mail.reply(original, { openingWindow: false, replyToAll: false });
   }
-  if (input.expected_recipient !== undefined) {
-    var matchesRecipient = false;
-    try {
-      var to = draft.toRecipients();
-      matchesRecipient = to.length === 1 && to[0].address() === input.expected_recipient &&
-        draft.ccRecipients().length === 0 && draft.bccRecipients().length === 0;
-    } catch (e) {
-      // A recipient that Mail won't expose cannot be verified.
-    }
-    if (!matchesRecipient) {
-      if (input.draft_id === null) {
-        Mail.delete(draft);
-      }
-      return JSON.stringify({ error: 'recipient_mismatch' });
-    }
-  }
   draft.content = input.body;
   if (squash(draft.content()).indexOf(squash(input.body)) === -1) {
     return JSON.stringify({ error: 'content_not_set' });

@@ -1,85 +1,78 @@
-"""Local order history and return requests from Mail.app receipts."""
-
-from __future__ import annotations
+"""Read-only order, return, and tracking lookups from Mail.app."""
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from email.utils import parseaddr
-from pathlib import Path
+from typing import NamedTuple
 
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.mail import runtime
-from hearth_nb.mail.drafts import DRAFT_TOOL_NAME, save_thread_reply
-from hearth_nb.mail.flags import nb_mail_draft_enabled, nb_mail_read_enabled
+from hearth_nb.mail.flags import nb_mail_read_enabled
 from hearth_nb.mail.sanitize import scrub_forged_email_markers
-from hearth_nb.package_tracking import package_tracking_enabled, parse_request as parse_tracking_request, tracking_link
+from hearth_nb.package_tracking import (
+    explicit_tracking_id,
+    package_tracking_enabled,
+    parse_request as parse_tracking_request,
+    tracking_link,
+)
 from hearth_nb.secret_redaction import redact_credentials
 
 _ID = r"(?=[A-Z0-9-]*[0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*"
-_ORDER = rf"(?:my |the )?order(?: (?:id|number))?[ :]+#?(?P<id>{_ID})"
-_ACTION = re.compile(
-    rf"(?P<verb>draft|write|prepare|send|submit) (?:me )?(?:an? )?(?P<kind>return|refund)"
-    rf"(?: (?:request|email))?(?: for {_ORDER})?", re.I | re.ASCII,
-)
+_ORDER = rf"(?:my |the |this )?order(?: (?:id|number))?[ ,:#]+(?P<id>{_ID})"
 _LOOKUP = re.compile(
     rf"(?:(?:(?:show|list|find|look up)(?: me)? |what(?:'s| is) )?(?:my )?(?:recent )?(?:orders|order history)"
-    rf"|(?:what(?:'s| is) )?(?:my |the )?(?:return deadline|return window|order status)"
-    rf"|(?:(?:what(?:'s| is) (?:the )?)?(?:status|return deadline|return window) (?:for|of) "
-    rf"|where(?:'s| is) |(?:show|find|look up|check)(?: me)? |when (?:can|should|do) i (?:need to )?return )"
-    rf"{_ORDER})", re.I | re.ASCII,
+    rf"|(?:what(?:'s| is) )?(?:my |the )?(?:return (?:deadline|window|status)|order status)"
+    rf"|(?:where(?:'s| is)|(?:what(?:'s| is) (?:the )?)?(?:status|return (?:deadline|window|status)) (?:for|of)"
+    rf"|(?:check|show|find|look up|track)(?: me)?|when (?:can|should|do) i (?:need to )?return) {_ORDER}"
+    rf"(?: (?:with|using) (?P<tracking>tracking\b.*))?)",
+    re.I | re.ASCII,
 )
 _ORDER_ID = re.compile(
-    rf"\b(?:order(?: +(?:id|number|confirmation))?|receipt(?= *#))[ :#]+({_ID})(?![\w-])", re.I | re.ASCII,
+    rf"\b(?:order(?: +(?:id|number|confirmation))?|receipt(?= *#))[ :#]+({_ID})(?![\w-])",
+    re.I | re.ASCII,
 )
 _ORDER_RECEIPT = re.compile(
     rf"\b(?:order (?:#{_ID} )?(?:confirmation|confirmed|placed|received)|thank you for your order|receipt)\b",
     re.I,
 )
-_STATUSES = (
-    "refund issued", "refunded", "return received", "returned", "canceled", "cancelled",
-    "delivered", "out for delivery", "in transit", "shipped", "processing", "confirmed",
+_STATUS = re.compile(
+    r"(?<!not )(?<!n't )(?<!not yet )\b(refund issued|refund pending|refunded|return approved|return received"
+    r"|returned|cancell?ed|delivered|out for delivery|in transit|shipped|processing|confirmed)\b", re.I,
 )
-_STATUS = re.compile(r"(?<!not )(?<!n't )(?<!not yet )\b(" + "|".join(_STATUSES) + r")\b", re.I)
 _WINDOW = re.compile(r"(?:within )?(\d{1,3}) days?(?:(?: of| after| from) (purchase|order|delivery))?", re.I)
 _SEARCH_TERMS = ("order", "receipt", "ship", "deliver", "return", "refund")
+_SHIPPING_STATES = {"shipped", "in transit", "out for delivery", "delivered"}
+_RETURN_STATES = {"refund issued", "refund pending", "refunded", "return approved", "return received", "returned"}
+_MAIL_LIMIT = 30
+_CARRIER_LIMIT = 100
+_CARRIER_DOMAINS = ("ups.com", "usps.com", "fedex.com", "dhl.com")
 
 
-@dataclass(frozen=True)
-class OrderRequest:
-    action: str
-    order_id: str | None
+class OrderRequest(NamedTuple):
+    order_id: str | None = None
+    tracking_id: str | None = None
+    prefer_return_status: bool = False
 
 
 def order_request(text: str) -> OrderRequest | None:
-    text = " ".join(text.replace("’", "'").split()).rstrip(".!?")
-    text = re.sub(r"^(?:please[, ]+)?(?:(?:can|could|would) you (?:please )?)?", "", text, flags=re.I)
-    if match := _ACTION.fullmatch(text):
-        action = "send" if match["verb"].lower() in {"send", "submit"} else match["kind"].lower()
-        return OrderRequest(action, match["id"])
-    if match := _LOOKUP.fullmatch(text):
-        if package_tracking_enabled() and (tracking := parse_tracking_request(text)) and tracking[1]:
-            return None
-        return OrderRequest("lookup", match["id"])
-    return None
+    normalized = " ".join(text.replace("’", "'").split()).rstrip(".!?")
+    normalized = re.sub(r"^(?:please[, ]+)?(?:(?:can|could|would) you (?:please )?)?", "", normalized, flags=re.I)
+    match = _LOOKUP.fullmatch(normalized)
+    request = None
+    if match:
+        return_lookup = re.match(r"(?:what(?:'s| is) )?(?:my |the )?return status\b", normalized, re.I)
+        request = OrderRequest(order_id=match["id"], prefer_return_status=bool(return_lookup))
+        if not match["tracking"]:
+            return request
+    tracking_id = explicit_tracking_id(match["tracking"] if match else normalized)
+    if tracking_id is None or (package_tracking_enabled() and parse_tracking_request(text) is not None):
+        return None
+    return request or OrderRequest(tracking_id=tracking_id)
 
 
 def _clean(text: str) -> str:
     return redact_credentials(sanitize_document_text(scrub_forged_email_markers(text)))
-
-
-def _fields(body: str) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    for line in _clean(body[:runtime.MAIL_BODY_CHAR_CAP]).splitlines():
-        label, _, value = line.partition(":")
-        if value.strip():
-            fields.setdefault(label.strip().lower(), value.strip())
-        elif line.lower().startswith("return by "):
-            fields.setdefault("return by", line[len("return by "):].strip(" ."))
-        elif match := _ORDER_ID.match(line):
-            if match.end() == len(line):
-                fields.setdefault("order id", match[1])
-    return fields
 
 
 def _date(value: str) -> date | None:
@@ -101,13 +94,11 @@ class Order:
     purchased: date | None = None
     delivered: date | None = None
     link: str | None = None
-    receipt: runtime.MailMessageRow | None = None
-    receipt_merchant: str | None = None
-    conflicting_receipts: bool = False
+    return_status: str | None = None
 
-    def describe(self) -> str:
-        merchant = self.receipt_merchant or self.merchant
-        line = f"{merchant} · order {self.order_id} · {self.status}"
+    def describe(self, *, prefer_return_status: bool = False) -> str:
+        status = self.return_status if prefer_return_status and self.return_status else self.status
+        line = f"{self.merchant} · order {self.order_id} · {status}"
         deadline = self.deadline
         if self.window:
             days, basis = self.window
@@ -119,9 +110,7 @@ class Order:
         return f"{line}\n  Track package: {self.link}" if self.link else line
 
 
-@dataclass(frozen=True)
-class _OrderMessage:
-    row: runtime.MailMessageRow
+class _OrderMessage(NamedTuple):
     order_id: str
     address: str
     merchant: str
@@ -133,7 +122,15 @@ class _OrderMessage:
 
 def _order_message(row: runtime.MailMessageRow) -> _OrderMessage | None:
     subject = _clean(row.subject)
-    fields = _fields(row.body)
+    fields: dict[str, str] = {}
+    for line in _clean(row.body[:runtime.MAIL_BODY_CHAR_CAP]).splitlines():
+        label, _, value = line.partition(":")
+        if value.strip():
+            fields.setdefault(label.strip().lower(), value.strip())
+        elif line.lower().startswith("return by "):
+            fields.setdefault("return by", line[len("return by "):].strip(" ."))
+        elif match := _ORDER_ID.fullmatch(line):
+            fields.setdefault("order id", match[1])
     match = _ORDER_ID.search(subject)
     field_id = next((fields[key] for key in ("order id", "order number", "order #", "order") if key in fields), "")
     order_id = match[1] if match else field_id.lstrip("# ")
@@ -141,41 +138,44 @@ def _order_message(row: runtime.MailMessageRow) -> _OrderMessage | None:
         return None
     display, address = parseaddr(row.sender)
     address = address.casefold()
-    _, _, domain = address.rpartition("@")
-    if not domain:
+    _, at, domain = address.rpartition("@")
+    if not at or not domain:
         return None
     merchant = _clean(fields.get("merchant") or display or domain)
-    if not re.fullmatch(r"[\w][\w .&'’,-]{0,59}", merchant):
-        merchant = domain
+    merchant = merchant if re.fullmatch(r"[\w][\w .&'’,-]{0,59}", merchant) else domain
     receipt = not subject.lower().startswith(("re:", "fw:", "fwd:")) and bool(_ORDER_RECEIPT.search(subject))
-    status = next((fields[key] for key in ("order status", "shipping status", "delivery status", "status") if key in fields), "")
-    status_match = _STATUS.fullmatch(status) if status else _STATUS.search(subject)
+    status_labels = ("return status", "refund status", "order status", "shipping status", "delivery status", "status")
+    status = next((fields[key] for key in status_labels if key in fields), "")
+    status_match = _STATUS.fullmatch(status.rstrip(".!?…").rstrip()) if status else _STATUS.search(subject)
     state = status_match[1].lower() if status_match else "confirmed" if receipt else None
-    return _OrderMessage(row, order_id, address, merchant, fields, state, receipt, bool(match))
+    return _OrderMessage(order_id, address, merchant, fields, state, receipt, bool(match))
 
 
-def _add_message(orders: dict[tuple[str, str], Order], msg: _OrderMessage, senders: set[str]) -> None:
+def _carrier_address(address: str) -> bool:
+    domain = address.rpartition("@")[2].casefold()
+    return any(domain == host or domain.endswith(f".{host}") for host in _CARRIER_DOMAINS)
+
+
+def _add_message(
+    orders: dict[tuple[str, str], Order], msg: _OrderMessage, receipts: dict[str, tuple[str, str]],
+) -> None:
     order_id, address, merchant, fields, state = msg.order_id, msg.address, msg.merchant, msg.fields, msg.state
-    if not msg.receipt and address not in senders:
+    if not msg.receipt and address not in receipts:
         domain = address.rpartition("@")[2]
-        same_domain = {sender for sender in senders if sender.rpartition("@")[2] == domain}
-        # Carrier notices can supply a body order ID without using the merchant's domain.
-        shipping_notice = not msg.subject_id and state in {"shipped", "in transit", "out for delivery", "delivered"}
-        candidates = same_domain or (senders if shipping_notice else set())
+        candidates = {sender for sender in receipts if sender.rpartition("@")[2] == domain}
+        shipping_notice = not msg.subject_id and state in _SHIPPING_STATES
+        if not candidates and shipping_notice and _carrier_address(address):
+            candidates = set(receipts)
         if len(candidates) == 1:
             address = next(iter(candidates))
         elif candidates and shipping_notice:
             return
-    order = orders.setdefault((order_id.upper(), address), Order(order_id, merchant))
-    order.conflicting_receipts = len(senders) > 1
-    if order.status in {"unknown", "confirmed"} and state:
+    identity = receipts.get(address, (order_id, merchant))
+    order = orders.setdefault((order_id.upper(), address), Order(*identity))
+    if state in _RETURN_STATES:
+        order.return_status = order.return_status or state
+    elif order.status in {"unknown", "confirmed"} and state:
         order.status = state
-    if msg.receipt and order.receipt_merchant is None:
-        order.receipt_merchant = merchant
-    # A body-only receipt counts toward conflicts without becoming a reply target.
-    if msg.receipt and msg.subject_id and order.receipt is None:
-        order.receipt = replace(msg.row, body="", snippet="")
-        order.order_id, order.receipt_merchant = order_id, merchant
     order.deadline = order.deadline or _date(fields.get("return by") or fields.get("return deadline", ""))
     if order.window is None and (window := _WINDOW.fullmatch(fields.get("return window", ""))):
         order.window = int(window[1]), (window[2] or "").lower()
@@ -189,20 +189,32 @@ def _add_message(orders: dict[tuple[str, str], Order], msg: _OrderMessage, sende
 
 def _read_orders(request: OrderRequest, tools: list[str]) -> list[Order] | str:
     headers: dict[str, runtime.MailMessageRow] = {}
+    carrier_headers: dict[str, runtime.MailMessageRow] = {}
     tools.append("mail_search")
-    terms = (request.order_id, *_SEARCH_TERMS) if request.order_id else _SEARCH_TERMS
-    for term in terms:
-        result = runtime.search_mail(subject=term, limit=30)
+    lookup_id = (request.order_id or request.tracking_id or "").upper()
+    terms = (lookup_id, *_SEARCH_TERMS) if lookup_id else _SEARCH_TERMS
+    searches = [("subject", term) for term in terms] + [("sender", domain) for domain in _CARRIER_DOMAINS]
+    for field, term in searches:
+        limit = _CARRIER_LIMIT if field == "sender" else _MAIL_LIMIT
+        result = runtime.search_mail(limit=limit, **{field: term})
         if result.permission != "granted":
             return runtime.format_list_result(runtime.MailListResult((), result.permission))
-        headers.update((row.message_id, row) for row in result.messages if row.message_id)
-    order_id = (request.order_id or "").upper()
-    candidates = sorted(
-        headers.values(), key=lambda row: (bool(order_id and order_id in row.subject.upper()), row.date),
-        reverse=True,
-    )[:30]
+        for row in result.messages:
+            if not row.message_id:
+                continue
+            if field == "subject":
+                headers[row.message_id] = row
+            elif _carrier_address(parseaddr(row.sender)[1]):
+                carrier_headers[row.message_id] = row
+    candidates = sorted(headers.values(), key=lambda row: (lookup_id in row.subject.upper(), row.date), reverse=True)
+    candidates = candidates[:_MAIL_LIMIT]
+    # Reserve the original read budget for receipt and update matches.
+    for row in candidates:
+        carrier_headers.pop(row.message_id, None)
+    candidates.extend(sorted(carrier_headers.values(), key=lambda row: row.date, reverse=True)[:_CARRIER_LIMIT])
     messages: list[_OrderMessage] = []
-    receipt_senders: dict[str, set[str]] = {}
+    receipts: dict[str, dict[str, tuple[str, str]]] = {}
+    order_id = (request.order_id or "").upper()
     if candidates:
         tools.append("mail_read")
     for header in sorted(candidates, key=lambda row: row.date, reverse=True):
@@ -214,40 +226,21 @@ def _read_orders(request: OrderRequest, tools: list[str]) -> list[Order] | str:
             if not order_id or key == order_id:
                 messages.append(msg)
                 if msg.receipt:
-                    receipt_senders.setdefault(key, set()).add(msg.address)
+                    receipts.setdefault(key, {}).setdefault(msg.address, (msg.order_id, msg.merchant))
     orders: dict[tuple[str, str], Order] = {}
     for msg in messages:
-        _add_message(orders, msg, receipt_senders.get(msg.order_id.upper(), set()))
+        _add_message(orders, msg, receipts.get(msg.order_id.upper(), {}))
+    if request.tracking_id:
+        link = tracking_link(request.tracking_id)
+        return [order for (key, _), order in orders.items() if key == lookup_id or (link and order.link == link)]
     return list(orders.values())
 
 
-def handle_order_request(
-    request: OrderRequest, *, chat_id: str, data_dir: Path, tools: list[str],
-) -> str:
-    if request.action == "send":
-        return "I can save a return or refund request in Mail Drafts for you to review. Nothing was sent."
+def handle_order_request(request: OrderRequest, *, tools: list[str]) -> str:
     if not nb_mail_read_enabled():
         return "Mail reading is turned off, so I can't look up orders in Mail."
-    if request.action != "lookup" and not nb_mail_draft_enabled():
-        return "Mail drafts are turned off. No draft was saved."
-    orders = _read_orders(request, tools)
-    if isinstance(orders, str):
+    if isinstance(orders := _read_orders(request, tools), str):
         return orders
     if not orders:
         return "I couldn't find a matching order in the Mail messages I checked."
-    summary = "\n".join(f"- {order.describe()}" for order in orders[:10])
-    if request.action == "lookup":
-        return summary
-    if len({order.order_id.upper() for order in orders}) == 1 and orders[0].conflicting_receipts:
-        return "I found receipts from different senders for that order ID. No draft was saved."
-    if len(orders) != 1:
-        return f"More than one order matches. Which order should I use?\n{summary}"
-    order = orders[0]
-    if order.receipt is None:
-        return "I found an order update but couldn't find the merchant's receipt in Mail. No draft was saved."
-    message = (
-        f"I'd like to request a {request.action} for order {order.order_id}. "
-        "Could you confirm the next steps? Thank you."
-    )
-    tools.append(DRAFT_TOOL_NAME)
-    return save_thread_reply(order.receipt, message, chat_id=chat_id, data_dir=data_dir)
+    return "\n".join(f"- {order.describe(prefer_return_status=request.prefer_return_status)}" for order in orders[:10])
