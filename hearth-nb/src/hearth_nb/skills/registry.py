@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -15,6 +16,24 @@ from pathlib import Path
 
 from hearth_nb.skills.allowlist import assert_custom_skill_may_be_proposed, assert_skill_allowlisted, validate_skill_id
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
+
+
+def _read_bytes(path: Path) -> bytes:
+    """Read a skill file; a research-fixture lane refuses a symlink swapped in after the check."""
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import fixture_read_bytes
+
+        return fixture_read_bytes(path, label="nb/skills")
+    return path.read_bytes()
+
+
+def _write_text(path: Path, text: str) -> None:
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import fixture_write_text
+
+        fixture_write_text(path, text, label="nb/skills")
+        return
+    path.write_text(text, encoding="utf-8")
 
 
 def slugify_skill_id(name: str) -> str:
@@ -40,7 +59,7 @@ def write_skill_package(skills_root: Path, package: SkillPackage) -> Path:
         'metadata: {"hearth":{"format":"hearth-skill-v1"}}\n---\n\n'
         f"# {package.name}\n\n{package.description}\n\n## Instructions\n\n{package.instructions_md}\n"
     )
-    (dest / "SKILL.md").write_text(body, encoding="utf-8")
+    _write_text(dest / "SKILL.md", body)
     return dest
 
 
@@ -49,7 +68,7 @@ def parse_skill_package(skills_root: Path, skill_id: str) -> SkillPackage | None
     if not path.is_file():
         return None
     try:
-        body = path.read_text(encoding="utf-8")
+        body = _read_bytes(path).decode("utf-8")
         idx = body.find("## Instructions")
         instructions_md = body[idx + 15 :].strip() if idx >= 0 else body.strip()
         return SkillPackage(validate_skill_id(skill_id), skill_id, "", instructions_md)
@@ -102,7 +121,7 @@ def compute_skill_package_hash(package_dir: Path) -> str:
         rel = path.relative_to(root).as_posix()
         hasher.update(rel.encode("utf-8"))
         hasher.update(b"\0")
-        hasher.update(path.read_bytes())
+        hasher.update(_read_bytes(path))
         hasher.update(b"\0")
     return hasher.hexdigest()
 
