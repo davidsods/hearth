@@ -48,13 +48,17 @@ _INTENT_PREFIX = re.compile(
 )
 _ACTION_JOIN = re.compile(r" *, *(?:and )?(?:then )?| and (?:then )?| then ")
 _FOLLOW_VERB = r"(?:follow|open|click(?: on)?|tap(?: on)?|visit|go to|navigate to)"
+_LINK_QUANTIFIER = r"(?:any|all|each|every|some) (?:available )?"
 _LINK_DETERMINER = r"(?:the|a|an|that|this|these|those|(?:one|any|each|some|either|all|both) of the|all the|both)"
 _LINK_ORDINAL = r"(?:first|second|third|fourth|fifth|last|next|top|bottom|other|main|external|1st|2nd|3rd|[45]th)"
 _QUOTED_LABEL = r"""(?:"[^"]{1,80}"|'[^']{1,80}'|“[^”]{1,80}”)"""
 # A fixed set of link descriptors keeps a different noun phrase from becoming a lookup.
 _LINK_DESCRIPTOR = rf"(?:docs|documentation|pricing|partner|open source|step (?:one|two|three)|{_QUOTED_LABEL})"
 _LINK_QUALIFIERS = rf"(?:{_LINK_DETERMINER} (?:{_LINK_ORDINAL} )?|{_LINK_ORDINAL} )(?:{_LINK_DESCRIPTOR} )?"
-_NAMED_LINK_FOLLOW = re.compile(rf"\b{_FOLLOW_VERB} (?:{_LINK_QUALIFIERS})?links?\b", re.I)
+_NAMED_LINK_FOLLOW = re.compile(
+    rf"\b{_FOLLOW_VERB}\s+(?:{_LINK_QUALIFIERS}|{_LINK_QUANTIFIER}(?:{_LINK_DESCRIPTOR} )?"
+    rf"|{_LINK_DESCRIPTOR} )?links?\b", re.I,
+)
 _POSITIONED_FOLLOW = re.compile(rf"\b{_FOLLOW_VERB} (?:{_LINK_DETERMINER} )?({_LINK_ORDINAL})\b", re.I)
 _LINK_POSITIONS = dict(zip(("first", "1st", "second", "2nd", "third", "3rd", "fourth", "4th",
                             "fifth", "5th", "last"), (1, 1, 2, 2, 3, 3, 4, 4, 5, 5, -1)))
@@ -81,24 +85,36 @@ _LINK_POSTMODIFIERS = (
     rf"|(?:labeled|labelled|named|called|titled|whose label is) {_LABEL})){{0,2}}"
 )
 _IN_BROWSER = r"(?: in (?:the|your) browser)?"
-_INTENT_ACTION = re.compile(
-    rf"(?:(?P<follow>(?:{_FOLLOW_VERB}|(?:find|get|locate) and {_FOLLOW_VERB}) "
-    rf"{_LINK_QUALIFIERS}links?{_LINK_POSTMODIFIERS})"
-    rf"|{_FOLLOW_VERB} (?P<pronoun>it|them)"
-    rf"|(?:open|visit|go to|navigate to|load) \0{_IN_BROWSER}"
-    rf"|(?:find|get) {_LINK_QUALIFIERS}(?P<lookup>links?){_LINK_POSTMODIFIERS}"
-    rf"|(?:find|locate) the (?:{_TOPIC_WORD} ){{0,3}}section"
-    r"|(?:(?:run|use|call) )?browser_[a-z_]+"
-    r"|use only the read-only browser tools \(browser_open, browser_find_links, browser_read\)"
-    r"|(?:read|summarize) (?:the (?:page|article)|it|them)"
-    rf"|compare (?:what you find|(?:the )?{_TOPIC})"
-    r"|thanks|thank you|hi|hello"
-    r"|(?:tell me|let me know|report back with|reply with) (?:what (?:you see|you find|you found|it says|the page says)"
-    r"|the (?:(?:product|verification|page|link|final) )?(?:title|summary|result|results|answer|heading|price|token|url)"
-    r"(?: (?:of|from|on) (?:the (?:page|article|link)|\0))?(?: only)?)"
-    r"|report back"
-    rf")(?=$|{_ACTION_JOIN.pattern})"
-)
+_NO_DOWNLOAD = r"(?:do\s+not|don't|never)\s+download\s+anything"
+
+
+def _intent_action_pattern(*, actions_enabled: bool = False) -> re.Pattern[str]:
+    links = rf"{_LINK_QUALIFIERS}links?"
+    extra_actions = ""
+    if actions_enabled:
+        links = rf"(?:{links}|{_LINK_QUANTIFIER}links?(?: you (?:find|see))?)"
+        extra_actions = rf"|compare (?:what you find|(?:the )?{_TOPIC})|{_NO_DOWNLOAD}"
+    return re.compile(
+        rf"(?:(?P<follow>(?:{_FOLLOW_VERB}|(?:find|get|locate) and {_FOLLOW_VERB}) "
+        rf"{links}{_LINK_POSTMODIFIERS})"
+        rf"|{_FOLLOW_VERB} (?P<pronoun>it|them)"
+        rf"|(?:open|visit|go to|navigate to|load) \0{_IN_BROWSER}"
+        rf"|(?:find|get) {_LINK_QUALIFIERS}(?P<lookup>links?){_LINK_POSTMODIFIERS}"
+        rf"|(?:find|locate) the (?:{_TOPIC_WORD} ){{0,3}}section"
+        r"|(?:(?:run|use|call) )?browser_[a-z_]+"
+        r"|use only the read-only browser tools \(browser_open, browser_find_links, browser_read\)"
+        r"|(?:read|summarize) (?:the (?:page|article)|it|them)"
+        r"|thanks|thank you|hi|hello"
+        r"|(?:tell me|let me know|report back with|reply with) (?:what (?:you see|you find|you found|it says|the page says)"
+        r"|the (?:(?:product|verification|page|link|final) )?(?:title|summary|result|results|answer|heading|price|token|url)"
+        r"(?: (?:of|from|on) (?:the (?:page|article|link)|\0))?(?: only)?)"
+        r"|report back"
+        rf"{extra_actions})(?=$|{_ACTION_JOIN.pattern})"
+    )
+
+
+_INTENT_ACTION = _intent_action_pattern()
+_INTENT_ACTION_WITH_EDITS = _intent_action_pattern(actions_enabled=True)
 
 MAX_BROWSER_HOSTS_PER_TURN = 3
 MAX_REDIRECT_HOPS = 5
@@ -124,25 +140,43 @@ def hosts_named_in_user_turn(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def _named_action_urls(text: str) -> Iterable[str]:
+    for match in _INTENT_ADDRESS.finditer(text):
+        address = match[0].rstrip(".,);")
+        if re.match(r"[a-z][a-z0-9+.-]*://", address, re.IGNORECASE):
+            if normalized := navigation_url(address):
+                yield normalized
+        elif (match.start() == 0 or text[match.start() - 1] not in "/\\:@%?&#=+-'") and (
+            match.end() == len(text) or text[match.end()] != "@"
+        ):
+            normalized = navigation_url(f"https://{address}")
+            host = host_from_https_url(normalized)
+            suffix = host.rsplit(".", 1)[-1] if host else ""
+            if host and "_" not in host and re.fullmatch(r"[a-z]{2,}|xn--[a-z0-9-]+", suffix):
+                yield normalized
+
+
 def _mask_intent_address(match: re.Match[str]) -> str:
     address = match[0].rstrip(".!?,;:)]}…")
     # Keep punctuation for sentence detection and an opaque target for verbs.
     return "\0" + match[0][len(address):]
 
 
-def user_turn_requests_link_follow(text: str, *, allow_fill: bool = False) -> bool:
+def user_turn_requests_link_follow(text: str, *, actions_enabled: bool = False) -> bool:
     """Grant link-follow intent only when the whole turn parses as allowed actions."""
     body = (text or "").replace("\r\n", "\n").replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION)
     if "\0" in body or _NON_PLAIN_TEXT.search(body):
         return False
 
     masked = _INTENT_ADDRESS.sub(_mask_intent_address, body.lower())
-    if "?" in masked or _PROHIBITION.search(masked):
+    prohibition_text = re.sub(rf"\b{_NO_DOWNLOAD}\b", "", masked) if actions_enabled else masked
+    if "?" in masked or _PROHIBITION.search(prohibition_text):
         return False
-    if allow_fill:
+    if actions_enabled:
         masked = re.sub(rf"\bfill(?: (?:in|out))?(?: (?:the|this) form)?(?=$|[.!;…\n]|{_ACTION_JOIN.pattern})",
                         "browser_fill", masked)
 
+    intent_action = _INTENT_ACTION_WITH_EDITS if actions_enabled else _INTENT_ACTION
     found_follow = False
     previous_lookup = None
     for line in masked.split("\n"):
@@ -154,7 +188,7 @@ def user_turn_requests_link_follow(text: str, *, allow_fill: bool = False) -> bo
                 start = _INTENT_PREFIX.match(unit, position).end()
                 if re.search(r"\b(?:reading|summarizing)\b", unit[position:start]):
                     previous_lookup = None
-                action = _INTENT_ACTION.match(unit, start)
+                action = intent_action.match(unit, start)
                 if action is None:
                     return False
                 if pronoun := action["pronoun"]:
@@ -239,37 +273,37 @@ class BrowserHostScope:
         # the calling tool. Prefetch reads the filtering signal acquisition recorded.
         self.page_acquisitions: list[PageObservation] = []
         self._user_hosts = hosts_named_in_user_turn(user_turn_text)
-        self._user_urls = {navigation_url(m["url"].rstrip(".,);")) for m in
-                           _USER_HOST.finditer(user_turn_text) if m["url"]}
         from hearth_nb.flags import nb_browser_actions_enabled
 
         self.actions_enabled = nb_browser_actions_enabled()
-        self._follow_intent = user_turn_requests_link_follow(
-            _LOCAL_ACTION.sub(r"\g<lead>browser_\g<kind>", user_turn_text), allow_fill=self.actions_enabled,
-        )
-        self.model_navigation = False
-        plain = not (_NON_PLAIN_TEXT.search(user_turn_text) or _PROHIBITION.search(_USER_HOST.sub("", user_turn_text).lower()))
-        self.follow_requested = self._follow_intent or (plain and bool(_NAMED_LINK_FOLLOW.search(user_turn_text)))
+        intent_text = user_turn_text
+        if self.actions_enabled:
+            intent_text = _LOCAL_ACTION.sub(r"\g<lead>browser_\g<kind>", intent_text)
+        self._follow_intent = user_turn_requests_link_follow(intent_text, actions_enabled=self.actions_enabled)
+        self._user_urls = set(_named_action_urls(user_turn_text)) if self.actions_enabled else set()
         # Integer origins refer to a position on the source page. Zero means any followed link.
         self._local_actions: set[tuple[str | int, str, str, str | None]] = set()
-        page: str | int = ""
-        start = 0
-        for edit in _LOCAL_ACTION.finditer(user_turn_text if plain else ""):
-            context = user_turn_text[start:edit.start()].rstrip(" ,;")
-            for match in _USER_HOST.finditer(context):
-                if match["url"]:
-                    page = navigation_url(match["url"].rstrip(".,);"))
-            if follow := _NAMED_LINK_FOLLOW.search(context):
-                ordinal = _POSITIONED_FOLLOW.match(follow[0])
-                page = _LINK_POSITIONS.get(ordinal[1].lower(), 0) if ordinal else 0
-            elif user_turn_requests_link_follow(context):
-                page = 0
-            self._local_actions.add((page, edit["kind"].lower(), edit["target"], edit["value"]))
-            start = edit.end()
+        if self.actions_enabled:
+            local_context = _USER_HOST.sub("\0", user_turn_text).lower().translate(_APOSTROPHE_TRANSLATION)
+            if not (_NON_PLAIN_TEXT.search(user_turn_text) or _PROHIBITION.search(local_context)):
+                page: str | int = ""
+                start = 0
+                for edit in _LOCAL_ACTION.finditer(user_turn_text):
+                    context = user_turn_text[start:edit.start()].rstrip(" ,;")
+                    for url in _named_action_urls(context):
+                        page = url
+                    if follow := _NAMED_LINK_FOLLOW.search(context):
+                        ordinal = _POSITIONED_FOLLOW.match(follow[0])
+                        page = _LINK_POSITIONS.get(ordinal[1].lower(), 0) if ordinal else 0
+                    elif user_turn_requests_link_follow(context):
+                        page = 0
+                    self._local_actions.add((page, edit["kind"].lower(), edit["target"], edit["value"]))
+                    start = edit.end()
         self.last_page = ""
         self.completed_actions: list[str] = []
         self.edits: dict[_EditKey, bool] = {}
         self.failure = ""
+        self.failed_open_url: str | None = None
         self._opened_hosts: set[str] = set()
         self._redirect_hosts: set[str] = set()
         self._link_navigation = False
@@ -313,7 +347,8 @@ class BrowserHostScope:
     def note_local_action(self, key: _EditKey) -> None:
         self.edits[key] = True
         self.completed_actions.append("Filled a field locally" if key[1] == "fill" else "Changed a selection locally")
-        self.failure = ""
+        if self.failed_open_url is None:
+            self.failure = ""
 
     def progress(self) -> str:
         opened = dict.fromkeys(safe_browser_url(obs.final_url) for obs in self.page_acquisitions
@@ -349,7 +384,7 @@ class BrowserHostScope:
         return host in self._opened_hosts or len(self._opened_hosts) < MAX_BROWSER_HOSTS_PER_TURN
 
     def is_followed_link(self, url: str) -> bool:
-        return self.follow_requested and url in self._shown
+        return self._follow_intent and url in self._shown
 
     def followed_link_positions(self, url: str) -> tuple[int, ...]:
         if not self.is_followed_link(url) or navigation_url(url) == navigation_url(self._page_url):
@@ -369,11 +404,16 @@ class BrowserHostScope:
             return False, "TOOL_ERROR: browser requires an http(s) URL with a host"
         if not self._within_host_cap(host):
             return False, "TOOL_ERROR: browser exceeded the per-turn host limit"
-        if self.actions_enabled or self.model_navigation:
+        if self.actions_enabled:
             if normalized in self._user_urls or url == self.last_page:
                 return True, host
-            if not self.follow_requested or url not in self._shown:
+            if not self.is_followed_link(url):
                 return False, "TOOL_ERROR: use a URL the user gave or a link shown for the current page"
+            if normalized.startswith("https:") or (
+                host in self._user_hosts and host == host_from_https_url(self._page_url)
+            ):
+                return True, host
+            return False, "TOOL_ERROR: following links to other hosts requires https and GET"
         if host in self._user_hosts:
             return True, host
         if normalized.startswith("https:") and (host in self._redirect_hosts or url == self._page_url):

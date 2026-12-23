@@ -40,7 +40,6 @@ class HearthAgentRunner(AgentRunner):
     async def run(self, spec: AgentRunSpec) -> AgentRunResult:
         scope = browser_host_scope()
         if scope is not None:
-            scope.model_navigation = True
             scope.tool_result_bucket = (
                 spec.workspace / TOOL_RESULTS_DIR / safe_tool_result_filename(spec.session_key or "default")
                 if spec.workspace is not None else None

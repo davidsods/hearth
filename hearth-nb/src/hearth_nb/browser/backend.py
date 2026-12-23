@@ -742,7 +742,9 @@ async def ensure_browser_page(
     navigating = False
     try:
         if url is None:
-            page = backend.current_page() if isinstance(backend, PlaywrightBrowserBackend) else backend.page
+            page = backend.page
+            if scope.actions_enabled and isinstance(backend, PlaywrightBrowserBackend):
+                page = backend.current_page()
             state = page or "TOOL_ERROR: browser_open must run before other browser tools"
         elif not scope.may_open_url(url)[0]:
             # A refusal here leaves the captured page available for inspection.
