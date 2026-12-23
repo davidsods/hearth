@@ -28,6 +28,7 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
         from hearth_nb.apple_reminders_turn import register_apple_reminders_gate_executor
         from hearth_nb.calendar_write import nb_calendar_write_enabled
         from hearth_nb.send.flags import nb_send_enabled
+        from hearth_nb.tools.apple_notes_write import register_notes_write_executor
         from hearth_nb.tools.shortcuts import (
             nb_shortcuts_enabled,
             register_shortcut_gate_executor,
@@ -74,6 +75,7 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             from hearth_nb.watch.scheduled import register_scheduled_watch_executor
 
             register_scheduled_watch_executor(gate, settings)
+        register_notes_write_executor(gate)
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
 
         if skills_enabled_from_env():

@@ -56,7 +56,15 @@ async def prepare_turn_context(
     from hearth_nb.turn.handlers.list_read import set_turn_document_or_file_context
 
     set_turn_document_or_file_context(False)  # early returns below have no document/file context
+    from hearth_nb.approvals import _FORGED_MESSAGE, _shortcut_confirm_reply, parse_bound_confirmation
     from hearth_nb.skills import loader as skill_loader
+    from hearth_nb.tools.apple_notes_write import notes_write_enabled, notes_write_request, request_notes_write
+
+    write_request = None
+    if model_user_text is None and inbound_document_view is None and not uploaded_file_context:
+        write_request = notes_write_request(user_text)
+    parsed_bound = parse_bound_confirmation(user_text)
+    bound_id = parsed_bound[1] if parsed_bound is not None else None
 
     history = (
         ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
@@ -78,17 +86,16 @@ async def prepare_turn_context(
             or persisted_approvals_enabled()
             or nb_send_enabled()
             or nb_browser_actions_enabled()
+            or notes_write_enabled()
+            or bound_id is not None
         ):
             from hearth_nb.channels.telegram_approvals import approval_gate_for
 
             approval_gate = approval_gate_for(settings)
     if approval_gate is not None:
-        from hearth_nb.approvals import _FORGED_MESSAGE, _shortcut_confirm_reply, parse_bound_confirmation
         from hearth_nb.send_turn import in_media_caption_turn
 
         caption_turn = in_media_caption_turn()
-        parsed_bound = parse_bound_confirmation(user_text)
-        bound_id = parsed_bound[1] if parsed_bound is not None else None
         pending = getattr(approval_gate, "get_pending", lambda _: None)(chat_id)
         browser_reply = getattr(approval_gate, "browser_reply_id", lambda *_: None)(chat_id, user_text, pending, (telegram_message_ids or (None, None))[1])
         can_decide = bool(user_id) and not caption_turn
@@ -100,9 +107,9 @@ async def prepare_turn_context(
                 blocked_reply = _shortcut_confirm_reply(pending) if pending is not None else _FORGED_MESSAGE
             elif not caption_turn:
                 blocked_reply = "Approval requires a verified sender. I did not change the approval."
-        if browser_reply or bound_id is not None or (not user_id and parsed_bound is not None):
+        if write_request is not None or browser_reply or bound_id is not None or (not user_id and parsed_bound is not None):
             redact_send_history = (
-                pending is not None and pending.action_type == "send_outbound_message"
+                write_request is None and pending is not None and pending.action_type == "send_outbound_message"
             )
             if not redact_send_history and not browser_reply and bound_id is not None:
                 bound_row = approval_gate._approval_row_by_id(bound_id)
@@ -112,7 +119,9 @@ async def prepare_turn_context(
                     and bound_row.tool == "send_outbound_message"
                 )
             bound_reply = blocked_reply
-            if can_decide:
+            if write_request is not None:
+                bound_reply = await request_notes_write(write_request, gate=approval_gate, chat_id=chat_id, user_id=user_id)
+            elif can_decide:
                 bound_reply = approval_gate.handle_user_reply(
                     chat_id,
                     user_text,
@@ -127,7 +136,7 @@ async def prepare_turn_context(
                     config=config,
                     chat_id=chat_id,
                     trace_channel=trace_channel,
-                    history=history,
+                    history=history if write_request is None else None,
                     turn_route=turn_route or TurnRoute(),
                     provider=provider,
                     registry=registry or ToolRegistry(),
@@ -143,7 +152,7 @@ async def prepare_turn_context(
                     reply_target_text=reply_target_text,
                     user_id=user_id,
                 )
-                return ctx, bound_reply, redact_send_history or bool(browser_reply), None
+                return ctx, bound_reply, write_request is None and (redact_send_history or bool(browser_reply)), None
     if approval_gate is not None and approval_gate.has_pending(chat_id):
         pending_before = approval_gate.get_pending(chat_id)
         send_approval_turn = (

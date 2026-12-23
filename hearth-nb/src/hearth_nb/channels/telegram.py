@@ -55,9 +55,9 @@ from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.approvals import (
     ApprovalGate, PendingAction, SendApprovalReshow, _BrowserCallbackRefusal, _FORGED_MESSAGE, _TELEGRAM_CALLBACK_PROOF,
-    _TELEGRAM_REPLY_IDS, pending_approval_owner_user_id, resolve_approval_reply,
+    _TELEGRAM_REPLY_IDS, _TELEGRAM_VOICE_REPLY, pending_approval_owner_user_id, resolve_approval_reply,
 )
-from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
+from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
 from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_confirm import (
@@ -1562,6 +1562,7 @@ async def deliver_turn(
     draft_token = telegram_draft_turn.set(draft_turn)
     typed = not any(meta.get(key) for key in ("telegram_forwarded", "is_callback", "inbound_voice", "inbound_audio", "telegram_batched"))
     proof = _TELEGRAM_REPLY_IDS.set((meta.get("message_id"), meta.get("reply_to_message_id")) if typed else None)
+    voice = _TELEGRAM_VOICE_REPLY.set(any(meta.get(key) for key in ("inbound_voice", "inbound_audio", "voice_low_confidence")))
     try:
         await _deliver_turn_body(
             channel,
@@ -1582,6 +1583,7 @@ async def deliver_turn(
         _APPROVAL_USER_ID.reset(user_token)
         telegram_draft_turn.reset(draft_token)
         _TELEGRAM_REPLY_IDS.reset(proof)
+        _TELEGRAM_VOICE_REPLY.reset(voice)
 
 
 async def _deliver_turn_body(
@@ -1672,6 +1674,10 @@ async def _deliver_turn_body(
                 decision = present_shortcut_user_decision(decision)
             pending_for_confirm = None if approval_changed else gate.get_pending(chat_id)
             buttons = None if approval_changed else approval_reply_buttons(gate, chat_id)
+            if (pending_for_confirm and pending_for_confirm.action_type == APPLE_NOTES_WRITE_ACTION
+                    and not pending_for_confirm.payload.get("confirm_delivered_at")
+                    and pending_for_confirm.payload.get("confirm_prompt") != decision):
+                buttons = None
             confirm_approval_id = (
                 str(pending_for_confirm.action_id) if pending_for_confirm else ""
             )
@@ -1725,7 +1731,7 @@ async def _deliver_turn_body(
                 redact_send_history=send_pending or approval_changed or bool(browser_reply),
             )
             return
-        if not send_pending:
+        if not send_pending and (pending_before is None or pending_before.action_type != APPLE_NOTES_WRITE_ACTION):
             return
     if uncertain_confirmation:
         # chat() checks approvals again. A draft could have arrived in the meantime.
