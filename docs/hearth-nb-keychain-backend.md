@@ -11,9 +11,9 @@ Implementation: `hearth_nb.keychain` — PyObjC **Security.framework** (`SecItem
 | `GOOGLE_OAUTH_SERVICE` | `hearth-google-oauth` | Refresh tokens, access tokens |
 | `GOOGLE_CLIENT_SERVICE` | `hearth-google-client` | OAuth client id/secret |
 
-Only these service names are accepted by the API allowlist.
+The login-Keychain API accepts these two service names. DP mode uses the services in `HEARTH_KEYCHAIN_ITEMS` and restricts writes to the registered service and account pairs.
 
-## Access control
+## Login-Keychain access control
 
 | Setting | Value |
 |---------|--------|
@@ -25,8 +25,14 @@ The trusted path defaults to `os.path.realpath(sys.executable)`. Callers may pas
 
 - **LaunchAgent:** use the same interpreter (or app binary) path at store and read time.
 - **Reads** use `kSecUseAuthenticationUIFail` so launchd does not hang on a Keychain prompt.
-- **Live keychain tests** are opt-in: `HEARTH_KEYCHAIN_LIVE=1` (see `hearth-nb/tests/test_hearth_nb_keychain_live.py` and `scripts/hearth-nb-keychain-live-probe.sh`); CI uses the in-memory backend and fake Security tests only.
-- **Google OAuth callers** use `hearth_nb.google_oauth_keychain` (keychain only; no `.env` or file overrides). Telegram and Tavily are unchanged.
+- **Live login-Keychain tests** are opt-in via `HEARTH_KEYCHAIN_LIVE=1 bash scripts/hearth-nb-keychain-live-probe.sh`. The launcher puts `HEARTH_DATA_DIR` in a fresh temporary directory and uses a unique `synthetic-hea260-<uuid>` account. On normal exit, Ctrl-C or SIGTERM it stops pytest before deleting the account and removing the temporary directory.
+- **Google OAuth callers** use `hearth_nb.google_oauth_keychain` (Keychain only). `HEARTH_NB_KEYCHAIN_DATA_PROTECTION` defaults to off.
+
+## CI and signed Mac verification
+
+Bundled CI imports `hearth_nb.keychain`, validates the login service allowlist and the DP item registry, and round-trips a synthetic secret in `MemoryKeychainBackend`. The real macOS build also imports PyObjC Security.framework from the ad-hoc-signed bundle. With `HEARTH_NB_KEYCHAIN_DATA_PROTECTION=1`, the host must raise `-34018` for missing entitlements. The fixture rejects Keychain item calls and checks that the DP read raises even with a synthetic `.env` fallback loaded.
+
+Successful DP operations require a real Apple-signed `HearthNBHost` with a `keychain-access-groups` entitlement and a matching provisioning profile. On a signed Mac test installation, verify that real DP `SecItem*` operations succeed with a synthetic item, the LaunchAgent reads the item in the background after reboot and first unlock, and `--remove-everything` wipes live Hearth DP Keychain items. Use a disposable test installation for the uninstall check.
 
 ## API (never logs values)
 
@@ -47,42 +53,16 @@ delete_secret(GOOGLE_OAUTH_SERVICE, "refresh")
 
 Tests use `memory_keychain_backend()` via `set_backend_for_tests()` (pytest only).
 
-## Manual LaunchAgent read check (macOS)
+## Run the isolated login-Keychain probe (macOS)
 
-Use **synthetic** values only; do not read or print production `com.hearth.*`, Telegram, or Tavily items.
+Install `hearth-nb[dev,macos]` in the Python environment used for the probe. Set `HEARTH_NB_PYTHON` to select the interpreter for both operations.
 
-1. Install macOS deps: `pip install -e "hearth-nb[macos]"` (same venv `com.hearth.nb` uses).
-2. Store a probe (replace account suffix):
+```bash
+HEARTH_NB_PYTHON=/path/to/venv-nb/bin/python HEARTH_KEYCHAIN_LIVE=1 \
+  bash scripts/hearth-nb-keychain-live-probe.sh
+```
 
-   ```bash
-   NB_PY=~/path/to/venv-nb/bin/python
-   "$NB_PY" -c '
-   from hearth_nb.keychain import GOOGLE_OAUTH_SERVICE, set_secret
-   set_secret(GOOGLE_OAUTH_SERVICE, "launchd-probe-synthetic", "probe-not-a-real-token")
-   '
-   ```
-
-3. Read with the **same** `$NB_PY` (simulates LaunchAgent):
-
-   ```bash
-   "$NB_PY" -c '
-   from hearth_nb.keychain import GOOGLE_OAUTH_SERVICE, get_secret
-   v = get_secret(GOOGLE_OAUTH_SERVICE, "launchd-probe-synthetic")
-   assert v == "probe-not-a-real-token", "unexpected"
-   print("launchd-style read OK (value not printed)")
-   '
-   ```
-
-4. Delete the probe:
-
-   ```bash
-   "$NB_PY" -c '
-   from hearth_nb.keychain import GOOGLE_OAUTH_SERVICE, delete_secret
-   delete_secret(GOOGLE_OAUTH_SERVICE, "launchd-probe-synthetic")
-   '
-   ```
-
-5. Optional: after `bash scripts/hearth-sync-nb-launch-agent.sh`, run step 3 again from the plist’s `ProgramArguments` python path without Keychain UI.
+The probe uses synthetic values and a temporary data directory. It rejects a `TMPDIR` inside a production Hearth data directory, including the directory saved in the `com.hearth.nb` LaunchAgent plist. The launcher reads the plist without modifying it and stops if an existing plist cannot be read safely. If the launcher itself receives `SIGKILL`, any residual files are isolated from the LaunchAgent data directory.
 
 ## Follow-ups (out of scope for HEA-258 prerequisite B)
 
