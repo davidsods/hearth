@@ -312,6 +312,7 @@ def test_live_actions_require_confirmation_or_refuse_before_dispatch(action_site
             monkeypatch.setattr(backend, "perform_action", perform_action)
             try:
                 for tool, args in cases:
+                    begin_browser_turn(f"Open {page.url}")
                     target = args["target"]
                     snapshot = await backend.action_snapshot(target)
                     assert snapshot is not None and not snapshot.inert_document, target
@@ -321,13 +322,18 @@ def test_live_actions_require_confirmation_or_refuse_before_dispatch(action_site
                         assert classify_action(attested, "click", target) == "needs_confirm", target
                     result = await tool.execute_with_gate(gate, _CHAT, args)
                     perform_action.assert_not_called()
-                    assert str(result).startswith("APPROVAL_REQUIRED"), (target, result)
-                    assert gate.get_pending(_CHAT) is not None, target
+                    if tool.kind == "submit" or snapshot.elements[0].tag == "a":
+                        assert result.is_error and "on the website" in result
+                        assert gate.get_pending(_CHAT) is None
+                    else:
+                        assert str(result).startswith("APPROVAL_REQUIRED"), (target, result)
+                        assert gate.get_pending(_CHAT) is not None, target
                     assert await state() == before, target
                     assert not navigations and not requests, target
                     assert action_site.hits == {("GET", "/actions"): 1}, target
                     gate.clear(_CHAT)
 
+                begin_browser_turn(f"Open {page.url}")
                 missing = await BrowserClickTool().execute_with_gate(gate, _CHAT, {"target": "#unknown"})
                 perform_action.assert_not_called()
                 assert missing.is_error and str(missing) == ACTION_REFUSAL

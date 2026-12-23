@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import tempfile
 from pathlib import Path
+from threading import Timer
 
 
 def new_ephemeral_browser_profile_dir() -> Path:
@@ -15,10 +17,25 @@ def new_ephemeral_browser_profile_dir() -> Path:
     return path
 
 
-def remove_ephemeral_browser_profile_dir(path: Path | None) -> None:
+def remove_ephemeral_browser_profile_dir(path: Path | None) -> bool:
     if path is None:
-        return
-    try:
-        shutil.rmtree(path, ignore_errors=True)
-    except OSError:
-        pass
+        return True
+    for _ in range(2):
+        try:
+            shutil.rmtree(path)
+            return True
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and not path.exists():
+                return True
+            logging.getLogger(__name__).warning("Could not remove temporary browser profile %s: %s", path, exc)
+    return False
+
+
+def retry_profile_removal(path: Path, delay: float = 1) -> None:
+    def retry() -> None:
+        if not remove_ephemeral_browser_profile_dir(path):
+            retry_profile_removal(path, min(delay * 2, 60))
+
+    timer = Timer(delay, retry)
+    timer.daemon = True  # Keep only the path alive, independently of the turn and its event loop.
+    timer.start()

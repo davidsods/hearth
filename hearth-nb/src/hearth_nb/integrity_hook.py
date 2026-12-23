@@ -9,6 +9,8 @@ from nanobot.agent.hook import AgentHook, AgentHookContext
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
+from hearth_nb.browser.handoff import secret_request_step
+from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.research_url_policy import normalize_research_url
 from hearth_nb.secret_redaction import redact_secrets
@@ -141,7 +143,12 @@ class HearthIntegrityHook(AgentHook):
         response = getattr(context, "response", None)
         if response is not None and getattr(response, "should_execute_tools", False):
             return content
-        if self._goal_save_tool is not None:
+        scope = browser_host_scope()
+        if scope is not None and (incomplete := scope.incomplete_reply()):
+            finalized = incomplete
+        elif scope is not None and (step := secret_request_step(content or "")):
+            finalized = scope.stop(scope.last_page, step) if scope.last_page else step
+        elif self._goal_save_tool is not None:
             finalized = self.goal_save_reply()
         else:
             if not content:

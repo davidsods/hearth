@@ -1,6 +1,7 @@
 """Only authenticated Telegram confirmations may claim a browser plan."""
 
 import asyncio
+from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -9,8 +10,8 @@ import pytest
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, _TELEGRAM_REPLY_IDS, resolve_approval_reply
 from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED, _BROWSER_PLANS
 from hearth_nb_dev.eval.action_fixture import action_fixture_snapshot, telegram_approval_proof
-from hearth_nb.browser.actions import BrowserClickTool, BrowserSubmitTool
-from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
+from hearth_nb.browser.actions import BrowserClickTool
+from hearth_nb.browser.runtime import close_browser_turn_session, hold_browser_session, set_browser_session, take_browser_session
 from hearth_nb.channels import telegram
 from hearth_nb.channels.telegram_batching import merge_inbound_messages
 from hearth_nb.tools.gated import ApprovalGatedTool
@@ -38,7 +39,8 @@ async def deliver(text, channel, *, message_id=50, **metadata):
 
 async def delivered_plan(gate, *, receipt=10, path="apply", outcome=True, link=False):
     element = {
-        "target": "#form", "tag": "form", "form": {"action_url": f"https://actions.example/{path}", "method": "POST"},
+        "target": "#form", "tag": "input", "attrs": [["type", "checkbox"]],
+        "form": {"action_url": f"https://actions.example/{path}", "method": "POST"},
     }
     if link:
         element = {"target": "#form", "tag": "a", "navigation_url": f"https://actions.example/{path}"}
@@ -47,8 +49,16 @@ async def delivered_plan(gate, *, receipt=10, path="apply", outcome=True, link=F
                               perform_action=AsyncMock(return_value=outcome), close=AsyncMock())
     set_browser_session(backend)
     with telegram_approval_proof(SENDER, (1, None)):
-        tool = BrowserClickTool() if link else BrowserSubmitTool()
-        result = await ApprovalGatedTool(tool, gate=gate, chat_id=CHAT).execute(target="#form")
+        if link:
+            result = gate.request(
+                CHAT, action_type="browser_click", impact=ImpactTag.OUTBOUND, user_id=SENDER,
+                summary="Legacy link approval", payload={}, private_plan={
+                    "kind": "click", "args": {"target": "#form"}, "snapshot": asdict(snapshot), "link": True,
+                },
+            )
+            hold_browser_session((CHAT, SENDER), backend)
+        else:
+            result = await ApprovalGatedTool(BrowserClickTool(), gate=gate, chat_id=CHAT).execute(target="#form")
     await close_browser_turn_session()
     assert "I need your approval" in result
     approval_id = gate.get_pending(CHAT).action_id
@@ -278,28 +288,28 @@ def test_sqlite_records_the_actual_browser_outcome(gate, outcome, expected):
     asyncio.run(flow())
 
 
-def test_successful_link_request_does_not_leave_an_old_page_in_session(gate):
+def test_legacy_link_approval_hands_off_and_closes_session(gate):
     async def flow():
         channel = SimpleNamespace(send=AsyncMock())
         approval_id, backend = await delivered_plan(gate, link=True)
         await deliver(f"yes:{approval_id}", channel)
-        backend.perform_action.assert_awaited_once()
+        backend.perform_action.assert_not_awaited()
         backend.close.assert_awaited_once()
         assert take_browser_session((CHAT, SENDER)) is None
-        assert "Link request succeeded" in channel.send.await_args.args[0].content
+        assert "activate the link yourself" in channel.send.await_args.args[0].content
         assert "Browser action completed" not in channel.send.await_args.args[0].content
 
     asyncio.run(flow())
 
 
-def test_sqlite_records_completion_even_if_browser_cleanup_is_cancelled(gate):
+def test_sqlite_records_link_handoff_even_if_browser_cleanup_is_cancelled(gate):
     async def flow():
         channel = SimpleNamespace(send=AsyncMock())
-        approval_id, backend = await delivered_plan(gate)
+        approval_id, backend = await delivered_plan(gate, link=True)
         backend.close.side_effect = asyncio.CancelledError
         with pytest.raises(asyncio.CancelledError):
             await deliver(f"yes:{approval_id}", channel)
-        assert gate._approval_row_by_id(approval_id).outcome_message == "Browser action completed."
-        backend.perform_action.assert_awaited_once()
+        assert "activate the link yourself" in gate._approval_row_by_id(approval_id).outcome_message
+        backend.perform_action.assert_not_awaited()
 
     asyncio.run(flow())

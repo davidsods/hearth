@@ -123,7 +123,8 @@ def test_page_mutation_requires_active_grant_and_cannot_use_read_scope(control, 
         backend._context = SimpleNamespace(route=AsyncMock(), route_web_socket=AsyncMock())
         await backend._install_route_policy()
         route_callback = backend._context.route.await_args.args[1]
-        facts = {"page": url, "tag": "input", "attrs": [["type", control]], "label": "", "href": None, "form": None}
+        facts = {"page": url, "html": '<input id="target">', "tag": "input", "attrs": [["type", control]],
+                 "label": "", "href": None, "form": None}
 
         async def evaluate(script, args):
             if "kind" not in args:

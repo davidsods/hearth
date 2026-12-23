@@ -40,6 +40,7 @@ class HearthAgentRunner(AgentRunner):
     async def run(self, spec: AgentRunSpec) -> AgentRunResult:
         scope = browser_host_scope()
         if scope is not None:
+            scope.model_navigation = True
             scope.tool_result_bucket = (
                 spec.workspace / TOOL_RESULTS_DIR / safe_tool_result_filename(spec.session_key or "default")
                 if spec.workspace is not None else None
@@ -52,9 +53,11 @@ class HearthAgentRunner(AgentRunner):
         self, spec: AgentRunSpec, state: ModelRequestState, kwargs: dict[str, Any],
         *, record_timing: Callable[[LLMResponse], None] | None = None,
     ) -> LLMResponse:
+        scope = browser_host_scope()
+        if scope is not None and scope.handoff:
+            return LLMResponse(scope.handoff)
         response = await super()._invoke_model(spec, state, kwargs, record_timing=record_timing)
         # The prepared provider input excludes duplicates and offloaded results.
-        scope = browser_host_scope()
         if scope is not None and response.finish_reason != "error":
             scope.confirm_link_listings(kwargs["messages"])
         return response
@@ -130,12 +133,13 @@ class AgentLoopHandler:
         # HEA-241 refactor briefly dropped that import from app.py while HearthOllamaProvider
         # still called it → NameError in nanobot → byte heuristic (~4459) vs ~1100 real tokens
         # and ContextWindowExceededError at 3072. Restored import in app.py; no budget change.
+        browser_scope = browser_host_scope() if runner_type is HearthAgentRunner else None
         spec = AgentRunSpec(
             initial_messages=messages,
             tools=registry,
             runtime=runtime,
-            max_iterations=6,
-            max_tool_result_chars=4000,
+            max_iterations=12 if runner_type is HearthAgentRunner else 6,
+            max_tool_result_chars=2400 if browser_scope and browser_scope.actions_enabled else 4000,
             hook=hook,
             consolidate_history=_keep_history,
             workspace=ctx.config.workspace_path,
@@ -238,6 +242,10 @@ class AgentLoopHandler:
             await cleanup_agent_loop_turn(ctx, cancellation=cancellation)
 
         assert result is not None
+        if browser_scope and (incomplete := browser_scope.incomplete_reply()) and not state.finalized:
+            result.final_content = incomplete
+            if ctx.channel_deliveries is not None:
+                ctx.channel_deliveries.append(incomplete)
         goal_save_tool = ctx.handler_notes.get("goal_save_tool")
         if goal_save_tool is not None:
             # Iteration limits and provider errors can skip the finalization hook.
@@ -299,7 +307,9 @@ class AgentLoopHandler:
                     state=state,
                     doc_view=ctx.doc_view,
                     file_context=ctx.file_context,
-                    carry_untrusted=saw_untrusted_history,
+                    carry_untrusted=saw_untrusted_history or any(
+                        obs.final_url for obs in state.page_observations
+                    ),
                     redact_send_history=send_history_redact,
                 )
             if result.error:

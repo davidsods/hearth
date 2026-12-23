@@ -32,6 +32,7 @@ from hearth_nb.browser.evidence import (
     visible_char_count,
 )
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
+from hearth_nb.browser.handoff import PageControls, navigation_barrier, page_barrier, safe_browser_url
 from hearth_nb.browser.runtime import (
     browser_host_scope,
     browser_session,
@@ -41,6 +42,7 @@ from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({
@@ -178,21 +180,46 @@ async def _execute_page_tool(
     try:
         if not nb_browser_enabled():
             return ToolResult(browser_disabled_message())
+        if scheduled_run_active():
+            return ToolResult.error("TOOL_ERROR: Browser tools require an interactive turn.")
         if scope is None:
             return ToolResult("TOOL_ERROR: browser turn was not initialized")
+        if scope.handoff:
+            return ToolResult.error(scope.handoff)
         session = browser_session()
         if session is None:
             session = await get_browser_backend()
             set_browser_session(session)
+        previous = scope.last_page
+        if scope.actions_enabled and tool == "browser_read" and previous and session.page is None:
+            # Recover the exact approved URL without showing its private query to the model.
+            url = previous
+        if url and scope.may_open_url(url)[0]:
+            labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
+            if step := navigation_barrier(url, labels):
+                return ToolResult.error(scope.stop(url, step))
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
             state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
         observation = acquired
         if not isinstance(state, str):
             observation = replace(observation, page_title=state.title)
+        if scope.handoff:
+            return ToolResult.error(scope.handoff)
         if isinstance(state, str):
+            if scope.actions_enabled and url and acquired.outcome == "failed":
+                scope.failure = f"I could not open {safe_browser_url(url)}."
+                recovery = " Use browser_read to recover the last page and see its current links." if previous else ""
+                return ToolResult.error(f"TOOL_ERROR: {scope.failure}{recovery}")
+            if scope.actions_enabled and url is None and previous and session.page is None:
+                scope.failure = scope.failure or "The current browser page is no longer available."
+                return ToolResult.error(f"TOOL_ERROR: {scope.failure} Reopen {safe_browser_url(previous)} to recover.")
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)
+        if step := page_barrier(state.url, state.html, state.text):
+            return ToolResult.error(scope.stop(state.url, step))
+        if url and url != previous:
+            scope.failure = ""
 
         if tool == "browser_find_links":
             if state.links is None:
@@ -213,7 +240,11 @@ async def _execute_page_tool(
 
         body, link_count = None, 0
         if tool == "browser_read":
-            body, link_count = _list_page_links(state, scope, text=sanitize_document_text(state.text))
+            reading = sanitize_document_text(state.text)
+            targets = PageControls(state.html).targets if scope.actions_enabled else []
+            if targets:
+                raw_text = reading = reading + "\n\nControls:\n" + "\n".join(targets[:8])
+            body, link_count = _list_page_links(state, scope, text=reading)
         if body is None:
             body = wrap_browser_page_for_tool(state.url, raw_text)
         opened_prefix = ""

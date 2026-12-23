@@ -21,7 +21,6 @@ from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.approvals import NO_PATTERNS, YES_PATTERNS, ImpactTag
-from hearth_nb.tools.registry import assert_registry_wrapped, wrap_tool
 from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
 
 # Hand-listed on purpose. Several writes (add_note, add_reminder, save_preference, ...) carry no
@@ -113,6 +112,8 @@ class ScheduledRunGate:
 
 def build_scheduled_registry(pool: Iterable[Tool], gate: ScheduledRunGate, chat_id: str) -> ToolRegistry:
     """Registry of allowlisted reads plus holdable writes; everything else is dropped."""
+    from hearth_nb.tools.registry import assert_registry_wrapped, wrap_tool
+
     registry = ToolRegistry()
     for tool in pool:
         if tool.name.startswith("browser_"):
