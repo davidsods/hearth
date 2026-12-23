@@ -63,6 +63,11 @@ def browser_display_url(url: str | None) -> str:
     return prefix + authority + _DISPLAY_URL_CUT.split(text, maxsplit=1)[0]
 
 
+def safe_browser_url(url: str) -> str:
+    safe = sanitize_document_text(browser_display_url(url))
+    return safe if safe.startswith(("http://", "https://")) else "[page URL unavailable]"
+
+
 def _scheme_relative_token_end(text: str, start: int, in_parens: bool, in_brackets: bool) -> int:
     """End of the single-line token, respecting balanced Markdown ")" and enclosing "]"."""
     depth = 0

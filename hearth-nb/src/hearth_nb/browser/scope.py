@@ -10,6 +10,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import idna
 
+from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import PageObservation
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
@@ -33,6 +34,12 @@ _PROHIBITION = re.compile(
     r"|refuse[sd]?|decline[sd]?|cannot|unable|prohibit(?:s|ed|ion)?|off(?:\s+|-)limits)\b|n't\b"
 )
 _UNIT_BREAK = re.compile(r"[.!;…]+")
+_LOCAL_ACTION = re.compile(
+    r'(?P<lead>^|[.!?]\s+|\b(?:and|then)\s+)(?:browser_)?(?P<kind>click|(?P<fill>fill)) (?P<target>#[A-Za-z][A-Za-z0-9_-]{0,63})'
+    r'(?(fill) with "(?P<value>[^"\n]*)")(?=\s*(?:[.,;]|$|(?:and|then)\b))',
+    re.IGNORECASE,
+)
+_EditKey = tuple[str, str, str, str | None]
 
 _INTENT_PREFIX = re.compile(
     r"(?:(?:please|now|then|ok|okay|first|next|finally|go ahead and"
@@ -47,6 +54,10 @@ _QUOTED_LABEL = r"""(?:"[^"]{1,80}"|'[^']{1,80}'|“[^”]{1,80}”)"""
 # A fixed set of link descriptors keeps a different noun phrase from becoming a lookup.
 _LINK_DESCRIPTOR = rf"(?:docs|documentation|pricing|partner|open source|step (?:one|two|three)|{_QUOTED_LABEL})"
 _LINK_QUALIFIERS = rf"(?:{_LINK_DETERMINER} (?:{_LINK_ORDINAL} )?|{_LINK_ORDINAL} )(?:{_LINK_DESCRIPTOR} )?"
+_NAMED_LINK_FOLLOW = re.compile(rf"\b{_FOLLOW_VERB} (?:{_LINK_QUALIFIERS})?links?\b", re.I)
+_POSITIONED_FOLLOW = re.compile(rf"\b{_FOLLOW_VERB} (?:{_LINK_DETERMINER} )?({_LINK_ORDINAL})\b", re.I)
+_LINK_POSITIONS = dict(zip(("first", "1st", "second", "2nd", "third", "3rd", "fourth", "4th",
+                            "fifth", "5th", "last"), (1, 1, 2, 2, 3, 3, 4, 4, 5, 5, -1)))
 _PAGE_LOCATION = (
     r"(?:\0|(?:the|this|that) (?:page|site|article|post|email)"
     r"|(?:the|your) browser"
@@ -80,6 +91,7 @@ _INTENT_ACTION = re.compile(
     r"|(?:(?:run|use|call) )?browser_[a-z_]+"
     r"|use only the read-only browser tools \(browser_open, browser_find_links, browser_read\)"
     r"|(?:read|summarize) (?:the (?:page|article)|it|them)"
+    rf"|compare (?:what you find|(?:the )?{_TOPIC})"
     r"|thanks|thank you|hi|hello"
     r"|(?:tell me|let me know|report back with|reply with) (?:what (?:you see|you find|you found|it says|the page says)"
     r"|the (?:(?:product|verification|page|link|final) )?(?:title|summary|result|results|answer|heading|price|token|url)"
@@ -118,7 +130,7 @@ def _mask_intent_address(match: re.Match[str]) -> str:
     return "\0" + match[0][len(address):]
 
 
-def user_turn_requests_link_follow(text: str) -> bool:
+def user_turn_requests_link_follow(text: str, *, allow_fill: bool = False) -> bool:
     """Grant link-follow intent only when the whole turn parses as allowed actions."""
     body = (text or "").replace("\r\n", "\n").replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION)
     if "\0" in body or _NON_PLAIN_TEXT.search(body):
@@ -127,6 +139,9 @@ def user_turn_requests_link_follow(text: str) -> bool:
     masked = _INTENT_ADDRESS.sub(_mask_intent_address, body.lower())
     if "?" in masked or _PROHIBITION.search(masked):
         return False
+    if allow_fill:
+        masked = re.sub(rf"\bfill(?: (?:in|out))?(?: (?:the|this) form)?(?=$|[.!;…\n]|{_ACTION_JOIN.pattern})",
+                        "browser_fill", masked)
 
     found_follow = False
     previous_lookup = None
@@ -224,7 +239,37 @@ class BrowserHostScope:
         # the calling tool. Prefetch reads the filtering signal acquisition recorded.
         self.page_acquisitions: list[PageObservation] = []
         self._user_hosts = hosts_named_in_user_turn(user_turn_text)
-        self._follow_intent = user_turn_requests_link_follow(user_turn_text)
+        self._user_urls = {navigation_url(m["url"].rstrip(".,);")) for m in
+                           _USER_HOST.finditer(user_turn_text) if m["url"]}
+        from hearth_nb.flags import nb_browser_actions_enabled
+
+        self.actions_enabled = nb_browser_actions_enabled()
+        self._follow_intent = user_turn_requests_link_follow(
+            _LOCAL_ACTION.sub(r"\g<lead>browser_\g<kind>", user_turn_text), allow_fill=self.actions_enabled,
+        )
+        self.model_navigation = False
+        plain = not (_NON_PLAIN_TEXT.search(user_turn_text) or _PROHIBITION.search(_USER_HOST.sub("", user_turn_text).lower()))
+        self.follow_requested = self._follow_intent or (plain and bool(_NAMED_LINK_FOLLOW.search(user_turn_text)))
+        # Integer origins refer to a position on the source page. Zero means any followed link.
+        self._local_actions: set[tuple[str | int, str, str, str | None]] = set()
+        page: str | int = ""
+        start = 0
+        for edit in _LOCAL_ACTION.finditer(user_turn_text if plain else ""):
+            context = user_turn_text[start:edit.start()].rstrip(" ,;")
+            for match in _USER_HOST.finditer(context):
+                if match["url"]:
+                    page = navigation_url(match["url"].rstrip(".,);"))
+            if follow := _NAMED_LINK_FOLLOW.search(context):
+                ordinal = _POSITIONED_FOLLOW.match(follow[0])
+                page = _LINK_POSITIONS.get(ordinal[1].lower(), 0) if ordinal else 0
+            elif user_turn_requests_link_follow(context):
+                page = 0
+            self._local_actions.add((page, edit["kind"].lower(), edit["target"], edit["value"]))
+            start = edit.end()
+        self.last_page = ""
+        self.completed_actions: list[str] = []
+        self.edits: dict[_EditKey, bool] = {}
+        self.failure = ""
         self._opened_hosts: set[str] = set()
         self._redirect_hosts: set[str] = set()
         self._link_navigation = False
@@ -232,19 +277,56 @@ class BrowserHostScope:
         self._nav_host: str | None = None
         self._document_url = ""
         self._page_url = ""
+        self._followed_positions: tuple[int, ...] = ()
         self._page_links: frozenset[str] = frozenset()
         self._shown: set[str] = set()
-        self._pending_listings: dict[str, frozenset[str]] = {}
+        self._shown_order: tuple[str, ...] = ()
+        self._pending_listings: dict[str, tuple[str, ...]] = {}
 
-    def note_page(self, url: str, hrefs: Iterable[str]) -> None:
+    def note_page(self, url: str, hrefs: Iterable[str], *, followed: tuple[int, ...] = ()) -> None:
+        if url:
+            self.last_page = url
         self._page_url = url
+        self._followed_positions = followed
         self._page_links = frozenset(hrefs)
         self._shown.clear()
+        self._shown_order = ()
         self._pending_listings.clear()
+
+    def local_edit_key(self, url: str, kind: str, target: str, value: str | None) -> _EditKey | None:
+        page = navigation_url(url)
+        if not page or page != navigation_url(self._page_url):
+            return None
+        visit = next((obs for obs in reversed(self.page_acquisitions) if obs.tool == "browser_open" and obs.final_url), None)
+        requested = navigation_url(visit.requested_url) if visit and navigation_url(visit.final_url or "") == page else page
+        key = page, kind, target, value
+        for origin in (requested, "", *self._followed_positions):
+            candidate = origin, kind, target, value
+            if key not in self._local_actions and candidate in self._local_actions:
+                self._local_actions.remove(candidate)
+                self._local_actions.add(key)
+        return key if key in self._local_actions else None
+
+    def edit_target_named(self, kind: str) -> bool:
+        return any(action == kind for _, action, _, _ in self._local_actions)
+
+    def note_local_action(self, key: _EditKey) -> None:
+        self.edits[key] = True
+        self.completed_actions.append("Filled a field locally" if key[1] == "fill" else "Changed a selection locally")
+        self.failure = ""
+
+    def progress(self) -> str:
+        opened = dict.fromkeys(safe_browser_url(obs.final_url) for obs in self.page_acquisitions
+                               if obs.final_url and obs.tool == "browser_open")
+        steps = [*(f"Opened {url}" for url in opened), *self.completed_actions]
+        return "Completed steps:\n" + ("\n".join(f"- {step}" for step in steps) or "- None yet")
+
+    def incomplete_reply(self) -> str:
+        return f"{self.failure}\n\n{self.progress()}" if self.failure else ""
 
     def note_link_listing(self, page_url: str, hrefs: Iterable[str], result: str) -> None:
         if page_url == self._page_url:
-            self._pending_listings[result] = self._page_links.intersection(hrefs)
+            self._pending_listings[result] = tuple(href for href in hrefs if href in self._page_links)
 
     def confirm_link_listings(self, messages: Iterable[Mapping[str, object]]) -> None:
         """Match complete listing results by their nonce-bearing content."""
@@ -253,8 +335,9 @@ class BrowserHostScope:
         for message in messages:
             if message.get("role") == "tool" and message.get("name") in ("browser_read", "browser_find_links"):
                 content = message.get("content")
-                if isinstance(content, str):
-                    self._shown.update(self._pending_listings.get(content, ()))
+                if isinstance(content, str) and (listing := self._pending_listings.get(content)) is not None:
+                    self._shown.update(listing)
+                    self._shown_order = listing
         self._pending_listings.clear()
 
     def allowed_hosts(self) -> frozenset[str]:
@@ -265,6 +348,18 @@ class BrowserHostScope:
     def _within_host_cap(self, host: str) -> bool:
         return host in self._opened_hosts or len(self._opened_hosts) < MAX_BROWSER_HOSTS_PER_TURN
 
+    def is_followed_link(self, url: str) -> bool:
+        return self.follow_requested and url in self._shown
+
+    def followed_link_positions(self, url: str) -> tuple[int, ...]:
+        if not self.is_followed_link(url) or navigation_url(url) == navigation_url(self._page_url):
+            return ()
+        positions = [0]
+        for index, href in enumerate(self._shown_order):
+            if href == url:
+                positions.extend((index + 1, index - len(self._shown_order)))
+        return tuple(positions)
+
     def may_open_url(self, url: str, *, method: str = "GET") -> tuple[bool, str | None]:
         normalized = navigation_url(url)
         host = host_from_https_url(normalized)
@@ -274,6 +369,11 @@ class BrowserHostScope:
             return False, "TOOL_ERROR: browser requires an http(s) URL with a host"
         if not self._within_host_cap(host):
             return False, "TOOL_ERROR: browser exceeded the per-turn host limit"
+        if self.actions_enabled or self.model_navigation:
+            if normalized in self._user_urls or url == self.last_page:
+                return True, host
+            if not self.follow_requested or url not in self._shown:
+                return False, "TOOL_ERROR: use a URL the user gave or a link shown for the current page"
         if host in self._user_hosts:
             return True, host
         if normalized.startswith("https:") and (host in self._redirect_hosts or url == self._page_url):

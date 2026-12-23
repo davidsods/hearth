@@ -31,6 +31,7 @@ from hearth_nb.browser.route_policy import (
     dispatch_browser_route,
 )
 from hearth_nb.browser.runtime import (
+    _BROWSER_SCOPE,
     begin_browser_turn,
     browser_host_scope,
     browser_session,
@@ -51,7 +52,9 @@ from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 @pytest.fixture(autouse=True)
 def _reset_browser_backend() -> None:
     reset_browser_backend_for_tests()
+    token = _BROWSER_SCOPE.set(None)
     yield
+    _BROWSER_SCOPE.reset(token)
     reset_browser_backend_for_tests()
 
 
