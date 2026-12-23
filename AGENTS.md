@@ -93,6 +93,19 @@ High-conflict paths — coordinate with open PRs; **at most five open PRs** may 
 - `hearth-nb/src/hearth_nb/channels/telegram.py`
 - `hearth-nb/src/hearth_nb/eval/runner.py`
 
+## Test-bot lanes (multi-agent)
+
+When multiple agents run Telegram round-trip tests on David's Mac in parallel, use only your assigned bot lanes (full details in `~/hearth-workers/TEST-BOT-LANES.md`; never print or commit tokens):
+
+| Agent | Lanes | Bot handles | Env files |
+| --- | --- | --- | --- |
+| Pip (`rtpool`, `slots: 4`, `max_running_jobs: 3`) | `0–3` | `@hearth_test_davidsods_bot`, `@hearth_test_1..3_davidsods_bot` | `~/.hearth/test-bot.env`, `~/.hearth/test-bot-lane1..3.env` |
+| Dot (`agent:dot`) | `4–5` | `@hearth_test_4_davidsods_bot`, `@hearth_test_5_davidsods_bot` | `~/.hearth/test-bot-lane4..5.env` |
+| Duet (`agent:duet` / `agent:claude`) | `6–7` | `@hearth_test_6_davidsods_bot`, `@hearth_test_7_davidsods_bot` | `~/.hearth/test-bot-lane6..7.env` |
+
+- Pass your own assigned bot IDs/env files; do not collide on lane 0.
+- Respect the shared `telethon-session.lock` and keep total Mac Ollama concurrency at `<= 3`.
+
 ## Merge and CI
 
 Follow **[docs/merge-gate.md](docs/merge-gate.md)** for merge rules, required checks, Mac eval, Telegram round trips, and Linear status.
