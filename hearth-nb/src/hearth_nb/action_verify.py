@@ -680,7 +680,23 @@ def reply_claims_reminder_update(reply: str) -> bool:
 
 
 def reply_claims_calendar_write(reply: str) -> bool:
-    return _claim_present(reply, _CALENDAR_CLAIM)
+    for match in _CALENDAR_CLAIM.finditer(reply or ""):
+        window = reply[max(0, match.start() - 32) : match.start()]
+        if _NEG_PREFIX.search(window):
+            continue
+        # A directly embedded statement of uncertainty is not a booking
+        # assertion. Keep this local to the matched event clause; a second,
+        # affirmative calendar claim is still examined independently.
+        prefix = window.casefold().replace("’", "'")
+        if match.group(0).casefold() == "event is on your calendar" and any(
+            prefix.endswith(f"i {modal} {verb} {article}")
+            for modal in ("can't", "cannot")
+            for verb in ("confirm", "verify")
+            for article in ("the ", "that the ")
+        ):
+            continue
+        return True
+    return False
 
 
 def reply_claims_lookup_success(reply: str) -> bool:
@@ -807,15 +823,6 @@ def _honest(reply: str, kind: str) -> bool:
             "didn't update",
             "did not update",
             "nothing changed",
-        )
-    elif kind == "calendar":
-        markers = (
-            "didn't add",
-            "nothing was created",
-            "isn't wired",
-            "can't read your calendar",
-            "can't",
-            "cannot",
         )
     elif kind == "list":
         markers = (
@@ -1676,7 +1683,9 @@ def verify_claimed_actions(
         (_bare_done(text) or _claim_present(text, _CALENDAR_ACTION_CLAIM))
         and _user_wants_calendar_write(user_text)
     )
-    if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
+    # Claim matching already checks local negation. A separate refusal in the
+    # reply cannot serve as evidence for an affirmative booking claim.
+    if calendar_claimed and not calendar_ok:
         msg, cause = calendar_failure_reply(tool_results)
         corrections.append(("calendar", msg, cause))
 
