@@ -88,6 +88,7 @@ from hearth_nb.eval_draft import telegram_badreply_reply
 from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 from hearth_nb.test_bot_token import verify_test_bot_token
+from hearth_nb.tools.apple_notes_write import PREVIEW_UNAVAILABLE, notes_approval_fits
 from hearth_nb.traces_cli import telegram_traces_reply
 from hearth_nb.why_command import WHY_TURN_LABEL, telegram_why_reply, why_enabled
 from hearth_nb.channels.telegram_progress import (
@@ -296,9 +297,19 @@ async def _send_recording_calendar_confirms(
     pending: PendingAction | None = None,
     user_id: str = "",
     reshow: bool = False,
-) -> list[int]:
+) -> list[int] | None:
     """Return HEA-351 receipts and save any keyboard-free targets for typed replies."""
     gate = _TELEGRAM_DELIVERY_GATE.get()
+    if pending and pending.action_type == APPLE_NOTES_WRITE_ACTION:
+        fallback = msg.buttons if msg.buttons and not getattr(getattr(channel, "config", None), "inline_keyboards", True) else None
+        shows_prompt = (prompt := pending.payload.get("confirm_prompt")) and prompt in msg.content
+        fits = not shows_prompt or notes_approval_fits(msg.content, fallback)
+        if not fits or not (shows_prompt or pending.payload.get("confirm_delivered_at")):
+            if not fits and gate is not None and not pending.payload.get("confirm_delivered_at"):
+                if (store := gate._approval_store_for(pending.action_type)) is not None:
+                    store.claim_for_deny(pending.action_id, chat_id=msg.chat_id, user_id=user_id)
+            await channel.send(replace(msg, content=msg.content if fits else PREVIEW_UNAVAILABLE, buttons=None))
+            return None
     prompt = ""
     if (
         gate is not None
@@ -883,7 +894,8 @@ class HearthTelegramChannel(TelegramChannel):
                 reprint_id = reply.approval_id if isinstance(reply, SendApprovalReshow) else None
                 gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
                 try:
-                    await self.send(OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply))
+                    outbound = OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
+                    await _send_recording_calendar_confirms(self, outbound, "", pending=gate.get_pending(str(chat_id)))
                 finally:
                     _TELEGRAM_DELIVERY_GATE.reset(gate_token)
                 if (matches_receipt and reprint_id != approval_id and reply != _FORGED_MESSAGE
@@ -1674,10 +1686,6 @@ async def _deliver_turn_body(
                 decision = present_shortcut_user_decision(decision)
             pending_for_confirm = None if approval_changed else gate.get_pending(chat_id)
             buttons = None if approval_changed else approval_reply_buttons(gate, chat_id)
-            if (pending_for_confirm and pending_for_confirm.action_type == APPLE_NOTES_WRITE_ACTION
-                    and not pending_for_confirm.payload.get("confirm_delivered_at")
-                    and pending_for_confirm.payload.get("confirm_prompt") != decision):
-                buttons = None
             confirm_approval_id = (
                 str(pending_for_confirm.action_id) if pending_for_confirm else ""
             )
@@ -1713,7 +1721,7 @@ async def _deliver_turn_body(
                 return
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-            if not forwarded and not send_confirm and not approval_changed:
+            if calendar_ids is not None and not forwarded and not send_confirm and not approval_changed:
                 mark_confirm_delivered_after_send(
                     gate,
                     chat_id,
@@ -1850,7 +1858,7 @@ async def _deliver_turn_body(
     except Exception:
         logger.exception("telegram turn reply send failed")
         return
-    if approval_user_id and not forwarded and not send_confirm:
+    if calendar_ids is not None and approval_user_id and not forwarded and not send_confirm:
         mark_confirm_delivered_after_send(
             gate,
             chat_id,

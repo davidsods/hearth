@@ -12,7 +12,7 @@ from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.approvals import ApprovalGate, resolve_approval_reply
-from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
     ReminderTurnContext,
@@ -58,13 +58,12 @@ async def prepare_turn_context(
     set_turn_document_or_file_context(False)  # early returns below have no document/file context
     from hearth_nb.approvals import _FORGED_MESSAGE, _shortcut_confirm_reply, parse_bound_confirmation
     from hearth_nb.skills import loader as skill_loader
-    from hearth_nb.tools.apple_notes_write import notes_write_enabled, notes_write_request, request_notes_write
+    from hearth_nb.tools.apple_notes_write import FLAG as NOTES_WRITE_FLAG, notes_write_request, request_notes_write
 
-    write_request = None
-    if model_user_text is None and inbound_document_view is None and not uploaded_file_context:
-        write_request = notes_write_request(user_text)
+    text_turn = model_user_text is None and inbound_document_view is None and not uploaded_file_context
+    write_request = notes_write_request(user_text) if text_turn else None
     parsed_bound = parse_bound_confirmation(user_text)
-    bound_id = parsed_bound[1] if parsed_bound is not None else None
+    bound_id = parsed_bound and parsed_bound[1]
 
     history = (
         ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
@@ -86,8 +85,7 @@ async def prepare_turn_context(
             or persisted_approvals_enabled()
             or nb_send_enabled()
             or nb_browser_actions_enabled()
-            or notes_write_enabled()
-            or bound_id is not None
+            or flag_env_value(NOTES_WRITE_FLAG) or bound_id is not None
         ):
             from hearth_nb.channels.telegram_approvals import approval_gate_for
 
@@ -109,7 +107,7 @@ async def prepare_turn_context(
                 blocked_reply = "Approval requires a verified sender. I did not change the approval."
         if write_request is not None or browser_reply or bound_id is not None or (not user_id and parsed_bound is not None):
             redact_send_history = (
-                write_request is None and pending is not None and pending.action_type == "send_outbound_message"
+                pending is not None and pending.action_type == "send_outbound_message"
             )
             if not redact_send_history and not browser_reply and bound_id is not None:
                 bound_row = approval_gate._approval_row_by_id(bound_id)

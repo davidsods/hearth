@@ -6,7 +6,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -479,15 +479,152 @@ def test_telegram_buttons_can_approve_and_report_completed_notes_write(settings,
     assert notes.read_apple_note_text("trip-log") == {"text": "Original trip entry\nNew entry"}
 
 
-def test_preview_strips_bidi_controls_in_all_fields(settings):
+def test_preview_escapes_bidi_controls_in_all_fields(settings):
     controls = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
     trip = notes._TEST_NOTES_ROWS[0]
     trip.update({"folder": f"Trips{controls}", "title": f"Log{controls}", "id": f"trip-log{controls}"})
-    reply = chat(settings, f'Append to Apple note ID "trip-log{controls}": New{controls} entry')
+    body = f"Café{controls}\n" + r"literal \u202e"
+    reply = chat(settings, f'Append to Apple note ID "trip-log{controls}": {body}')
+    escaped = r"\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
     assert not any(control in reply for control in controls)
     assert all(field in reply for field in (
-        'Folder = "Trips"', 'Title = "Log"', 'Note ID = "trip-log"', 'Text = "New entry"',
+        f'Folder = "Trips{escaped}"', f'Title = "Log{escaped}"', f'Note ID = "trip-log{escaped}"',
+        rf'Text = "Café{escaped}\nliteral \\u202e"',
     ))
     pending = approval_gate_for(settings).get_pending("notes-chat")
+    for field in ("folder", "title", "note_id", "body"):
+        plain = pending.payload[field].translate(dict.fromkeys(map(ord, controls)))
+        assert write.notes_write_summary({**pending.payload, field: plain}) != pending.summary
+    assert trip["body"] == "Original trip entry"
     assert chat(settings, f"yes:{pending.action_id}") == "Appended to the Apple note."
-    assert trip["body"].endswith(f"New{controls} entry")
+    assert trip["body"] == f"Original trip entry\n{body}"
+
+
+def test_bidi_escapes_within_the_budget_preserve_the_note_body(settings, telegram_turn):
+    body = "\u202e" * 550
+    escaped = r"\u202e" * 550
+    reply = telegram_turn(f'Append to Apple note ID "trip-log": {body}')
+    assert f'Text = "{escaped}"' in reply
+    pending = approval_gate_for(settings).get_pending("notes-chat")
+    assert telegram_turn(f"yes:{pending.action_id}") == "Appended to the Apple note."
+    assert notes.read_apple_note_text("trip-log") == {"text": f"Original trip entry\n{body}"}
+
+
+@pytest.mark.parametrize("persisted", ["0", "1"])
+def test_telegram_shorter_notes_request_after_oversized_voice_preview(settings, monkeypatch, telegram_turn, persisted):
+    monkeypatch.setenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", persisted)
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
+    body = "\u202e" * 594
+    assert telegram_turn(
+        f'Append to Apple note ID "trip-log": {body}',
+        inbound_voice=True, voice_low_confidence=True, voice_heard_for_note="synthetic transcript " * 10,
+    ) == write.PREVIEW_UNAVAILABLE
+
+    reply = telegram_turn(APPEND)
+    pending = approval_gate_for(settings).get_pending("notes-chat")
+    assert 'Text = "New entry"' in reply
+    assert reply == pending.payload["confirm_prompt"]
+    assert pending.payload["confirm_delivered_at"]
+    assert notes.read_apple_note_text("trip-log") == {"text": "Original trip entry"}
+    assert telegram_turn(f"yes:{pending.action_id}") == "Appended to the Apple note."
+    assert notes.read_apple_note_text("trip-log") == {"text": "Original trip entry\nNew entry"}
+
+
+def test_telegram_oversized_notes_refusal_preserves_concurrent_approval(settings, monkeypatch, telegram_turn):
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
+    gate = approval_gate_for(settings)
+    store = gate._approval_store_for(write.APPLE_NOTES_WRITE_ACTION)
+    fits = telegram.notes_approval_fits
+
+    def check_after_replacement(text, buttons):
+        store.insert_pending(
+            tool="create_event", args={}, description="Synthetic calendar event", impact="outbound",
+            chat_id="notes-chat", user_id="owner", approval_id="calendar-replacement",
+        )
+        return fits(text, buttons)
+
+    monkeypatch.setattr(telegram, "notes_approval_fits", check_after_replacement)
+    body = "\u202e" * 594
+    assert telegram_turn(
+        f'Append to Apple note ID "trip-log": {body}',
+        inbound_voice=True, voice_low_confidence=True, voice_heard_for_note="synthetic transcript " * 10,
+    ) == write.PREVIEW_UNAVAILABLE
+    assert gate.get_pending("notes-chat").action_id == "calendar-replacement"
+
+
+@pytest.mark.parametrize(("char", "count", "voice", "inline", "fits"), [
+    ("\u202e", 594, False, True, True),
+    ("\u202e", 600, False, True, True),
+    ("\u202e", 594, True, True, False),  # 3,845 characters plus the transcript prefix.
+    ("\u202e", 580, True, True, True),
+    ("\u202e", 605, False, False, True),
+    ("\u202e", 610, False, False, False),
+    ("\u202e", 650, False, True, False),  # The escaped summary alone fits.
+    ("\u202e", 700, False, True, False),
+    ("‘", 650, False, True, False),
+    ("’", 650, False, True, False),
+])
+def test_telegram_approval_budget_counts_escaped_text(settings, monkeypatch, char, count, voice, inline, fits):
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
+    monkeypatch.setattr(telegram, "ensure_reminder_delivery", AsyncMock())
+    monkeypatch.setattr(telegram, "nb_telegram_progress_enabled", lambda: False)
+    channel = telegram.HearthTelegramChannel(
+        telegram.TelegramConfig(token="123456789:fake-token", inline_keyboards=inline, rich_messages=False),
+        telegram.MessageBus(), settings,
+    )
+    send_message = AsyncMock(return_value=SimpleNamespace(message_id=2))
+    channel._app = SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
+    channel._app_ready.set()
+    gate = approval_gate_for(settings)
+    store = gate._approval_store_for(write.APPLE_NOTES_WRITE_ACTION)
+    approval_id = "n" * 32
+    insert = store.insert_pending
+    insert_pending = Mock(side_effect=lambda **kwargs: insert(approval_id=approval_id, **kwargs))
+    monkeypatch.setattr(store, "insert_pending", insert_pending)
+
+    body = char * count
+    metadata = {"message_id": 1}
+    prefix = ""
+    if voice:
+        from hearth_nb.voice.telegram_voice import low_confidence_prefix
+
+        heard = "synthetic transcript " * 10
+        metadata.update(voice_low_confidence=True, inbound_voice=True, voice_heard_for_note=heard)
+        prefix = low_confidence_prefix(heard)
+    message = telegram.InboundMessage(
+        channel="telegram", chat_id="415", sender_id="owner",
+        content=f'Append to Apple note ID "trip-log": {body}', metadata=metadata,
+    )
+    asyncio.run(telegram.deliver_turn(channel, settings, "", message))
+    send_message.assert_awaited_once()
+    sent = send_message.await_args
+    reply = sent.kwargs["text"]
+    pending = gate.get_pending("415")
+    assert notes.read_apple_note_text("trip-log") == {"text": "Original trip entry"}
+    if fits:
+        assert pending is not None
+        fallback = "" if inline else f"\n\n[yes:{pending.action_id}]\n[no:{pending.action_id}]"
+        assert reply == prefix + pending.payload["confirm_prompt"] + fallback
+        assert pending.payload["confirm_delivered_at"]
+        assert (sent.kwargs.get("reply_markup") is not None) == inline
+        assert len(reply) <= 4000
+        escaped = r"\u202e" * count
+        assert f'Text = "{escaped}"' in reply
+    else:
+        assert "I couldn't show the full Apple Notes plan safely" in reply
+        assert sent.kwargs.get("reply_markup") is None
+        assert r"\u202e" not in reply
+        assert pending is None
+        if voice or not inline:
+            refused = store.get_by_id(approval_id)
+            assert refused.status == approvals_store.ApprovalStatus.DENIED.value
+            assert not refused.extra.get("confirm_delivered_at")
+            fallback = "" if inline else f"\n\n[yes:{approval_id}]\n[no:{approval_id}]"
+            assert len(prefix + refused.extra["confirm_prompt"] + fallback) > 4000
+            assert gate.handle_user_reply("415", f"yes:{approval_id}", user_id="owner") != "Appended to the Apple note."
+            assert gate.handle_approval_callback(
+                chat_id="415", user_id="owner", approved=True, approval_id=approval_id, message_id=2,
+            ) != "Appended to the Apple note."
+            assert notes.read_apple_note_text("trip-log") == {"text": "Original trip entry"}
+        else:
+            insert_pending.assert_not_called()

@@ -305,9 +305,8 @@ class ApprovalsStore:
         """Invalidate persisted-only approvals before saving a legacy request."""
         with self._lock, self._conn:
             self._supersede_browser(chat_id)
-            placeholders = ",".join("?" for _ in PERSISTED_ONLY_APPROVAL_TOOLS)
             self._conn.execute(
-                f"UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN ({placeholders})",
+                "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN (?,?,?,?)",
                 (
                     ApprovalStatus.DENIED.value,
                     str(chat_id),

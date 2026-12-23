@@ -1410,14 +1410,13 @@ class ApprovalGate:
             expected_approval_id = browser_id
         decision = parse_bound_confirmation(text)
         store = self._organize_store
-        if store is not None and not browser_id and decision is not None and not decision[0]:
-            cancel_id = decision[1] or expected_approval_id
-            if cancel_id and (pending is None or cancel_id != pending.action_id):
-                row = store.get_by_id(cancel_id)
-                if (row is not None and row.tool == APPLE_NOTES_WRITE_ACTION
-                        and row.chat_id == str(chat_id) and row.status != ApprovalStatus.PENDING.value):
-                    uid = str(user_id or current_approval_user_id(chat_id))
-                    return self._with_persisted_store(store, lambda: self._deny_row(row, user_id=uid))
+        cancel_id = (decision[1] or expected_approval_id) if decision and not decision[0] else None
+        if store is not None and not browser_id and cancel_id and (pending is None or cancel_id != pending.action_id):
+            row = store.get_by_id(cancel_id)
+            if (row is not None and row.tool == APPLE_NOTES_WRITE_ACTION
+                    and row.chat_id == str(chat_id) and row.status != ApprovalStatus.PENDING.value):
+                uid = str(user_id or current_approval_user_id(chat_id))
+                return self._with_persisted_store(store, lambda: self._deny_row(row, user_id=uid))
         if expected_approval_id is not None and (
             not expected_approval_id or pending is None or pending.action_id != expected_approval_id
         ):
@@ -1531,8 +1530,7 @@ class ApprovalGate:
                     row = self._organize_store.get_by_id(parsed[1])
                     if row is not None and row.tool == APPLE_NOTES_WRITE_ACTION:
                         return self._with_persisted_store(
-                            self._organize_store,
-                            lambda: self._persisted_handle_user_reply(chat_id, None, text, user_id=user_id),
+                            self._organize_store, lambda: self._persisted_handle_user_reply(chat_id, None, text, user_id=user_id),
                         )
                     if row is not None and row.tool == "send_outbound_message":
                         return _FORGED_MESSAGE
