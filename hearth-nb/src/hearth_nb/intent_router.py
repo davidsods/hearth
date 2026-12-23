@@ -87,6 +87,21 @@ _PUBLIC_WEB_PHRASE = re.compile(
 )
 
 
+def _public_freshness_question(text: str) -> bool:
+    """HEA-144: news/score/price style question with nothing private or negated in it."""
+    from hearth_nb.turn_policy import _IMPLICIT_WEB_FRESHNESS, _LOOK_UP_PRIVATE_TARGET
+
+    unquoted = _unquoted_lookup(text)
+    return bool(
+        _IMPLICIT_WEB_FRESHNESS.search(unquoted)
+        and not _LOOK_UP_PRIVATE_TARGET.search(unquoted)
+        and not _private_source_referenced(text)
+        and not _LOOKUP_NEGATED.search(unquoted)
+        and not _chat_redirect(text)
+        and not web_lookup_vetoed(text)
+    )
+
+
 def _private_source_referenced(text: str) -> bool:
     unquoted = _unquoted_lookup(text)
     return bool(_PRIVATE_SOURCE_REF.search(unquoted) or _PRIVATE_SOURCE_LOCATION.search(unquoted))
@@ -692,6 +707,15 @@ async def resolve_turn_route(
             if ollama_intent == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
                 if not _negated_lookup_left_to_model(stripped):
                     ollama_intent = det
+            if (
+                det == TurnIntent.WEB_RESEARCH
+                and ollama_intent == TurnIntent.QUESTION_NO_TOOLS
+                and _public_freshness_question(stripped)
+            ):
+                # HEA-144: a small router model answers "who won the most recent F1 race" from
+                # memory. The recheck is for private lookups; a public freshness question with no
+                # private hint stays on web_research.
+                ollama_intent = det
             if (ollama_intent or det) == TurnIntent.WEB_RESEARCH:
                 from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET
 
