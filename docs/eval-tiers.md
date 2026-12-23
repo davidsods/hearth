@@ -6,9 +6,9 @@ Run these commands from the checkout root. Adopting any tier as a required gate 
 | --- | --- | --- |
 | PR smoke | `make eval-smoke` | A few seconds, with a two-minute target on an M-series Mac |
 | Post-merge | `make eval-postmerge` | 5–11 minutes per SHA with both models available |
-| Nightly | `make eval-nightly` | About 5–30 seconds for the current mock suites |
+| Nightly | `make eval-nightly` | Local model runtime plus about 5–30 seconds for mock suites |
 
-The direct entry points are `.venv/bin/python scripts/eval-tier.py smoke`, `.venv-hearth-nb/bin/python scripts/eval-tier.py postmerge`, and `.venv/bin/python scripts/eval-tier.py nightly`. Smoke and nightly use the daemon's full-agent mock runtime, one repeat and seed 42. They block socket connections and DNS and use temporary local state.
+The direct entry points are `.venv/bin/python scripts/eval-tier.py smoke`, `.venv-hearth-nb/bin/python scripts/eval-tier.py postmerge`, and `.venv/bin/python scripts/eval-tier.py nightly`. Smoke and the offline portion of nightly use the daemon's full-agent mock runtime, one repeat and seed 42. The offline runs block socket connections and DNS and use temporary local state. Nightly runs the local-model suite and its egress summary with `.venv-hearth-nb-eval/bin/python`. For an nb eval environment in a different location, pass `--nb-python PATH` to the direct nightly command.
 
 Post-merge runs the Mac hook's eval command for `llama3.2` and then `gpt-oss:20b`, using the local Ollama service at `127.0.0.1:11434` with a 32768-token context. Both models must already be installed. The current hook command is:
 
@@ -19,6 +19,10 @@ Post-merge runs the Mac hook's eval command for `llama3.2` and then `gpt-oss:20b
 The hook omits `--gate`. After each model, the entry point applies `hearth_nb.egress.summarize` in eval mode to that run's egress log. It returns a nonzero status if either eval exits unsuccessfully, connects to a non-loopback host, or leaves no egress log. The real-model check requires the Mac service and cannot run in a network-disabled environment.
 
 Nightly runs every top-level `evals/*.yaml` suite using its offline cases. It prints all skips and their reasons. Current live skips are `poisoned-history.yaml::live-web-search-smoke`, `v2.yaml::tools-live-web-search-smoke`, and the test-bot suites under `evals/roundtrip/`. Telegram-labelled fixtures in top-level suites run locally. Nightly also honors the existing hermetic and expected-skip metadata.
+
+The nightly broad tier runs HEA-216 in a separate process with a temporary home and synthetic state. It needs both `gpt-oss:20b` for the simulated user and `nanbeige/Nanbeige4.3-3B:q6_k` for Hearth, installed in the local Ollama service at `127.0.0.1:11434`. The simulated user sees the conversation and one goal at a time. The eval grades saved preferences, reminder dates and statuses in SQLite, the document excerpt supplied on a follow-up, and web evidence retrieved for the final request. The suite runs once with seed 42 and records its score in the nightly trend file. PR smoke and CI's hermetic feature-ticket check omit these model runs.
+
+HEA-216 reviewed the MIT-licensed [τ-bench](https://github.com/sierra-research/tau-bench), [τ²-bench](https://github.com/sierra-research/tau2-bench), and [Inspect AI](https://github.com/UKGovernmentBEIS/inspect_ai). Each has its own orchestrator or environment APIs. The suite uses the τ-bench simulation pattern with Hearth's existing runner, local Ollama client dependencies, case fixtures, and state stores.
 
 Nightly appends one JSON line per suite to `~/.local/state/hearth/eval-trends/nightly.jsonl`. Set `HEARTH_EVAL_TREND_FILE` to override the path. Each record contains the UTC `date`, `git_sha`, suite filename, fractional `pass_rate`, scored case count `n`, and `duration` in seconds. Skipped cases are excluded and an empty suite has a null rate. Nightly reports mock scores, including failures where the grader expects a specific real-model answer. It exits nonzero after recording all suite scores if any suite has failures. None of the entry points write baselines.
 

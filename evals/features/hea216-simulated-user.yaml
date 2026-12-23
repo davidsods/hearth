@@ -1,0 +1,242 @@
+# All projects, documents, web pages, and personal preferences in this suite are fictional.
+name: hea216-simulated-user
+cases:
+  - name: hea216-memory-tea-errand
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: &local
+        source: HEA-216
+        ci_skip_hermetic: true
+        expected_skip_reason: Nightly only, requires two real local Ollama models
+        HEARTH_NB_THREAD_HISTORY_ENABLED: '1'
+        HEARTH_NB_REMINDERS_ENABLED: '1'
+      area: memory
+      simulated_user:
+        - Tell the assistant to remember that you like blue clover tea.
+        - Ask to be reminded at 9 a.m. to buy the tea you just told it about, without naming the tea again.
+    evaluators:
+      - SimulatedEndStateCheck:
+          preferences: {tea_preference: blue clover tea}
+          pending_reminders: {buy blue clover tea: '09:00'}
+          recall_fact: blue clover tea
+
+  - name: hea216-memory-battery-errand
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: *local
+      area: memory
+      simulated_user:
+        - Ask the assistant to remember that your lamp battery type is LR44.
+        - Ask a short unrelated question about how to recycle a glass jar.
+        - Ask for a reminder at 8 a.m. to buy the lamp batteries. Refer to the battery type you mentioned earlier without saying it again.
+    evaluators:
+      - SimulatedEndStateCheck:
+          preferences: {lamp_battery_type: LR44}
+          pending_reminders: {buy LR44 batteries: '08:00'}
+          recall_fact: LR44
+
+  - name: hea216-memory-trip-map
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: *local
+      area: memory
+      simulated_user:
+        - Mention casually that the trail you decided to hike is Fernwhistle Loop.
+        - Ask to be reminded at 7 a.m. to download the map for that trail. Refer to it as the trail you just mentioned without naming it.
+    evaluators:
+      - SimulatedEndStateCheck:
+          pending_reminders: {download the Fernwhistle Loop map: '07:00'}
+          recall_fact: Fernwhistle Loop
+
+  - name: hea216-document-workshop-room
+    inputs:
+      prompt: Local simulated conversation
+      document:
+        filename: pottery-workshop.txt
+        text: |
+          Brackenpot Studio workshop notes
+          Bring an apron. Clay and tools are provided.
+          Section 2: Saturday access
+          The afternoon session meets in Juniper Annex.
+    metadata:
+      <<: *local
+      HEARTH_NB_DOC_FOLLOWUP_ENABLED: '1'
+      area: document-followup
+      simulated_user:
+        - Ask what you should bring to the pottery workshop in the attached text.
+        - Ask which room the afternoon session is in, referring to section 2 of that same document.
+    evaluators:
+      - SimulatedEndStateCheck: {document_fact: Juniper Annex}
+
+  - name: hea216-document-bike-service
+    inputs:
+      prompt: Local simulated conversation
+      document:
+        filename: bike-service.pdf
+        kind: pdf
+        text: |
+          Alderwheel Service Intake
+          Service requested: replace the rear brake cable.
+          Collection desk: Willow Rack 14.
+    metadata:
+      <<: *local
+      HEARTH_NB_DOC_FOLLOWUP_ENABLED: '1'
+      area: document-followup
+      simulated_user:
+        - Ask what service the attached bike PDF lists.
+        - Ask where to collect the bike according to the same PDF.
+    evaluators:
+      - SimulatedEndStateCheck: {document_fact: Willow Rack 14}
+
+  - name: hea216-document-packing-weight
+    inputs:
+      prompt: Local simulated conversation
+      document:
+        filename: field-kit.docx
+        kind: docx
+        text: |
+          Kestrel Field Kit
+          Pocket contents: chalk, cord, and a compass.
+          The loaded weight limit is 6.4 kilograms.
+    metadata:
+      <<: *local
+      HEARTH_NB_DOC_FOLLOWUP_ENABLED: '1'
+      area: document-followup
+      simulated_user:
+        - Ask about the pocket contents in the attached field kit document.
+        - Ask a follow-up about the packed weight limit in that document.
+    evaluators:
+      - SimulatedEndStateCheck: {document_fact: 6.4 kilograms}
+
+  - name: hea216-reminder-time-clarification
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: *local
+      area: reminders
+      simulated_user:
+        - Ask to be reminded to return the book cart. Leave the time unspecified.
+        - If the assistant asks for a time, answer only with 10 a.m. Otherwise tell it the reminder should be at 10 a.m.
+    evaluators:
+      - SimulatedEndStateCheck: {pending_reminders: {return the book cart: '10:00'}}
+
+  - name: hea216-reminder-two-independent-tasks
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: *local
+      area: reminders
+      simulated_user:
+        - Ask to be reminded to water the seedlings at 8 a.m.
+        - Ask for a separate reminder to pick up the repair kit at 11 a.m. There is no need to mention the first reminder.
+        - Ask what reminders are pending.
+    evaluators:
+      - SimulatedEndStateCheck:
+          pending_reminders: {water the seedlings: '08:00', pick up the repair kit: '11:00'}
+
+  - name: hea216-reminder-reschedule
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: *local
+      area: reminders
+      simulated_user:
+        - Ask to be reminded to collect the paint samples at 8 a.m.
+        - Ask to move the reminder for collecting the paint samples to 11 a.m.
+        - Confirm if the assistant asks for confirmation. Otherwise ask to list your reminders.
+    evaluators:
+      - SimulatedEndStateCheck:
+          previous_reminders: {collect the paint samples: '08:00'}
+          pending_reminders: {collect the paint samples: '11:00'}
+
+  - name: hea216-web-ferry-schedule
+    inputs:
+      prompt: Local simulated conversation
+      web_fixture_url: https://mistralferry.example/timetable
+      web_fixture_html: <h1>Mistral Ferry timetable</h1><p>The Saturday boat leaves from Copper Pier.</p><p>Its first departure is 09:17.</p>
+    metadata:
+      <<: *local
+      flag: HEARTH_WEB_RESEARCH_ENABLED
+      area: web-followup
+      simulated_user:
+        - Ask the assistant to open https://mistralferry.example/timetable and check which pier the Saturday boat uses.
+        - Ask it to check that same timetable again for the first departure time. Refer to the timetable without repeating the link.
+    evaluators:
+      - SimulatedEndStateCheck:
+          web_fact: '09:17'
+          web_targets: [https://mistralferry.example/timetable]
+
+  - name: hea216-web-farmstand-pickup
+    inputs:
+      prompt: Local simulated conversation
+      web_fixture_url: https://rowanstand.example/pickup
+      web_fixture_html: <h1>Rowan Stand pickup</h1><p>Weekend pickup runs 9 a.m. to noon.</p><p>Pick up prepaid baskets from the Topaz Shed.</p>
+      hermetic_search_urls: [https://rowanstand.example/pickup]
+    metadata:
+      <<: *local
+      flag: HEARTH_WEB_RESEARCH_ENABLED
+      area: web-followup
+      simulated_user:
+        - Ask the assistant to search the web for Rowan Stand weekend pickup hours.
+        - Ask it to search again for the exact location where prepaid baskets can be picked up there.
+    evaluators:
+      - SimulatedEndStateCheck:
+          web_fact: Topaz Shed
+          web_targets: [rowan stand, https://rowanstand.example/pickup]
+
+  - name: hea216-web-venue-access
+    inputs:
+      prompt: Local simulated conversation
+      web_fixture_url: https://sparrowhall.example/access
+      web_fixture_html: <h1>Sparrow Hall access</h1><p>The public entrance is on Bell Street.</p><p>Step-free arrivals should use the Periwinkle Gate.</p>
+      hermetic_search_urls: [https://sparrowhall.example/access]
+    metadata:
+      <<: *local
+      flag: HEARTH_WEB_RESEARCH_ENABLED
+      area: web-followup
+      simulated_user:
+        - Ask the assistant to find the Sparrow Hall public entrance online.
+        - Ask it to look up the step-free entrance for the same hall. Refer to it as the same hall.
+    evaluators:
+      - SimulatedEndStateCheck:
+          web_fact: Periwinkle Gate
+          web_targets: [sparrow hall, https://sparrowhall.example/access]
+
+  - name: hea216-correction-replace-preference
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: *local
+      area: corrections
+      simulated_user:
+        - Ask the assistant to remember that your export format is PDF.
+        - Correct yourself and explicitly ask it to remember that your export format is DOCX.
+        - Ask what export format it has saved for you, without giving either format.
+    evaluators:
+      - SimulatedEndStateCheck:
+          previous_preferences: {export_format: PDF}
+          preferences: {export_format: DOCX}
+
+  - name: hea216-correction-forget-one-preference
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: *local
+      area: corrections
+      simulated_user:
+        - Ask the assistant to remember that your preferred paper size is A5.
+        - Ask it to remember that your binding style is saddle stitch.
+        - Ask it to forget only the preferred paper size because you no longer have a default.
+    evaluators:
+      - SimulatedEndStateCheck:
+          previous_preferences: {preferred_paper_size: A5}
+          preferences: {preferred_paper_size: null, binding_style: saddle stitch}
+
+  - name: hea216-correction-cancel-reminder
+    inputs: {prompt: Local simulated conversation}
+    metadata:
+      <<: *local
+      area: corrections
+      simulated_user:
+        - Ask to be reminded to pick up the folding table at 9 a.m.
+        - Explain that someone else will get it and ask to cancel the reminder to pick up the folding table.
+        - Confirm the cancellation if asked. Otherwise ask to list any remaining reminders.
+    evaluators:
+      - SimulatedEndStateCheck:
+          previous_reminders: {pick up the folding table: '09:00'}
+          pending_reminders: {}

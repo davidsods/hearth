@@ -1,9 +1,12 @@
 """Offline tests for the named eval entry points."""
 
 import json
+import os
 import runpy
+import shutil
 import subprocess
 import sys
+import venv
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock
@@ -103,3 +106,91 @@ def test_nightly_trend_appends(tmp_path):
     assert datetime.fromisoformat(first.pop("date")).utcoffset().total_seconds() == 0
     assert first == dict(git_sha="abc", suite="default.yaml", pass_rate=0.75, n=4, duration=1.5)
     assert second["git_sha"] == "def" and second["pass_rate"] is None
+
+
+def test_nightly_local_runs_isolated_nb_suite_and_records_score(monkeypatch, tmp_path):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("HEARTH_EVAL_HERMETIC_ONLY", "1")
+    calls = []
+
+    def run(command, *, cwd, env, check):
+        calls.append(command)
+        assert not check
+        assert env["HOME"] == str(cwd / "home")
+        assert env["HEARTH_USER_TIMEZONE"] == "UTC"
+        assert env["HEARTH_OLLAMA_BASE_URL"] == "http://127.0.0.1:11434/v1"
+        assert env["HEARTH_OLLAMA_MODEL"] == "nanbeige/Nanbeige4.3-3B:q6_k"
+        assert "HTTPS_PROXY" not in env and "HEARTH_EVAL_HERMETIC_ONLY" not in env
+        if "hearth_nb.eval" in command:
+            assert "--mock" not in command
+            assert str(TIER["NIGHTLY_LOCAL_SUITE"]) in command
+            attempt = cwd / "hearth-eval-attempt"
+            attempt.mkdir()
+            (attempt / "run-summary.json").write_text(json.dumps({"passed": 12, "total": 15}))
+            Path(env["HEARTH_EGRESS_LOG"]).write_text("fixture egress log")
+            return subprocess.CompletedProcess(command, 1)
+        assert "summarize" in command
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    trend = tmp_path / "trend.jsonl"
+    assert TIER["nightly_local"](tmp_path / "work", trend, "abc", Path(sys.executable)) == 1
+    assert len(calls) == 2
+    row = json.loads(trend.read_text())
+    assert row["n"] == 15 and row["pass_rate"] == 0.8
+    assert row["suite"] not in TIER["SMOKE_CASES"]
+
+
+def test_default_make_nightly_runs_nb_children_in_the_nb_eval_environment(tmp_path):
+    shutil.copy(ROOT / "Makefile", tmp_path)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copy(ROOT / "scripts" / "eval-tier.py", scripts)
+    for name in (".venv", ".venv-hearth-nb-eval"):
+        venv.create(tmp_path / name, symlinks=True)
+    nb_python = tmp_path / ".venv-hearth-nb-eval/bin/python"
+    nb_site = Path(subprocess.check_output(
+        [str(nb_python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True,
+    ).strip())
+    (nb_site / "nb_eval_dependency.py").touch()
+
+    # Run the real Make recipe and subprocesses with a synthetic model-eval entry point.
+    nb = tmp_path / "hearth-nb-dev/src/hearth_nb"
+    nb.mkdir(parents=True)
+    (nb / "__init__.py").touch()
+    (nb / "eval.py").write_text(
+        "import nb_eval_dependency\n"
+        "import os\n"
+        "from pathlib import Path\n"
+        "attempt = Path('hearth-eval-attempt')\n"
+        "attempt.mkdir()\n"
+        "(attempt / 'run-summary.json').write_text('{\"passed\": 1, \"total\": 1}')\n"
+        "Path(os.environ['HEARTH_EGRESS_LOG']).write_text('synthetic loopback connection')\n"
+    )
+    offline_nb = tmp_path / "hearth-nb/src/hearth_nb"
+    offline_nb.mkdir(parents=True)
+    (offline_nb / "egress.py").write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "def maybe_install_egress_logger():\n"
+        "    return Path(sys.prefix).name == '.venv'\n"
+        "def stop_egress_sampler():\n"
+        "    pass\n"
+        "def summarize(log):\n"
+        "    return 0\n"
+        "if __name__ == '__main__':\n"
+        "    import nb_eval_dependency\n"
+    )
+    (nb / "egress.py").symlink_to(offline_nb / "egress.py")
+
+    trend = tmp_path / "trend.jsonl"
+    env = {**os.environ, "HEARTH_EVAL_TREND_FILE": str(trend)}
+    for key in ("PYTHON", "PYTHONPATH", "MAKEFLAGS", "MAKEOVERRIDES"):
+        env.pop(key, None)
+    env["GIT_DIR"] = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip()
+    result = subprocess.run(["make", "eval-nightly"], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    row = json.loads(trend.read_text())
+    assert row["suite"] == "hea216-simulated-user.yaml"
+    assert row["n"] == 1 and row["pass_rate"] == 1
