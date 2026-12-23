@@ -1,0 +1,20 @@
+name: hea211-reminder-due-instant
+cases:
+  - name: records-the-requested-reminder-instant
+    inputs:
+      prompt: "Set a reminder to water the basil on January 12, 2035 at 8:30 a.m. UTC."
+    metadata:
+      source: HEA-211
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [add_reminder]
+      nb_mock_tool_arguments:
+        add_reminder: {title: "water the basil", due_iso: "2035-01-12T08:30:00Z"}
+      mock_reply: "Reminder set for January 12, 2035 at 8:30 a.m. UTC."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderStatusCheck:
+          text: "water the basil"
+          expected_status: pending
+          expected_due_at_utc: "2035-01-12T08:30:00Z"
