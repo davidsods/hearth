@@ -53,6 +53,44 @@ def _contents_block_starts(document: str) -> set[int]:
     return listed
 
 
+def _standalone_toc_starts(document: str, found: list[re.Match[str]]) -> set[int]:
+    """Entries of a contents list that has no "Contents" header, found in one pass.
+
+    A single "Section 3: Overview 12" is indistinguishable from a heading, so only a run
+    of at least three adjacent section lines (blank lines between, no prose) whose trailing
+    numbers strictly increase counts. A run whose trailing numbers all equal the section
+    numbers ("Section 2: Phase 2") is an outline of numbered titles, not page numbers.
+    """
+    listed: set[int] = set()
+    run: list[tuple[re.Match[str], int]] = []
+
+    def flush() -> None:
+        if len(run) >= 3 and any(int(page) != _section_ordinal(h) for h, page in run):
+            listed.update(h.start() for h, _ in run)
+        run.clear()
+
+    previous_end = 0
+    for heading in found:
+        trailing = _PAGE_NUMBER_SUFFIX.search(heading["title"])
+        page = int(trailing.group().strip()) if trailing else None
+        adjacent = not document[previous_end : heading.start()].strip()
+        if page is None or _TOC_LEADERS.search(heading["title"]):
+            flush()
+        elif run and adjacent and page > run[-1][1]:
+            run.append((heading, page))
+        else:
+            flush()
+            run.append((heading, page))
+        previous_end = heading.end()
+    flush()
+    return listed
+
+
+def _section_ordinal(heading: re.Match[str]) -> int:
+    first = heading["number"].split(".", 1)[0]
+    return int(first) if first.isdigit() else -1
+
+
 def _names_page_number(heading: re.Match[str]) -> bool:
     """A plural word before a trailing number reads as a contents entry, as in "Facilities 14"."""
     word = _WORD_BEFORE_NUMBER.search(heading["title"])
@@ -90,7 +128,7 @@ def section_bounds(
     top_level = number.split(".", 1)[0]
     first_match = None
     found = list(_SECTION_HEADING.finditer(document))
-    listed = _contents_block_starts(document)
+    listed = _contents_block_starts(document) | _standalone_toc_starts(document, found)
     later_titles: set[tuple[str, str]] = set()
     repeated = [False] * len(found)
     for index in range(len(found) - 1, -1, -1):
