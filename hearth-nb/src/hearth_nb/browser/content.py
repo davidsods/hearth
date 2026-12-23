@@ -136,8 +136,26 @@ def _scrub_scheme_relative_token(token: str, *, link_destination: bool) -> str:
     return prefix + host + (tail[: min(cuts)] if cuts else tail) + trailer
 
 
+# HEA-407: exotic leftovers of the scheme-relative scrub. Browsers drop tabs and newlines inside a
+# URL, so "/<tab>/host" starts one; and a "user:password@" prefix is a credential wherever the
+# rest of the URL breaks (a line split in the host, a comma straight after it, a quote in the
+# password), so it is dropped on its own. The userinfo scan is bounded, so it stays linear.
+_SCHEME_RELATIVE_SPLIT_START = re.compile(r"(?<![\w.:/\\%@~+-])/[\t\r\n]+/(?=[^/\\\s])")
+_SCHEME_RELATIVE_USERINFO = re.compile(
+    r"(?<![\w.:/\\%@~+-])(/{2,})([^ \f\v/\\@<>" + chr(96) + r"]{1,200}?)@(?=[^\s/\\@])"
+)
+
+
+def _scrub_scheme_relative_credentials(text: str) -> str:
+    """Drop a "user:password@" prefix the main scrub could not place (it keeps the url's own scrub first)."""
+    return _SCHEME_RELATIVE_USERINFO.sub(
+        lambda m: m.group(1) if ":" in m.group(2) else m.group(0), text
+    )
+
+
 def _scrub_scheme_relative_text(text: str) -> str:
     """One left-to-right pass: O(N) with no rescanning or backtracking."""
+    text = _SCHEME_RELATIVE_SPLIT_START.sub("//", text)
     out: list[str] = []
     pos = 0
     line_start = 0
@@ -188,7 +206,7 @@ def _scrub_scheme_relative_text(text: str) -> str:
         out.append(_scrub_scheme_relative_token(text[start:end], link_destination=link))
         pos = i = max(end, match.end())
     out.append(text[pos:])
-    return "".join(out)
+    return _scrub_scheme_relative_credentials("".join(out))
 
 
 def sanitize_browser_text(text: str) -> str:

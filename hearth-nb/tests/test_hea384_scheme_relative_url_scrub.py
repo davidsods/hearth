@@ -109,7 +109,7 @@ def test_wrapped_page_hides_scheme_relative_secrets() -> None:
         ("//u:p%3Fass@cdn.example/a", "//cdn.example/a"),
         ("//account.name;token=private@attacker.example/a", "//attacker.example/a"),
         # Extra leading slashes. Tab/newline splits inside URLs are a deferred Backlog follow-up.
-        ("//u:pa\tss@cdn.example/a", "//u:pa\tss@cdn.example/a"),
+        ("//u:pa\tss@cdn.example/a", "//cdn.example/a"),  # HEA-407: no longer leaks
         ("///u:p@cdn.example/a", "///cdn.example/a"),
         # Markup brackets and commas inside userinfo.
         ("[//u:p@cdn.example]", "[//cdn.example]"),
@@ -141,8 +141,8 @@ def test_codex_review_spellings_are_scrubbed_without_markup_loss(text: str, scru
         ("//cdn%2eexample/a%3Ftoken=secret384", "//cdn%2eexample/a"),
         ("//alice:secret384@cdn.example:/a", "//cdn.example:/a"),
         ("//alice:secret384@cdn.example/a?token=alpha\tbeta", "//cdn.example/a\tbeta"),
-        ("//alice:pa\nss384@cdn.example/a", "//alice:pa\nss384@cdn.example/a"),
-        ("/\t/alice:secret384@cdn.example/a", "/\t/alice:secret384@cdn.example/a"),
+        ("//alice:pa\nss384@cdn.example/a", "//cdn.example/a"),  # HEA-407: no longer leaks
+        ("/\t/alice:secret384@cdn.example/a", "//cdn.example/a"),  # HEA-407: no longer leaks
         ("//alice:pa]ss384@cdn.example/a", "//cdn.example/a"),
         ("//alice:pa@ss384@[::1]/a", "//[::1]/a"),
         ("//alice:pa)ss384@cdn.example/a", "//cdn.example/a"),
