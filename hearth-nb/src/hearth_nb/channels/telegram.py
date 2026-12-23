@@ -162,6 +162,17 @@ def _message_prefetch_eligible(message: object, user: object, chat_id: int) -> b
     )
 
 
+# Telegram gives every anonymous group admin (and every linked-channel post) one shared
+# synthetic user id, so such a sender cannot own, cancel or approve an approval (HEA-379).
+_UNATTRIBUTABLE_SENDER_IDS = frozenset({"1087968824", "777000"})
+
+
+def _attributable_user_id(value: object) -> str:
+    """The sender id as a string, or "" when it is shared by several real people."""
+    user_id = str(value or "")
+    return "" if user_id in _UNATTRIBUTABLE_SENDER_IDS else user_id
+
+
 def _is_forwarded_message(message: object) -> bool:
     legacy_fields = getattr(message, "api_kwargs", None) or {}
     return bool(getattr(message, "is_automatic_forward", False)) or any(
@@ -1075,12 +1086,13 @@ class HearthTelegramChannel(TelegramChannel):
         if nb_browser_actions_enabled() and self.is_allowed(str(edit.chat_id)):
             gate = approval_gate_for(self._settings)
             pending = gate.get_pending(str(edit.chat_id))
-            sender_id = getattr(getattr(update, "effective_user", None), "id", None)
+            sender_id = _attributable_user_id(getattr(getattr(update, "effective_user", None), "id", None))
             if (
                 pending
                 and pending.action_type in BROWSER_APPROVAL_TOOLS
                 and sender_id
-                and str(sender_id) == pending.user_id
+                and getattr(edit, "sender_chat", None) is None
+                and sender_id == pending.user_id
             ):
                 ids = pending.payload.get("send_confirm_message_ids", ())
                 start = pending.payload.get("request_message_id") or 0
@@ -1538,7 +1550,7 @@ async def deliver_turn(
     meta = dict(message.metadata or {})
     # Direct bus callers carry the sender on the message. Telegram updates set
     # the metadata key explicitly, including when the sender is unavailable.
-    approval_user_id = str(meta.get("user_id", message.sender_id) or "")
+    approval_user_id = _attributable_user_id(meta.get("user_id", message.sender_id))
     from hearth_nb.approvals import bind_approval_user_id
     from hearth_nb.mail.drafts import TelegramDraftTurn, telegram_draft_turn
     from hearth_nb.send.flags import nb_send_enabled
