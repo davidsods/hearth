@@ -354,6 +354,16 @@ def user_message_is_greeting_only(text: str) -> bool:
     return bool(_GREETING_ONLY.match(text.strip()))
 
 
+def _has_web_cue(lowered: str, cue: str) -> bool:
+    """Substring cue match that ignores hits inside a longer word ("research online")."""
+    start = lowered.find(cue)
+    while start != -1:
+        if start == 0 or not lowered[start - 1].isalpha():
+            return True
+        start = lowered.find(cue, start + 1)
+    return False
+
+
 def user_message_requests_web_research(text: str) -> bool:
     """True when the user asked to fetch or search the web, explicitly or implicitly.
 
@@ -365,7 +375,7 @@ def user_message_requests_web_research(text: str) -> bool:
     lowered = text.lower()
     if "google.com" in lowered or "www." in lowered:
         return True
-    if any(cue in lowered for cue in _WEB_RESEARCH_CUES):
+    if any(_has_web_cue(lowered, cue) for cue in _WEB_RESEARCH_CUES):
         return True
     return user_message_implies_web_research(text)
 
@@ -401,7 +411,7 @@ _LOCAL_TARGET = re.compile(r"\b(?:files?|folders?|documents?|spotlight|my\s+mac)
 
 # A direct request can start the message or follow a complete question or sentence.
 _LOOK_UP_REQUEST = re.compile(
-    r"(?:^|[.!?]\s+)(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
+    r"(?:^|[.!?]\s*)(?:(?:i(?:'d|\s+would)\s+(?:like|love)|i\s+(?:want|need))\s+you\s+to\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
     r"look\s+(?:it|that|this|them)\s+up\b",
     re.IGNORECASE,
 )
@@ -436,7 +446,7 @@ _LOOKUP_CANCEL = re.compile(
 )
 _LOOKUP_BARE_CANCEL = re.compile(r"(?:actually,?\s+)?never\s+mind", re.IGNORECASE)
 _LOOKUP_AFFIRM = re.compile(
-    rf"(?:(?:actually|instead),?\s+)?(?:(?:can|could|would|will)\s+you\s+)?"
+    rf"(?:(?:actually|instead),?\s+)?(?:(?:i(?:'d|\s+would)\s+(?:like|love)|i\s+(?:want|need))\s+you\s+to\s+)?(?:(?:can|could|would|will)\s+you\s+)?"
     rf"(?:please\s+)?(?P<action>{_LOOKUP_ACTION})",
     re.IGNORECASE,
 )

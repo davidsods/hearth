@@ -1,0 +1,45 @@
+name: hea374-lookup-phrasing
+cases:
+  - name: cancel-after-period-without-space
+    inputs:
+      prompt: "Look it up on the web.Don't look it up."
+    metadata:
+      source: HEA-374
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Okay, I'll leave it."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]
+
+  - name: polite-look-it-up-routes-to-web
+    inputs:
+      prompt: "I'd like you to look it up."
+    metadata:
+      source: HEA-374
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "What would you like me to look up?"
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [search_web]
+
+  - name: research-online-in-preference-list-is-not-web
+    inputs:
+      prompt: "List my saved preferences about research online shopping."
+    metadata:
+      source: HEA-374
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "You have no saved preferences."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: preference_list
+          require_tool_count: 1
