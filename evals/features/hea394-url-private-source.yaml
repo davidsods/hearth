@@ -1,0 +1,47 @@
+name: hea394-url-private-source
+cases:
+  - name: chat-source-not-web-skips-url-prefetch
+    inputs:
+      prompt: "Look up the score in our chat, not on the web: https://example.com/chat."
+    metadata:
+      source: HEA-394
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I'll check our chat instead of the web."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]
+
+  - name: dont-need-to-look-it-up-skips-url-prefetch
+    inputs:
+      prompt: "You don't need to look it up: https://example.com/a"
+    metadata:
+      source: HEA-394
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Okay, I won't look it up."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]
+
+  - name: plain-url-summary-still-web
+    inputs:
+      prompt: "Summarize https://example.com/a"
+    metadata:
+      source: HEA-394
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Here is a summary."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [research_web_page]

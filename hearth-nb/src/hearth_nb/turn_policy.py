@@ -440,7 +440,7 @@ _LOOKUP_ACTION = rf"(?:look{_LOOKUP_COMPLEMENT}|search|google|browse\s+the\s+web
 _LOOKUP_GERUND = rf"(?:looking{_LOOKUP_COMPLEMENT}|searching|googling|browsing\s+the\s+web)\b"
 _LOOKUP_CANCEL = re.compile(
     rf"^(?:(?:please|just|actually|and|so|but|you),?\s+)*"
-    rf"(?:don'?t|do\s+not|never(?:\s+mind)?|no\s+need\s+to|stop)\s+"
+    rf"(?:(?:don'?t|do\s+not)\s+(?:need|have)\s+to|don'?t|do\s+not|never(?:\s+mind)?|no\s+need\s+to|stop)\s+"
     rf"(?:(?:even|actually|just|really|bother\s+to)\s+)*(?:{_LOOKUP_ACTION}|{_LOOKUP_GERUND})",
     re.IGNORECASE,
 )
@@ -551,6 +551,15 @@ def _lookup_cancel_clause(text: str) -> bool:
     return any(_LOOKUP_CANCEL.match(c.strip()) for c in _LOOKUP_CLAUSE_BREAK.split(unquoted))
 
 
+# HEA-394: "look it up in our chat, not on the web: URL" names the chat as the source.
+_CHAT_SOURCE_NOT_WEB = re.compile(
+    r"\b(?:look\w*|search|check|find)\b[^.!?\n:]{0,60}\b(?:in|through|from)\s+"
+    r"(?:our|the|this)\s+(?:chat|conversation)\b[^.!?\n:]{0,20}"
+    r"\b(?:not|instead\s+of|rather\s+than)\s+(?:on\s+)?the\s+(?:web|internet)\b",
+    re.IGNORECASE,
+)
+
+
 def url_prefetch_vetoed(text: str) -> bool:
     """Shared veto for URL prefetch and URL text routing (private source or explicit cancel)."""
     from hearth_nb.reply_sanitize import fold_typographic_quotes
@@ -559,6 +568,8 @@ def url_prefetch_vetoed(text: str) -> bool:
     if private_trip_lookup(text) or _lookup_cancel_clause(text):
         return True
     folded = fold_typographic_quotes(text)
+    if _CHAT_SOURCE_NOT_WEB.search(_mask_lookup_quotes(folded)):
+        return True
     if _WIKI_SOURCE_URL.search(folded) or _URL_OPEN_CANCEL.search(folded):
         return True
     # Private-source half of main's veto, ignoring private words that only occur inside a URL.
