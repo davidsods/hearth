@@ -376,6 +376,7 @@ async def prepare_turn_context(
 
     from hearth_nb import app as hearth_app
     from hearth_nb.meal_planning import meal_request
+    from hearth_nb.turn.handlers.orders import local_order_request
     from hearth_nb.watch.turn import user_message_might_be_watch_turn
 
     meal = meal_request(user_text)
@@ -385,7 +386,10 @@ async def prepare_turn_context(
         and not uploaded_file_context
         and user_message_might_be_watch_turn(user_text)
     )
-    if meal is not None and not meal.urls:
+    if (meal is not None and not meal.urls) or (
+        model_user_text is None and inbound_document_view is None and not uploaded_file_context
+        and local_order_request(user_text) is not None
+    ):
         turn_route = TurnRoute(tool_profile="none")
     elif not watch_request:
         route_text = (

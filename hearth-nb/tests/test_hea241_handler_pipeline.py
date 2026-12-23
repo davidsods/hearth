@@ -73,6 +73,7 @@ def test_handler_order_pinned() -> None:
         "greeting",
         "scheduled_tasks",
         "watch_early",
+        "orders_early",
         "meal_early",
         "list_add_early",
         "list_read_early",
@@ -192,6 +193,10 @@ async def _exercise_handler(
         ctx.user_text = "delete my latest email"
     handler_module = type(handler).__module__
     fixture_reply = "Fixture reply from the local adapter."
+    if handler_name == "orders_early":
+        monkeypatch.setenv("HEARTH_NB_ORDERS_RETURNS_ENABLED", "1")
+        ctx.user_text = "Show my order history"
+        monkeypatch.setattr("hearth_nb.mail.orders.handle_order_request", lambda *_a, **_kw: fixture_reply)
     if handler_name == "watch_early":
         monkeypatch.setenv("HEARTH_NB_WATCH_PAGE_ENABLED", "1")
         ctx.user_text = "List my watches"

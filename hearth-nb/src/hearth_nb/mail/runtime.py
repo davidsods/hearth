@@ -347,7 +347,7 @@ class OsascriptMailBackend:
         started = time.perf_counter()
         try:
             proc = subprocess.run(
-                ["osascript", "-l", "JavaScript", script, argv_json],
+                ["osascript", "-l", "JavaScript", "-e", script, argv_json],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
