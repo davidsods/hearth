@@ -375,7 +375,10 @@ def test_sandbox_allows_loopback_ollama_port(tmp_path: Path, monkeypatch: pytest
         def log_message(self, *_args: object) -> None:
             return
 
-    server = HTTPServer(("127.0.0.1", 11434), _Handler)
+    # Ephemeral port: a Mac that runs a real Ollama already owns 11434 (Errno 48).
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", f"http://127.0.0.1:{port}/v1")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -383,7 +386,7 @@ def test_sandbox_allows_loopback_ollama_port(tmp_path: Path, monkeypatch: pytest
 
         profile = write_sandbox_profile(tmp_path / "os-egress.sb")
         proc = run_under_os_sandbox(
-            ["/usr/bin/curl", "-sS", "-m", "2", "-o", "/dev/null", "http://127.0.0.1:11434/"],
+            ["/usr/bin/curl", "-sS", "-m", "2", "-o", "/dev/null", f"http://127.0.0.1:{port}/"],
             profile,
         )
         assert proc.returncode == 0, proc.stderr

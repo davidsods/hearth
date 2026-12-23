@@ -355,7 +355,14 @@ def test_prod_label_and_empty_home_exits_cleanly_without_traceback(tmp_path: Pat
     assert "Traceback" not in proc.stdout
     assert proc.stderr.strip()
     assert "token" in proc.stderr.lower() or "cutover" in proc.stderr
-    assert "not allowed" in proc.stderr or "not configured" in proc.stderr or "test bot" in proc.stderr
+    # The child reads the real account's cutover default (HOME is ignored on purpose), so the
+    # wording depends on the host: a cut-over Mac asks for a token, any other host refuses prod.
+    from hearth_nb.cutover import nb_cutover_enabled
+
+    if nb_cutover_enabled():
+        assert "No Telegram bot token configured" in proc.stderr
+    else:
+        assert "not allowed" in proc.stderr or "not configured" in proc.stderr or "test bot" in proc.stderr
 
 
 def test_bootstrap_guard_does_not_import_third_party(tmp_path: Path) -> None:
