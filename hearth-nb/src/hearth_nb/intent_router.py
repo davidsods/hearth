@@ -600,6 +600,38 @@ def _ambiguous_no_tools_route() -> TurnRoute:
     )
 
 
+# HEA-394: open-ended internal-document nouns near a URL. These only decide whether to ask
+# the model; they never veto on their own (the deterministic veto stays narrow).
+_URL_PRIVATE_HINT = re.compile(
+    r"\b(?:employee|staff|company|internal|intranet|team|our)\s+"
+    r"(?:handbook|wiki|docs?|documentation|policy|policies|portal|knowledge\s*base|notes)\b"
+    r"|^[ \t]*>",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+async def _url_private_source_recheck(
+    user_text: str, stripped: str, settings: Any, route: TurnRoute
+) -> TurnRoute:
+    """Let the hybrid model decide when a URL message may point at a private source."""
+    mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
+    if mode != "hybrid" or route.turn_intent != TurnIntent.WEB_RESEARCH:
+        return route
+    if not urls_from_user_text(stripped) or not _URL_PRIVATE_HINT.search(_unquoted_lookup(stripped)):
+        return route
+    try:
+        from hearth_nb.intent_router_ollama import classify_turn_intent_ollama
+
+        model_intent = await classify_turn_intent_ollama(user_text, settings)
+    except Exception:
+        logger.exception("URL private-source recheck failed; keeping the deterministic route")
+        return route
+    # Only a private/no-tools verdict changes the route; failures and web verdicts keep it.
+    if model_intent == TurnIntent.QUESTION_NO_TOOLS:
+        return build_turn_route(user_text, model_intent)
+    return route
+
+
 async def resolve_turn_route(
     user_text: str,
     settings: Any,
@@ -609,7 +641,8 @@ async def resolve_turn_route(
     """Deterministic-first routing with optional Ollama JSON schema (HEA-47)."""
     stripped = user_text.strip()
     if urls_from_user_text(stripped) or private_trip_lookup(stripped) or trip_research_requested(stripped):
-        return route_from_intent(user_text, reply_target_text=reply_target_text)
+        route = route_from_intent(user_text, reply_target_text=reply_target_text)
+        return await _url_private_source_recheck(user_text, stripped, settings, route)
     from hearth_nb.send.routing import user_message_requests_draft_send
 
     mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
