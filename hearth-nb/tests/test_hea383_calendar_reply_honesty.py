@@ -18,7 +18,10 @@ def _calendar_write_enabled(monkeypatch):
     [
         _MIXED,
         "Your haircut is on your calendar. I cannot verify the location.",
+        "I cannot verify the address. Your haircut has been added to Google Calendar.",
+
         "I can't confirm the event is on your calendar. I scheduled your haircut for Saturday.",
+        "I can't confirm whether the event is on your calendar. I scheduled your haircut for Saturday.",
         "I scheduled your haircut for Saturday. I cannot confirm the event is on your calendar.",
     ],
 )
@@ -32,6 +35,7 @@ def test_unbacked_affirmative_claim_is_corrected_despite_other_refusal(reply):
         "I can't schedule the haircut.",
         "I can't confirm the event is on your calendar.",
         "I cannot confirm that the event is on your calendar.",
+        "I can't confirm whether the event is on your calendar.",
         "I can’t verify the event is on your calendar.",
         "I did not put it on your calendar.",
         "What time should it start?",

@@ -126,7 +126,7 @@ _REMINDER_UPDATE_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _CALENDAR_CLAIM = re.compile(
-    r"\b(?:added to your calendar|created (?:the|a calendar) event|"
+    r"\b(?:added to (?:your|Google) calendar|created (?:the|a calendar) event|"
     r"event is on your calendar|i scheduled|"
     r"(?:is|are|'s|has been|have been) (?:now )?(?:on|in|added to) your calendar|"
     r"(?:put|placed) (?:it |that |this )?(?:on|in) your calendar)\b",
@@ -692,7 +692,7 @@ def reply_claims_calendar_write(reply: str) -> bool:
             prefix.endswith(f"i {modal} {verb} {article}")
             for modal in ("can't", "cannot")
             for verb in ("confirm", "verify")
-            for article in ("the ", "that the ")
+            for article in ("the ", "that the ", "whether the ")
         ):
             continue
         return True
