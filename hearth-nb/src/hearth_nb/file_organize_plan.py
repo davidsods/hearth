@@ -84,7 +84,12 @@ def _resolve_dst_parts(
         )
     else:
         dst = to_path if to_path.is_absolute() else root / to_path
-    rel = dst.relative_to(root)
+    try:
+        rel = dst.relative_to(root)
+    except ValueError as exc:
+        raise FileOrganizeValidationError(
+            "I won't change files outside your approved folders."
+        ) from exc
     parts = rel.parts
     if ".." in parts:
         raise FileOrganizeValidationError(
