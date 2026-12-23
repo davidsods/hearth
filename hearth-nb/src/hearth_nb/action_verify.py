@@ -1296,6 +1296,23 @@ _TITLE_LEAD_WORDS = frozenset("a called heading is its named page the title titl
 _PAGE_TEXT_TOOLS = frozenset({"browser_open", "browser_read", "browser_prefetch", "browser_extract"})
 
 
+_NO_LINKS_PHRASES = (("no", "link"), ("no", "links"), ("zero", "links"), ("without", "links"))
+_NEGATORS = frozenset({"not", "no", "t", "never", "nor"})  # "t" is the tail of "doesn't"
+
+
+def _claims_no_links(text: str) -> bool:
+    """HEA-396: the reply says the page has no links (word matching, no regex)."""
+    words = [w.casefold() for w in _words(text)]
+    for i in range(len(words)):
+        if any(tuple(words[i : i + len(p)]) == p for p in _NO_LINKS_PHRASES):
+            return True
+        # "doesn't have any links", "there isn't any link": a negator within 3 words before "any link(s)".
+        if words[i] == "any" and words[i + 1 : i + 2] in (["links"], ["link"]):
+            if any(w in _NEGATORS for w in words[max(0, i - 3) : i]):
+                return True
+    return False
+
+
 def _asks_title_and_links(user_text: str) -> bool:
     """HEA-335: the user asked for both the page title and its links."""
     # HEA-335: URL tokens (e.g. a "/title" path) are not part of the ask.
@@ -1684,13 +1701,21 @@ def verify_claimed_actions(
                 # HEA-282: links were never listed, and a later successful browser_read does not
                 # back a link the reply names, so fail closed instead of passing the invented link.
                 corrections.append(("lookup", MSG_WEB, "browser_links_unavailable"))
+            elif _claims_no_links(text):
+                # HEA-396: links were never listed, so "there are no links" is unbacked even
+                # when a later browser_read succeeded.
+                corrections.append(("lookup", MSG_WEB, "browser_links_unavailable"))
         if zero_links_observed and not any(obs.link_count > 0 for obs in page_observations):
             page_urls = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
             if any(
                 url.rstrip(".,);]") not in page_urls
                 for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
             ):
-                corrections.append(("lookup", "There are no links on this page.", "browser_zero_links"))
+                if browser_failed:
+                    # HEA-396: the last browser action failed after the zero-links listing; fail closed.
+                    corrections.append(("lookup", MSG_WEB, "browser_zero_links_then_failed_read"))
+                else:
+                    corrections.append(("lookup", "There are no links on this page.", "browser_zero_links"))
     if page_observations and not any(
         obs.outcome == "text" and obs.text_chars > 0 for obs in page_observations
     ):
