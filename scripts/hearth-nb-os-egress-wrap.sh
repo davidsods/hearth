@@ -70,6 +70,15 @@ export PYTHONPATH="${NB_SRC}:${LEGACY_SRC}${PYTHONPATH:+:${PYTHONPATH}}"
 export HEARTH_NB_EGRESS_PROXY_PORT="${PROXY_PORT}"
 export HEARTH_NB_EGRESS_PERMIT_SOCKET="${PERMIT_SOCK}"
 
+# HEA-398: with a research fixture configured, run the containment check before anything is
+# started or written under HEARTH_DATA_DIR (proxy, sandbox profile, permit handoff token).
+if [[ -n "${HEARTH_NB_RESEARCH_FIXTURE:-}" ]]; then
+  if ! "${PY}" -c 'from hearth_nb.research_fixture import check_research_fixture_before_token_lookup as c; c()'; then
+    echo "research fixture containment check failed; refusing to start." >&2
+    exit 1
+  fi
+fi
+
 _stop_proxy() {
   if [[ -n "${PROXY_PID}" ]]; then
     kill "${PROXY_PID}" 2>/dev/null || true
