@@ -40,7 +40,6 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |
 | `HEARTH_NB_MAIL_READ_ENABLED` | off | HEA-58 |  |
 | `HEARTH_NB_MAKE_SPREADSHEET_ENABLED` | off | HEA-113 |  |
-| `HEARTH_NB_PDF_FORMS_ENABLED` | off | HEA-236 |  |
 | `HEARTH_NB_MEAL_PLANNING_ENABLED` | off | HEA-235 |  |
 | `HEARTH_NB_MEETING_PREP_ENABLED` | off | HEA-233 |  |
 | `HEARTH_NB_MESSAGE_BATCHING_ENABLED` | on | HEA-55 | PR #239 (Product: David Sotir) |
@@ -51,6 +50,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
 | `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE` | off | HEA-176 |  |
 | `HEARTH_NB_PACKAGE_TRACKING_ENABLED` | off | HEA-100 |  |
+| `HEARTH_NB_PDF_FORMS_ENABLED` | off | HEA-236 |  |
 | `HEARTH_NB_PERMISSION_CHECK_ENABLED` | off | HEA-255 |  |
 | `HEARTH_NB_PERSISTED_APPROVALS_ENABLED` | off | HEA-239 |  |
 | `HEARTH_NB_PHOTOS_ENABLED` | off | HEA-87 |  |
