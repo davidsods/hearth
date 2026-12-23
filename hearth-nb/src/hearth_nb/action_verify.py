@@ -1218,6 +1218,52 @@ def _reply_url(token: str, text: str) -> str:
     return token.rstrip(".,;:")
 
 
+def _reply_url_exact(text: str, a: int, b: int) -> str | None:
+    """URL span bounded by its own delimiters, taken exactly: "<url>" or "[label](url)".
+
+    HEA-397: inside delimiters the closing character ends the URL, so sentence punctuation
+    before it ("url.)" or "url,>") belongs to the URL and is not stripped.
+    """
+    token = text[a:b]
+    if a >= 1 and text[a - 1] == "<" and text[b : b + 1] == ">":
+        return token
+    if a >= 2 and text[a - 2 : a] == "](" and token.endswith(")"):
+        return token[:-1]
+    return None
+
+
+def _markdown_targets_all_http(text: str) -> bool:
+    """False when a Markdown link "[label](target)" points anywhere but an http(s) URL."""
+    pos = text.find("](")
+    while pos != -1:
+        start = pos + 2
+        end = start
+        while end < len(text) and not text[end].isspace() and text[end] != ")":
+            end += 1
+        if not text[start:end].lower().startswith(("http://", "https://")):
+            return False
+        pos = text.find("](", end)
+    return True
+
+
+_URL_JOINERS = frozenset({"and", "or"})
+
+
+def _url_gaps_are_joiners(text: str, spans: Sequence[tuple[int, int]], listed: dict[str, str]) -> bool:
+    """Text between two reply URLs (after listed labels) may only join them, never relate them."""
+    for (_a1, b1), (a2, _b2) in zip(spans, spans[1:]):
+        gap = text[b1:a2].casefold()
+        start = gap.rfind("[")
+        if start != -1 and (close := gap.find("](", start)) != -1:
+            gap = f"{gap[:start]} {gap[close + 2 :]}"  # the next link's own Markdown label
+        for label in listed.values():
+            if label and label != "(link)":
+                gap = gap.replace(label.casefold(), " ")
+        if any(word not in _URL_JOINERS for word in _words(gap)):
+            return False
+    return True
+
+
 def _current_page_url(page_observations: Sequence[PageObservation]) -> str | None:
     """Page left open by the turn: a refused open keeps the captured page, a failed one drops it."""
     for obs in reversed(page_observations):
@@ -1257,8 +1303,10 @@ def _link_only_answer_backed(
     # Listing headers show the display form of the page URL (no query or fragment).
     shown_page = browser_display_url(page).strip()
     # Only listings made since the last open count: reopening the same URL captures it anew.
+    # HEA-397: a refused (or failed) later open did not replace the page left open.
     last_open = max(
-        (i for i, rec in enumerate(tool_results) if rec.name == "browser_open"), default=-1
+        (i for i, rec in enumerate(tool_results) if rec.name == "browser_open" and rec.status == "ok"),
+        default=-1,
     )
     listed: dict[str, str] = {}
     for rec in tool_results[last_open + 1 :]:
@@ -1273,8 +1321,15 @@ def _link_only_answer_backed(
     if not listed:
         return False
     spans = _reply_url_spans(text)
-    urls = [_reply_url(text[a:b], text) for a, b in spans]
-    if not urls or not all(url in listed for url in urls):
+    if not spans or not _markdown_targets_all_http(text):
+        return False
+    urls: list[str] = []
+    for a, b in spans:
+        exact = _reply_url_exact(text, a, b)
+        if exact is None:
+            exact = text[a:b] if text[a:b] in listed else _reply_url(text[a:b], text)
+        urls.append(exact)
+    if not all(url in listed for url in urls) or not _url_gaps_are_joiners(text, spans, listed):
         return False
     parts: list[str] = []
     cursor = 0
