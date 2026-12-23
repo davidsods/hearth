@@ -61,9 +61,18 @@ def append_egress_record(record: dict[str, Any]) -> bool:
         }
     line = json.dumps(record, separators=(",", ":")) + "\n"
     with _lock:
-        with path.open("a", encoding="utf-8") as fh:
+        with _append_handle(path) as fh:
             fh.write(line)
     return True
+
+
+def _append_handle(path: Path):
+    """Append handle for the audit log; a research-fixture lane refuses a swapped-in symlink."""
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import fixture_open_append
+
+        return fixture_open_append(path, label="egress log")
+    return path.open("a", encoding="utf-8")
 
 
 def clear_egress_audit_session() -> None:
@@ -247,7 +256,7 @@ def _sample_once() -> None:
             record["socket_id"] = socket_id
         lines.append(json.dumps(record, separators=(",", ":")) + "\n")
     with _lock:
-        with _log_path.open("a", encoding="utf-8") as fh:
+        with _append_handle(_log_path) as fh:
             fh.writelines(lines)
 
 
@@ -412,5 +421,5 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
         record["caller"] = caller
     line = json.dumps(record, separators=(",", ":")) + "\n"
     with _lock:
-        with _log_path.open("a", encoding="utf-8") as fh:
+        with _append_handle(_log_path) as fh:
             fh.write(line)

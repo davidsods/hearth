@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 from pathlib import Path
@@ -267,6 +268,73 @@ def recheck_research_fixture_path(path: Path, *, label: str) -> None:
     now = str(_resolve_expanded(path, label=label))
     if now != expected:
         _refuse(label, f"{path} now resolves to {now}, not the validated {expected}")
+
+
+def _fd_real_path(fd: int) -> str | None:
+    """Where the kernel says an open descriptor really lives (darwin F_GETPATH, linux /proc)."""
+    import sys
+
+    try:
+        if sys.platform == "darwin":
+            import fcntl
+
+            return fcntl.fcntl(fd, 50, b"\0" * 1024).split(b"\0", 1)[0].decode()
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except (OSError, ImportError, ValueError):
+        return None
+
+
+def _is_pinned_location(real: str) -> bool:
+    return any(_within(Path(real), Path(root)) for root in _PINNED.values())
+
+
+def open_fixture_guarded(path: Path, flags: int, mode: int = 0o600, *, label: str) -> int:
+    """Open ``path`` for a fixture lane without following a swapped-in symlink (HEA-417).
+
+    The leaf is opened with O_NOFOLLOW, then the descriptor's real location is checked
+    against the paths validated at startup, so a swap of the leaf or of a parent
+    directory after ``recheck_research_fixture_path`` is refused at the open itself.
+    """
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), mode)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EMLINK):
+            _refuse(label, f"{path} was replaced by a symlink")
+        raise
+    if _PINNED:
+        real = _fd_real_path(fd)
+        if real is None or not _is_pinned_location(real):
+            os.close(fd)
+            _refuse(label, f"{path} opened outside the validated location ({real})")
+    return fd
+
+
+def fixture_read_bytes(path: Path, *, label: str) -> bytes:
+    if not _configured_fixture():
+        return path.read_bytes()
+    with os.fdopen(open_fixture_guarded(path, os.O_RDONLY, label=label), "rb") as handle:
+        return handle.read()
+
+
+def fixture_read_text(path: Path, *, label: str) -> str:
+    return fixture_read_bytes(path, label=label).decode("utf-8")
+
+
+def fixture_write_text(path: Path, text: str, *, label: str) -> None:
+    if not _configured_fixture():
+        path.write_text(text, encoding="utf-8")
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    with os.fdopen(open_fixture_guarded(path, flags, label=label), "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def fixture_open_append(path: Path, *, label: str):
+    """Text-mode append handle (a context manager) for log files."""
+    if not _configured_fixture():
+        return path.open("a", encoding="utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    return os.fdopen(open_fixture_guarded(path, flags, label=label), "a", encoding="utf-8")
 
 
 def contain_research_fixture_paths(data_dir: Path) -> Path:

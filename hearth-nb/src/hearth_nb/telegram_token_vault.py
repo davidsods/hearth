@@ -35,6 +35,15 @@ def env_file_path(home: Path | None = None) -> Path:
     return app_support_dir(home) / ".env"
 
 
+def _guarded_text(path: Path) -> str:
+    """Read a token file; in a research-fixture lane refuse a symlink swapped in after the check."""
+    if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
+        from hearth_nb.research_fixture import fixture_read_text
+
+        return fixture_read_text(Path(path), label="Telegram token file")
+    return Path(path).read_text(encoding="utf-8")
+
+
 def extract_token_from_env_file(path: Path) -> str | None:
     if os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip():
         from hearth_nb.research_fixture import recheck_research_fixture_path
@@ -42,7 +51,7 @@ def extract_token_from_env_file(path: Path) -> str | None:
         recheck_research_fixture_path(Path(path), label="Telegram token file")
     if not path.is_file():
         return None
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in _guarded_text(path).splitlines():
         trimmed = line.strip()
         if not trimmed.startswith(f"{ENV_VAR}="):
             continue
@@ -59,7 +68,7 @@ def read_token_file(path: Path) -> str | None:
         recheck_research_fixture_path(Path(path), label="Telegram token file")
     if not path.is_file():
         return None
-    raw = path.read_text(encoding="utf-8").strip()
+    raw = _guarded_text(path).strip()
     return raw or None
 
 

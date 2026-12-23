@@ -217,8 +217,23 @@ class TraceStore:
             from hearth_nb.research_fixture import recheck_research_fixture_path
             recheck_research_fixture_path(self.path, label="traces.db")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        fixture_lane = bool(os.environ.get("HEARTH_NB_RESEARCH_FIXTURE", "").strip())
+        if fixture_lane:
+            # HEA-417: refuse a leaf symlink swapped in after the recheck, before SQLite opens it.
+            from hearth_nb.research_fixture import open_fixture_guarded
+
+            os.close(open_fixture_guarded(self.path, os.O_RDWR | os.O_CREAT, label="traces.db"))
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=5.0)
+        if fixture_lane:
+            # SQLite opens by path, so confirm it landed where the path was validated.
+            from hearth_nb.research_fixture import recheck_research_fixture_path
+
+            try:
+                recheck_research_fixture_path(self.path, label="traces.db")
+            except ValueError:
+                self._conn.close()
+                raise
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             with contextlib.suppress(sqlite3.DatabaseError):

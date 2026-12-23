@@ -21,6 +21,7 @@ from hearth_nb.telegram_token_vault import (
     env_file_path,
     extract_token_from_env_file,
     legacy_token_path,
+    _guarded_text,
     read_token_file,
     vault_path,
 )
@@ -105,7 +106,7 @@ def _env_file_has_token_key(path: Path) -> bool:
     if not path.is_file():
         return False
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in _guarded_text(path).splitlines():
             trimmed = line.strip()
             if not trimmed.startswith(f"{ENV_VAR}="):
                 continue
