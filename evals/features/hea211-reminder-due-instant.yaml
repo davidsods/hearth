@@ -14,6 +14,9 @@ cases:
       mock_reply: "Reminder set for January 12, 2035 at 8:30 a.m. UTC."
     evaluators:
       - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "water the basil"
+          expected_due_iso: "2035-01-12T08:30:00Z"
       - NbReminderStatusCheck:
           text: "water the basil"
           expected_status: pending

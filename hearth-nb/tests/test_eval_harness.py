@@ -17,7 +17,7 @@ from hearth_daemon.eval.loader import load_dataset
 from hearth_nb import tracing
 from hearth_nb.reminders.runtime import Reminder, SQLiteReminderStore
 from hearth_nb_dev.eval.capture import load_draft_from_store, write_draft
-from hearth_nb_dev.eval.reminder_evaluators import NbReminderStatusCheck
+from hearth_nb_dev.eval.reminder_evaluators import NbReminderAddArgumentsCheck, NbReminderStatusCheck
 
 REPO = Path(__file__).resolve().parents[2]
 REGRESSION_CASES: tuple[tuple[str, str], ...] = (
@@ -176,6 +176,30 @@ def test_reminder_status_check_grades_due_instant(
             assert "due" in result.reason
     finally:
         store.close()
+
+
+def test_reminder_add_arguments_check_requires_one_matching_successful_span() -> None:
+    check = NbReminderAddArgumentsCheck(
+        expected_title="water the basil", expected_due_iso="2035-01-12T08:30:00Z"
+    )
+    good = {
+        "tool": "add_reminder", "status": "ok",
+        "arguments": {"title": "water the basil", "due_iso": "2035-01-12T08:30:00Z"},
+    }
+    for calls in (
+        None,
+        [],
+        [{**good, "status": "error"}],
+        [{**good, "arguments": "invalid json"}],
+        [{**good, "arguments": {"title": "water the basil", "due_iso": "2035-01-12T09:30:00Z"}}],
+        [
+            {**good, "arguments": {"title": "water the basil"}},
+            {**good, "arguments": {"due_iso": "2035-01-12T08:30:00Z"}},
+        ],
+    ):
+        result = check.evaluate(SimpleNamespace(output=SimpleNamespace(tool_calls=calls)))
+        assert isinstance(result, EvaluationReason) and not result.value
+    assert check.evaluate(SimpleNamespace(output=SimpleNamespace(tool_calls=[good]))) is True
 
 
 @pytest.mark.parametrize("module", ["hearth_daemon.eval", "hearth_nb.eval"])
