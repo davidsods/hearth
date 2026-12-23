@@ -553,6 +553,40 @@ def install_nb_eval_runtime() -> None:
     install_nb_mock_replay()
 
 
+def with_effective_nb_num_ctx(settings_cls):
+    """Wrap the daemon's ``Settings`` so eval reports show the nb context size.
+
+    The daemon eval entry writes ``settings.ollama_num_ctx`` into run summaries and
+    baselines, but nb sends ``resolve_num_ctx()`` (e.g. 32768 on a 48 GiB tier). The value is
+    stored without marking the field as explicitly set, so agent_entry still only exports
+    ``HEARTH_OLLAMA_NUM_CTX`` for a real override.
+    """
+
+    def build(*args, **kwargs):
+        settings = settings_cls(*args, **kwargs)
+        try:
+            from hearth_nb.app import resolve_num_ctx
+
+            effective = resolve_num_ctx()
+        except ValueError:
+            return settings
+        settings.__dict__["ollama_num_ctx"] = effective
+        return settings
+
+    return build
+
+
+def _run_daemon_eval(args: list[str]) -> None:
+    import hearth_daemon.eval.__main__ as daemon_eval
+
+    original = daemon_eval.Settings
+    daemon_eval.Settings = with_effective_nb_num_ctx(original)
+    try:
+        daemon_eval.main(args)
+    finally:
+        daemon_eval.Settings = original
+
+
 def main() -> None:
     raw = list(sys.argv[1:])
     # HEA-330: set the research fixture flag before egress logging starts so the
@@ -564,10 +598,8 @@ def main() -> None:
         from hearth_nb_dev.eval.capture import run_capture
 
         raise SystemExit(run_capture(raw[1:]))
-    from hearth_daemon.eval.__main__ import main as daemon_eval_main
-
     if "--reliability-report" not in raw:
-        daemon_eval_main(_ensure_engine_nb(raw))
+        _run_daemon_eval(_ensure_engine_nb(raw))
         return
 
     import hearth_daemon.eval.__main__ as daemon_eval
@@ -588,7 +620,7 @@ def main() -> None:
 
     daemon_eval.evaluate_dataset = evaluate_with_report
     try:
-        daemon_eval_main(_ensure_engine_nb(raw))
+        _run_daemon_eval(_ensure_engine_nb(raw))
     finally:
         daemon_eval.evaluate_dataset = evaluate
 
