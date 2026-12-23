@@ -95,6 +95,7 @@ def test_handler_order_pinned() -> None:
         "research_early",
         "preference_setup",
         "everyday_early",
+        "pdf_form_early",
         "spreadsheet_make_early",
         "spreadsheet_early",
         "send_early",
@@ -263,15 +264,16 @@ async def _exercise_handler(
         ctx.user_text = "Research the history of the Golden Gate Bridge" if handler_name == "research_early" else "What's the weather?"
         func = "apply_research_turn_early_reply" if handler_name == "research_early" else "apply_weather_time_early_reply"
         monkeypatch.setattr(f"{handler_module}.{func}", AsyncMock(return_value=SimpleNamespace(reply=fixture_reply)))
-    if handler_name in {"everyday_early", "spreadsheet_early", "spreadsheet_make_early"}:
+    if handler_name in {"everyday_early", "spreadsheet_early", "spreadsheet_make_early", "pdf_form_early"}:
         helper = {
+            "pdf_form_early": "try_fill_pdf_form_turn",
             "everyday_early": "apply_everyday_turn_before_agent",
             "spreadsheet_early": "apply_spreadsheet_turn_before_agent",
             "spreadsheet_make_early": "try_make_spreadsheet_turn",
         }[handler_name]
         stub = (
             AsyncMock(return_value=fixture_reply)
-            if handler_name == "spreadsheet_make_early"
+            if handler_name in {"spreadsheet_make_early", "pdf_form_early"}
             else lambda *_a, **_kw: SimpleNamespace(early_reply=fixture_reply)
         )
         monkeypatch.setattr(f"{handler_module}.{helper}", stub)

@@ -33,6 +33,25 @@ def _failure(reason: str, filename: str, *, max_bytes: int, error_type: str = ""
     )
 
 
+def _keep_fillable_pdf(
+    settings: HearthSettings, chat_id: str, document: InboundDocument, result: ExtractResult
+) -> None:
+    """HEA-236: remember a fillable PDF for "fill this out"; a newer upload replaces it."""
+    from hearth_nb.flags import flag_env_value
+
+    if not flag_env_value("HEARTH_NB_PDF_FORMS_ENABLED"):
+        return
+    from hearth_nb.documents.pdf_form_store import forget_form, retain_form_if_fillable
+
+    try:
+        if result.kind == "pdf" and document.path is not None and document.path.is_file():
+            retain_form_if_fillable(settings.data_dir, chat_id, document.path, result.filename)
+        else:
+            forget_form(settings.data_dir, chat_id)
+    except Exception as exc:  # never fail an upload because the form copy failed
+        logger.warning("PDF form retain failed error_type=%s", type(exc).__name__)
+
+
 async def ingest_inbound_document(
     settings: HearthSettings,
     memory: DocumentMemoryStore,
@@ -194,6 +213,8 @@ async def ingest_inbound_document(
                     "corrupt", filename, max_bytes=max_bytes, error_type=type(exc).__name__
                 )
 
+    if stored:
+        _keep_fillable_pdf(settings, chat_id, document, result)
     kept = dispose_download(
         document.path,
         keep=stored and user_asked_to_keep(caption),

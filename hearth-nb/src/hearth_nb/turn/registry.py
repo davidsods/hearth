@@ -27,6 +27,7 @@ from hearth_nb.turn.handlers.money_admin import MoneyAdminHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
 from hearth_nb.turn.handlers.spending_totals import SpendingTotalsHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
+from hearth_nb.turn.handlers.pdf_form import PdfFormHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
 from hearth_nb.turn.handlers.research import ResearchHandler
 from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
@@ -68,6 +69,7 @@ _HANDLERS: tuple[Handler, ...] = (
     ResearchHandler(),
     PreferenceSetupHandler(),
     EverydayHandler(),
+    PdfFormHandler(),
     SpreadsheetMakeHandler(),
     SpreadsheetHandler(),
     SendHandler(),
