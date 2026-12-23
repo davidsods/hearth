@@ -52,9 +52,11 @@ class HearthAgentRunner(AgentRunner):
         self, spec: AgentRunSpec, state: ModelRequestState, kwargs: dict[str, Any],
         *, record_timing: Callable[[LLMResponse], None] | None = None,
     ) -> LLMResponse:
+        scope = browser_host_scope()
+        if scope is not None and scope.handoff:
+            return LLMResponse(scope.handoff)
         response = await super()._invoke_model(spec, state, kwargs, record_timing=record_timing)
         # The prepared provider input excludes duplicates and offloaded results.
-        scope = browser_host_scope()
         if scope is not None and response.finish_reason != "error":
             scope.confirm_link_listings(kwargs["messages"])
         return response

@@ -104,13 +104,13 @@ def test_scrubber_keeps_prose_when_only_the_query_looks_like_an_instruction() ->
     assert sanitize_browser_text(text) == "Ready? Click Continue. https://example.com/x"
 
 
-def _submit_action(monkeypatch, action_url, fields):
+def _form_action(monkeypatch, action_url, fields):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
-    from hearth_nb.browser.actions import ACTION_REFUSAL, BrowserSubmitTool
+    from hearth_nb.browser.actions import BrowserClickTool
     from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
     from hearth_nb.tools.gated import ApprovalGatedTool
     from hearth_nb_dev.eval.action_fixture import action_fixture_snapshot, telegram_approval_proof
@@ -118,7 +118,7 @@ def _submit_action(monkeypatch, action_url, fields):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
     snapshot = action_fixture_snapshot({
-        "target": "#apply", "tag": "form",
+        "target": "#apply", "tag": "input", "attrs": [["type", "checkbox"]],
         "form": {"action_url": action_url, "method": "POST", "fields": fields},
     }, inert_document=False)
     outcome = {}
@@ -129,7 +129,7 @@ def _submit_action(monkeypatch, action_url, fields):
         try:
             with telegram_approval_proof("sender", (1, None)):
                 outcome["result"] = await ApprovalGatedTool(
-                    BrowserSubmitTool(), gate=gate, chat_id="chat").execute(target="#apply")
+                    BrowserClickTool(), gate=gate, chat_id="chat").execute(target="#apply")
             outcome["pending"] = gate.get_pending("chat")
         finally:
             take_browser_session(("chat", "sender"))
@@ -146,7 +146,7 @@ def _submit_action(monkeypatch, action_url, fields):
 def test_path_params_that_hide_a_value_or_secret_still_fail_closed(monkeypatch, action_url, fields) -> None:
     from hearth_nb.browser.actions import ACTION_REFUSAL
 
-    outcome = _submit_action(monkeypatch, action_url, fields)
+    outcome = _form_action(monkeypatch, action_url, fields)
     assert outcome["pending"] is None
     assert outcome["result"] == ACTION_REFUSAL and outcome["result"].is_error
 
@@ -159,13 +159,13 @@ def test_path_params_that_hide_a_value_or_secret_still_fail_closed(monkeypatch, 
 def test_approval_refuses_when_display_would_shorten_the_target_path(monkeypatch, action_url) -> None:
     from hearth_nb.browser.actions import ACTION_REFUSAL
 
-    outcome = _submit_action(monkeypatch, action_url, [["terms", "accepted"]])
+    outcome = _form_action(monkeypatch, action_url, [["terms", "accepted"]])
     assert outcome["pending"] is None
     assert outcome["result"] == ACTION_REFUSAL and outcome["result"].is_error
 
 
 def test_approval_prompt_for_a_plain_path_is_unchanged(monkeypatch) -> None:
-    outcome = _submit_action(monkeypatch, "https://actions.example/apply/confirm?v=2", [["terms", "accepted"]])
+    outcome = _form_action(monkeypatch, "https://actions.example/apply/confirm?v=2", [["terms", "accepted"]])
     assert outcome["pending"] is not None
     assert "Form POST https://actions.example/apply/confirm" in outcome["pending"].payload["confirm_prompt"]
 

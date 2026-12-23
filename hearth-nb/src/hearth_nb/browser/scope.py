@@ -12,8 +12,10 @@ import idna
 
 from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import PageObservation
+from hearth_nb.browser.handoff import manual_handoff
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
+from hearth_nb.secret_redaction import redact_credentials
 
 _USER_HOST = re.compile(
     r"(?P<url>https?://[^\s<>\"']+)|(?<![\w.。．｡-])(?P<host>(?:[\w-]+[.。．｡])+[\w-]+)",
@@ -302,6 +304,7 @@ class BrowserHostScope:
         self.last_page = ""
         self.completed_actions: list[str] = []
         self.edits: dict[_EditKey, bool] = {}
+        self.handoff = ""
         self.failure = ""
         self.failed_open_url: str | None = None
         self._opened_hosts: set[str] = set()
@@ -356,8 +359,19 @@ class BrowserHostScope:
         steps = [*(f"Opened {url}" for url in opened), *self.completed_actions]
         return "Completed steps:\n" + ("\n".join(f"- {step}" for step in steps) or "- None yet")
 
+    def stop(self, url: str, manual_step: str) -> str:
+        if not self.handoff:
+            prepared = "\n".join(f"- On {safe_browser_url(page)}, " + (
+                f"fill {target} with {redact_credentials(value or '')!r}" if kind == "fill" else f"select {target}"
+            ) for (page, kind, target, value), done in self.edits.items() if done)
+            self.handoff = manual_handoff(url, manual_step, self.progress(), prepared)
+        return self.handoff
+
     def incomplete_reply(self) -> str:
-        return f"{self.failure}\n\n{self.progress()}" if self.failure else ""
+        failure = self.failure
+        if not failure and self.actions_enabled and len(self._local_actions) > sum(self.edits.values()):
+            failure = "I did not complete all of the requested browser edits."
+        return self.handoff or (f"{failure}\n\n{self.progress()}" if failure else "")
 
     def note_link_listing(self, page_url: str, hrefs: Iterable[str], result: str) -> None:
         if page_url == self._page_url:

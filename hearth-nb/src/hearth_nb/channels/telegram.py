@@ -1949,11 +1949,14 @@ def start_inbound_worker(
 
 
 async def run_telegram_bot() -> None:
+    from hearth_nb.browser.profile import cleanup_stale_browser_profiles
+
     token = _resolve_telegram_token()
     install_log_redaction(token)
     logging.basicConfig(level=os.environ.get("HEARTH_LOG_LEVEL", "INFO"))
     install_log_redaction(token)
     settings = load_settings()
+    cleanup_stale_browser_profiles()
     channel = build_telegram_channel(settings, token)
 
     async def _telegram_deliver(chat_id: str, body: str) -> None:

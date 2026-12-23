@@ -50,6 +50,10 @@ def web_research_tool_allowlist(user_text: str) -> frozenset[str]:
     if nb_browser_actions_enabled() and (action := re.match(r"(?:browser_)?(fill|click|submit)\b", stripped, re.I)):
         return BROWSER_READ_INTENT_TOOLS | {f"browser_{action[1].lower()}"}
     if nb_browser_enabled() and user_message_wants_browser_read_turn(stripped):
+        commands = re.sub(r"https?://\S+", "", stripped.lower())
+        actions = re.findall(r"(?:^|[.!?,;]\s*|\b(?:and|then|to)\s+)(?:browser_)?(click|fill|submit)\b", commands)
+        if nb_browser_actions_enabled() and actions and "read-only" not in stripped.lower():
+            return BROWSER_READ_INTENT_TOOLS | {f"browser_{action}" for action in actions}
         return BROWSER_READ_INTENT_TOOLS
     fetch_only = user_message_contains_https_url(stripped)
     return WEB_FETCH_ONLY_TOOLS if fetch_only else WEB_INTENT_TOOLS

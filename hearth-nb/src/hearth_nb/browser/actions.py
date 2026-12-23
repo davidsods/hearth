@@ -11,7 +11,9 @@ from urllib.parse import urlsplit
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.browser.content import browser_display_url
+from hearth_nb.browser.handoff import ACTION_LINK, SUBMIT, control_barrier, manual_handoff, navigation_barrier, page_barrier
 from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 
 if TYPE_CHECKING:
     from hearth_nb.approvals import ApprovalGate
@@ -140,25 +142,46 @@ def _page_host(url: str) -> str:
     return parsed.hostname
 
 
+def _action_barrier(kind: ActionKind, element: ElementSnapshot | None) -> str:
+    if element:
+        attrs = dict(element.attrs)
+        identity = " ".join(attrs.get(key, "") for key in ("type", "name", "id", "autocomplete", "aria-label"))
+        destination = element.form.action_url if element.form else element.navigation_url or ""
+        if step := control_barrier(f"{element.target} {identity} {element.label}") or navigation_barrier(destination, final=False):
+            return step
+        field_type = attrs.get("type", "").lower()
+        if kind == "click":
+            if element.tag == "a" and element.navigation_url:
+                return navigation_barrier(element.navigation_url, element.label) or ACTION_LINK
+            if element.form and (field_type in {"submit", "image"}
+                                 or element.tag == "button" and field_type not in {"button", "reset"}):
+                return SUBMIT
+    return SUBMIT if kind == "submit" else ""
+
+
 async def execute_claimed_action(store, approval_id: str, key: tuple[str, str], plan: dict) -> str:
     from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED
     from hearth_nb.browser.runtime import hold_browser_session, take_browser_session
-    session = take_browser_session(key)
+    session = None if scheduled_run_active() else take_browser_session(key)
     message = BROWSER_NOT_EXECUTED
     try:
         with suppress(Exception):  # Browser exceptions may contain private values.
             kind, args = plan["kind"], plan["args"]
+            if kind == "submit" or plan.get("link"):
+                return (message := manual_handoff(plan["snapshot"]["url"], SUBMIT if kind == "submit" else ACTION_LINK))
             live = await session.action_snapshot(args["target"]) if session and nb_browser_actions_enabled() else None
-            if live and asdict(live) == plan["snapshot"] and nb_browser_actions_enabled():
+            page = getattr(session, "page", None)
+            if live and asdict(live) == plan["snapshot"] and nb_browser_actions_enabled() and (element := live.find(args["target"])):
+                step = (page_barrier(page.url, page.html, page.text) if page else "") or _action_barrier(kind, element)
+                if step:
+                    return (message := manual_handoff(live.url, step))
                 message = "TOOL_ERROR: Browser action completion could not be verified."
                 if (outcome := await session.perform_action(kind, args, live)) is False:
                     message = BROWSER_NOT_EXECUTED
                 elif outcome is True:
-                    link = kind == "click" and plan["link"]
-                    message = "Link request succeeded. Open a page to start a new session." if link else "Browser action completed."
-                    if kind != "submit" and not link:
-                        hold_browser_session(key, session)
-                        session = None
+                    message = "Browser action completed."
+                    hold_browser_session(key, session)
+                    session = None
     finally:
         try:
             store.record_browser_outcome(approval_id, message)
@@ -200,15 +223,21 @@ class _BrowserActionTool(Tool):
 
     async def execute_with_gate(self, gate: ApprovalGate | None, chat_id: str, args: dict) -> ToolResult:
         from hearth_nb.approvals import ImpactTag, current_approval_user_id
-        from hearth_nb.browser.runtime import browser_session, hold_browser_session
+        from hearth_nb.browser.runtime import browser_host_scope, browser_session, hold_browser_session
         from hearth_nb.documents.sanitize import sanitize_document_text
         from hearth_nb.secret_redaction import redact_secrets
 
         target = args.get("target")
+        if scheduled_run_active():
+            return ToolResult.error("TOOL_ERROR: Browser tools require an interactive turn.")
+        scope = browser_host_scope()
+        if scope and scope.handoff:
+            return ToolResult.error(scope.handoff)
+        session = browser_session() if gate is not None else None
         snapshot = None
-        if gate is not None and nb_browser_actions_enabled() and isinstance(target, str) and _TARGET.fullmatch(target):
+        if session is not None and nb_browser_actions_enabled() and isinstance(target, str) and _TARGET.fullmatch(target):
             try:
-                snapshot = await browser_session().action_snapshot(target)
+                snapshot = await session.action_snapshot(target)
             except Exception:
                 pass  # Inspection errors can include page or field contents.
         classification = classify_action(snapshot, self.kind, target)
@@ -219,6 +248,33 @@ class _BrowserActionTool(Tool):
         if classification != "needs_confirm":
             return ToolResult.error("TOOL_ERROR: Browser action execution is not available yet. No action was run.")
         element = snapshot.find(target) if snapshot is not None else None
+        page_state = getattr(session, "page", None)
+        url = snapshot.url if snapshot else page_state.url if page_state else scope.last_page if scope else ""
+        if nb_browser_actions_enabled() and gate is not None:
+            step = page_barrier(page_state.url, page_state.html, page_state.text) if page_state else ""
+            if step := step or _action_barrier(self.kind, element):
+                return ToolResult.error(scope.stop(url, step) if scope else manual_handoff(url, step))
+        attrs = dict(element.attrs) if element else {}
+        if scope and scope.actions_enabled and scope.edit_target_named(self.kind):
+            key = scope.local_edit_key(url, self.kind, target, args.get("value"))
+            if key is None:
+                return ToolResult.error("TOOL_ERROR: Use the exact control and value on the requested page.")
+            if key in scope.edits:
+                if scope.edits[key]:
+                    return ToolResult("The requested local edit was already completed. No form was submitted.")
+                return ToolResult.error("TOOL_ERROR: The previous edit could not be verified and cannot be retried.")
+            scope.edits[key] = False  # A call that fails, raises or is cancelled cannot be retried.
+            local = element and (
+                self.kind == "fill" and element.tag in {"input", "textarea"}
+                or self.kind == "click" and element.tag == "input" and attrs.get("type") in {"checkbox", "radio"}
+            )
+            if local and hasattr(session, "perform_local_action"):
+                with suppress(Exception):  # Never echo the value or retry a possibly applied edit.
+                    if await session.perform_local_action(self.kind, args, snapshot):
+                        scope.note_local_action(key)
+                        return ToolResult(f"{scope.completed_actions[-1]}. No form was submitted.")
+            scope.failure = "I could not verify the requested browser edit. Reopen the page and inspect its current controls."
+            return ToolResult.error(f"TOOL_ERROR: {scope.failure}")
         if element is None or gate is None:
             return ToolResult.error(ACTION_REFUSAL)
         form, value = element.form, args.get("value", "")
@@ -260,19 +316,17 @@ class _BrowserActionTool(Tool):
             destination = browser_display_url(action)
             if form:
                 summary += f"\nForm {metadata['method']} {metadata['form_action']}"
-            elif element.tag == "a":
-                summary += f"\nLink {destination}"
             # HEA-346: refuse if display would shorten the path (";" params, encoded "?"/"#").
             full_path = action.partition("#")[0].partition("?")[0]
             if (not destination or redact_url(action) != destination or destination != full_path
                     or overlaps(summary)
-                    or self.kind == "submit" and not form or element.tag == "a" and not element.navigation_url):
+                    or element.tag == "a"):
                 raise ValueError("Browser summary cannot be displayed")
             user_id = current_approval_user_id("")
             prompt = gate.request(
                 chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=user_id,
                 summary=summary, payload=metadata, private_plan={
-                    "kind": self.kind, "args": dict(args), "link": element.tag == "a",
+                    "kind": self.kind, "args": dict(args), "link": False,
                     "snapshot": asdict(snapshot), "values": {chat_id: values}},
             )
         except Exception:

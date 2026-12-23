@@ -33,6 +33,7 @@ from hearth_nb.browser.evidence import (
     visible_char_count,
 )
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
+from hearth_nb.browser.handoff import ACTION_LINK, PageControls, navigation_barrier, page_barrier
 from hearth_nb.browser.runtime import (
     browser_host_scope,
     browser_session,
@@ -185,6 +186,8 @@ async def _execute_page_tool(
             return ToolResult.error("TOOL_ERROR: Browser tools require an interactive turn.")
         if scope is None:
             return ToolResult("TOOL_ERROR: browser turn was not initialized")
+        if scope.handoff:
+            return ToolResult.error(scope.handoff)
         session = browser_session()
         if session is None:
             session = await get_browser_backend()
@@ -194,11 +197,20 @@ async def _execute_page_tool(
         if recovering:
             # Recover the exact approved URL without showing its private query to the model.
             url = previous
+        if url and scope.may_open_url(url)[0]:
+            labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
+            step = navigation_barrier(url, labels)
+            if not step and tool == "browser_open" and scope.actions_enabled and scope.is_followed_link(url):
+                step = ACTION_LINK
+            if step:
+                return ToolResult.error(scope.stop(url, step))
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
             state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
         observation = acquired
         if not isinstance(state, str):
             observation = replace(observation, page_title=state.title)
+        if scope.handoff:
+            return ToolResult.error(scope.handoff)
         if isinstance(state, str):
             if recovering:
                 scope.failure = scope.failure or _PAGE_UNAVAILABLE
@@ -214,6 +226,9 @@ async def _execute_page_tool(
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)
+        if step := page_barrier(state.url, state.html, state.text):
+            return ToolResult.error(scope.stop(state.url, step))
+
         if tool == "browser_find_links":
             if state.links is None:
                 return ToolResult("Links unavailable on this page")
@@ -233,7 +248,11 @@ async def _execute_page_tool(
 
         body, link_count = None, 0
         if tool == "browser_read":
-            body, link_count = _list_page_links(state, scope, text=sanitize_document_text(state.text))
+            reading = sanitize_document_text(state.text)
+            targets = PageControls(state.html).targets if scope.actions_enabled else []
+            if targets:
+                raw_text = reading = reading + "\n\nControls:\n" + "\n".join(targets[:8])
+            body, link_count = _list_page_links(state, scope, text=reading)
         if body is None:
             body = wrap_browser_page_for_tool(state.url, raw_text)
         opened_prefix = ""
