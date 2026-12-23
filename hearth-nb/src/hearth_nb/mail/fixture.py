@@ -16,6 +16,7 @@ from hearth_nb.mail.runtime import (
     MailMessageRow,
     _row_with_snippet,
     _truncate_body,
+    fixture_recipient_matches,
     fixture_reply_headers,
 )
 
@@ -174,6 +175,7 @@ def _load_mailbox(path: Path) -> tuple[MailMessageRow, ...]:
                 str(item.get("subject") or ""),
                 str(item.get("date") or ""),
                 body=str(item.get("body") or ""),
+                reply_to=item.get("reply_to") if isinstance(item.get("reply_to"), str) else None,
             )
         )
     return tuple(rows)
@@ -307,7 +309,7 @@ class FixtureMailBackend:
         return draft if isinstance(draft, dict) else {}
 
     def save_draft(
-        self, *, message_id: str, draft_id: str | None, body: str
+        self, *, message_id: str, draft_id: str | None, body: str, expected_recipient: str | None = None,
     ) -> dict[str, Any]:
         row = next((r for r in self._messages() if r.message_id == message_id), None)
         if row is None:
@@ -316,10 +318,11 @@ class FixtureMailBackend:
         drafts: dict[str, Any] = outbox["drafts"]
         if draft_id is not None and draft_id not in drafts:
             return {"error": "draft_gone"}
-        if draft_id is None:
-            draft_id = uuid4().hex
-            drafts[draft_id] = {"message_id": message_id, **fixture_reply_headers(row)}
-        drafts[draft_id]["body"] = body
+        draft = {"message_id": message_id, **fixture_reply_headers(row)} if draft_id is None else drafts[draft_id]
+        if not fixture_recipient_matches(draft, expected_recipient):
+            return {"error": "recipient_mismatch"}
+        draft_id = draft_id or uuid4().hex
+        drafts[draft_id] = {**draft, "body": body}
         _write_outbox(self._outbox_path, outbox)
         return {"draft_id": draft_id}
 

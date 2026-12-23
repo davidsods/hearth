@@ -139,6 +139,62 @@ assert.equal(findMessage(fakeMail, '42'), target);
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("mode", ["match", "reply-to", "extra", "cc", "bcc", "unreadable", "edit"])
+def test_draft_jxa_verifies_recipients_before_writing(mode):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for synthetic Mail draft checks")
+    fixture = """
+const assert = require('node:assert/strict');
+const mode = process.argv[2];
+const target = 'merchant@example.com';
+const other = 'other@example.com';
+const recipient = address => ({address: () => address});
+const draft = {
+  id: () => 77,
+  toRecipients: () => {
+    if (mode === 'unreadable') throw new Error('Recipients unavailable');
+    if (mode === 'reply-to' || mode === 'edit') return [recipient(other)];
+    if (mode === 'extra') return [recipient(target), recipient(other)];
+    return [recipient(target)];
+  },
+  ccRecipients: () => mode === 'cc' ? [recipient(other)] : [],
+  bccRecipients: () => mode === 'bcc' ? [recipient(other)] : [],
+  get content() { return () => this.body; },
+  set content(body) { this.body = body; },
+  save: () => { saved = true; },
+};
+let saved = false;
+let deleted = false;
+const original = {id: () => 42};
+function Application() {
+  return {
+    inbox: () => ({messages: {whose: () => () => [original]}}),
+    outgoingMessages: () => [draft],
+    reply: message => { assert.equal(message, original); return draft; },
+    delete: message => { assert.equal(message, draft); deleted = true; },
+  };
+}
+const result = JSON.parse(run([JSON.stringify({
+  message_id: '42', draft_id: mode === 'edit' ? '77' : null,
+  body: 'Refund request', expected_recipient: target,
+})]));
+if (mode === 'match') {
+  assert.deepEqual(result, {draft_id: '77'});
+  assert.equal(draft.body, 'Refund request');
+} else {
+  assert.deepEqual(result, {error: 'recipient_mismatch'});
+  assert.equal(draft.body, undefined);
+}
+assert.equal(saved, mode === 'match');
+assert.equal(deleted, mode !== 'match' && mode !== 'edit');
+"""
+    result = subprocess.run(
+        [node, "-", mode], input=SAVE_DRAFT_JXA + fixture, text=True, capture_output=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_draft_script_uses_only_argv_json_and_cannot_transmit():
     module = ast.parse(inspect.getsource(draft_jxa))
     assignment = next(

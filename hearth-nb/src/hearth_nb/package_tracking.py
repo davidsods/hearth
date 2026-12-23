@@ -40,9 +40,14 @@ _CANDIDATE = re.compile(
 _C = r"(?:(?:ups|usps|fedex|dhl|amazon) )?"
 _THING = r"(?:package|parcel|shipment|order)"
 _ASK = (
-    rf"(?:(?:please |can you )?(?:track|check(?: on)?)(?: this| my)? {_C}(?:{_THING} |(?:tracking )?number )?:? ?#"
-    rf"|where(?:'s| is) (?:(?:my|this) )?{_C}(?:{_THING})?[?:,]?(?: ?#| tracking(?: number)? ?:? ?(?:# ?)?#)?"
-    rf"|(?:what's the )?status (?:of|for) #)"
+    rf"(?:please[, ]+)?(?:(?:can|could|would) you (?:please )?)?"
+    rf"(?:(?:track|check(?: on)?)(?: this| my)? {_C}(?:{_THING} |(?:tracking )?number )?:? ?#"
+    rf"|where(?:'s| is) (?:(?:my|this|the) )?{_C}(?:{_THING}(?: (?:id|number))?)?"
+    rf"[?:,]?(?: ?# ?| tracking(?: number)? ?:? ?(?:# ?)?#)?"
+    rf"|(?:what's the )?status (?:of|for) #"
+    rf"|(?:(?:what(?:'s| is) (?:the )?)?status (?:of|for)|(?:check|show|find|look up)(?: me)?) "
+    rf"(?:my |the )?order"
+    rf"(?: (?:id|number))?[ :]+(?:# ?)?#)"
 )
 _BARE = rf"{_C}(?:tracking(?: number)? ?:? ?)?#"
 _NOTIFY = (
@@ -107,6 +112,12 @@ def parse_status(page: str) -> Status:
 
 def _url(number: str) -> str:
     return next(url for name, _, url in _CARRIERS if name == detect_carrier(number)).format(number)
+
+
+def tracking_link(number: str) -> str | None:
+    """Build a carrier link from a tracking number without contacting the carrier."""
+    number = "".join(number.split()).upper()
+    return _url(number) if detect_carrier(number) else None
 
 
 async def fetch_status(number: str) -> Status:

@@ -18,6 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 
@@ -172,8 +173,10 @@ def _search(name: str, subject: str) -> MailListResult:
     return MailListResult(rows, "granted")
 
 
-def _save(message_id: str, draft_id: str | None, body: str) -> dict[str, Any]:
+def _save(message_id: str, draft_id: str | None, body: str, expected_recipient: str | None) -> dict[str, Any]:
     payload = {"message_id": message_id, "draft_id": draft_id, "body": body}
+    if expected_recipient is not None:
+        payload["expected_recipient"] = expected_recipient
     backend = _backend()
     if isinstance(backend, OsascriptMailBackend):
         result = _run_jxa(SAVE_DRAFT_JXA, payload)
@@ -277,10 +280,14 @@ def _failure(error: str) -> str:
         )
     if error == "message_not_found":
         return "I couldn't find that message in Mail any more, so no draft was saved."
+    if error == "recipient_mismatch":
+        return "Mail's reply recipient didn't match the receipt sender. No draft was saved."
     return _UNAVAILABLE
 
 
-def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str) -> str:
+def _write(
+    data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str, *, preview: bool = True,
+) -> str:
     """Create or edit the one draft for ``thread`` and describe the outcome."""
     message_id = thread["message_id"]
     existing = chat["drafts"].get(message_id)
@@ -291,7 +298,8 @@ def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str)
         chat["drafts"][message_id] = {**thread, "draft_id": ""}
     chat["send_ready"] = False
     _store(data_dir, ledger)
-    result = _save(message_id, draft_id, body)
+    expected_recipient = thread.get("expected_recipient") or (existing or {}).get("expected_recipient")
+    result = _save(message_id, draft_id, body, expected_recipient)
     error = result.get("error") or ("" if result.get("draft_id") else "unavailable")
     if error:
         if error == "draft_gone" or (not existing and error != "timeout"):
@@ -306,15 +314,33 @@ def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str)
     _store(data_dir, ledger)
     if (turn := telegram_draft_turn.get()) is not None:
         turn.saved_draft_id = str(result["draft_id"])
+    verb = "Updated the draft" if existing else "Saved a draft"
+    if not preview:
+        return f"{verb} in Mail. It has not been sent. Review it in Mail Drafts."
     subject = _clean(thread["subject"])
     if not subject.lower().startswith("re:"):
         subject = f"Re: {subject}"
-    verb = "Updated the draft" if existing else "Saved a draft"
     return (
         f"{verb} in Mail. It has not been sent.\n\n"
         f"To: {_clean(thread['sender'])}\nSubject: {subject}\n\n{body}\n\n"
         'To edit it, say "change it to ...".'
     )
+
+
+def save_thread_reply(row: MailMessageRow, message: str, *, chat_id: str, data_dir: Path) -> str:
+    """Save a reply to a preselected Mail thread using the normal owner and draft ledger."""
+    with _LOCK:
+        ledger = _load(data_dir)
+        owners = ledger.setdefault(chat_id, {"owners": {}})["owners"]
+        owner = owners.setdefault(current_approval_user_id(chat_id), {"drafts": {}})
+        recipient = parseaddr(row.sender)[1]
+        if not recipient:
+            return _failure("recipient_mismatch")
+        thread = {
+            "message_id": row.message_id, "sender": row.sender, "subject": row.subject,
+            "expected_recipient": recipient,
+        }
+        return _write(data_dir, ledger, owner, thread, redact_credentials(message), preview=False)
 
 
 def _when(row: MailMessageRow) -> float:

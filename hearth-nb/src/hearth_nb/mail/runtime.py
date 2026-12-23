@@ -9,8 +9,8 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
-from email.utils import parseaddr
+from dataclasses import dataclass, field, replace
+from email.utils import getaddresses
 from typing import Any, Literal, Protocol
 
 from hearth_nb.documents.sanitize import sanitize_document_text
@@ -102,6 +102,7 @@ class MailMessageRow:
     read: bool | None = None
     snippet: str = ""
     body: str = ""
+    reply_to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -225,20 +226,17 @@ def _row_with_snippet(row: MailMessageRow) -> MailMessageRow:
         return row
     compact = " ".join(row.body.split())
     snippet = compact[:240] + ("…" if len(compact) > 240 else "")
-    return MailMessageRow(
-        row.message_id,
-        row.sender,
-        row.subject,
-        row.date,
-        row.read,
-        snippet,
-        row.body,
-    )
+    return replace(row, snippet=snippet)
 
 
 def fixture_reply_headers(row: MailMessageRow) -> dict[str, Any]:
     subject = row.subject if row.subject.lower().startswith("re:") else f"Re: {row.subject}"
-    return {"subject": subject, "to": [parseaddr(row.sender)[1]], "cc": [], "bcc": []}
+    to = [address for _, address in getaddresses([row.sender if row.reply_to is None else row.reply_to])]
+    return {"subject": subject, "to": to, "cc": [], "bcc": []}
+
+
+def fixture_recipient_matches(headers: dict[str, Any], expected: str | None) -> bool:
+    return expected is None or (headers.get("to") == [expected] and headers.get("cc") == headers.get("bcc") == [])
 
 
 @dataclass
@@ -254,7 +252,9 @@ class FakeMailBackend:
             return {**self.draft_headers.get(draft_id, {}), "body": self.drafts[draft_id][1]}
         return {}
 
-    def save_draft(self, *, message_id: str, draft_id: str | None, body: str) -> dict[str, Any]:
+    def save_draft(
+        self, *, message_id: str, draft_id: str | None, body: str, expected_recipient: str | None = None,
+    ) -> dict[str, Any]:
         if self.permission != "granted":
             return {"error": self.permission}
         if draft_id is not None and draft_id not in self.drafts:
@@ -262,7 +262,12 @@ class FakeMailBackend:
         new_id = draft_id or f"draft-{time.monotonic_ns()}"
         if draft_id is None:
             row = next(r for r in self.messages if r.message_id == message_id)
-            self.draft_headers[new_id] = fixture_reply_headers(row)
+            headers = fixture_reply_headers(row)
+        else:
+            headers = self.draft_headers.get(draft_id, {})
+        if not fixture_recipient_matches(headers, expected_recipient):
+            return {"error": "recipient_mismatch"}
+        self.draft_headers[new_id] = headers
         self.drafts[new_id] = (message_id, body)
         return {"draft_id": new_id}
 

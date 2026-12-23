@@ -51,3 +51,7 @@ A plain SQLite table is the other option the issue names. The launchd poll is th
 | Article text | **trafilatura 2.4.0** (Apache-2.0) | Only extractor. readability-lxml and newspaper would be a second extractor. The stdlib tag stripper runs only when trafilatura returns nothing. |
 | Dates in extracted pages | **dateparser 1.5.1** (BSD-3-Clause), bumped from 1.2.2 | trafilatura's htmldate 1.11 requires dateparser ≥1.4.3. Reminder parsing uses the same `dateparser.parse` API. |
 | Citations and injection | none | ragcite, piragi, awresearch, and rag-citation cite ids or pull embedding models. unplug-ai redacts incompletely and wraps text in a random id. Hearth appends title + URL in code and drops injection lines. |
+
+## Order history, returns, and refunds (HEA-237)
+
+Considered the bundled **dateparser 1.5.1** (BSD-3-Clause) for merchant dates. Python's `datetime` handles explicit dates and return windows with a known start date. The Mail read bridge, Mail Drafts, and package tracking already provide the required integrations. No new dependency was added.
