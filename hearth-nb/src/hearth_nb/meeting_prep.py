@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import threading
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
@@ -21,6 +22,7 @@ from hearth_nb.calendar_read import (
 )
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import flag_env_value
+from hearth_nb.google.calendar_sanitize import scrub_forged_calendar_markers
 from hearth_nb.mail.runtime import (
     MailListResult,
     MailMessageRow,
@@ -37,6 +39,8 @@ logger = logging.getLogger(__name__)
 FLAG = "HEARTH_NB_MEETING_PREP_ENABLED"
 TOOL_NAME = "meeting_prep_brief"
 WORD_LIMIT = 250
+_AGENDA_WORD_LIMIT = 80
+_CHOICE_AGENDA_WORD_LIMIT = 12
 _CLOCK_IN_TEXT = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\b", re.IGNORECASE)
 
 _PREP_CUE = re.compile(
@@ -208,13 +212,33 @@ def _nearest_event(events: tuple[CalendarEvent, ...], *, ref: datetime) -> Calen
     return min(pool, key=lambda e: abs((e.start_local - ref).total_seconds()))
 
 
-def _pick_event(
+def _find_events(
     *,
     text: str,
     target: _PrepTarget,
     ref: datetime,
     tz: ZoneInfo,
-) -> tuple[CalendarEvent | None, CalendarEvent | None, CalendarListResultView]:
+) -> tuple[tuple[CalendarEvent, ...], CalendarEvent | None, CalendarListResultView]:
+    if target.kind == "title" and target.title_hint:
+        when = _NAMED_MEETING.sub(" ", text, count=1)
+        query = parse_calendar_query(when, tz_name=str(tz.key), reference_utc=ref)
+        wide = CalendarQuery(
+            datetime.combine(ref.date(), dt_time(0, 0), tzinfo=tz),
+            ref + timedelta(days=14),
+            "two weeks",
+            False,
+        )
+        # The calendar parser defaults to today when the request only supplies a name.
+        if query.label == "today" and not re.search(r"\b(?:today|tonight)\b", when, re.IGNORECASE):
+            query = wide
+        result = list_events_for_query(query)
+        pool = result.events
+        if not pool and query != wide:
+            pool = list_events_for_query(wide).events
+        hint = target.title_hint.casefold()
+        matches = tuple(ev for ev in pool if hint in _calendar_text(ev.title).casefold())
+        return matches, _nearest_event(pool, ref=ref), CalendarListResultView(result.permission, result.detail)
+
     day_query = parse_calendar_query(text, tz_name=str(tz.key), reference_utc=ref)
     day_events = list_events_for_query(day_query)
     cal_perm = day_events.permission
@@ -227,34 +251,19 @@ def _pick_event(
         cal_perm = horizon.permission if cal_perm == "granted" else cal_perm
         cal_detail = cal_detail or horizon.detail
         candidates = tuple(e for e in horizon.events if e.start_local >= ref)
-        chosen = candidates[0] if candidates else None
-        return chosen, _nearest_event(candidates, ref=ref), CalendarListResultView(cal_perm, cal_detail)
-
-    if target.kind == "title" and target.title_hint:
-        hint = target.title_hint.casefold()
-        pool = day_events.events
-        if not pool:
-            wide = CalendarQuery(
-                datetime.combine(ref.date(), dt_time(0, 0), tzinfo=tz),
-                ref + timedelta(days=14),
-                "two weeks",
-                False,
-            )
-            pool = list_events_for_query(wide).events
-        for ev in pool:
-            if hint in ev.title.casefold():
-                return ev, ev, CalendarListResultView(cal_perm, cal_detail)
-        return None, _nearest_event(pool, ref=ref), CalendarListResultView(cal_perm, cal_detail)
+        first = _nearest_event(candidates, ref=ref)
+        matches = tuple(e for e in candidates if first and e.start_local == first.start_local)
+        return matches, None, CalendarListResultView(cal_perm, cal_detail)
 
     # clock / default window from parse_calendar_query
     slot_events = day_events.events
     if slot_events:
-        return slot_events[0], slot_events[0], CalendarListResultView(cal_perm, cal_detail)
+        return slot_events, None, CalendarListResultView(cal_perm, cal_detail)
     whole_day = parse_calendar_query(f"today {text}", tz_name=str(tz.key), reference_utc=ref)
     if "today" not in text.lower():
         whole_day = parse_calendar_query("today", tz_name=str(tz.key), reference_utc=ref)
     all_day = list_events_for_query(whole_day)
-    return None, _nearest_event(all_day.events, ref=ref), CalendarListResultView(cal_perm, cal_detail)
+    return (), _nearest_event(all_day.events, ref=ref), CalendarListResultView(cal_perm, cal_detail)
 
 
 @dataclass(frozen=True)
@@ -315,24 +324,90 @@ def _format_when(event: CalendarEvent) -> str:
     return f"{start} – {end}"
 
 
-def build_meeting_prep_brief(
+def _calendar_text(text: str | None) -> str:
+    return scrub_forged_calendar_markers(sanitize_document_text(text or ""))
+
+
+def _event_title(event: CalendarEvent) -> str:
+    return " ".join(_calendar_text(event.title).split()) or "[event]"
+
+
+@dataclass(frozen=True)
+class MeetingPrepChoices:
+    events: tuple[CalendarEvent, ...]
+    calendar: CalendarListResultView
+
+    def prompt(self, *, allow_selection: bool = True) -> str:
+        lines = _permission_lines(self.calendar, MailListResult((), "granted"))
+        instruction = (
+            "Reply with its number." if allow_selection else "Ask again with the meeting title or time."
+        )
+        lines.append(f"I found several matching meetings. Which meeting should I prep you for? {instruction}")
+        labels = []
+        for event in self.events:
+            date = event.start_local.strftime("%a, %b %d")
+            details = " ".join(_calendar_text(event.location or event.organizer).split())
+            label = f"{_event_title(event)} — {date}, {_format_when(event)}"
+            labels.append(f"{label} — {details}" if details else label)
+        counts = Counter(labels)
+        agendas = [" ".join(_calendar_text(event.notes).split()) for event in self.events]
+        expanded = []
+        for event, label, agenda in zip(self.events, labels, agendas):
+            extra = []
+            if counts[label] > 1:
+                if event.location and (organizer := " ".join(_calendar_text(event.organizer).split())):
+                    extra.append(organizer)
+                if agenda:
+                    # Skip shared boilerplate so the snippet reaches the differing agenda text.
+                    shared = max(
+                        (
+                            os.path.commonprefix((agenda, text))
+                            for other, text in zip(labels, agendas)
+                            if other == label and text != agenda
+                        ),
+                        key=len,
+                        default="",
+                    )
+                    start = 0
+                    if len(shared.split()) >= _CHOICE_AGENDA_WORD_LIMIT:
+                        start = shared.rfind(" ") + 1
+                    snippet = _cap_words(agenda[start:], limit=_CHOICE_AGENDA_WORD_LIMIT)
+                    extra.append(f"Agenda: {'…' if start else ''}{snippet}")
+                if link := " ".join(_calendar_text(event.url).split()):
+                    extra.append(link)
+            expanded.append(" — ".join([label, *extra]))
+        counts = Counter(expanded)
+        for number, (event, label) in enumerate(zip(self.events, expanded), 1):
+            if counts[label] > 1:
+                attendees = [
+                    name for raw in event.attendees if (name := " ".join(_calendar_text(raw).split()))
+                ]
+                if attendees:
+                    label += f" — Attendees: {', '.join(attendees)}"
+            lines.append(f"{number}. {label}")
+        return "\n".join(lines)
+
+    def brief(self, number: int, *, data_dir: Path) -> str:
+        return _render_meeting_prep_brief(self.events[number - 1], calendar=self.calendar, data_dir=data_dir)
+
+
+def prepare_meeting(
     user_text: str,
     *,
     data_dir: Path,
     reference_utc: datetime | None = None,
-) -> str:
+) -> str | MeetingPrepChoices:
     tz = ZoneInfo(default_user_timezone())
     ref = (reference_utc or datetime.now(tz=tz)).astimezone(tz)
     target = _parse_target(user_text)
-    event, nearest, cal_view = _pick_event(text=user_text, target=target, ref=ref, tz=tz)
+    matches, nearest, cal_view = _find_events(text=user_text, target=target, ref=ref, tz=tz)
 
-    if cal_view.permission != "granted" and cal_view.detail:
-        if event is None:
-            lines = [cal_view.detail.strip(), "I couldn't read Calendar to prep that meeting."]
-            return _cap_words("\n".join(lines))
+    if not matches and cal_view.permission != "granted" and cal_view.detail:
+        lines = [cal_view.detail.strip(), "I couldn't read Calendar to prep that meeting."]
+        return _cap_words("\n".join(lines))
 
-    preamble = _permission_lines(cal_view, MailListResult((), "granted"))
-    if event is None:
+    if not matches:
+        preamble = _permission_lines(cal_view, MailListResult((), "granted"))
         nearest_when = ""
         if nearest is not None:
             nearest_when = (
@@ -344,13 +419,38 @@ def build_meeting_prep_brief(
             body = "\n".join(preamble + [body])
         return _cap_words(body)
 
+    if len(matches) > 1:
+        return MeetingPrepChoices(matches, cal_view)
+    return _render_meeting_prep_brief(matches[0], calendar=cal_view, data_dir=data_dir)
+
+
+def build_meeting_prep_brief(
+    user_text: str,
+    *,
+    data_dir: Path,
+    reference_utc: datetime | None = None,
+) -> str:
+    result = prepare_meeting(user_text, data_dir=data_dir, reference_utc=reference_utc)
+    return result.prompt() if isinstance(result, MeetingPrepChoices) else result
+
+
+def _render_meeting_prep_brief(
+    event: CalendarEvent,
+    *,
+    calendar: CalendarListResultView,
+    data_dir: Path,
+) -> str:
     when = _format_when(event)
-    lines: list[str] = preamble.copy()
+    lines = _permission_lines(calendar, MailListResult((), "granted"))
     lines.append(f"Meeting prep: {event.title!r} — {when} (source: calendar)")
     if event.location:
         loc = sanitize_document_text(event.location)
         if loc:
             lines.append(f"Where: {loc} (source: calendar)")
+    if link := _calendar_text(event.url):
+        lines.append(f"Meeting link: {link} (source: calendar)")
+    if agenda := _calendar_text(event.notes):
+        lines.append(f"Invite agenda (source: calendar): {_cap_words(agenda, limit=_AGENDA_WORD_LIMIT)}")
     attendees = _attendee_names(event)
     if attendees:
         lines.append("Attending: " + ", ".join(attendees))
@@ -397,11 +497,11 @@ def build_meeting_prep_brief(
     return _cap_words("\n".join(lines))
 
 
-def _cap_words(text: str) -> str:
+def _cap_words(text: str, *, limit: int = WORD_LIMIT) -> str:
     words = text.split()
-    if len(words) <= WORD_LIMIT:
+    if len(words) <= limit:
         return text.strip()
-    return " ".join(words[:WORD_LIMIT]).rstrip() + "…"
+    return " ".join(words[:limit]).rstrip() + "…"
 
 
 def handle_meeting_prep_turn(
