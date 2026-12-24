@@ -9,6 +9,8 @@ from nanobot.agent.hook import AgentHook, AgentHookContext
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
+from hearth_nb.browser.flags import nb_browser_enabled
+from hearth_nb.browser.handoff import SECRET_REQUEST_HANDOFF, secret_request_step
 from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.research_url_policy import normalize_research_url
@@ -38,6 +40,19 @@ def _research_url_for_tool(name: str, params: Any) -> str:
         return normalize_research_url(raw)
     except ValueError:
         return raw
+
+
+def _secret_request_handoff(content: str | None, *, truncated: bool = False) -> str:
+    try:
+        if not nb_browser_enabled():
+            return ""
+        # A later continuation can turn a partial sentence into a solicitation.
+        if truncated or (content and secret_request_step(content) != ""):
+            return SECRET_REQUEST_HANDOFF
+    except Exception:
+        # Guard errors can include model text. Never log the exception or the input.
+        return SECRET_REQUEST_HANDOFF
+    return ""
 
 
 @dataclass
@@ -79,6 +94,14 @@ class HearthIntegrityHook(AgentHook):
     async def before_iteration(self, context: AgentHookContext) -> None:
         del context
         update_turn(tools_offered=offered_tool_names(self._registry))
+
+    async def before_execute_tools(self, context: AgentHookContext) -> None:
+        response = context.response
+        if response is not None and (handoff := _secret_request_handoff(response.content)):
+            response.content = handoff
+            # Nanobot appends the assistant message before this callback, then
+            # uses it for the next model request and the iteration trace.
+            context.messages[-1]["content"] = handoff
 
     async def after_execute_tool(
         self,
@@ -140,10 +163,14 @@ class HearthIntegrityHook(AgentHook):
     def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
         self._state.finalize_calls += 1
         response = getattr(context, "response", None)
-        if response is not None and getattr(response, "should_execute_tools", False):
+        truncated = response is not None and getattr(response, "finish_reason", None) == "length"
+        handoff = _secret_request_handoff(content, truncated=truncated)
+        if not handoff and response is not None and getattr(response, "should_execute_tools", False):
             return content
         scope = browser_host_scope()
-        if scope is not None and (incomplete := scope.incomplete_reply()):
+        if handoff:
+            finalized = handoff
+        elif scope is not None and (incomplete := scope.incomplete_reply()):
             finalized = incomplete
         elif self._goal_save_tool is not None:
             finalized = self.goal_save_reply()
@@ -161,6 +188,13 @@ class HearthIntegrityHook(AgentHook):
                 pattern_saved=self._state.pattern_saved,
                 system_prompt=self._system_prompt,
             )
+            handoff = _secret_request_handoff(finalized)
+            if handoff:
+                finalized = handoff
+        if handoff and response is not None:
+            response.content = handoff
+            if truncated:
+                response.finish_reason = "stop"
         self._state.finalized = True
         if self._channel_deliveries is not None:
             self._channel_deliveries.append(finalized)
