@@ -1,0 +1,17 @@
+# HEA-472 hermetic smoke for the existing Nanbeige default. The Swift
+# InstallStateTests cover Qwen selection, preflight, and the pull allowlist.
+name: hea472-qwen-onboarding
+cases:
+  - name: default-provider-request-uses-nanbeige
+    inputs:
+      prompt: "What is the capital of France?"
+    metadata:
+      source: HEA-472
+      nb_use_default_model: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Paris."
+    evaluators:
+      - OllamaProviderRequestCheck:
+          expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"
