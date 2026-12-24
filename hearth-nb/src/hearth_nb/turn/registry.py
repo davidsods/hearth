@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hearth_nb.photos.save import PhotoSaveHandler
 from hearth_nb.turn.handlers.briefing_setup import BriefingSetupHandler
 from hearth_nb.turn.handlers.calendar_early import CalendarReadEarlyHandler
 from hearth_nb.turn.handlers.calendar_write_early import CalendarWriteEarlyHandler
@@ -58,6 +59,7 @@ _HANDLERS: tuple[Handler, ...] = (
     PackageTrackingHandler(),
     SpendingTotalsHandler(),
     MoneyAdminHandler(),
+    PhotoSaveHandler(),
     GoogleConnectHandler(),
     GoogleMailHandler(),
     CalendarWriteEarlyHandler(),

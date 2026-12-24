@@ -124,6 +124,11 @@ def excerpt_from_latest_current_image_text(model_text: str) -> str:
     return latest
 
 
+def stored_photo_save_excerpt(block: str) -> str:
+    match = re.search(r"^IMAGE_TEXT_START(_[0-9a-f]+)\n.*?\n\n(.*?)\nIMAGE_TEXT_END\1\Z", block, re.I | re.M | re.S)
+    return match[2].strip() if match and match[2] != _CURRENT_PHOTO_UNAVAILABLE_BODY else ""
+
+
 def _new_marker_nonce() -> str:
     return secrets.token_hex(8)
 

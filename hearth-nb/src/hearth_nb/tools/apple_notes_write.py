@@ -248,7 +248,9 @@ def register_notes_write_executor(gate: ApprovalGate) -> None:
     gate.register_executor(APPLE_NOTES_WRITE_ACTION, execute)
 
 
-async def request_notes_write(request: dict[str, str] | str, *, gate: ApprovalGate, chat_id: str, user_id: str | None) -> str:
+async def request_notes_write(
+    request: dict[str, str] | str, *, gate: ApprovalGate, chat_id: str, user_id: str | None, photo_save: bool = False,
+) -> str:
     if not user_id or scheduled_run_active() or in_media_caption_turn():
         return "Request Apple Notes changes in a text message from a verified sender."
     if isinstance(request, str):
@@ -260,7 +262,7 @@ async def request_notes_write(request: dict[str, str] | str, *, gate: ApprovalGa
             plan = await to_thread_with_context(
                 edit.plan, request, _bridge, gate._approval_store_for(APPLE_NOTES_WRITE_ACTION), str(chat_id), user_id,
             )
-            return _request_approval(plan, _checked_summary(plan), gate, chat_id, user_id)
+            return _request_approval(plan, _checked_summary(plan), gate, chat_id, user_id, photo_save=photo_save)
         rows = (await to_thread_with_context(_bridge, {key: value for key, value in request.items() if key != "body"}))["rows"]
         if not rows:
             return "I couldn't find that Apple Notes folder or note."
@@ -283,10 +285,10 @@ async def request_notes_write(request: dict[str, str] | str, *, gate: ApprovalGa
         return sanitize_assistant_reply(redact_credentials(str(exc)))
     except (KeyError, TypeError, ValueError):
         return notes.UNAVAILABLE
-    return _request_approval(plan, summary, gate, chat_id, user_id)
+    return _request_approval(plan, summary, gate, chat_id, user_id, photo_save=photo_save)
 
 
-def _request_approval(plan: dict[str, Any], summary: str, gate: ApprovalGate, chat_id: str, user_id: str) -> str:
+def _request_approval(plan: dict[str, Any], summary: str, gate: ApprovalGate, chat_id: str, user_id: str, *, photo_save: bool = False) -> str:
     register_notes_write_executor(gate)
     return gate.request(chat_id, action_type=APPLE_NOTES_WRITE_ACTION, impact=ImpactTag.OUTBOUND,
-                        summary=summary, payload=plan, user_id=user_id)
+                        summary=summary, payload=plan, user_id=user_id, photo_save=photo_save)

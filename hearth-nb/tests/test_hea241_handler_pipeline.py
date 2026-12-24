@@ -83,6 +83,7 @@ def test_handler_order_pinned() -> None:
         "package_tracking_early",
         "spending_totals_early",
         "money_admin_early",
+        "photo_save_early",
         "google_connect_early",
         "google_mail_early",
         "calendar_write_early",
@@ -248,6 +249,12 @@ async def _exercise_handler(
                 impact=ImpactTag.OUTBOUND,
             )
         )
+    if handler_name == "photo_save_early":
+        from hearth_nb.photos.save import FLAG
+
+        for flag in (FLAG, "HEARTH_NB_PHOTOS_ENABLED", "HEARTH_NB_PHOTO_OCR_PERSIST"):
+            monkeypatch.setenv(flag, "1")
+        ctx.user_text, ctx.user_id = "Save this to Notes", "test-user"
     if handler_name == "calendar_read_early":
         monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "1")
         ctx.user_text = "What's on my calendar today?"

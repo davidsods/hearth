@@ -24,6 +24,7 @@ from hearth_nb.photos.prompt import (
     render_image_text_message,
     user_messages_for_image_turn,
 )
+from hearth_nb.photos.telegram_photo import PhotoCaption, _UNAVAILABLE, store_save_photo
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.turn_policy import route_turn
 
@@ -117,7 +118,7 @@ def _store_latest_photo(
 async def deliver_inbound_photo_turn(
     settings: HearthSettings,
     chat_id: str,
-    caption: str,
+    caption: str | PhotoCaption,
     *,
     download_path: Path,
     declared_bytes: int | None,
@@ -127,6 +128,9 @@ async def deliver_inbound_photo_turn(
 ) -> str:
     if not photos_enabled():
         return ""
+    from hearth_nb.photos.save import photo_save_enabled
+
+    caption, sender = caption if isinstance(caption, PhotoCaption) else (caption, None)
     msg_id = (telegram_message_id or "").strip() or None
     if msg_id:
         from hearth_nb.photos.prompt import render_current_photo_unavailable
@@ -143,6 +147,8 @@ async def deliver_inbound_photo_turn(
         declared_bytes=declared_bytes,
         ocr_backend=ocr_backend,
     )
+    if sender and msg_id and photo_save_enabled():
+        store_save_photo(settings.data_dir, chat_id, sender, msg_id, block or _UNAVAILABLE)
     if immediate is not None:
         return immediate
     if not block:

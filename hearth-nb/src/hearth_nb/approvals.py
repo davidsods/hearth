@@ -28,6 +28,7 @@ from hearth_nb.approvals_store import (
     BROWSER_APPROVAL_TOOLS,
     CALENDAR_APPROVAL_TOOLS,
     PERSISTED_ONLY_APPROVAL_TOOLS,
+    PHOTO_LIST_ADD_ACTION,
     SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS,
     SEND_APPROVAL_TTL_SECONDS,
     ApprovalRow,
@@ -799,6 +800,8 @@ class ApprovalGate:
             return _shortcut_confirm_reply(current) if current is not None else _FORGED_MESSAGE
         if not send:
             stored_mid = str(pending.payload.get("confirm_message_id") or "").strip()
+            if not stored_mid and pending.payload.get("photo_save"):
+                return _FORGED_MESSAGE
             if stored_mid and (message_id is None or str(message_id) != stored_mid):
                 return _FORGED_MESSAGE
             if stored_mid and message_id is not None and str(message_id) == stored_mid:
@@ -926,6 +929,7 @@ class ApprovalGate:
         payload: dict[str, Any] | None = None,
         user_id: str | None = None,
         private_plan: dict[str, Any] | None = None,
+        photo_save: bool = False,
     ) -> str:
         from hearth_nb.send_turn import in_media_caption_turn
 
@@ -989,6 +993,7 @@ class ApprovalGate:
                 payload=payload,
                 user_id=user_id,
                 store=store,
+                photo_save=photo_save,
             )
         if action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
             store = self._approval_store_for(action_type)
@@ -997,6 +1002,8 @@ class ApprovalGate:
                     return "I can't save a send approval right now. I did not send anything."
                 if action_type == APPLE_NOTES_WRITE_ACTION:
                     return "I can't save an Apple Notes approval right now."
+                if action_type == PHOTO_LIST_ADD_ACTION:
+                    return "I can't save a list approval right now."
                 return "I can't save a calendar approval right now. I did not change your calendar."
             return self._persisted_request(
                 chat_id,
@@ -1006,6 +1013,7 @@ class ApprovalGate:
                 payload=payload,
                 user_id=user_id,
                 store=store,
+                photo_save=photo_save,
             )
         # Side-store execution temporarily sets _persisted on a legacy gate.
         if self._memory is not None:
@@ -1123,6 +1131,7 @@ class ApprovalGate:
         payload: dict[str, Any] | None,
         user_id: str | None,
         store: ApprovalsStore,
+        photo_save: bool = False,
     ) -> str:
         body = dict(payload or {})
         body.pop("_hearth_shortcut_approved", None)
@@ -1136,6 +1145,7 @@ class ApprovalGate:
         extra: dict[str, Any] = {
             "confirm_shown": False,
             "_hearth_approval_user_id": uid,
+            **({"photo_save": True} if photo_save else {}),
         }
         existing = self.get_pending(chat_id)
         if uses_bound_approval_id(action_type) and existing is not None:
@@ -1181,6 +1191,8 @@ class ApprovalGate:
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
         elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION}:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
+        elif action_type == PHOTO_LIST_ADD_ACTION:
+            ttl_seconds = 300
         approval_id = store.insert_pending(
             tool=action_type,
             args=tool_args,
@@ -1206,7 +1218,7 @@ class ApprovalGate:
         if (
             _organize_binding(action_type)
             or action_type == "apple_reminders_add"
-            or action_type == APPLE_NOTES_WRITE_ACTION
+            or action_type in {APPLE_NOTES_WRITE_ACTION, PHOTO_LIST_ADD_ACTION}
             or action_type in CALENDAR_APPROVAL_TOOLS
         ):
             final_prompt = _approval_prompt_text(
@@ -1723,6 +1735,11 @@ class ApprovalGate:
         row = self._store.get_by_id(approval_id)  # type: ignore[union-attr]
         if row is None:
             return _FORGED_MESSAGE
+        if approved and (row.extra.get("photo_save") or row.tool == PHOTO_LIST_ADD_ACTION):
+            from hearth_nb.photos.save import photo_save_enabled
+
+            if not photo_save_enabled() or _TELEGRAM_VOICE_REPLY.get():
+                return _FORGED_MESSAGE
         if row.tool == APPLE_NOTES_WRITE_ACTION and approved and _TELEGRAM_VOICE_REPLY.get():
             return "Type your reply or tap the approval button to confirm Apple Notes changes."
         if not approved:
@@ -1764,6 +1781,8 @@ class ApprovalGate:
         *,
         user_id: str,
     ) -> str:
+        if pending.payload.get("photo_save") and parse_confirmation(text) is not False:
+            return _shortcut_confirm_reply(pending)
         if pending.action_type == "send_outbound_message":
             from hearth_nb.send_turn import parse_send_outbound_confirmation
 
@@ -1819,7 +1838,7 @@ class ApprovalGate:
             from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
 
             return MSG_SEND_APPROVAL_OWNER_ONLY
-        if pending.action_type == APPLE_NOTES_WRITE_ACTION:
+        if pending.action_type in {APPLE_NOTES_WRITE_ACTION, PHOTO_LIST_ADD_ACTION}:
             return _shortcut_confirm_reply(pending)
         if bound_id is None and _organize_binding(pending.action_type):
             return (
