@@ -51,7 +51,7 @@ from hearth_nb.app import (
     load_settings,
     remember_channel_turn,
 )
-from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
+from hearth_nb.briefing.runtime import get_briefing_service, send_telegram_briefing, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.approvals import (
     ApprovalGate, ApprovalReshow, PendingAction, SendApprovalReshow,
@@ -2032,7 +2032,7 @@ async def run_telegram_bot() -> None:
         backup_cron_started = True
     briefing = get_briefing_service(settings, reminder_service=reminders)
     if briefing is not None:
-        briefing._deliver = _telegram_deliver  # noqa: SLF001
+        briefing._deliver = lambda chat_id, body: send_telegram_briefing(channel, chat_id, body)  # noqa: SLF001
         await briefing.start()
     from hearth_nb.skills.routines import start_routine_cron, stop_routine_cron
 

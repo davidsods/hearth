@@ -560,10 +560,12 @@ def reset_calendar_backend_for_tests() -> None:
     set_calendar_backend_for_tests(None)
 
 
-def list_events_for_query(query: CalendarQuery, *, require_complete: bool = False) -> CalendarListResult:
+def list_events_for_query(
+    query: CalendarQuery, *, require_complete: bool = False, include_google: bool = True,
+) -> CalendarListResult:
     backend: CalendarReadBackend = _TEST_BACKEND or EventKitCalendarBackend()
     result = backend.list_events(start=query.start_local, end=query.end_local)
-    if require_complete and result.permission != "granted":
+    if not include_google or (require_complete and result.permission != "granted"):
         return result
     try:
         from hearth_nb.google.api import list_google_calendar_events

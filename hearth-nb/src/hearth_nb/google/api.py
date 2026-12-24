@@ -155,11 +155,11 @@ def _fence_calendar_field(value: str | None) -> str | None:
 
 
 def list_google_calendar_events(
-    *, start: datetime, end: datetime, busy_only: bool = False,
+    *, start: datetime, end: datetime, busy_only: bool = False, require_connection: bool = False,
 ) -> tuple[CalendarEvent, ...] | str:
     maybe = access_token_or_reconnect_message()
     if maybe is None:
-        return "Google client is not set up yet." if busy_only else ()
+        return "Google client is not set up yet." if busy_only or require_connection else ()
     if maybe.startswith("Your Google connection"):
         return maybe
     if _TEST_CALENDAR is not None:
