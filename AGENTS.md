@@ -106,6 +106,11 @@ When multiple agents run Telegram round-trip tests on David's Mac in parallel, u
 - Pass your own assigned bot IDs/env files; do not collide on lane 0.
 - Respect the shared `telethon-session.lock` and keep total Mac Ollama concurrency at `<= 3`.
 
+### Verification scope (local evals vs. live Telegram round-trips)
+
+- **Default verification for feature tickets:** run local `feature_eval_run.py` + `pytest` on David's Mac (no live Telegram round-trip required).
+- **Live Telegram round-trip tests (`rtpool`):** targeted only — run when a ticket touches Telegram transport, attachments, batching, group-chat sender rules, or Telegram approval delivery, plus a quick smoke check before releases.
+
 ## Merge and CI
 
 Follow **[docs/merge-gate.md](docs/merge-gate.md)** for merge rules, required checks, Mac eval, Telegram round trips, and Linear status.
