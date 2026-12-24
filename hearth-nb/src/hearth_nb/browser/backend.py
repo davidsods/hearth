@@ -400,7 +400,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 navigation_frame=self._navigation_frame,
                 record_redirect=self._pending_redirects.__setitem__,
                 scope_active=lambda scope=self._scope: self._scope is scope,
-                primary_frame=self._page.main_frame if self._page is not None else None,
+                primary_frame=getattr(self._page, "main_frame", None),
             )
 
         async def _block_web_socket(route: Any) -> None:
