@@ -1,0 +1,250 @@
+"""Find gaps in busy calendar intervals within the user's working hours."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+from fractions import Fraction
+from math import ceil
+
+from hearth_nb.calendar_read import (
+    _RE_CLOCK_AT,
+    _RE_NAMED_MONTH_DAY,
+    _RE_NEXT_MONTH,
+    _RE_NEXT_WEEK,
+    _RE_SLASH_DATE,
+    _RE_THE_ORDINAL,
+    _RE_THIS_WEEK,
+    _WD,
+    _parse_clock_window,
+    CalendarEvent,
+    parse_calendar_query,
+)
+from hearth_nb.flags import flag_env_value
+
+_LEAD = (
+    r"^\s*(?:(?:ok(?:ay)?|hey|hi|so|hearth)[,!\s]+)*(?:please\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+|(?:i\s+(?:want|need|would\s+like)|i'd\s+like)\s+(?:you\s+)?to\s+|"
+    r"(?:let's|help\s+me)\s+)?(?:please\s+)?"
+)
+_NUMBER = r"\d+(?:\.\d+)?|\.\d+|an?\b|one|two|three|four|five|six|seven|eight|half(?:\s+an?)?"
+_AND_HALF = r"and\s+(?:a\s+)?half\b"
+_DURATION = (
+    rf"(?<![\w.])(?P<amount>{_NUMBER})(?:\s+(?P<half_amount>{_AND_HALF}))?[ -]*(?:(?P<hours>hours?|hrs?)\b"
+    rf"(?:(?:\s*,\s*|\s+)(?:and\s+)?(?P<extra_minutes>{_NUMBER})[ -]*(?:minutes?|mins?)\b"
+    rf"|(?:\s*,\s*|\s+)(?P<half_hour>{_AND_HALF}))?"
+    r"|(?:minutes?|mins?)\b)"
+)
+_REQUEST = re.compile(
+    _LEAD + rf"(?:when\s+(?:am\s+i|(?:will|would)\s+i\s+be)\s+(?:free|available)\b"
+    r"|(?:am\s+i\s+free|do\s+i\s+have\s+(?:any\s+)?free\s+time)\b"
+    r"|(?:find|show|suggest|propose)\s+(?:me\s+)?"
+    rf"(?:(?P<duration>(?:an?\s+(?=\d))?{_DURATION})(?:\s+(?:free\s+)?(?:slot|window)\b)?"
+    r"|(?:any\s+|some\s+|an?\s+)?"
+    r"(?:(?:free|open|available)\s+(?:times?|slots?|windows?)|slot|time(?=\s+for\b))))",
+    re.I,
+)
+_LENGTH = re.compile(_DURATION, re.I)
+_THIS_WEEKEND = re.compile(r"\bthis\s+weekend\b", re.I)
+_DAY = re.compile(
+    r"\b(?P<day_after_tomorrow>(?:the\s+)?day\s+after\s+tomorrow)\b|"
+    rf"{_THIS_WEEKEND.pattern}|"
+    r"\b(?:today|tomorrow|tonight|(?:next\s+|this\s+)?(?:" + "|".join(_WD) + r"))\b|"
+    + "|".join(p.pattern for p in (
+        _RE_NEXT_WEEK, _RE_THIS_WEEK, _RE_NEXT_MONTH, _RE_NAMED_MONTH_DAY, _RE_SLASH_DATE, _RE_THE_ORDINAL,
+    ))
+    + r"|\b\d{4}-\d{2}-\d{2}\b",
+    re.I,
+)
+_PARTS = {"morning": (0, 12), "afternoon": (12, 17), "evening": (17, 21), "night": (21, 24)}
+_PART = re.compile(r"\b(" + "|".join(_PARTS) + r")\b", re.I)
+_EXPLICIT_PART = re.compile(rf"\b(?:in|during)\s+the\s+{_PART.pattern}", re.I)
+_CLOCK_24 = re.compile(r"(?<![\w:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w:])")
+_EXPLICIT_TIMING = re.compile(rf"{_EXPLICIT_PART.pattern}|{_RE_CLOCK_AT.pattern}|\bat\s+{_CLOCK_24.pattern}", re.I)
+# A part of day starts the timing phrase when it is explicit, leads into a date, or ends the request.
+_TIMING = re.compile(
+    rf"(?:{_PART.pattern}(?:\s*,\s*|\s+)(?:(?:on|of)\s+)?)?(?:{_DAY.pattern})"
+    rf"|{_EXPLICIT_TIMING.pattern}|{_PART.pattern}(?=(?:[\s,]+(?:please|if possible))?[\s,.!?]*$)", re.I,
+)
+_WEEKDAY = re.compile(r"\b(?:" + "|".join(_WD) + r")\b", re.I)
+_FOR = re.compile(r"\s+for\s+", re.I)
+_HOURS = r"(?P<{side}_hour>\d{{1,2}})(?::(?P<{side}_minute>[0-5]\d))?\s*(?P<{side}_period>am|pm)?"
+_WORKING_HOURS = re.compile(
+    rf"(?:from\s+)?{_HOURS.format(side='start')}\s*(?:[-–—]|to)\s*{_HOURS.format(side='end')}", re.I
+)
+_DEFAULT_HOURS = (time(9), time(17))
+_WORD_NUMBERS = dict(zip("one two three four five six seven eight".split(), range(1, 9)))
+
+
+@dataclass(frozen=True)
+class AvailabilityRequest:
+    when: str
+    minutes: int | None
+    purpose: str = ""
+    clock: tuple[int, int, str] | None = None
+
+    @property
+    def minimum_minutes(self) -> int:
+        if self.minutes is not None:
+            return self.minutes
+        return 60 if self.purpose or self.clock else 1
+
+    @property
+    def part_of_day(self) -> str | None:
+        part = _EXPLICIT_PART.search(self.when) or _PART.search(self.when)
+        return part[1].lower() if part else None
+
+    @property
+    def is_this_weekend(self) -> bool:
+        return _THIS_WEEKEND.search(self.when) is not None
+
+
+def _duration_number(amount: str) -> Fraction:
+    amount = amount.lower()
+    if amount[0].isdecimal() or amount.startswith("."):
+        return Fraction(amount)
+    return Fraction(1, 2) if amount.startswith("half") else Fraction(_WORD_NUMBERS.get(amount, 1))
+
+
+def availability_request(text: str) -> AvailabilityRequest | None:
+    if not flag_env_value("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED") or not (match := _REQUEST.match(text)):
+        return None
+    rest = text[match.end():]
+    if re.match(r"\s+of\b", rest, re.I):
+        return None
+    purpose = ""
+    for for_purpose in _FOR.finditer(rest):
+        tail = rest[for_purpose.end():]
+        if _LENGTH.match(tail):
+            continue
+        prefix = rest[:for_purpose.start()]
+        timing = (_EXPLICIT_TIMING if _DAY.search(prefix) else _TIMING).search(tail)
+        purpose = tail[:timing.start()] if timing else tail
+        rest = prefix + (" " + tail[timing.start():] if timing else "")
+        break
+    clock = _parse_clock_window(rest.lower())
+    if clock is None and (clock_24 := _CLOCK_24.search(rest)):
+        hour, minute = map(int, clock_24[0].split(":"))
+        clock = hour, minute, f"at {clock_24[0]}"
+    length = match if match["duration"] else _LENGTH.search(rest)
+    minutes = None
+    if length:
+        amount = _duration_number(length["amount"])
+        if length["half_amount"]:
+            amount += Fraction(1, 2)
+        if length["hours"]:
+            amount *= 60
+        if length["extra_minutes"]:
+            amount += _duration_number(length["extra_minutes"])
+        if length["half_hour"]:
+            amount += 30
+        minutes = ceil(amount)
+    return AvailabilityRequest(rest, minutes, purpose.strip(" ,.!?"), clock)
+
+
+def working_hours(value: str) -> tuple[time, time]:
+    match = _WORKING_HOURS.fullmatch(value.strip())
+    if not match:
+        return _DEFAULT_HOURS
+    hours = []
+    for side in ("start", "end"):
+        hour = int(match[f"{side}_hour"])
+        period = match[f"{side}_period"]
+        if hour > 23 or (period and not 1 <= hour <= 12):
+            return _DEFAULT_HOURS
+        if period:
+            hour = hour % 12 + (12 if period.lower() == "pm" else 0)
+        hours.append(time(hour, int(match[f"{side}_minute"] or 0)))
+    start, end = hours
+    if start >= end and 0 < end.hour < 12 and not match["end_period"]:
+        end = end.replace(hour=end.hour + 12)
+    if (
+        match["end_period"] and not match["start_period"] and match["start_minute"] is None
+        and start.hour < 12 and start.hour + 12 < end.hour
+    ):
+        start = start.replace(hour=start.hour + 12)
+    return (start, end) if start < end else _DEFAULT_HOURS
+
+
+Slot = tuple[datetime, datetime]
+
+
+def availability_windows(
+    request: AvailabilityRequest, hours: tuple[time, time], now: datetime,
+) -> list[Slot]:
+    tz = now.tzinfo
+    day_match = _DAY.search(request.when)
+    weekend = request.is_this_weekend
+    week = _RE_NEXT_WEEK.search(request.when) or _RE_THIS_WEEK.search(request.when)
+    day_text = day_match[0] if day_match else "today"
+    if weekend:
+        day = now.date() + timedelta(days=5 - now.weekday())
+        last = day + timedelta(days=1)
+    elif day_match and day_match["day_after_tomorrow"]:
+        day = last = now.date() + timedelta(days=2)
+    else:
+        try:
+            day = last = datetime.fromisoformat(day_text).date()
+        except ValueError:
+            query = parse_calendar_query(day_text, tz_name=str(tz), reference_utc=now)
+            if query.label == "today" and day_text.lower() not in {"today", "tonight"}:
+                raise ValueError("Unrecognized calendar date")
+            day, last = query.start_local.date(), query.end_local.date()
+            if day_text.lower().startswith("next ") and day == last == now.date():
+                day = last = day + timedelta(days=7)
+    if not weekend and week and (weekday := _WEEKDAY.search(request.when)):
+        monday = now.date() - timedelta(days=now.weekday())
+        day = last = monday + timedelta(days=(7 if week[0].lower() == "next week" else 0) + _WD[weekday[0].lower()])
+    bounds = (0, 24)
+    if part := request.part_of_day:
+        bounds = _PARTS[part]
+    elif day_text.lower() == "tonight":
+        bounds = (17, 24)
+    elif not request.clock and re.search(r"\blunch\b", request.purpose, re.I):
+        bounds = (11, 14)
+    now = now.astimezone(UTC)
+    if now.second or now.microsecond:
+        now = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    windows = []
+    for offset in range((last - day).days + 1):
+        current = day + timedelta(days=offset)
+        midnight = datetime.combine(current, time.min, tzinfo=tz)
+        start = max(datetime.combine(current, hours[0], tzinfo=tz), midnight + timedelta(hours=bounds[0]))
+        end = min(datetime.combine(current, hours[1], tzinfo=tz), midnight + timedelta(hours=bounds[1]))
+        start, end = max(start.astimezone(UTC), now), end.astimezone(UTC)
+        if request.clock:
+            hour, minute, _ = request.clock
+            if minute > 59:
+                continue
+            requested_time = time(hour, minute)
+            clock_start = datetime.combine(current, requested_time, tzinfo=tz).astimezone(UTC)
+            clock_end = clock_start + timedelta(minutes=request.minimum_minutes)
+            if clock_start < start or clock_end > end or clock_start.astimezone(tz).time() != requested_time:
+                continue
+            start, end = clock_start, clock_end
+        if start < end:
+            windows.append((start.astimezone(tz), end.astimezone(tz)))
+    return windows
+
+
+def find_free_slots(windows: list[Slot], events: tuple[CalendarEvent, ...], minutes: int) -> list[Slot]:
+    busy = sorted(
+        (event.start_local.astimezone(UTC), event.end_local.astimezone(UTC))
+        for event in events if event.busy
+    )
+    duration = timedelta(minutes=minutes)
+    slots = []
+    for start, end in windows:
+        cursor, limit = start.astimezone(UTC), end.astimezone(UTC)
+        for busy_start, busy_end in busy:
+            if busy_start >= limit:
+                break
+            if busy_end <= cursor or busy_end <= busy_start:
+                continue
+            if busy_start - cursor >= duration:
+                slots.append((cursor.astimezone(start.tzinfo), busy_start.astimezone(start.tzinfo)))
+            cursor = max(cursor, busy_end)
+        if limit - cursor >= duration:
+            slots.append((cursor.astimezone(start.tzinfo), end))
+    return slots

@@ -658,7 +658,11 @@ async def resolve_turn_route(
     if urls_from_user_text(stripped) or private_trip_lookup(stripped) or trip_research_requested(stripped):
         route = route_from_intent(user_text, reply_target_text=reply_target_text)
         return await _url_private_source_recheck(user_text, stripped, settings, route)
+    from hearth_nb.calendar_availability import availability_request
     from hearth_nb.send.routing import user_message_requests_draft_send
+
+    if availability_request(stripped) is not None:
+        return build_turn_route(user_text, TurnIntent.CALENDAR_READ)
 
     mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
     if mode == "deterministic" or user_message_requests_draft_send(stripped):
