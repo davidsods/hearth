@@ -88,7 +88,7 @@ function run(argv) {
   var senderNeedle = (input.sender || '').toLowerCase();
   var subjectNeedle = (input.subject || '').toLowerCase();
   var queryNeedle = (input.query || '').toLowerCase();
-  if (!senderNeedle && !subjectNeedle && !queryNeedle) {
+  if (!senderNeedle && !subjectNeedle && !queryNeedle && !input.raw_source) {
     return JSON.stringify({ error: 'missing_search_terms' });
   }
   var limit = Math.max(1, Math.min(100, input.limit || 20));
@@ -150,12 +150,19 @@ function run(argv) {
         if (!match) {
           continue;
         }
+        var source = '';
+        if (input.raw_source) {
+          // Use the raw source property. The content getter can mark a message read.
+          try { source = String(msg.source() || ''); }
+          catch (e) { if (e.errorNumber === -1743) throw e; }
+        }
         out.push({
           message_id: String(msg.id()),
           sender: sender,
           subject: subject,
           date: received.toISOString(),
-          read: Boolean(msg.readStatus())
+          read: Boolean(msg.readStatus()),
+          ...(input.raw_source ? {body: source.length <= 262144 ? source : ''} : {})
         });
       }
     }

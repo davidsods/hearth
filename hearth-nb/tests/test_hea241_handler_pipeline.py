@@ -92,6 +92,7 @@ def test_handler_order_pinned() -> None:
         "directions_early",
         "apple_reminders_early",
         "shortcuts_run_early",
+        "recall_early",
         "notebook_early",
         "weather_early",
         "research_early",
@@ -128,6 +129,9 @@ async def _exercise_handler(
         ctx.user_text = "check permissions"
     if handler_name == "greeting":
         ctx.user_text = "Hello"
+    if handler_name == "recall_early":
+        monkeypatch.setenv("HEARTH_NB_RECALL_ACROSS_SOURCES_ENABLED", "1")
+        ctx.user_text = "Recall the kitchen remodel"
     if handler_name == "scheduled_tasks":
         monkeypatch.setenv("HEARTH_NB_SCHEDULED_TASKS_ENABLED", "true")
         ctx.user_text = "what do I have scheduled?"

@@ -365,7 +365,14 @@ class OsascriptMailBackend:
         except FileNotFoundError:
             return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
         duration_ms = int((time.perf_counter() - started) * 1000)
+        try:
+            parsed = json.loads((proc.stdout or "").strip() or "{}")
+        except json.JSONDecodeError:
+            parsed = None
         merged_err = (proc.stderr or "") + (proc.stdout or "")
+        # A decoded recall response carries message content in stdout.
+        if tool == "mail_recall" and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list):
+            merged_err = proc.stderr or ""
         if proc.returncode != 0 or "-1743" in merged_err or "not authorized" in merged_err.lower():
             logger.info(
                 "mail tool=%s status=denied count=0 duration_ms=%d",
@@ -373,9 +380,7 @@ class OsascriptMailBackend:
                 duration_ms,
             )
             return MailListResult((), "denied", _mail_denied_copy())
-        try:
-            parsed = json.loads((proc.stdout or "").strip() or "{}")
-        except json.JSONDecodeError:
+        if not isinstance(parsed, dict):
             logger.info(
                 "mail tool=%s status=error count=0 duration_ms=%d",
                 tool,

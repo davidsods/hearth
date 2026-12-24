@@ -21,6 +21,7 @@ from hearth_nb.documents.extract import extract_local_document, safe_display_nam
 from hearth_nb.documents.limits import (
     DOCUMENT_MAX_BYTES_DEFAULT, DOCUMENT_MAX_PAGES_DEFAULT, DOCUMENT_MAX_STORED_CHARS_DEFAULT,
 )
+from hearth_nb.documents.retrieve import bm25_top_segment_indices, tokenize
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import is_flag_enabled
 from hearth_nb.reply_sanitize import fold_typographic_apostrophes, sanitize_assistant_reply
@@ -216,9 +217,7 @@ def _index_file(
         return
     key = str(path)
     # Rebuild passages and embeddings written before index-time sanitization.
-    stamp = repr((
-        "sanitized-v1", info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
-    ))
+    stamp = _file_stamp(info)
     if known.get(key) == stamp:
         del known[key]
         return
@@ -252,6 +251,52 @@ def _index_file(
         db.execute("INSERT INTO indexed_file VALUES (?, ?, ?)", (root, key, stamp))
         db.executemany("INSERT INTO indexed_passage VALUES (?, ?, ?, ?, ?)", rows)
     known.pop(key, None)
+
+
+def _file_stamp(info: os.stat_result) -> str:
+    return repr((
+        "sanitized-v1", info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+    ))
+
+
+def search_indexed_passages(
+    db: sqlite3.Connection, query: str, *, limit: int = 8,
+) -> tuple[list[Passage], bool]:
+    """Read current cached passages without refreshing or embedding. Report skipped files."""
+    terms = tuple(dict.fromkeys(tokenize(query)))
+    if not terms or db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'indexed_passage'"
+    ).fetchone() is None:
+        return [], False
+    matches = " OR ".join("instr(lower(p.path || ' ' || p.text), ?) > 0" for _ in terms)
+    rows = db.execute(f"""
+        SELECT p.path, p.page, p.text, f.stamp
+        FROM indexed_passage p
+        JOIN indexed_file f ON f.folder = p.folder AND f.path = p.path
+        WHERE {matches}
+        ORDER BY p.path, p.page, p.text
+    """, terms)
+    verified: dict[str, str | None] = {}
+    passages: list[Passage] = []
+    skipped = False
+    for name, page, body, stamp in rows:
+        if name not in verified:
+            path = Path(name)
+            verified[name] = None
+            try:
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and path.resolve() == path and os.access(path, os.R_OK):
+                    verified[name] = _file_stamp(info)
+            except OSError:
+                pass
+        if verified[name] == stamp:
+            passages.append(Passage(name, page, body))
+        else:
+            skipped = True
+    ranked = bm25_top_segment_indices(
+        query, [f"{safe_display_name(p.path)}\n{p.text}" for p in passages], top_k=limit,
+    )
+    return [passages[index] for index in ranked], skipped
 
 def index_folder(db: sqlite3.Connection, root: str, embedder: Embedder) -> str:
     with db:

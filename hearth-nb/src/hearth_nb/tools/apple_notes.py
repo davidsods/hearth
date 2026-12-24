@@ -91,7 +91,7 @@ function run(argv) {
             const note = notes.byId(id);
             const folder = note.container().name();
             if (typeof folder !== "string" || isDeleted(folder)) continue;
-            if (protection[i] !== false) {
+            if (protection[i] !== false || (args.full_text && note.passwordProtected() !== false)) {
                 locked++;
                 continue;
             }
@@ -103,7 +103,8 @@ function run(argv) {
                 }
                 continue;
             }
-            const body = note.plaintext().replace(/\\s+/g, " ").trim();
+            const plaintext = note.plaintext();
+            const body = plaintext.replace(/\\s+/g, " ").trim();
             const index = body.toLowerCase().indexOf(query);
             if (index === -1 && !title.toLowerCase().includes(query)) continue;
             const start = Array.from(body.slice(0, Math.max(0, index - 45))).length;
@@ -113,6 +114,7 @@ function run(argv) {
                 title: Array.from(title).slice(0, 100).join(""),
                 folder: Array.from(folder).slice(0, 80).join(""),
                 modified_date: note.modificationDate().toISOString(),
+                ...(args.full_text ? {text: plaintext} : {}),
                 snippet: (start ? "…" : "") + chars.slice(start, start + 180).join("") +
                     (start + 180 < chars.length ? "…" : "")
             });
@@ -181,6 +183,7 @@ def _fixture_search(arguments: dict[str, Any]) -> dict[str, Any]:
                 "folder": folder,
                 "modified_date": str(row.get("modified_date") or "2026-12-08T12:00:00+00:00"),
                 "snippet": snippet,
+                **({"text": stored_body} if arguments.get("full_text") else {}),
             }
         )
         if len(hits) >= limit:
@@ -213,11 +216,13 @@ def read_apple_note_text(note_id: str) -> dict[str, Any]:
 
 
 def scan_apple_notes(
-    query: str, *, limit: int = 10, title_only: bool = False, folder: str = "",
+    query: str, *, limit: int = 10, title_only: bool = False, folder: str = "", full_text: bool = False,
 ) -> dict[str, Any]:
     if not apple_notes_enabled():
         return {"rows": [], "error": "Apple Notes access is disabled."}
     args = {"query": query.strip(), "limit": int(limit)}
+    if full_text:
+        args["full_text"] = True
     if title_only:
         args.update(query=" ".join(query.lower().split()), title_only=True, folder=folder)
     if _TEST_NOTES_ROWS is not None:
