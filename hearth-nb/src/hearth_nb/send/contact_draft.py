@@ -22,7 +22,12 @@ FLAG = "HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED"
 ACTION = "send_outbound_message"
 _QUOTED_LOCAL_PART = re.compile(r'"(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\[\x20-\x7e])+"')
 _QUOTED_STRING = r'"(?:[^"\\]|\\.)*"'
+_BALANCED_QUOTED_NAME = re.compile(rf'(?:{_QUOTED_STRING}|\\[^"]|[^"\\])*\\?', re.S)
+_ADDRESS_TAIL = re.compile(r"[^\s@]*\s*@")
 _DRAFT_STYLE = r"that|saying|about"
+_ADDRESS_TAIL_BEFORE_DRAFT = re.compile(
+    rf"[^@:\r\n]*@[^\s:]*(?:\s+(?:{_DRAFT_STYLE})\s+|\s*:)", re.I,
+)
 # A malformed address can contain a colon before its @. An unclosed quote also
 # needs to stop at a draft keyword so an @ in the body stays part of the body.
 _QUOTED_ADDRESS_PREFIX = (
@@ -32,7 +37,7 @@ _CONTACT_MESSAGE = re.compile(
     r"(?:please\s+)?(?:draft\s+(?:an?\s+)?)?(?P<verb>text|email)\s+(?:to\s+)?"
     # Keep the address prefix and balanced quotes intact when matching the delimiter.
     rf"(?P<name>(?>{_QUOTED_ADDRESS_PREFIX}|{_QUOTED_STRING}|.)(?:(?>{_QUOTED_STRING}|.))*?)"
-    rf"(?:\s+(?P<style>{_DRAFT_STYLE})\s+|:\s*)(?P<body>.+)", re.I | re.S,
+    rf"(?P<delimiter>\s+(?P<style>{_DRAFT_STYLE})\s+|:\s*)(?P<body>.+)", re.I | re.S,
 )
 _GROUP = re.compile(r"[,;&]|\band\b|\b(?:everyone|group chat)\b", re.I)
 _PHONE = re.compile(r"\+?[0-9 ().-]+", re.ASCII)
@@ -49,6 +54,18 @@ def contains_contact_draft_request(text: str) -> bool:
 
 def safe_draft_text(text: str) -> bool:
     return not _CONTROL.search(text) and redact_credentials(text) == text
+
+
+def _quoted_address_continues_after_colon(recipient: str, delimiter: str, body: str) -> bool:
+    # A separate name suffix such as Miller makes the colon a draft separator.
+    suffix = recipient.rpartition('"')[2]
+    if suffix[:1].isspace() and any(char.isalnum() for char in suffix):
+        return False
+    # A second separator just after the address tail also exposes a colon split
+    # through a malformed address whose local part contains spaces.
+    return bool(
+        (delimiter == ":" and _ADDRESS_TAIL.match(body)) or _ADDRESS_TAIL_BEFORE_DRAFT.match(body)
+    )
 
 
 def send_unavailability(req: SendRequest) -> str | None:
@@ -107,13 +124,25 @@ async def draft_contact_message(ctx: TurnContext) -> str | None:
     if channel == "email" and _ADDRESS.fullmatch(query):
         return None
     quoted_address = channel == "email" and '"' in recipient_text and "@" in recipient_text
+    body = match["body"].strip()
     if not quoted_address:
         if query.casefold().startswith("my "):
             query = query[3:]
+        if channel == "email" and '"' in recipient_text and "@" in body:
+            colon_in_address = (
+                match["style"] is None
+                and _quoted_address_continues_after_colon(recipient_text, match["delimiter"], body)
+            )
+            unquoted_name = re.sub(_QUOTED_STRING, "", recipient_text, flags=re.S)
+            open_angle = unquoted_name.rfind("<") > unquoted_name.rfind(">")
+            if colon_in_address or open_angle or not _BALANCED_QUOTED_NAME.fullmatch(recipient_text):
+                return (
+                    "That email address is unusable. Please repeat the request with a valid address "
+                    "and use 'that' before the draft text."
+                )
         if _GROUP.search(query):
             return "I can draft a message to one person at a time. Who should receive it?"
     field = "phone" if channel == "imessage" else "email"
-    body = match["body"].strip()
     if not safe_draft_text(body):
         return "Please remove any credentials or control characters from the draft."
     subject = None
