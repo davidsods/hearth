@@ -31,6 +31,7 @@ from hearth_nb.turn.handlers.spending_totals import SpendingTotalsHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.pdf_form import PdfFormHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
+from hearth_nb.turn.handlers.recall import RecallHandler
 from hearth_nb.turn.handlers.research import ResearchHandler
 from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
 from hearth_nb.turn.handlers.scheduled_tasks import ScheduledTasksHandler
@@ -68,6 +69,7 @@ _HANDLERS: tuple[Handler, ...] = (
     DirectionsHandler(),
     AppleRemindersEarlyHandler(),
     ShortcutsRunHandler(),
+    RecallHandler(),
     NotebookHandler(),
     WeatherHandler(),
     ResearchHandler(),
