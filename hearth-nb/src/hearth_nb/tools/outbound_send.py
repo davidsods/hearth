@@ -97,7 +97,8 @@ class SendOutboundMessageTool(Tool):
         subject: str = "",
         **kwargs: Any,
     ) -> ToolResult:
-        if not nb_send_enabled():
+        contact_name = kwargs.get("contact_draft_name")
+        if not contact_name and not nb_send_enabled():
             who = f" to {recipient.strip()!r}" if str(recipient).strip() else ""
             return ToolResult(f"Outbound send is disabled — nothing was sent{who}.")
         try:
@@ -109,6 +110,17 @@ class SendOutboundMessageTool(Tool):
             )
         except SendValidationError as exc:
             return ToolResult(exc.user_message)
+        if req.channel == "imessage" and not contact_name:
+            return ToolResult("Messages delivery requires a Contacts draft.")
+        if contact_name:
+            from hearth_nb.egress_policy import to_thread_with_context
+            from hearth_nb.send.contact_draft import copyable_draft, safe_draft_text, send_unavailability
+
+            if not all(safe_draft_text(value) for value in (req.text, req.subject or "", req.recipient)):
+                return ToolResult("The draft contains credentials or control characters. I did not send it.")
+            reason = await to_thread_with_context(send_unavailability, req)
+            if reason:
+                return ToolResult(copyable_draft(req, contact_name, reason))
         if "mail_draft" in kwargs:
             from hearth_nb.egress_policy import to_thread_with_context
 
@@ -120,7 +132,14 @@ class SendOutboundMessageTool(Tool):
             if current != (req, binding):
                 return ToolResult("The Mail draft changed or is unavailable. I did not send anything.")
         token = kwargs.get("_hearth_send_delivery_token")
-        outcome = deliver_outbound(req, delivery_token=str(token) if token else None)
+        outcome = deliver_outbound(
+            req, delivery_token=str(token) if token else None, contact_draft=bool(contact_name),
+        )
+        if contact_name:
+            if not outcome.ok:
+                return ToolResult(copyable_draft(req, contact_name, outcome.message))
+            if outcome.recorded:
+                return ToolResult("Recorded in test mode. No real message was sent.")
         if outcome.ok:
             return ToolResult(outcome.message)
         if outcome.message == NEEDS_APPROVAL_MESSAGE:
@@ -128,11 +147,13 @@ class SendOutboundMessageTool(Tool):
         return ToolResult(outcome.message)
 
 
-def draft_summary_lines(req: Any) -> str:
+def draft_summary_lines(req: Any, *, contact_name: str = "") -> str:
     """Human-readable draft for approval prompts."""
     ch = str(getattr(req, "channel", "") or "")
     who = str(getattr(req, "recipient", "") or "")
     body = str(getattr(req, "text", "") or "")
+    if contact_name:
+        who = f"{contact_name} <{who}>"
     lines = [f"Channel: {ch}", f"To: {who}", f"Message:\n{body}"]
     subj = getattr(req, "subject", None)
     if ch == "email" and subj:
@@ -150,4 +171,4 @@ def format_tool_args_for_approval(kwargs: dict[str, Any]) -> str:
         req = parse_send_request(**_send_kwargs_only(kwargs))
     except SendValidationError:
         return json.dumps({k: v for k, v in kwargs.items() if k in {"recipient", "channel", "text"}})
-    return draft_summary_lines(req)
+    return draft_summary_lines(req, contact_name=kwargs.get("contact_draft_name") or "")

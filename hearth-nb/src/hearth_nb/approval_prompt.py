@@ -187,6 +187,8 @@ def format_gate_approval_prompt(pending: "PendingAction") -> str:
         replaced = pending.summary if pending.action_type == "run_shortcut" else None
     summary = approval_summary_for_gated_tool(pending.action_type, pending.payload)
     bound = _organize_binding(pending.action_type) or pending.action_type == APPLE_NOTES_WRITE_ACTION
+    if pending.action_type == "send_outbound_message" and pending.payload.get("contact_draft_name"):
+        bound = True
     return _approval_prompt_text(
         pending.impact,
         summary,

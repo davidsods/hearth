@@ -129,7 +129,7 @@ async def redraft_pending_send_from_edit(
 
     if in_media_caption_turn() or not acting_user_id or pending.action_type != "send_outbound_message":
         return None
-    if not nb_send_enabled():
+    if not nb_send_enabled() and not pending.payload.get("contact_draft_name"):
         return None
     if parse_confirmation(user_text) is not None:
         return None
@@ -144,6 +144,20 @@ async def redraft_pending_send_from_edit(
     if not str(args.get("recipient") or "").strip():
         return None
     args["text"] = new_text
+    if contact_name := args.get("contact_draft_name"):
+        from hearth_nb.send.contact_draft import request_contact_send, safe_draft_text
+        from hearth_nb.send.schema import SendValidationError, parse_send_request
+
+        # Deny exactly the old draft before making the replacement available.
+        if not approval_gate.cancel_contact_draft(chat_id, pending.action_id, acting_user_id):
+            return "The draft changed. Please review the current draft."
+        if not safe_draft_text(new_text):
+            return "Please remove any credentials or control characters from the draft."
+        try:
+            req = parse_send_request(**{key: args.get(key) for key in ("recipient", "channel", "text", "subject")})
+        except SendValidationError as exc:
+            return exc.user_message
+        return await request_contact_send(req, contact_name, approval_gate, chat_id, acting_user_id)
     wrapped = wrap_tool(
         SendOutboundMessageTool(),
         gate=approval_gate,

@@ -63,7 +63,11 @@ def outbound_send_user_storage_redaction_enabled(user_text: str) -> bool:
     """Redact stored user lines for misrouted sends only while HEA-53 send is enabled."""
     from hearth_nb.send.flags import nb_send_enabled
 
-    return nb_send_enabled() and user_message_contains_outbound_send_phrase(user_text)
+    from hearth_nb.send.contact_draft import contains_contact_draft_request
+
+    return contains_contact_draft_request(user_text) or (
+        nb_send_enabled() and user_message_contains_outbound_send_phrase(user_text)
+    )
 
 
 def trace_user_message_for_privacy(user_text: str) -> str:

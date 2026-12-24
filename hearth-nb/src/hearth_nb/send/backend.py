@@ -14,6 +14,8 @@ from hearth_nb.send.schema import SendRequest
 
 logger = logging.getLogger(__name__)
 
+RECORDING_DUPLICATE_MESSAGE = "Already recorded in test mode (duplicate request ignored)."
+
 _MAIL_APPLESCRIPT = """
 on run argv
     set msgSubject to item 1 of argv
@@ -30,11 +32,24 @@ end run
 """.strip()
 
 
+_MESSAGES_APPLESCRIPT = """
+on run argv
+    set messageText to item 1 of argv
+    set phoneNumber to item 2 of argv
+    tell application "Messages"
+        set messageAccount to first account whose service type is iMessage
+        send messageText to participant phoneNumber of messageAccount
+    end tell
+end run
+""".strip()
+
+
 @dataclass(frozen=True)
 class SendDeliveryResult:
     ok: bool
     message: str
     definitive_failure: bool = False
+    recorded: bool = False
 
 
 class SendBackend(Protocol):
@@ -76,7 +91,7 @@ class RecordingSendBackend:
                 prior.channel,
                 hash_recipient(prior.recipient),
             )
-            return SendDeliveryResult(ok=True, message="Already sent (duplicate request ignored).")
+            return SendDeliveryResult(ok=True, message=RECORDING_DUPLICATE_MESSAGE, recorded=True)
         self.sent_by_key[idempotency_key] = request
         logger.info(
             "send_delivery outcome=ok channel=%s recipient_hash=%s",
@@ -88,14 +103,14 @@ class RecordingSendBackend:
 
             if mail_fixture_active():
                 return SendDeliveryResult(
-                    ok=True, message="Fixture mode: recorded, not sent."
+                    ok=True, message="Fixture mode: recorded, not sent.", recorded=True
                 )
-            return SendDeliveryResult(ok=True, message="Email sent.")
-        return SendDeliveryResult(ok=True, message="Message sent.")
+            return SendDeliveryResult(ok=True, message="Email sent.", recorded=True)
+        return SendDeliveryResult(ok=True, message="Message sent.", recorded=True)
 
 
 class MailAppSendBackend:
-    """macOS Mail.app outgoing message via osascript (email only)."""
+    """macOS Mail and Messages delivery via osascript."""
 
     def send(self, request: SendRequest, *, idempotency_key: str) -> SendDeliveryResult:
         del idempotency_key
@@ -109,7 +124,7 @@ class MailAppSendBackend:
                 ),
                 definitive_failure=True,
             )
-        if request.channel != "email":
+        if request.channel not in {"email", "imessage"}:
             return SendDeliveryResult(
                 ok=False,
                 message="I can only send email through Mail on this Mac — not other channels yet.",
@@ -126,10 +141,18 @@ class MailAppSendBackend:
             "osascript",
             "-e",
             _MAIL_APPLESCRIPT,
+            "--",
             subject,
             request.text,
             request.recipient,
         ]
+        if request.channel == "imessage":
+            argv = ["osascript", "-e", _MESSAGES_APPLESCRIPT, "--", request.text, request.recipient]
+        email = request.channel == "email"
+        incomplete = (
+            "I could not send that email — Mail did not complete the send."
+            if email else "I could not confirm delivery through Messages."
+        )
         try:
             proc = subprocess.run(
                 argv,
@@ -140,41 +163,48 @@ class MailAppSendBackend:
             )
         except subprocess.TimeoutExpired as exc:
             logger.info(
-                "send_delivery outcome=failed channel=email recipient_hash=%s err=%s",
+                "send_delivery outcome=failed channel=%s recipient_hash=%s err=%s",
+                request.channel,
                 hash_recipient(request.recipient),
                 type(exc).__name__,
             )
             return SendDeliveryResult(
                 ok=False,
-                message="I could not send that email — Mail did not complete the send.",
+                message=incomplete,
             )
         except OSError as exc:
             logger.info(
-                "send_delivery outcome=failed channel=email recipient_hash=%s err=%s",
+                "send_delivery outcome=failed channel=%s recipient_hash=%s err=%s",
+                request.channel,
                 hash_recipient(request.recipient),
                 type(exc).__name__,
             )
             return SendDeliveryResult(
                 ok=False,
-                message="I could not send that email — Mail did not complete the send.",
+                message=incomplete,
                 definitive_failure=True,
             )
         if proc.returncode != 0:
             logger.info(
-                "send_delivery outcome=failed channel=email recipient_hash=%s code=%s",
+                "send_delivery outcome=failed channel=%s recipient_hash=%s code=%s",
+                request.channel,
                 hash_recipient(request.recipient),
                 proc.returncode,
             )
             return SendDeliveryResult(
                 ok=False,
-                message="I could not send that email — Mail reported a failure.",
+                message=(
+                    "I could not send that email — Mail reported a failure."
+                    if email else "I could not send that through Messages."
+                ),
                 definitive_failure=True,
             )
         logger.info(
-            "send_delivery outcome=ok channel=email recipient_hash=%s",
+            "send_delivery outcome=ok channel=%s recipient_hash=%s",
+            request.channel,
             hash_recipient(request.recipient),
         )
-        return SendDeliveryResult(ok=True, message="Email sent.")
+        return SendDeliveryResult(ok=True, message="Email sent." if email else "Message sent.")
 
 
 _recording = RecordingSendBackend()

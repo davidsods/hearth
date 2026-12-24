@@ -14,13 +14,23 @@ class MailDraftHandler:
     name = "mail_draft_early"
 
     def match(self, ctx: TurnContext) -> bool:
-        if in_media_caption_turn() or not nb_mail_draft_enabled():
+        if in_media_caption_turn():
             return False
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
-        return True
+        from hearth_nb.send.contact_draft import enabled
+
+        return nb_mail_draft_enabled() or enabled()
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
+        from hearth_nb.send.contact_draft import draft_contact_message
+
+        reply = await draft_contact_message(ctx)
+        if reply is not None:
+            return HandlerResult(reply=reply, redact_send_history=True, reset_fetch=True, reset_briefing=True)
+        if not nb_mail_draft_enabled():
+            return None
+
         from hearth_nb.mail.drafts import DRAFT_TOOL_NAME, handle_draft_turn
 
         draft_reply = await to_thread_with_context(
