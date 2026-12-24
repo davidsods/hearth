@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import re
 
+from hearth_nb.lists.deadlines import deadline_reply, parse_request
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
+from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -51,9 +54,12 @@ class ListAddHandler:
             return False
         if not nb_lists_enabled():
             return False
-        return parse_simple_list_add(ctx.user_text) is not None
+        return parse_request(ctx.user_text) is not None or parse_simple_list_add(ctx.user_text) is not None
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
+        if request := parse_request(ctx.user_text):
+            reply = redact_secrets(sanitize_assistant_reply(deadline_reply(ctx.chat_id, ctx.settings, *request)))
+            return HandlerResult(reply=reply, reset_briefing=True, remember_history_plain=True)
         parsed = parse_simple_list_add(ctx.user_text)
         if parsed is None:
             return None

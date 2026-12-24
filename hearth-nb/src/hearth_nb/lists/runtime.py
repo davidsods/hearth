@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
 import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from unicodedata import combining, normalize
+from zoneinfo import ZoneInfo
 
 from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.flags import flag_env_value
+from hearth_nb.reminders.runtime import Reminder, default_user_timezone
+from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 
 HEARTH_NB_LISTS_ENABLED_ENV = "HEARTH_NB_LISTS_ENABLED"
@@ -21,12 +28,27 @@ def nb_lists_enabled() -> bool:
     return flag_env_value(HEARTH_NB_LISTS_ENABLED_ENV)
 
 
+def list_deadlines_enabled() -> bool:
+    return nb_lists_enabled() and flag_env_value("HEARTH_NB_LIST_DEADLINES_ENABLED")
+
 _GROCERY_LIST_KEYS = ("groceries", "grocery", "grocery shopping")
 
 
 def _list_key(name: str) -> str:
     return name.strip().lower()
 
+
+def _write_item_reminder(conn: sqlite3.Connection, item: sqlite3.Row, fire_at: datetime, now: datetime) -> Reminder:
+    due_at = fire_at.isoformat()
+    title = redact_secrets(sanitize_document_text(f"{item['item_text']} ({item['list_label']})")) or "List item due"
+    row = conn.execute(
+        "INSERT INTO reminders (id,source_message_id,chat_id,text,due_at_utc,tz,status,created_at,list_item_id) "
+        "VALUES (?,coalesce((SELECT source_message_id FROM reminders WHERE list_item_id=? AND due_at_utc=?),?),"
+        "?,?,?,?,'pending',?,?) ON CONFLICT(source_message_id) DO UPDATE SET "
+        "status=CASE WHEN status='canceled' THEN 'pending' ELSE status END RETURNING *",
+        (str(uuid.uuid4()), item["id"], due_at, f"list-item:{item['id']}:{due_at}", item["chat_id"],
+         title, due_at, str(now.tzinfo), now.astimezone(timezone.utc).isoformat(), item["id"])).fetchone()
+    return Reminder(**dict(row))
 
 class SQLiteNamedListsStore:
     def __init__(self, path: Path) -> None:
@@ -119,7 +141,7 @@ class SQLiteNamedListsStore:
                 added += 1
         return added, label
 
-    def remove_items(self, *, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
+    def remove_items(self, *, chat_id: str, list_name: str, items: list[str], commit: bool = True) -> tuple[int, str]:
         key = _list_key(list_name)
         removed = 0
         label = list_name.strip() or key
@@ -133,11 +155,12 @@ class SQLiteNamedListsStore:
                     (str(chat_id), key, text),
                 )
                 removed += cur.rowcount
-            self._c.commit()
+            if commit:
+                self._c.commit()
         return removed, label
 
     def items_for_list(
-        self, *, chat_id: str, list_name: str, exact: bool = False
+        self, *, chat_id: str, list_name: str, exact: bool = False, show_details: bool = False
     ) -> tuple[list[str], str]:
         """Read a named list, including its grocery aliases by default."""
         key = _list_key(list_name)
@@ -146,16 +169,79 @@ class SQLiteNamedListsStore:
             keys = _GROCERY_LIST_KEYS
         with self._lock:
             rows = self._c.execute(
-                "SELECT item_text, list_label FROM list_items WHERE chat_id=? AND list_key IN (?, ?, ?) "
+                "SELECT * FROM list_items WHERE chat_id=? AND list_key IN (?, ?, ?) "
                 "ORDER BY id",
                 (str(chat_id), *keys),
             ).fetchall()
         if not rows:
             return [], list_name.strip() or key
         label = str(rows[0]["list_label"])
+        if show_details and list_deadlines_enabled():
+            from hearth_nb.lists.deadlines import describe_item
+            tz = ZoneInfo(default_user_timezone())
+            return [describe_item(row, tz) for row in rows], label
         return [str(r["item_text"]) for r in rows], label
 
-    def clear_list(self, *, chat_id: str, list_name: str) -> tuple[int, str]:
+    def _find_item(self, chat_id: str, name: str, list_name: str | None, *, exact: bool, exact_list: bool) -> sqlite3.Row | str | None:
+        def item_key(text: str) -> str:
+            text = normalize("NFD", text.strip().strip('"“”').strip())
+            return ("".join(char for char in text if not combining(char)) or text).casefold()
+
+        key = _list_key(list_name) if list_name is not None else None
+        keys = _GROCERY_LIST_KEYS if not exact_list and key in _GROCERY_LIST_KEYS else (key, None, None)
+        rows = self._c.execute(
+            "SELECT * FROM list_items WHERE chat_id=? AND (? IS NULL OR list_key IN (?, ?, ?)) ORDER BY id",
+            (str(chat_id), key, *keys)).fetchall()
+        needle = item_key(name)
+        matches = [row for row in rows if needle == item_key(row["item_text"])]
+        if not matches and not exact:
+            matches = [row for row in rows if needle in item_key(row["item_text"])]
+        matches = [row for row in matches if row["list_key"] == key] or matches
+        if len(matches) > 1:
+            options = ", ".join(f"{row['item_text']} ({row['list_label']})" for row in matches)
+            return f"Which item did you mean? {options}."
+        return matches[0] if matches else None
+
+    def update_item(
+        self, chat_id: str, name: str, list_name: str | None, kind: str, now: datetime,
+        *, due_date: str | None = None, due_at: str | None = None,
+        limit: datetime | None = None, remind_at: datetime | None = None,
+    ) -> tuple[sqlite3.Row, Reminder | None] | str:
+        with self._lock, self._c:
+            self._c.execute("BEGIN IMMEDIATE")
+            row = self._find_item(chat_id, name, list_name, exact=kind != "set", exact_list=kind == "add")
+            if isinstance(row, str):
+                return row
+            if row is None:
+                if kind != "add" or not list_name:
+                    return f"I couldn't find '{name}' on {list_name or 'any of your lists'}."
+                created_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+                row = self._c.execute(
+                    "INSERT INTO list_items (chat_id,list_key,list_label,item_text,created_at) VALUES (?,?,?,?,?) RETURNING *",
+                    (chat_id, _list_key(list_name), list_name.strip(), name.strip(), created_at)).fetchone()
+            if row["checked_at"] and (kind == "check" or remind_at is not None):
+                return f"'{row['item_text']}' is already checked off on {row['list_label']}."
+            if kind == "check":
+                self._c.execute("UPDATE list_items SET checked_at=? WHERE id=?", (now.astimezone(timezone.utc).isoformat(), row["id"]))
+            else:
+                self._c.execute("UPDATE list_items SET due_date=?, due_at=? WHERE id=?", (due_date, due_at, row["id"]))
+            self._c.execute(
+                "UPDATE reminders SET status='canceled' WHERE list_item_id=? AND status='pending' "
+                "AND (? OR due_at_utc>?) AND due_at_utc IS NOT ?",
+                (row["id"], kind == "check" or remind_at is not None,
+                 limit.isoformat() if limit else None, remind_at.isoformat() if remind_at else None))
+            if kind == "check":
+                return f"Checked off '{row['item_text']}' on {row['list_label']}."
+            return row, _write_item_reminder(self._c, row, remind_at, now) if remind_at else None
+
+    def due_items(self, chat_id: str, day_start: str, day_end: str, utc_start: str, utc_end: str) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._c.execute(
+                "SELECT * FROM list_items WHERE chat_id=? AND checked_at IS NULL AND "
+                "((due_date>=? AND due_date<?) OR (due_at>=? AND due_at<?)) ORDER BY coalesce(due_date, due_at), id",
+                (str(chat_id), day_start, day_end, utc_start, utc_end)).fetchall()
+
+    def clear_list(self, *, chat_id: str, list_name: str, commit: bool = True) -> tuple[int, str]:
         key = _list_key(list_name)
         with self._lock:
             row = self._c.execute(
@@ -167,8 +253,38 @@ class SQLiteNamedListsStore:
                 "DELETE FROM list_items WHERE chat_id=? AND list_key=?",
                 (str(chat_id), key),
             )
-            self._c.commit()
+            if commit:
+                self._c.commit()
         return cur.rowcount, label
+
+    def restore_items(self, rows: list[dict], reminders: list[dict]) -> bool:
+        ids: dict[int, int] = {}
+        with self._lock, self._c:
+            self._c.execute("BEGIN IMMEDIATE")
+            for row in rows:
+                if self._find_item(row["chat_id"], row["item_text"], row["list_key"], exact=True, exact_list=True) is not None:
+                    return False
+            for row in rows:
+                (ids[row["id"]],) = self._c.execute(
+                    "INSERT INTO list_items (chat_id,list_key,list_label,item_text,created_at,due_date,due_at,checked_at) "
+                    "VALUES (:chat_id,:list_key,:list_label,:item_text,:created_at,:due_date,:due_at,:checked_at) RETURNING id",
+                    row).fetchone()
+            self._c.executemany(
+                "INSERT INTO reminders (id,source_message_id,chat_id,text,due_at_utc,tz,status,created_at,list_item_id) "
+                "VALUES (:id,:source_message_id,:chat_id,:text,:due_at_utc,:tz,:status,:created_at,:list_item_id) ON CONFLICT(id) DO NOTHING",
+                ({**r, "list_item_id": ids[r["list_item_id"]]} for r in reminders))
+        return True
+
+    def deletion_snapshot(self, chat_id: str, list_name: str, items: list[str] | None = None) -> dict:
+        query = ("SELECT * FROM list_items WHERE chat_id=? AND list_key=? AND "
+                 "(? IS NULL OR lower(item_text) IN (SELECT lower(value) FROM json_each(?)))")
+        names = json.dumps([item.strip() for item in items if item.strip()]) if items is not None else None
+        params = (chat_id, _list_key(list_name), names, names)
+        return {
+            "rows": [dict(row) for row in self._c.execute(query + " ORDER BY id", params)],
+            "reminders": [dict(row) for row in self._c.execute(
+                f"SELECT * FROM reminders WHERE list_item_id IN (SELECT id FROM ({query}))", params)],
+        }
 
 
 _STORE: SQLiteNamedListsStore | None = None

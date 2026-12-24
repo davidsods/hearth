@@ -291,6 +291,7 @@ def record_list_remove(
     chat_id: str,
     list_name: str,
     items: list[str],
+    snapshot: dict[str, Any] | None = None,
     source_message_id: str | None = None,
 ) -> None:
     if not undo_enabled() or not items:
@@ -299,7 +300,7 @@ def record_list_remove(
         chat_id=chat_id,
         action_type="list_remove",
         forward={"list_name": list_name, "items": items},
-        inverse={"list_name": list_name, "items": items},
+        inverse={"list_name": list_name, "items": items, **(snapshot or {})},
         source_message_id=source_message_id,
     )
 
@@ -310,6 +311,7 @@ def record_list_clear(
     list_name: str,
     list_label: str,
     items: list[str],
+    snapshot: dict[str, Any] | None = None,
     source_message_id: str | None = None,
 ) -> None:
     if not undo_enabled() or not items:
@@ -318,7 +320,7 @@ def record_list_clear(
         chat_id=chat_id,
         action_type="list_clear",
         forward={"list_name": list_name, "list_label": list_label, "items": items},
-        inverse={"list_name": list_name, "list_label": list_label, "items": items},
+        inverse={"list_name": list_name, "list_label": list_label, "items": items, **(snapshot or {})},
         source_message_id=source_message_id,
     )
 
@@ -434,7 +436,7 @@ def _apply_preference_inverse(inv: dict[str, Any], *, data_dir: Path | None) -> 
     return True
 
 
-def _apply_list_inverse(inv: dict[str, Any], *, action_type: str) -> bool:
+def _apply_list_inverse(inv: dict[str, Any], *, action_type: str, data_dir: Path | None) -> bool:
     store = get_lists_store()
     chat_id = str(inv.get("chat_id") or "")
     list_name = str(inv.get("list_name") or "")
@@ -445,6 +447,17 @@ def _apply_list_inverse(inv: dict[str, Any], *, action_type: str) -> bool:
         store.remove_items(chat_id=chat_id, list_name=list_name, items=items)
         return True
     if action_type in {"list_remove", "list_clear"}:
+        if "rows" in inv:
+            from types import SimpleNamespace
+            if not store.restore_items(inv["rows"], inv["reminders"]):
+                return False
+            if inv["reminders"]:
+                dd = data_dir or Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+                if service := get_reminder_service(SimpleNamespace(data_dir=dd), for_delivery=True):
+                    for data in inv["reminders"]:
+                        if data["status"] == "pending" and service._can_schedule(reminder := Reminder(**data)):
+                            service._schedule(reminder)
+            return True
         label = str(inv.get("list_label") or list_name)
         store.add_items(chat_id=chat_id, list_name=list_name, items=items)
         _ = label
@@ -536,7 +549,7 @@ def apply_inverse(row: JournalRow, *, data_dir: Path | None = None) -> bool:
         return _apply_preference_inverse(inv, data_dir=data_dir)
     if row.action_type.startswith("list_"):
         inv = {**inv, "chat_id": row.chat_id}
-        return _apply_list_inverse(inv, action_type=row.action_type)
+        return _apply_list_inverse(inv, action_type=row.action_type, data_dir=data_dir)
     if row.action_type.startswith("reminder_"):
         dd = data_dir or Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
         return _apply_reminder_inverse(inv, action_type=row.action_type, data_dir=dd)

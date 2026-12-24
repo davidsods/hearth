@@ -1,0 +1,68 @@
+name: hea439-lists-reminders-deadlines
+cases:
+  - name: shows-only-unchecked-items-due-today
+    inputs:
+      prompt: "What's due today?"
+      preturns:
+        - Add basil tags to my greenhouse list due today
+        - Add seed trays to my greenhouse list due today
+        - Check off seed trays on my greenhouse list
+        - Add twine to my greenhouse list due tomorrow
+    metadata: &list_case
+      source: HEA-439
+      flag: HEARTH_NB_LIST_DEADLINES_ENABLED
+      area: multi-turn
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: I need more details.
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["List items due today", basil tags, greenhouse], forbid_substrings: [seed trays, twine]}
+  - name: finds-a-due-item-on-friday
+    inputs:
+      prompt: "What's due Friday?"
+      preturns:
+        - Add lint brushes due Friday to my workshop list
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["List items due Friday", lint brushes, workshop]}
+  - name: finds-a-due-item-this-week
+    inputs:
+      prompt: "What's due this week?"
+      preturns:
+        - Add paint swatches due today to my workshop list
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["List items due this week", paint swatches]}
+  - name: checked-item-stays-on-its-list
+    inputs:
+      prompt: Show me my packing list
+      preturns:
+        - Add enamel pins to my packing list
+        - Check off enamel pins on my packing list
+    metadata: *list_case
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [read_list]}
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Your packing list has:\n- enamel pins [done]"}
+  - name: asks-which-list-for-duplicate-name
+    inputs:
+      prompt: Check off gloves
+      preturns:
+        - Add gloves to my greenhouse list
+        - Add gloves to my workshop list
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Which item did you mean? gloves (greenhouse), gloves (workshop)."}
+  - name: reports-a-missing-item
+    inputs: {prompt: Check off brass compass}
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "I couldn't find 'brass compass' on any of your lists."}
+  - name: sets-one-reminder-before-the-deadline
+    inputs:
+      prompt: Add seed packets to my greenhouse list due 2095-07-01T20:00:00Z and remind me an hour before
+    metadata:
+      <<: *list_case
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: [seed packets, greenhouse, "is due", "Reminder set for"]}
