@@ -92,7 +92,11 @@ class CreateEventTool(Tool):
             return ToolResult(exc.question)
         except CalendarWriteValidationError as exc:
             return ToolResult(exc.user_message)
-        body = execute_create_event(req, approval_id=_approval_id_from_kwargs(kwargs))
+        body = execute_create_event(
+            req,
+            approval_id=_approval_id_from_kwargs(kwargs),
+            chat_id=str(kwargs.get("_hearth_chat_id") or ""),
+        )
         return ToolResult(body)
 
 
@@ -156,7 +160,12 @@ class UpdateEventTool(Tool):
             return ToolResult(exc.question)
         except CalendarWriteValidationError as exc:
             return ToolResult(exc.user_message)
-        body = execute_update_event(eid, req, approval_id=_approval_id_from_kwargs(kwargs))
+        body = execute_update_event(
+            eid,
+            req,
+            approval_id=_approval_id_from_kwargs(kwargs),
+            chat_id=str(kwargs.get("_hearth_chat_id") or ""),
+        )
         return ToolResult(body)
 
 

@@ -1,0 +1,39 @@
+# HEA-473: "undo that" reverses a calendar create or move. Synthetic fake calendar only.
+name: hea473-calendar-create-move-undo
+cases:
+  - name: undo-calendar-create
+    inputs:
+      preturns:
+        - Add an event called Synthetic Undo tomorrow at 3pm
+        - "__callback_yes__"
+      prompt: undo that
+    metadata: &undo
+      source: HEA-473
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      HEARTH_NB_UNDO_ENABLED: "1"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      calendar_eval_write: true
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_mark_delivered: true
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected fallback
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Undid: removed the calendar event 'Synthetic Undo'"]
+  - name: undo-calendar-move
+    inputs:
+      preturns:
+        - Add an event called Synthetic Undo tomorrow at 3pm
+        - "__callback_yes__"
+        - Move my Synthetic Undo event to Wednesday at 4pm
+        - "__callback_yes__"
+      prompt: undo that
+    metadata: *undo
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Undid: moved 'Synthetic Undo' back to", "3:00 PM"]

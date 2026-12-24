@@ -17,6 +17,7 @@ from hearth_nb.action_journal import (
     undo_enabled,
     undo_selected_action,
 )
+from hearth_nb.calendar_undo import CALENDAR_ACTIONS, undo_calendar
 from hearth_nb.file_organize_config import file_organize_undo_enabled
 
 # Apple Notes writes and Undo share an ordering boundary with journal selection.
@@ -122,18 +123,23 @@ def undo_with_writes(*, chat_id: str, source_message_id: str | None, data_dir: P
         row = store.newest_open(
             chat_id, include_organize=file_organize_undo_enabled(), include_other=undo_enabled()
         )
-        if row is None or row.action_type not in _NOTE_ACTIONS.keys() | {_APPLE_NOTES_WRITE}:
+        ours = _NOTE_ACTIONS.keys() | {_APPLE_NOTES_WRITE} | CALENDAR_ACTIONS
+        if row is None or row.action_type not in ours:
             reply = undo_selected_action(store, row, data_dir=data_dir)
         else:
             try:
                 forward, inverse = json.loads(row.forward_json), json.loads(row.inverse_json)
                 if row.action_type in _NOTE_ACTIONS:
                     reply = _undo_note(store, row, forward, inverse)
+                elif row.action_type in CALENDAR_ACTIONS:
+                    consumed, reply = undo_calendar(row.action_type, forward, inverse, chat_id=chat_id)
+                    if consumed:
+                        store.mark_undone(row.id)
                 elif (reply := _undo_apple_notes_write(forward, inverse)) is not None:
                     store.mark_undone(row.id)
                 else:
                     reply = "I couldn't verify the Apple Notes undo."
-            except (sqlite3.Error, OSError):
+            except Exception:  # a failed inverse must not look like success
                 _LOG.warning("Could not complete undo for %s", row.action_type)
                 reply = _FAILED
         if source_message_id:
