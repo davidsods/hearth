@@ -28,6 +28,7 @@ from hearth_nb.thread_history import ThreadHistory
 from hearth_nb.tools import apple_notes
 from hearth_nb.turn.handlers import meeting_prep as handler_module
 from hearth_nb.turn.handlers.meeting_prep import MeetingPrepHandler
+from hearth_nb.turn.protocol import HandlerResult
 from hearth_nb_dev.eval.calendar_fixture import apply_calendar_eval_fixture
 
 _PREP = "Prep me for my 2pm"
@@ -59,6 +60,7 @@ def _context(tmp_path, text, *, message_id=100, **overrides):
         file_context=None,
         state=TurnIntegrityState(user_text=text),
         tracing_hook=Mock(),
+        handler_notes={},
     )
     return SimpleNamespace(**(fields | overrides))
 
@@ -185,32 +187,44 @@ def test_choice_requires_previous_completed_turn_on_direct_chat(tmp_path, switch
         assert "Meeting prep: 'Roadmap review'" in _turn(handler, choice)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="app.chat has no always-on turn marker")
-def test_direct_choice_is_stale_after_unrecorded_apple_notes_turn(tmp_path, monkeypatch):
+@pytest.mark.parametrize("history_enabled", [False, True])
+@pytest.mark.parametrize("intervening_note", [False, True])
+def test_direct_choice_with_optional_apple_notes_turn(
+    tmp_path, monkeypatch, history_enabled, intervening_note,
+):
     assert apply_calendar_eval_fixture(_CASES[2]["metadata"])
+    monkeypatch.setenv(handler_module.CHOICE_DELIVERY_FLAG, "1")
     monkeypatch.setenv(apple_notes.FLAG, "1")
     monkeypatch.setattr(apple_notes, "_invoke", lambda _: {"text": "Synthetic note body", "truncated": False})
     monkeypatch.setattr(app, "set_home_path", lambda _: None)
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+
+    async def fallback(self, ctx):
+        return HandlerResult(reply="Synthetic fallback.")
+
+    monkeypatch.setattr("hearth_nb.turn.handlers.agent_loop.AgentLoopHandler.handle", fallback)
     settings = app.HearthSettings(
         data_dir=tmp_path, ollama_base_url="http://127.0.0.1:11434", ollama_model="synthetic",
         ollama_num_ctx=8192, ollama_api_key="", ollama_keep_alive="0", ollama_preload_on_startup=False,
-        ollama_reasoning_effort=None, thread_history_enabled=True, tracing_enabled=False,
+        ollama_reasoning_effort=None, thread_history_enabled=history_enabled, tracing_enabled=False,
     )
-    workspace = tmp_path / "nb"
-    workspace.mkdir()
-    history = ThreadHistory(workspace, "synthetic-chat", 8192)
-    handler = MeetingPrepHandler()
-    first = _context(tmp_path, _PREP, trace_channel="hearth-nb", history=history, settings=settings)
-    history.append(first.user_text, _turn(handler, first), untrusted=True)
+    chat = dict(settings=settings, chat_id="synthetic-chat", user_id="synthetic-user", tool_pool=[])
+    assert "Reply with its number." in asyncio.run(app.chat(_PREP, **chat))
+    history = ThreadHistory(tmp_path / "nb", "synthetic-chat", 8192)
     before = history.messages(8192)
-    note = asyncio.run(app.chat(
-        "Read Apple note x-coredata://TEST/ICNote/p1.", settings=settings,
-        chat_id=first.chat_id, user_id=first.user_id,
-    ))
-    if "Synthetic note body" not in note or history.messages(8192) != before:
-        pytest.fail("Expected the synthetic Apple Notes reply to bypass history")
-    choice = _context(tmp_path, "2", trace_channel="hearth-nb", history=history, settings=settings)
-    assert not handler.match(choice)
+    assert bool(before) is history_enabled
+    if intervening_note:
+        note = asyncio.run(app.chat("Read Apple note x-coredata://TEST/ICNote/p1.", **chat))
+        assert "Synthetic note body" in note
+        assert history.messages(8192) == before
+    reply = asyncio.run(app.chat("2", **chat))
+    expected = "Synthetic fallback." if intervening_note else "Meeting prep: 'Roadmap review'"
+    assert expected in reply
+
+
+def test_direct_choice_delivery_defaults_off(tmp_path, monkeypatch):
+    monkeypatch.delenv(handler_module.CHOICE_DELIVERY_FLAG, raising=False)
+    assert handler_module.begin_direct_meeting_turn(tmp_path, "hearth-nb", "chat") is None
 
 
 def test_expired_and_disabled_choices_do_not_match(tmp_path, monkeypatch):
@@ -233,6 +247,38 @@ def test_new_prep_replaces_pending_choice(tmp_path):
     assert apply_calendar_eval_fixture(_CASES[1]["metadata"])
     assert "Meeting prep: 'Launch review'" in _turn(handler, _context(tmp_path, _PREP, message_id=102))
     assert not handler.match(_context(tmp_path, "2", message_id=102))
+
+
+@pytest.mark.parametrize("older_has_choices", [False, True])
+def test_older_direct_prep_preserves_newer_pending_choices(tmp_path, monkeypatch, older_has_choices):
+    monkeypatch.setenv(handler_module.CHOICE_DELIVERY_FLAG, "1")
+    handler = MeetingPrepHandler()
+
+    def begin(text):
+        ctx = _context(tmp_path, text, trace_channel="hearth-nb")
+        turn = handler_module.begin_direct_meeting_turn(tmp_path, ctx.trace_channel, ctx.chat_id)
+        assert turn is not None
+        ctx.handler_notes["meeting_choice_turn"] = turn
+        return ctx, turn[0]
+
+    # Turn order is recorded before either turn reaches the meeting prep handler.
+    older, _ = begin(_PREP)
+    newer, newer_position = begin(_PREP)
+    assert apply_calendar_eval_fixture(_CASES[2]["metadata"])
+    newer_reply = _turn(handler, newer)
+    assert "Reply with its number." in newer_reply
+    newer_position.complete(newer_reply)
+
+    older_titles = ["Older meeting", "Another older meeting"] if older_has_choices else ["Older meeting"]
+    assert apply_calendar_eval_fixture({"calendar_eval_events": [
+        {"title": title, "day_offset": 0, "hour": 14} for title in older_titles
+    ]})
+    older_reply = _turn(handler, older)
+    assert "Older meeting" in older_reply
+    assert "Reply with its number." not in older_reply
+
+    selection, _ = begin("2")
+    assert "Meeting prep: 'Roadmap review'" in _turn(handler, selection)
 
 
 def test_named_and_next_meeting_matches(tmp_path):

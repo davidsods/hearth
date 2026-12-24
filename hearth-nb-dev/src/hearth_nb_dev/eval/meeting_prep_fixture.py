@@ -6,6 +6,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from hearth_nb.meeting_prep import seed_meeting_prep_eval_fixtures
 
@@ -33,3 +34,16 @@ def apply_meeting_prep_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
 
 def clear_meeting_prep_eval_fixture() -> None:
     """Notebook rows are per-run data_dir; nothing global to reset."""
+
+
+def meeting_prep_apple_note_fixture(meta: Mapping[str, Any]):
+    """Return a patch for a single synthetic Apple Notes read."""
+    if not meta.get("meeting_prep_eval_apple_note"):
+        return None
+
+    def read_note(arguments: dict[str, Any]) -> dict[str, Any]:
+        if arguments != {"id": "x-coredata://TEST/ICNote/p1"}:
+            raise AssertionError("Unexpected Apple Notes request in meeting prep eval")
+        return {"text": "Synthetic meeting note.", "truncated": False}
+
+    return patch("hearth_nb.tools.apple_notes._invoke", side_effect=read_note)
