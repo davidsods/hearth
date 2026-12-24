@@ -1200,10 +1200,9 @@ class ApprovalGate:
                 impact, description, replaced_summary=replaced, approval_id=contact_approval_id
             )
             extra["confirm_prompt"] = prompt
-        approval_id = store.insert_pending(
+        insert_kwargs = dict(
             tool=action_type,
             args=tool_args,
-            approval_id=contact_approval_id,
             description=description,
             impact=impact.value,
             chat_id=str(chat_id),
@@ -1211,6 +1210,9 @@ class ApprovalGate:
             extra=extra,
             ttl_seconds=ttl_seconds,
         )
+        if contact_approval_id is not None:
+            insert_kwargs["approval_id"] = contact_approval_id
+        approval_id = store.insert_pending(**insert_kwargs)
         self._record_approval_request(chat_id, approval_id)
         if action_type == "update_event":
             from hearth_nb.calendar_write import reserve_calendar_update_approval
