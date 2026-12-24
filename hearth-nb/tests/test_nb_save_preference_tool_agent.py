@@ -417,3 +417,23 @@ def test_gated_tool_execute_matches_registry(
 
     assert asyncio.run(_run()).startswith("Saved preference")
     assert resolve_hearth_db_path(tmp_path / "data").is_file()
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Call me Dave",
+        "Please call me Dave",
+        "I prefer green tea",
+        "My preference is green tea",
+        "Save preference green tea",
+    ],
+)
+def test_hea482_existing_preference_phrasings_preserved_with_flag_on(
+    monkeypatch: pytest.MonkeyPatch, prompt: str,
+) -> None:
+    from hearth_nb.preference_reply import has_memory_cue, preference_save_request_clauses
+
+    monkeypatch.setenv("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED", "1")
+    assert has_memory_cue(prompt)
+    assert preference_save_request_clauses(prompt) == [prompt]

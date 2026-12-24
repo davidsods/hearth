@@ -74,11 +74,22 @@ def _clauses(text: str) -> list[str]:
     ]
 
 
+_FILE_PREFERENCE_OBJECT = re.compile(
+    r"\bpreferences?\s+(?:file|doc|document|note|page|sheet|folder)\b",
+    re.I,
+)
+
+
 def _matches_memory_request(clause: str) -> bool:
+    if _FILE_PREFERENCE_OBJECT.search(clause):
+        return False
     match = _MEMORY_REQUEST.match(clause)
     if match and (match["addressed"] or not clause.endswith("?")):
         return True
-    return maybe_extract_preference(clause) is not None
+    return (
+        user_message_requests_preference_save(clause)
+        or maybe_extract_preference(clause) is not None
+    )
 
 
 def _is_memory_request(clause: str) -> bool:
