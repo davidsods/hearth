@@ -28,7 +28,6 @@ cases:
           forbid_substrings: ["Created the Apple note", "Unexpected fallback"]
   - name: unrelated-turn-without-a-pending-preview
     inputs:
-      preturns: ["cancel"]
       prompt: "What should I pack for a synthetic picnic?"
     metadata:
       source: HEA-465
