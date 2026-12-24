@@ -286,10 +286,10 @@ async def request_notes_write(
         return sanitize_assistant_reply(redact_credentials(str(exc)))
     except (KeyError, TypeError, ValueError):
         return notes.UNAVAILABLE
-    return _request_approval(plan, summary, gate, chat_id, user_id)
+    return _request_approval(plan, summary, gate, chat_id, user_id, photo_save=photo_save)
 
 
-def _request_approval(plan: dict[str, Any], summary: str, gate: ApprovalGate, chat_id: str, user_id: str) -> str:
+def _request_approval(plan: dict[str, Any], summary: str, gate: ApprovalGate, chat_id: str, user_id: str, *, photo_save: bool = False) -> str:
     register_notes_write_executor(gate)
     return gate.request(chat_id, action_type=APPLE_NOTES_WRITE_ACTION, impact=ImpactTag.OUTBOUND,
                         summary=summary, payload=plan, user_id=user_id, photo_save=photo_save)
