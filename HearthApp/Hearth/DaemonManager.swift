@@ -1345,7 +1345,9 @@ final class DaemonManager {
                 env.removeValue(forKey: key)
             }
         }
-        env.merge(allowListedDotenv(from: envFile ?? paths.envFile)) { _, new in new }
+        env = EnvConfigStore.statusEnvironment(
+            base: env, file: envFile ?? paths.envFile, allowsDotenvKey: Self.dotenvKeyAllowedForNbDoctor
+        )
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         if let dir = getpwuid(getuid())?.pointee.pw_dir {
             env["HOME"] = String(cString: dir)
@@ -1360,23 +1362,6 @@ final class DaemonManager {
         return env
     }
 
-    private func allowListedDotenv(from file: URL) -> [String: String] {
-        var out: [String: String] = [:]
-        guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return out }
-        for line in contents.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            var parsed = trimmed
-            if parsed.hasPrefix("export ") {
-                parsed = String(parsed.dropFirst(7)).trimmingCharacters(in: .whitespaces)
-            }
-            guard let (key, value) = DotenvLine.keyValue(from: parsed) else { continue }
-            guard Self.dotenvKeyAllowedForNbDoctor(key) else { continue }
-            out[key] = value
-        }
-        return out
-    }
-
     private func processEnvironmentWithEnvFile() -> [String: String] {
         environmentByReadingEnvFile(
             base: ProcessInfo.processInfo.environment,
@@ -1384,16 +1369,8 @@ final class DaemonManager {
         )
     }
 
-    private func environmentByReadingEnvFile(base: [String: String], file: URL) -> [String: String] {
-        var env = base
-        guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return env }
-        for line in contents.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            guard let (key, value) = DotenvLine.keyValue(from: trimmed) else { continue }
-            env[key] = value
-        }
-        return env
+    func environmentByReadingEnvFile(base: [String: String], file: URL) -> [String: String] {
+        EnvConfigStore.statusEnvironment(base: base, file: file)
     }
 
     private func runLaunchctl(arguments: [String]) async throws {

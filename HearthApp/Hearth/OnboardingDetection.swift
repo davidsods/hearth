@@ -44,15 +44,12 @@ enum OnboardingDetection {
         let paths = HearthPaths.shared
         let repoOK = daemonLayoutValid(at: config.repoRootURL)
         let reachable = await OllamaService.isReachable()
-        let modelOK: Bool
-        if reachable {
-            modelOK = await OllamaService.isModelAvailable(config.ollamaModel)
-        } else {
-            modelOK = false
-        }
+        let modelOK = reachable ? await isConfiguredModelAvailable(config) : false
         let telegramOK = TelegramTokenStore.isConfigured()
         let venvOK = DaemonManager.shared.environmentIsInstalled(HearthEngineConfig.current())
         let daemonUp = await DaemonManager.shared.isDaemonProcessRunning()
+        let statusModel = EnvConfigStore.statusModel(at: paths, environment: ProcessInfo.processInfo.environment)
+        let modelMatchesStatus = statusModel == nil || statusModel == EnvConfigStore.normalizedModel(config.ollamaModel)
         let envOK = FileManager.default.fileExists(atPath: paths.envFile.path)
             && envHasTelegramToken()
         return OnboardingDetectionResult(
@@ -61,25 +58,37 @@ enum OnboardingDetection {
             modelReady: modelOK,
             telegramReady: telegramOK,
             venvReady: venvOK,
-            daemonHealthy: daemonUp,
+            daemonHealthy: daemonUp && modelMatchesStatus,
             envFileReady: envOK
         )
+    }
+
+    static func isConfiguredModelAvailable(
+        _ config: OnboardingStore, check: (String) async -> Bool = { await OllamaService.isModelAvailable($0) }
+    ) async -> Bool {
+        guard let model = EnvConfigStore.normalizedModel(config.ollamaModel) else { return false }
+        return await check(model)
     }
 
     private static func envHasTelegramToken() -> Bool {
         TelegramTokenStore.isConfigured()
     }
 
-    static func applyInstallState(_ config: inout OnboardingStore) {
-        let paths = HearthPaths.shared
+    static func applyInstallState(
+        _ config: inout OnboardingStore, paths: HearthPaths = .shared,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        qwenEnabled: Bool = MacPreflightService.qwenEnabled
+    ) {
+        if let model = MacPreflightService.preferredOnboardingModel(
+            at: paths, environment: environment, qwenEnabled: qwenEnabled
+        ) {
+            config.ollamaModel = model
+        }
         guard let state = InstallState.load(from: paths.appSupportDirectory) else { return }
         if OnboardingDetection.daemonLayoutValid(at: URL(fileURLWithPath: state.repoPath, isDirectory: true)) {
             config.repoRootURL = URL(fileURLWithPath: state.repoPath, isDirectory: true)
         } else if let bundled = paths.bundledDaemonRoot() {
             config.repoRootURL = bundled
-        }
-        if !state.ollamaModel.isEmpty {
-            config.ollamaModel = state.ollamaModel
         }
         config.devTestInstall = state.devTestInstall || config.devTestInstall
         if state.tokenPresent, let token = TelegramTokenStore.loadToken() {

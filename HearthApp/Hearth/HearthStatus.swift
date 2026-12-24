@@ -13,6 +13,7 @@ struct HearthStatusSnapshot: Equatable {
     let fixAction: String
     let fixLabel: String
     let crashLoop: Bool
+    var onlyModelMissing = false
 
     static let unknown = HearthStatusSnapshot(
         state: .starting,
@@ -40,6 +41,10 @@ struct HearthStatusSnapshot: Equatable {
         }
     }
 
+    func canFinishOnboarding(deferred: Bool, enabled: Bool = MacPreflightService.qwenEnabled) -> Bool {
+        state == .working || (enabled && deferred && onlyModelMissing)
+    }
+
     static func parse(jsonData: Data) -> HearthStatusSnapshot? {
         guard let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
               let stateRaw = json["state"] as? String,
@@ -50,12 +55,17 @@ struct HearthStatusSnapshot: Equatable {
         let fixAction = json["fix_action"] as? String ?? "none"
         let fixLabel = json["fix_label"] as? String ?? ""
         let crashLoop = json["crash_loop"] as? Bool ?? false
+        let checks = json["checks"] as? [String: [String: Any]]
+        let onlyModelMissing = state == .needsAttention && !crashLoop
+            && checks?["model"]?["ok"] as? Bool == false
+            && ["daemon_process", "ollama", "telegram"].allSatisfy { checks?[$0]?["ok"] as? Bool == true }
         return HearthStatusSnapshot(
             state: state,
             summary: summary,
             fixAction: fixAction,
             fixLabel: fixLabel,
-            crashLoop: crashLoop
+            crashLoop: crashLoop,
+            onlyModelMissing: onlyModelMissing
         )
     }
 }
