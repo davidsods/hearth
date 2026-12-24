@@ -80,10 +80,13 @@ def register_calendar_write_evaluators() -> None:
     from hearth_nb_dev.eval.calendar_write_evaluators import (
         CalendarConfirmThreadContract,
         CalendarEventParseCheck,
+        CalendarWriteCountCheck,
         CalendarWriteRoutingCheck,
     )
 
-    for cls in (CalendarEventParseCheck, CalendarWriteRoutingCheck, CalendarConfirmThreadContract):
+    for cls in (
+        CalendarEventParseCheck, CalendarWriteRoutingCheck, CalendarConfirmThreadContract, CalendarWriteCountCheck,
+    ):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 

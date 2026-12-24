@@ -10,7 +10,9 @@ from hearth_nb.calendar_availability import (
     Slot,
     availability_request,
     availability_windows,
+    booking_availability_request,
     find_free_slots,
+    first_bookable_slot,
     working_hours,
 )
 from hearth_nb.calendar_read import (
@@ -25,6 +27,7 @@ from hearth_nb.calendar_read import (
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn.handlers.calendar_write_early import request_calendar_write
 from hearth_nb.turn.protocol import HandlerResult
 
 
@@ -34,7 +37,30 @@ def _format_slot(slot: Slot) -> str:
     return f"{start:%a %b} {start.day}, {start.strftime(clock).lstrip('0')}–{end.strftime(clock).lstrip('0')}"
 
 
-def _check_availability(ctx: TurnContext, request: AvailabilityRequest) -> HandlerResult:
+async def _propose_booking(ctx: TurnContext, slot: Slot, purpose: str) -> HandlerResult:
+    from hearth_nb.calendar_write import nb_calendar_write_enabled
+    from hearth_nb.tools.calendar_write import CreateEventTool
+    from hearth_nb.tools.registry import wrap_tool
+
+    if not nb_calendar_write_enabled():
+        return HandlerResult(reply="Calendar writing is disabled. I couldn't propose a booking.")
+    if ctx.approval_gate is None:
+        return HandlerResult(reply="I can't save a calendar approval right now. I did not change your calendar.")
+    start, end = slot
+    title = purpose[:1].upper() + purpose[1:] if purpose else "Calendar hold"
+    # The read route does not offer create_event to the model. Use the same gated
+    # tool directly, with the proposed slot and no attendee or invite arguments.
+    tool = wrap_tool(CreateEventTool(), gate=ctx.approval_gate, chat_id=ctx.chat_id)
+    proposal = await request_calendar_write(
+        ctx, tool, {"title": title, "start": start.isoformat(), "end": end.isoformat()},
+    )
+    proposal.tools_invoked = ["list_calendar_events", tool.name]
+    return proposal
+
+
+async def _check_availability(
+    ctx: TurnContext, request: AvailabilityRequest, *, book: bool = False,
+) -> HandlerResult:
     from hearth_nb.document_memory import document_memory_store
 
     minutes = request.minimum_minutes
@@ -43,7 +69,9 @@ def _check_availability(ctx: TurnContext, request: AvailabilityRequest) -> Handl
     preference = document_memory_store(ctx.settings.data_dir).get_preference("working_hours")
     now = datetime.now(ZoneInfo(default_user_timezone()))
     try:
-        windows = availability_windows(request, working_hours(preference.value if preference else ""), now)
+        windows = availability_windows(
+            request, working_hours(preference.value if preference else ""), now, require_date=book,
+        )
     except ValueError:
         return HandlerResult(reply="Which date should I check?")
     part = f" in the {part_of_day}" if (part_of_day := request.part_of_day) else ""
@@ -61,6 +89,10 @@ def _check_availability(ctx: TurnContext, request: AvailabilityRequest) -> Handl
     slots = find_free_slots(windows, result.events, minutes)
     if not slots:
         return HandlerResult(reply=no_slots)
+    if book:
+        if (slot := first_bookable_slot(slots, minutes, reference=now)) is None:
+            return HandlerResult(reply=f"{no_slots} What other time should I check?")
+        return await _propose_booking(ctx, slot, request.purpose)
     listing = "Free windows" + (f" for {minutes} minutes or more" if request.minutes else "")
     listing += ":\n" + "\n".join(f"• {_format_slot(slot)}" for slot in slots[:12])
     if len(slots) > 12:
@@ -79,8 +111,10 @@ class CalendarReadEarlyHandler:
         )
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
+        if (booking := booking_availability_request(ctx.user_text)) is not None:
+            return await _check_availability(ctx, booking, book=True)
         if (request := availability_request(ctx.user_text)) is not None:
-            return _check_availability(ctx, request)
+            return await _check_availability(ctx, request)
         query = parse_calendar_query(ctx.user_text, tz_name=default_user_timezone())
         if not query.resolved:
             return HandlerResult(reply=CALENDAR_DAY_UNRESOLVED_MSG, run_finalize_reply=True)

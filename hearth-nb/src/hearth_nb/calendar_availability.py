@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta
 from fractions import Fraction
 from math import ceil
 
 from hearth_nb.calendar_read import (
     _RE_CLOCK_AT,
+    _RE_CLOCK_BARE,
     _RE_NAMED_MONTH_DAY,
     _RE_NEXT_MONTH,
     _RE_NEXT_WEEK,
@@ -46,6 +47,11 @@ _REQUEST = re.compile(
     re.I,
 )
 _LENGTH = re.compile(_DURATION, re.I)
+_BOOK_SLOT = re.compile(
+    r"(?:\s*,\s*|\s+)and\s+(?:then\s+)?(?:(?:book|schedule)\s+it(?:\s+on\s+my\s+calendar)?"
+    r"|put\s+it\s+on\s+my\s+calendar)(?:,?\s+please)?[.!?\s]*$",
+    re.I,
+)
 _WEEKEND = re.compile(r"\b(this|next)\s+weekend\b", re.I)
 _DAY = re.compile(
     r"\b(?P<day_after_tomorrow>(?:the\s+)?day\s+after\s+tomorrow)\b|"
@@ -81,6 +87,27 @@ _TIMING = re.compile(
     rf"|{_EXPLICIT_TIMING.pattern}|{_PART.pattern}(?=(?:[\s,]+(?:please|if possible))?[\s,.!?]*$)", re.I,
 )
 _WEEKDAY = re.compile(r"\b(?:" + "|".join(_WD) + r")\b", re.I)
+_BOOKING_CLOCK = rf"(?:\bat\s+)?(?:{_RE_CLOCK_BARE.pattern}\.?|{_CLOCK_24.pattern}|\b(?:noon|midnight)\b)"
+_DATE_UNIT = r"(?:day|week|weekend|month|year|fortnight)s?"
+# Start the timing phrase before relative qualifiers so they cannot disappear into the title.
+# These are phrase boundaries. Only _BOOKING_WHEN decides which dates are accepted.
+_BOOKING_TIMING = re.compile(
+    rf"(?:\b(?:{_DATE_UNIT}|last|coming|following|preceding|previous|upcoming|"
+    r"early|late|earlier|later|by|from|not|first|second|third|fourth|fifth)[\s,]+)?"
+    rf"(?:{_TIMING.pattern}|{_BOOKING_CLOCK})"
+    rf"|(?<!\w)(?:{_NUMBER}|the|another)\s+{_DATE_UNIT}\b"
+    r"|\b(?:before|after|until|starting|yesterday)\b",
+    re.I,
+)
+_BOOKING_WEEK = rf"(?:{_RE_THIS_WEEK.pattern}|{_RE_NEXT_WEEK.pattern})"
+_BOOKING_PART = rf"(?:{_EXPLICIT_PART.pattern}|{_PART.pattern})"
+_BOOKING_WHEN = re.compile(
+    rf"(?:(?:{_BOOKING_PART}|{_BOOKING_CLOCK})[\s,]+)?(?:(?:on|of)\s+)?"
+    rf"(?:{_WEEKDAY.pattern}\s+(?:of\s+)?{_BOOKING_WEEK}"
+    rf"|{_BOOKING_WEEK}\s+(?:on\s+)?{_WEEKDAY.pattern}|{_DAY.pattern})"
+    rf"(?:[\s,]+{_BOOKING_PART})?(?:[\s,]+{_BOOKING_CLOCK})?(?:[\s,]+{_POLITE})?",
+    re.I,
+)
 _PURPOSE_START = re.compile(rf"\s+for\s+|{_DURATION}(?P<of>\s+of\s+)", re.I)
 _HOURS = r"(?P<{side}_hour>\d{{1,2}})(?::(?P<{side}_minute>[0-5]\d))?\s*(?P<{side}_period>am|pm)?"
 _WORKING_HOURS = re.compile(
@@ -121,7 +148,7 @@ def _duration_number(amount: str) -> Fraction:
     return Fraction(1, 2) if amount.startswith("half") else Fraction(_WORD_NUMBERS.get(amount, 1))
 
 
-def availability_request(text: str) -> AvailabilityRequest | None:
+def availability_request(text: str, *, booking: bool = False) -> AvailabilityRequest | None:
     if not flag_env_value("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED") or not (match := _REQUEST.match(text)):
         return None
     rest = _IF_YOU_HAVE_TIME.sub("", text[match.end():])
@@ -136,9 +163,12 @@ def availability_request(text: str) -> AvailabilityRequest | None:
             continue
         # Keep the duration when "of" introduces its purpose.
         prefix = rest[:marker.start("of" if marker["of"] else 0)]
-        timing = (_EXPLICIT_TIMING if _DAY.search(prefix) else _TIMING).search(tail)
+        if booking:
+            timing = _BOOKING_TIMING.search(tail)
+        else:
+            timing = (_EXPLICIT_TIMING if _DAY.search(prefix) else _TIMING).search(tail)
         while (
-            timing and (weekend := _WEEKEND.fullmatch(timing[0])) and weekend[1].lower() == "next"
+            not booking and timing and (weekend := _WEEKEND.fullmatch(timing[0])) and weekend[1].lower() == "next"
             and not _WEEKEND_TIMING_END.match(tail, timing.end())
         ):
             # Bare "next weekend" can modify a purpose, as in "next weekend planning".
@@ -164,6 +194,18 @@ def availability_request(text: str) -> AvailabilityRequest | None:
             amount += 30
         minutes = ceil(amount)
     return AvailabilityRequest(rest, minutes, purpose.strip(" ,.!?"), clock)
+
+
+def booking_availability_request(text: str) -> AvailabilityRequest | None:
+    """Recognize an availability search with an explicit instruction to book the result."""
+    if not flag_env_value("HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED"):
+        return None
+    if not (booking := _BOOK_SLOT.search(text)):
+        return None
+    request = availability_request(text[:booking.start()], booking=True)
+    if request is None:
+        return None
+    return replace(request, minutes=60 if request.minutes is None else request.minutes)
 
 
 def working_hours(value: str) -> tuple[time, time]:
@@ -194,12 +236,23 @@ Slot = tuple[datetime, datetime]
 
 
 def availability_windows(
-    request: AvailabilityRequest, hours: tuple[time, time], now: datetime,
+    request: AvailabilityRequest, hours: tuple[time, time], now: datetime, *, require_date: bool = False,
 ) -> list[Slot]:
     tz = now.tzinfo
-    day_match = _DAY.search(request.when)
+    when = request.when
+    if require_date:
+        when = " ".join(when.strip(" ,.!?").split())
+        if duration := _LENGTH.search(when):
+            before, after = when[:duration.start()].rstrip(), when[duration.end():].lstrip(" ,")
+            if before.lower() in {"", "for"}:
+                when = after
+            elif before.lower().endswith(" for") and not after:
+                when = before[:-4].rstrip(" ,")
+        if not _BOOKING_WHEN.fullmatch(when):
+            raise ValueError("Unrecognized calendar date")
+    day_match = _DAY.search(when)
     weekend = request.weekend
-    week = _RE_NEXT_WEEK.search(request.when) or _RE_THIS_WEEK.search(request.when)
+    week = _RE_NEXT_WEEK.search(when) or _RE_THIS_WEEK.search(when)
     day_text = day_match[0] if day_match else "today"
     if weekend:
         day = now.date() + timedelta(days=5 - now.weekday())
@@ -218,7 +271,7 @@ def availability_windows(
             day, last = query.start_local.date(), query.end_local.date()
             if day_text.lower().startswith("next ") and day == last == now.date():
                 day = last = day + timedelta(days=7)
-    if not weekend and week and (weekday := _WEEKDAY.search(request.when)):
+    if not weekend and week and (weekday := _WEEKDAY.search(when)):
         monday = now.date() - timedelta(days=now.weekday())
         day = last = monday + timedelta(days=(7 if week[0].lower() == "next week" else 0) + _WD[weekday[0].lower()])
     bounds = (0, 24)
@@ -273,3 +326,25 @@ def find_free_slots(windows: list[Slot], events: tuple[CalendarEvent, ...], minu
         if limit - cursor >= duration:
             slots.append((cursor.astimezone(start.tzinfo), end))
     return slots
+
+
+def first_bookable_slot(slots: list[Slot], minutes: int, *, reference: datetime) -> Slot | None:
+    """Find the earliest minute within a free gap that passes write-time validation."""
+    from hearth_nb.calendar_write import CalendarWriteClarify, CalendarWriteValidationError, validate_event_time_range
+
+    duration = timedelta(minutes=minutes)
+    step = timedelta(minutes=1)
+    for start, limit in slots:
+        start_utc = start.astimezone(UTC)
+        if start_utc.second or start_utc.microsecond:
+            start_utc = start_utc.replace(second=0, microsecond=0) + step
+        latest_start = limit.astimezone(UTC) - duration
+        while start_utc <= latest_start:
+            candidate = start_utc.astimezone(start.tzinfo), (start_utc + duration).astimezone(start.tzinfo)
+            try:
+                validate_event_time_range(*candidate, reference=reference)
+            except (CalendarWriteClarify, CalendarWriteValidationError):
+                start_utc += step
+            else:
+                return candidate
+    return None
