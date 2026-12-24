@@ -1,0 +1,74 @@
+name: hea488-follow-through-deferred-edges
+cases:
+  - name: from-scratch-keeps-the-explicit-reminder
+    inputs:
+      prompt: "Remind me to follow up on the chess set to begin from scratch in 1 minute"
+    metadata: &follow_through
+      source: HEA-488
+      flag: HEARTH_NB_FOLLOW_THROUGH_ENABLED
+      follow_through_eval_fixture: {delay_seconds: 60}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the chess set to begin from scratch", "Reminder set"]
+
+  - name: event-time-after-an-intervening-phrase-stays-in-the-title
+    inputs:
+      prompt: "Follow up on the inspection set to happen with the landlord Friday at 9 am"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture: {delay_seconds: null}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the inspection set to happen with the landlord Friday at 9 am"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: trailing-begin-with-keeps-the-explicit-reminder
+    inputs:
+      prompt: "Remind me to follow up on the starter set to begin with in 1 minute"
+    metadata: *follow_through
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the starter set to begin with", "Reminder set"]
+
+  - name: time-after-begin-with-an-object-stays-in-the-title
+    inputs:
+      prompt: "Follow up on the hearing set to begin with opening remarks on Friday at 9 am"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture: {delay_seconds: null}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the hearing set to begin with opening remarks on Friday at 9 am"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: landlord-reply-to-monthly-rent-is-recorded
+    inputs:
+      prompt: "I'm waiting on the landlord, so I don't have an answer yet"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture:
+        delay_seconds: 60
+        setup_reminder: "Remind me to follow up on June rent in 1 minute"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Recorded your response", "June rent"]
+
+  - name: landlord-reply-to-an-unrelated-rental-is-not-recorded
+    inputs:
+      prompt: "I'm waiting on the landlord, so I don't have an answer yet"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture:
+        delay_seconds: 60
+        setup_reminder: "Remind me to follow up on the shuttle rental in 1 minute"
+        expect_response: false
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Synthetic model fallback."]
+          forbid_substrings: ["Recorded your response"]
