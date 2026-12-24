@@ -157,7 +157,14 @@ def install_nb_mock_replay() -> None:
             _refresh_eval_settings(self)
             from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
-            if fixture := (injection_case_metadata() or {}).get("briefing_eval_fixture"):
+            metadata = injection_case_metadata() or {}
+            if fixture := metadata.get("follow_through_eval_fixture"):
+                from hearth_nb_dev.eval.follow_through_fixture import run_follow_through_fixture
+
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    reply = await run_follow_through_fixture(Path(directory), prompt, fixture)
+                return HearthEvalOutput(reply=reply)
+            if fixture := metadata.get("briefing_eval_fixture"):
                 from hearth_nb_dev.eval.briefing_fixture import run_briefing_fixture
 
                 with TemporaryDirectory(dir=self.config.work_dir) as directory:
@@ -244,7 +251,7 @@ def install_nb_engine_gap_overrides() -> None:
         if (
             config.engine == "nb"
             and config.test_model is not None
-            and (meta.get("briefing_eval_fixture") or (
+            and (meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture") or (
                 meta.get("nb_recorded_reply") and meta.get("mock_reply") is not None
             ))
         ):

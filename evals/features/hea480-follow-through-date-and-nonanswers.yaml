@@ -1,0 +1,89 @@
+name: hea480-follow-through-date-and-nonanswers
+cases:
+  - name: description-date-is-kept-without-a-reminder
+    inputs:
+      prompt: "Follow up on the lease that ends March 3"
+    metadata: &follow_through
+      source: HEA-480
+      flag: HEARTH_NB_FOLLOW_THROUGH_ENABLED
+      follow_through_eval_fixture: {delay_seconds: null}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the lease that ends March 3"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: explicit-reminder-time-fires-once
+    inputs:
+      prompt: "Remind me to follow up on the lease that ends March 3, in 1 minute"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture: &timed {delay_seconds: 60}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the lease that ends March 3", "Reminder set"]
+
+  - name: not-done-is-recorded
+    inputs:
+      prompt: "Not yet."
+    metadata: &reply_to_reminder
+      <<: *follow_through
+      follow_through_eval_fixture:
+        <<: *timed
+        setup_reminder: "Remind me to follow up on the greenhouse permit in 1 minute"
+    evaluators: &recorded
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Recorded your response", "Still open", "the greenhouse permit"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: clear-nonanswer-is-recorded
+    inputs:
+      prompt: "I don't know yet."
+    metadata: *reply_to_reminder
+    evaluators: *recorded
+
+  - name: inspection-time-is-kept-without-a-reminder
+    inputs:
+      prompt: "Follow up on the inspection scheduled for Friday at 9 am"
+    metadata: *follow_through
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the inspection scheduled for Friday at 9 am"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: time-in-an-item-clause-is-kept-without-a-reminder
+    inputs:
+      prompt: "Follow up on the inspection taking place on Friday at 9 am"
+    metadata: *follow_through
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the inspection taking place on Friday at 9 am"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: not-done-with-explanation-is-recorded
+    inputs:
+      prompt: "No, it's not done. I'm waiting on the landlord."
+    metadata: *reply_to_reminder
+    evaluators: *recorded
+
+  - name: not-done-with-contraction-is-recorded
+    inputs:
+      prompt: "I still haven't done it"
+    metadata: *reply_to_reminder
+    evaluators: *recorded
+
+  - name: not-done-after-explanation-is-recorded
+    inputs:
+      prompt: "I'm waiting on the landlord, so I haven't done it yet"
+    metadata: *reply_to_reminder
+    evaluators: *recorded
+
+  - name: no-answer-yet-is-recorded
+    inputs:
+      prompt: "I have no answer yet."
+    metadata: *reply_to_reminder
+    evaluators: *recorded
