@@ -217,6 +217,45 @@ def test_user_arrival_releases_socket_first_and_resumes_after_followup(tmp_path,
     asyncio.run(scenario())
 
 
+def test_telegram_stop_preempts_background_before_ordered_queue(tmp_path, monkeypatch):
+    from hearth_nb.channels.telegram import build_telegram_channel, load_settings
+
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    config = replace(load_settings(), telegram_allowed_chat_ids=(11,), telegram_allow_unrestricted=False)
+    channel = build_telegram_channel(config, "12345:synthetic")
+    update = SimpleNamespace(message=SimpleNamespace(chat_id=11, text="/stop"), effective_user=SimpleNamespace(id=11))
+
+    async def scenario():
+        async with fake_ollama(monkeypatch) as ollama:
+            lane = IdleScheduler(config, cooldown=0, power=lambda: None)
+            monkeypatch.setattr(idle_scheduler, "_ACTIVE", lane)
+            try:
+                assert lane.submit("plan", ("interrupt me",))
+                await lane.tick()
+                await ollama.request("interrupt me")
+                step = lane.step
+                assert lane.running
+
+                def enqueue(**kwargs):
+                    assert step.cancelled()
+
+                queued = Mock(side_effect=enqueue)
+                monkeypatch.setattr(channel, "_running", True)
+                monkeypatch.setattr(channel, "_enqueue_ordered_update", queued)
+                await channel._forward_command(update, None)
+
+                queued.assert_called_once_with(kind="command", update=update)
+                await ollama.disconnect("interrupt me")
+                assert checkpoint(lane) == (0, [])
+            finally:
+                if pending := lane.interrupt():
+                    await asyncio.gather(pending, return_exceptions=True)
+                lane.db.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("run_fails", [False, True])
 def test_scheduled_delivery_restarts_idle_cooldown(tmp_path, monkeypatch, run_fails):
     from nanobot.providers.base import LLMResponse
@@ -589,6 +628,28 @@ def test_only_owner_in_private_chat_can_change_background_pause(tmp_path, monkey
             assert ("paused until" if command == "pause" else "waiting") in reply
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("has_settings", [False, True])
+def test_partial_channel_passes_background_control_text_through(monkeypatch, has_settings):
+    from hearth_nb.channels.telegram import HearthTelegramChannel, accept_telegram_update
+
+    monkeypatch.setenv(FLAG, "1")
+    channel = object.__new__(HearthTelegramChannel)
+    if has_settings:
+        channel._settings = SimpleNamespace()
+    channel._allowed = (11,)
+    channel._unrestricted = False
+    channel._running = False
+    channel._handle_message = AsyncMock()
+    chat = SimpleNamespace(id=11, type="private")
+    user = SimpleNamespace(id=11, is_bot=False)
+    message = SimpleNamespace(chat=chat, chat_id=chat.id, text="pause background thinking")
+
+    asyncio.run(accept_telegram_update(channel, SimpleNamespace(message=message, effective_user=user)))
+
+    channel._handle_message.assert_awaited_once()
+    assert channel._handle_message.await_args.kwargs["content"] == message.text
 
 
 def test_pause_waits_for_earlier_queued_telegram_update(tmp_path, monkeypatch):

@@ -135,8 +135,10 @@ class IdleScheduler:
             await asyncio.sleep(1)
 
 
-def active_scheduler(data_dir: Path) -> IdleScheduler | None:
-    return _ACTIVE if _ACTIVE is not None and _ACTIVE.data_dir == data_dir.resolve() else None
+def active_scheduler(data_dir: Path | None) -> IdleScheduler | None:
+    if _ACTIVE is not None and data_dir is not None and _ACTIVE.data_dir == data_dir.resolve():
+        return _ACTIVE
+    return None
 
 
 @asynccontextmanager
@@ -164,7 +166,7 @@ async def serve(settings):
 
 
 @asynccontextmanager
-async def foreground(data_dir: Path):
+async def foreground(data_dir: Path | None):
     if (lane := active_scheduler(data_dir)) is None:
         yield False
         return
@@ -182,8 +184,8 @@ async def foreground(data_dir: Path):
 def prioritize_update(method):
     @wraps(method)
     async def wrapped(channel, update, *args, **kwargs):
-        data_dir = getattr(channel._settings, "data_dir", None)
-        if data_dir is not None and active_scheduler(data_dir) is not None:
+        data_dir = getattr(getattr(channel, "_settings", None), "data_dir", None)
+        if active_scheduler(data_dir) is not None:
             message = getattr(update, "effective_message", None) or getattr(update, "message", None)
             chat_id = getattr(message, "chat_id", None) or getattr(getattr(message, "chat", None), "id", None)
             if channel.is_allowed(str(chat_id)):

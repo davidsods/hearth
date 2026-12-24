@@ -807,7 +807,8 @@ class HearthTelegramChannel(TelegramChannel):
         return
 
     async def stop(self) -> None:
-        self._background_preempted_updates.clear()
+        if preempted := getattr(self, "_background_preempted_updates", None):
+            preempted.clear()
         await super().stop()
 
     async def _start_app(self) -> None:
@@ -1046,6 +1047,10 @@ class HearthTelegramChannel(TelegramChannel):
             traced.final_reply = reply
         await message.reply_text(reply)
 
+    @prioritize_update
+    async def _forward_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await super()._forward_command(update, context)
+
     async def _process_forward_command(self, update: object) -> None:
         """Nanobot agent slash commands never enter the Hearth bus."""
         del update
@@ -1138,14 +1143,16 @@ class HearthTelegramChannel(TelegramChannel):
 
     async def _on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if (edit := getattr(update, "edited_message", None)) is None:
-            message = getattr(update, "message", None)
-            chat_id = getattr(message, "chat_id", None) or getattr(getattr(message, "chat", None), "id", None)
-            if self.is_allowed(str(chat_id)):
-                async with foreground(self._settings.data_dir) as was_running:
-                    # An existing queue worker may process this update in a different context.
-                    if was_running and getattr(update, "effective_user", None):
-                        self._background_preempted_updates.add(id(update))
-                    return await super()._on_message(update, context)
+            data_dir = getattr(getattr(self, "_settings", None), "data_dir", None)
+            if active_scheduler(data_dir) is not None:
+                message = getattr(update, "message", None)
+                chat_id = getattr(message, "chat_id", None) or getattr(getattr(message, "chat", None), "id", None)
+                if self.is_allowed(str(chat_id)):
+                    async with foreground(data_dir) as was_running:
+                        # An existing queue worker may process this update in a different context.
+                        if was_running and getattr(update, "effective_user", None):
+                            self._background_preempted_updates.add(id(update))
+                        return await super()._on_message(update, context)
             return await super()._on_message(update, context)
         if (
             not getattr(edit, "text", None)
@@ -1174,8 +1181,10 @@ class HearthTelegramChannel(TelegramChannel):
     @prioritize_update
     async def _process_message_update(self, update: object) -> None:
         update_key = id(update)
-        was_running = update_key in self._background_preempted_updates
-        self._background_preempted_updates.discard(update_key)
+        preempted = getattr(self, "_background_preempted_updates", None)
+        was_running = preempted is not None and update_key in preempted
+        if was_running:
+            preempted.discard(update_key)
         message = getattr(update, "message", None)
         user = getattr(update, "effective_user", None)
         if message is None or user is None:
@@ -1193,21 +1202,24 @@ class HearthTelegramChannel(TelegramChannel):
             return
         raw_text = getattr(message, "text", None) or ""
         user_id = _attributable_user_id(getattr(user, "id", None))
-        if user_id and not _is_forwarded_message(message) and (action := control_intent(raw_text)):
+        settings = getattr(self, "_settings", None)
+        data_dir = getattr(settings, "data_dir", None)
+        action = control_intent(raw_text) if data_dir is not None else None
+        if action and user_id and not _is_forwarded_message(message):
             if action != "status" and not (
                 getattr(chat, "type", None) == "private"
                 and getattr(user, "is_bot", True) is False
-                and user_id == str(chat_id) == str(telegram_owner_chat_id(self._settings))
+                and user_id == str(chat_id) == str(telegram_owner_chat_id(settings))
             ):
                 reply = "Only the bot owner can pause or resume background thinking in a private chat."
             else:
-                reply = await control_reply(self._settings.data_dir, action, was_running=was_running)
+                reply = await control_reply(data_dir, action, was_running=was_running)
             topic = getattr(message, "message_thread_id", None)
             metadata = {"message_thread_id": topic} if topic is not None else {}
             await self.send(
                 OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply, metadata=metadata)
             )
-            remember_channel_turn(self._settings, str(chat_id), raw_text, reply)
+            remember_channel_turn(settings, str(chat_id), raw_text, reply)
             return
 
         from hearth_nb.photos import photos_enabled
@@ -1658,8 +1670,7 @@ async def deliver_turn(
     voice = _TELEGRAM_VOICE_REPLY.set(any(meta.get(key) for key in ("inbound_voice", "inbound_audio", "voice_low_confidence")))
     priority = contextlib.AsyncExitStack()
     try:
-        if settings is not None:
-            await priority.enter_async_context(foreground(settings.data_dir))
+        await priority.enter_async_context(foreground(getattr(settings, "data_dir", None)))
         await _deliver_turn_body(
             channel,
             settings,
@@ -2052,7 +2063,7 @@ def start_inbound_worker(
         )
 
     coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched) if message_batching_enabled() else None
-    if (lane := active_scheduler(settings.data_dir)) is not None:
+    if (lane := active_scheduler(getattr(settings, "data_dir", None))) is not None:
         lane.queued = lambda: (
             not channel.bus.inbound.empty() or bool(coordinator and coordinator.busy)
             or any(not worker.done() for worker in channel._inbound_workers.values())
