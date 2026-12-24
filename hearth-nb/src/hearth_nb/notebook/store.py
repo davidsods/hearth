@@ -699,6 +699,14 @@ def get_person_by_name(store: NotebookBackend, name: str) -> Person | None:
     return _person_from_row(row) if row is not None else None
 
 
+def list_active_people(store: NotebookBackend) -> list[Person]:
+    with store._lock:  # noqa: SLF001
+        rows = store._conn.execute(  # noqa: SLF001
+            "SELECT * FROM people WHERE status = 'active' ORDER BY name_norm ASC, id ASC"
+        ).fetchall()
+    return [_person_from_row(row) for row in rows]
+
+
 def get_people_by_relationship(store: NotebookBackend, relationship: str) -> list[Person]:
     rel = relationship.strip().casefold()
     if not rel:

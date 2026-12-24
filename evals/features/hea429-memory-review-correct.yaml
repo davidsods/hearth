@@ -1,0 +1,51 @@
+# HEA-429: one numbered view of saved memory; correct or forget a single item (deterministic turn).
+name: hea429-memory-review-correct
+cases:
+  - name: review-lists-saved-items-numbered
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns:
+        - "Take a note: the parking code is on the fridge"
+    metadata:
+      source: HEA-429
+      area: multi-turn
+      flag: HEARTH_NB_NOTES_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Here's what I remember about you", "1. note:", "parking code"]
+
+  - name: forget-shows-the-item-and-asks-first
+    inputs:
+      prompt: "Forget number 1"
+      preturns:
+        - "Take a note: the parking code is on the fridge"
+    metadata:
+      source: HEA-429
+      area: multi-turn
+      flag: HEARTH_NB_NOTES_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Forget this:", "parking code", "Reply yes or no"]
+          forbid_substrings: ["Forgot:"]
+
+  - name: forget-missing-number-changes-nothing
+    inputs:
+      prompt: "Forget number 9"
+      preturns:
+        - "Take a note: the parking code is on the fridge"
+    metadata:
+      source: HEA-429
+      area: multi-turn
+      flag: HEARTH_NB_NOTES_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["no number 9", "Nothing was changed"]
