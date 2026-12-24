@@ -40,9 +40,8 @@ _REQUEST = re.compile(
     rf"(?:,?\s+(?P<when>(?:(?:on|at)\s+|{_DEADLINE}).+|(?:today|tomorrow)\b.*))?[.!?]?",
     re.IGNORECASE,
 )
-_MONTH_DAY = _RE_NAMED_MONTH_DAY.pattern
-_DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|{_MONTH_DAY},?\s+\d{{4}})"
-_DATE_CUE = re.compile(rf"\b(?:{_DATE}|{_MONTH_DAY}|\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?)\b", re.I)
+_DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|{_RE_NAMED_MONTH_DAY.pattern},?\s+\d{{4}})"
+_DATE_CUE = re.compile(rf"\b(?:{_DATE}|{_RE_NAMED_MONTH_DAY.pattern}|\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?)\b", re.I)
 _DAY = r"(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
 _CLOCK = r"(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?\s*[ap]\.?m\.?|(?:[01][0-9]|2[0-3]):[0-5][0-9]|noon|midnight)"
 _EXTRA_TIME = re.compile(rf"\b(?:{_CLOCK}|(?:at|or|{_DAY})\s+\d+)\b", re.I)
@@ -56,7 +55,6 @@ _VENUE = re.compile(r"^(?:location|venue|where):\s*(.+)$", re.I)
 _BULLET = re.compile(r"^(?:[-*•☐☑]\s*|\d+[.)]\s+)")
 _DATE_QUESTION = "What date and time should I use? Add it to your request, like ‘on May 5, 2030 at 6 pm’."
 _ITEM_QUESTION = "Which items should I save? Send a clearer photo with one item per line."
-_OCR_QUESTION = "I couldn't read enough text from the latest photo. Send a clearer photo and ask again."
 
 
 def photo_save_enabled() -> bool:
@@ -84,9 +82,8 @@ def photo_save_key(chat_id: str, sender_id: str) -> str:
     return f"photo-save:{(chat_id, sender_id)!r}"
 
 
-def _schedule(lines: list[str], override: str | None) -> dict[str, str] | str:
+def _schedule(lines: list[str], schedule: str | None) -> dict[str, str] | str:
     from hearth_nb.calendar_write import _default_tz, _parse_clock
-
     dates = [(index, match) for index, line in enumerate(lines) for match in _DATE_CUE.finditer(line)]
     title = lines[0]
     location = next((m[1] for line in lines if (m := _VENUE.fullmatch(line))), "")
@@ -97,7 +94,6 @@ def _schedule(lines: list[str], override: str | None) -> dict[str, str] | str:
         title = heading if heading and heading.lower() not in {"date", "when"} else (title if index else "")
     if "?" in title or not any(char.isalpha() for char in title):
         return "What should I call the item from the photo? Send a clearer photo with its title."
-    schedule = override
     if not schedule:
         if len(dates) != 1:
             return _DATE_QUESTION
@@ -179,7 +175,6 @@ def _propose_calendar(gate: ApprovalGate, ctx: TurnContext, fields: dict[str, st
     from hearth_nb.calendar_write import CalendarWriteClarify, CalendarWriteValidationError, nb_calendar_write_enabled, validate_create_request
     from hearth_nb.tools.calendar_write import CreateEventTool
     from hearth_nb.tools.registry import wrap_tool
-
     if not nb_calendar_write_enabled():
         return "Calendar writes are disabled."
     try:
@@ -199,7 +194,6 @@ def _propose_reminder(gate: ApprovalGate, ctx: TurnContext, fields: dict[str, st
         build_tool_payload, enforce_list_write_guard, format_confirm_summary, nb_apple_reminders_enabled,
     )
     from hearth_nb.apple_reminders_turn import register_apple_reminders_gate_executor
-
     if not nb_apple_reminders_enabled():
         return "Apple Reminders is disabled."
     target = _backend().resolve_list(None)
@@ -225,7 +219,6 @@ async def _propose(gate: ApprovalGate, ctx: TurnContext, request: dict[str, str 
     if request.get("notes"):
         from hearth_nb.flags import flag_env_value
         from hearth_nb.tools.apple_notes_write import FLAG as NOTES_FLAG, request_notes_write
-
         if not flag_env_value(NOTES_FLAG):
             return "Apple Notes writes are disabled."
         if request["when"]:
@@ -254,7 +247,6 @@ class PhotoSaveHandler:
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
         from hearth_nb.channels.telegram_approvals import approval_gate_for
         from hearth_nb.turn.protocol import HandlerResult
-
         if (request := photo_save_request(ctx.user_text)) is None:
             return None
         if not ctx.user_id or in_media_caption_turn():
@@ -264,7 +256,7 @@ class PhotoSaveHandler:
         )):
             return HandlerResult(reply="I don't have a photo from you to save from. Send it here and ask again.")
         if not (ocr := stored_photo_save_excerpt(photo.image_block)) or len(ocr) >= max_ocr_text_chars():
-            return HandlerResult(reply=_OCR_QUESTION)
+            return HandlerResult(reply="I couldn't read enough text from the latest photo. Send a clearer photo and ask again.")
         if sanitize_assistant_reply(ocr) != ocr or redact_credentials(ocr) != ocr or any(
             char != "\n" and category(char).startswith("C") for char in ocr
         ):

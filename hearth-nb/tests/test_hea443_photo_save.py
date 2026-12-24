@@ -526,11 +526,15 @@ def test_photo_list_approval_expires_at_exact_deadline(local, monkeypatch):
     from hearth_nb import approvals_store
 
     async def scenario():
+        monkeypatch.setenv("HEARTH_NB_APPROVAL_TTL_SECONDS", "86400")
         await _photo(local, _LIST)
         reply = await _say(local, "Put these on my grocery list")
         aid = _deliver(local, reply, "add_photo_list_items")
         row = local.gate._approval_row_by_id(aid)
-        monkeypatch.setattr(approvals_store, "_utc_now", lambda: datetime.fromisoformat(row.expires_at))
+        created = datetime.fromisoformat(row.created_at)
+        deadline = datetime.fromisoformat(row.expires_at)
+        assert 0 < (deadline - created).total_seconds() <= 300
+        monkeypatch.setattr(approvals_store, "_utc_now", lambda: deadline)
         assert "expired" in (await _say(local, f"yes:{aid}")).lower()
         assert not _list_items()
 

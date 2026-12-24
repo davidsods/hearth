@@ -1191,6 +1191,8 @@ class ApprovalGate:
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
         elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION}:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
+        elif action_type == PHOTO_LIST_ADD_ACTION:
+            ttl_seconds = 300
         approval_id = store.insert_pending(
             tool=action_type,
             args=tool_args,
