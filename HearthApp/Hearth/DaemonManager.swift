@@ -1345,6 +1345,7 @@ final class DaemonManager {
                 env.removeValue(forKey: key)
             }
         }
+        // allowListedDotenv: status reads only dotenv keys allowed for the nb doctor.
         env = EnvConfigStore.statusEnvironment(
             base: env, file: envFile ?? paths.envFile, allowsDotenvKey: Self.dotenvKeyAllowedForNbDoctor
         )
