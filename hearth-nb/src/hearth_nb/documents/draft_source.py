@@ -21,11 +21,20 @@ _LEAD = r"^(?:(?:please|can you|could you|would you)\s+)*"
 _DRAFT_HEAD = _LEAD + r"((?:write|draft|compose|create|prepare|make)\s+.+?)"
 _DRAFT = re.compile(_DRAFT_HEAD + r"\s+(?:using|based on|from)\s+(.+)$", re.I)
 _TURN = re.compile(_LEAD + r"turn\s+(.+?)\s+into\s+(.+)$", re.I)
+_CHOICE_BULLET = re.compile(r"^[-•][^\S\r\n]+")
+_STYLE_START = re.compile(r"(?:,\s*|\s+)(?=using\s+\S)", re.I)
+# Recognize common adverbs while keeping title-cased names like Italy out of the -ly heuristic.
+_TARGET_PREPOSITION = re.compile(
+    r"\b(?:to|for|on|about)(?:\s+(?:(?-i:[a-z]{2,}ly|[A-Z]{2,}LY)"
+    r"|almost|also|always|even|just|less|more|most|much|never|not|often|only|quite|rather|still|too|very|well)){0,3}$",
+    re.I,
+)
 _FORMATS = {"pdf": "pdf", "docx": "docx", "word": "docx", "md": "md", "markdown": "md"}
 _OUTPUT = re.compile(r"\b(pdf|docx|word document|md|markdown)\b", re.I)
 _TRAILING_OUTPUT = re.compile(
     r"\s+(?:as|in)\s+(?:a\s+)?\.?(pdf|docx|word document|md|markdown)(?:\s+file)?$", re.I
 )
+_PARENTHESIZED_OUTPUT = re.compile(rf"\s*(\({_OUTPUT.pattern}\))$", re.I)
 _SOURCE_PREFIX = re.compile(
     r"^(?P<kind>apple notes?|hearth notes?|local file|(?:sent|uploaded) (?:file|document)|file|document|note)"
     r"\s+(?:(?:called|named|about)\s+)?(?P<name>.+)$", re.I
@@ -43,6 +52,7 @@ class NamedSource(NamedTuple):
     kind: str
     format: str
     request: str
+    style: str = ""
 
 
 class SourceResult(NamedTuple):
@@ -50,16 +60,34 @@ class SourceResult(NamedTuple):
     reply: str = ""
 
 
+def _split_style(output: str) -> tuple[str, str]:
+    for modifier in reversed(list(_STYLE_START.finditer(output))):
+        target = output[:modifier.start()].rstrip()
+        # In "a guide to safely using the portal", the preposition introduces the topic.
+        if modifier[0].startswith(",") or not _TARGET_PREPOSITION.search(target):
+            style = output[modifier.end():]
+            if suffix := _TRAILING_OUTPUT.search(style) or _PARENTHESIZED_OUTPUT.search(style):
+                target += " " + suffix[1]
+                style = style[:suffix.start()]
+            return target, style
+    return output, ""
+
+
 def named_source_request(text: str) -> NamedSource | None:
     if not source_drafting_enabled():
         return None
-    text = re.sub(r"^[-•] ", "", text.strip()).rstrip(".?!").strip()
+    text = _CHOICE_BULLET.sub("", text.strip()).rstrip(".?!").strip()
+    style = ""
     if turn := _TURN.fullmatch(text):
         source, output = turn[1], "Draft " + turn[2]
-    elif draft := _CHOICE.fullmatch(text) or _DRAFT.fullmatch(text):
+    elif choice := _CHOICE.fullmatch(text):
+        output, source = choice[1], choice[2]
+    elif draft := _DRAFT.fullmatch(text):
         output, source = draft[1], draft[2]
     else:
         return None
+    if turn or choice:
+        output, style = _split_style(output)
     if suffix := _TRAILING_OUTPUT.search(source):
         output += " " + suffix[1]
         source = source[:suffix.start()]
@@ -84,11 +112,12 @@ def named_source_request(text: str) -> NamedSource | None:
     if not name or len(name) > 512 or "\n" in name or "://" in name:
         return None
     fmt = _OUTPUT.search(output)
-    return NamedSource(name, kind, _FORMATS[fmt[1].lower().split()[0]] if fmt else "text", output)
+    return NamedSource(name, kind, _FORMATS[fmt[1].lower().split()[0]] if fmt else "text", output, style)
 
 
 def _ambiguous(source: NamedSource, choices: list[str]) -> SourceResult:
-    requests = "\n".join(f"- {source.request} using the {choice}" for choice in choices[:5])
+    request = f"{source.request} {source.style}" if source.style else source.request
+    requests = "\n".join(f"- {request} using the {choice}" for choice in choices[:5])
     return SourceResult(reply=f'I found more than one source named "{source.name}". Which one should I use?\n'
                               f"Copy one of these requests:\n{requests}")
 

@@ -1,0 +1,42 @@
+# Synthetic parser and resolution cases exercised by test_hea452_draft_source.py.
+# The generic nb eval has no fixture hook for this two-turn drafting flow.
+name: hea466-draft-source-choice-parsing
+cases:
+  - name: copied-telegram-file-choice
+    inputs:
+      prompt: Draft a summary using budget.md
+    metadata:
+      fixture:
+        kind: file
+        name: budget.md
+        bodies: [The spruce exhibit costs $640., The cedar exhibit costs $280.]
+      expected:
+        request: Draft a summary
+        style: ""
+        format: text
+
+  - name: turn-note-into-summary-with-style
+    inputs:
+      prompt: Turn my trip notes into a summary using a friendly tone
+    metadata:
+      fixture:
+        kind: note
+        name: Trip
+        bodies: [The west trail opens at eight., The east trail opens at noon.]
+      expected:
+        request: Draft a summary
+        style: using a friendly tone
+        format: text
+
+  - name: output-format-word-inside-style
+    inputs:
+      prompt: Turn my trip notes into a summary using the sample PDF as a tone guide
+    metadata:
+      fixture:
+        kind: note
+        name: Trip
+        bodies: [The west trail opens at eight., The east trail opens at noon.]
+      expected:
+        request: Draft a summary
+        style: using the sample PDF as a tone guide
+        format: text

@@ -31,6 +31,10 @@ _CASES = yaml.safe_load(
     (Path(__file__).resolve().parents[2] / "evals/features/hea452-local-documents-draft-reply.yaml")
     .read_text()
 )["cases"]
+_CHOICE_CASES = yaml.safe_load(
+    (Path(__file__).resolve().parents[2] / "evals/features/hea466-draft-source-choice-parsing.yaml")
+    .read_text()
+)["cases"]
 
 
 @pytest.fixture
@@ -449,6 +453,120 @@ def test_duplicate_upload_choices_can_be_pasted_with_original_format(
 @pytest.mark.parametrize("bullet", ["- ", "• "])
 def test_unrelated_bullet_is_not_a_source_selection(boundary, bullet):
     assert named_source_request(bullet + "Pack a bag using the checklist") is None
+
+
+@pytest.mark.parametrize("case", _CHOICE_CASES, ids=lambda case: case["name"])
+def test_hea466_copied_ambiguity_choice(case, boundary, monkeypatch):
+    meta = case["metadata"]
+    fixture = meta["fixture"]
+    name = fixture["name"]
+    first_body, second_body = fixture["bodies"]
+    paths = {}
+    source_names = []
+    store = notebook_backend_from_env(boundary.settings.data_dir)
+    for number, body in enumerate(fixture["bodies"], start=1):
+        if fixture["kind"] == "note":
+            note, status = save_note(
+                store, body=f"{name}\n{body}", source_message_id=number, source_chat_id="42",
+            )
+            assert status == "created"
+            source_names.append(str(note.id))
+        else:
+            folder = boundary.allowed / str(number)
+            folder.mkdir()
+            path = folder / name
+            path.write_text(body)
+            paths[path] = body
+            source_names.append(str(path.resolve()))
+
+    expected = meta["expected"]
+    model = AsyncMock(return_value=draft.SourceDraftDecision(
+        action="create", document=draft.SourceDocumentArgs(
+            title="Summary", format="text", content_markdown=second_body,
+        ),
+    ))
+    monkeypatch.setattr(draft_turn, "draft_document", model)
+
+    async def run():
+        prompt = case["inputs"]["prompt"]
+        parsed = named_source_request(prompt)
+        assert parsed.name.casefold() == name.casefold()
+        assert (parsed.request, parsed.style, parsed.format) == (
+            expected["request"], expected["style"], expected["format"],
+        )
+
+        await boundary.turn(prompt)
+        [reply] = boundary.replies
+        heading, _, *choices = reply.splitlines()
+        assert "Which one" in heading
+        selections = {
+            named_source_request(line).name: line.removeprefix("- ") for line in choices
+        }
+        assert set(selections) == set(source_names)
+        model.assert_not_awaited()
+
+        selection = selections[source_names[1]]
+        plain = named_source_request(selection)
+        assert (plain.request, plain.style, plain.format) == (parsed.request, parsed.style, parsed.format)
+        for number, prefix in enumerate(("", "• ", "•\N{NO-BREAK SPACE}"), start=2):
+            copied = prefix + selection
+            assert named_source_request(copied) == plain
+            await boundary.turn(copied, number=number)
+            request = model.await_args.args[1]
+            assert request["named_source_format"] == expected["format"]
+            assert second_body in request["quoted_source"] and first_body not in request["quoted_source"]
+            if expected["style"]:
+                assert expected["style"] in request["request"]
+            assert boundary.replies[-1] == second_body
+
+        assert model.await_count == 3
+        assert not boundary.uploads
+        assert all(path.read_text() == body for path, body in paths.items())
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("target", [
+    "a summary as PDF using a friendly tone",
+    "a summary using a friendly tone as PDF",
+    "a summary using a friendly tone (PDF)",
+    "a guide to Italy using a friendly tone as PDF",
+])
+def test_hea466_explicit_output_format_with_style(boundary, target):
+    parsed = named_source_request(f"Turn my trip notes into {target}")
+    assert parsed.name == "trip"
+    assert parsed.format == "pdf"
+    assert parsed.style == "using a friendly tone"
+
+
+@pytest.mark.parametrize(("ending", "request_ending", "style", "output_format"), [
+    ("", "", "", "text"),
+    (" using a friendly tone", "", "using a friendly tone", "text"),
+    (" as PDF using a friendly tone", " as PDF", "using a friendly tone", "pdf"),
+    (" using a friendly tone as PDF", " PDF", "using a friendly tone", "pdf"),
+])
+def test_hea466_target_containing_using(boundary, ending, request_ending, style, output_format):
+    target = "a guide to using the booking portal"
+    parsed = named_source_request(f"Turn my trip notes into {target}{ending}")
+    assert parsed.name == "trip"
+    assert (parsed.request, parsed.style, parsed.format) == (
+        f"Draft {target}{request_ending}", style, output_format,
+    )
+
+
+@pytest.mark.parametrize("topic", ["to safely", "for carefully", "on very safely", "about much more safely"])
+@pytest.mark.parametrize("style", ["", "using a friendly tone"])
+def test_hea466_target_containing_adverbs_before_using(boundary, topic, style):
+    target = f"a guide {topic} using the booking portal"
+    prompt = f"Turn my trip notes into {target} as PDF"
+    parsed = named_source_request(f"{prompt} {style}" if style else prompt)
+    assert parsed.name == "trip"
+    assert (parsed.request, parsed.style, parsed.format) == (f"Draft {target} as PDF", style, "pdf")
+
+
+@pytest.mark.parametrize("prefix", ["", "• ", "•\N{NO-BREAK SPACE}"])
+def test_hea466_bare_filename_is_not_a_source_selection(boundary, prefix):
+    assert named_source_request(prefix + "budget.md") is None
 
 
 def test_local_draft_rejects_partial_filename(boundary, monkeypatch):
