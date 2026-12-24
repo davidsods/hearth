@@ -1,0 +1,81 @@
+name: hea464-calendar-free-time-phrasing
+cases:
+  - name: polite-thursday-morning-excludes-the-free-afternoon
+    inputs: {prompt: "When am I free Thursday morning if you have time?"}
+    metadata: &read
+      source: HEA-464
+      flag: HEARTH_NB_CALENDAR_FREE_TIME_ENABLED
+      HEARTH_NB_GOOGLE_CONNECT_ENABLED: "0"
+      HEARTH_NB_CALENDAR_WRITE_ENABLED: "1"
+      calendar_eval_write: true
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Missing the deterministic availability handler."
+      calendar_eval_availability_now: "2026-06-01T08:00:00-04:00"
+      calendar_eval_events:
+        - {title: Synthetic Thursday morning block, start_iso: "2026-06-04T09:00:00", end_iso: "2026-06-04T12:00:00"}
+    evaluators: &morning
+      - &readonly {ExpectedToolsCheck: {expected_tools: [list_calendar_events]}}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "There are no free slots that fit in the morning within your working hours."
+  - name: polite-thursday-morning-with-duration-excludes-the-free-afternoon
+    inputs: {prompt: "When am I free Thursday for 90 minutes of the morning if you have time?"}
+    metadata: *read
+    evaluators: *morning
+  - name: extra-please-keeps-the-duration-in-the-morning
+    inputs: {prompt: "When am I free Thursday for 90 minutes of the morning if you have time, please?"}
+    metadata: *read
+    evaluators: *morning
+  - name: unicode-ellipsis-keeps-the-duration-in-the-morning
+    inputs: {prompt: "When am I free Thursday for 90 minutes of the morning if you have time…"}
+    metadata: *read
+    evaluators: *morning
+  - name: polite-this-weekend-keeps-both-current-weekend-days
+    inputs: {prompt: "When am I free this weekend if you have time?"}
+    metadata: *read
+    evaluators:
+      - *readonly
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            Free windows:
+            • Sat Jun 6, 9:00 AM–5:00 PM
+            • Sun Jun 7, 9:00 AM–5:00 PM
+  - name: polite-next-weekend-looks-past-the-reference-day
+    inputs: {prompt: "Find a free slot for next weekend if you have time?"}
+    metadata: *read
+    evaluators: &next_weekend
+      - *readonly
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            Free windows:
+            • Sat Jun 13, 9:00 AM–5:00 PM
+            • Sun Jun 14, 9:00 AM–5:00 PM
+  - name: extra-please-keeps-next-weekend
+    inputs: {prompt: "Find a free slot for next weekend if you have time, please?"}
+    metadata: *read
+    evaluators: *next_weekend
+  - name: please-with-unicode-ellipsis-keeps-next-weekend
+    inputs: {prompt: "Find a free slot for next weekend if you have time, please…"}
+    metadata: *read
+    evaluators: *next_weekend
+  - name: thanks-keeps-next-weekend
+    inputs: {prompt: "Find a free slot for next weekend if you have time, thanks!"}
+    metadata: *read
+    evaluators: *next_weekend
+  - name: fully-booked-next-weekend-is-named-without-a-clock
+    inputs: {prompt: "When am I free next weekend?"}
+    metadata:
+      <<: *read
+      calendar_eval_events:
+        - {title: Synthetic Saturday block, start_iso: "2026-06-13T09:00:00", end_iso: "2026-06-13T17:00:00"}
+        - {title: Synthetic Sunday block, start_iso: "2026-06-14T09:00:00", end_iso: "2026-06-14T17:00:00"}
+    evaluators:
+      - *readonly
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "There are no free slots that fit next weekend within your working hours."
