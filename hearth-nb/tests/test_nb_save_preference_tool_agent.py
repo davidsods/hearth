@@ -15,7 +15,7 @@ from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb.action_verify import MSG_STUB_CALENDAR, MSG_STUB_REMINDER
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
-from hearth_nb.app import chat, load_settings
+from hearth_nb.app import HearthOllamaProvider, chat, load_settings
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.document_memory import hearth_db_store, resolve_hearth_db_path
@@ -116,8 +116,8 @@ def preference_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             "hearth_nb.http_egress.httpx_client_extra_kwargs",
             lambda **kwargs: {"transport": httpx.MockTransport(route)},
         )
-        monkeypatch.setattr("hearth_nb.app.HearthOllamaProvider.chat", answer)
-        monkeypatch.setattr("hearth_nb.app.HearthOllamaProvider.chat_stream", answer)
+        monkeypatch.setattr(HearthOllamaProvider, "chat", answer)
+        monkeypatch.setattr(HearthOllamaProvider, "chat_stream", answer)
         reply = asyncio.run(chat(prompt, settings=settings, chat_id="pref", approval_gate=gate))
         return reply, router_requests, offered, hearth_db_store(settings.data_dir)
 
