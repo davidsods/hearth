@@ -665,3 +665,51 @@ def test_default_off_keeps_plain_item_view(settings, monkeypatch):
     from hearth_nb.turn.handlers.list_read import read_list_reply
 
     assert read_list_reply(chat_id="synthetic", list_name="garden") == "Your garden list has:\n- stakes"
+
+
+@pytest.mark.parametrize("items", [
+    ["'milk, eggs and bread due by Friday'"],
+    ["‘milk, eggs and bread due by Friday’"],
+    ["'milk, eggs and bread due by Friday'", "parents' anniversary gift"],
+    ["'90s hits playlist", "parents' anniversary gift"],
+])
+def test_hea469_chat_preserves_structured_boundaries(settings, monkeypatch, items):
+    from hearth_nb.eval_recorded_reply import EvalRecordedStep, arm_eval_script, reset_eval_script
+
+    monkeypatch.setenv("HEARTH_EGRESS_EVAL_MODE", "1")
+    token = arm_eval_script([
+        EvalRecordedStep(tool_name="add_to_list", tool_arguments={"list_name": "shopping", "items": items}),
+        EvalRecordedStep(content="Added to your shopping list."),
+    ])
+    try:
+        prompt = f"Add {' and '.join(items)} to my shopping list"
+        asyncio.run(chat(prompt, settings=settings, chat_id="synthetic"))
+    finally:
+        reset_eval_script(token)
+    db = get_hearth_db(settings.data_dir).conn
+    assert [tuple(row) for row in db.execute(
+        "SELECT chat_id, list_key, item_text, due_date, due_at FROM list_items ORDER BY id"
+    )] == [("synthetic", "shopping", item, None, None) for item in items]
+
+
+@pytest.mark.parametrize("enabled, expected", [
+    ("1", ["mac and cheese", "tea", "coffee"]),
+    ("0", ["mac", "cheese", "tea", "coffee"]),
+])
+def test_hea469_only_structured_add_is_atomic(settings, monkeypatch, enabled, expected):
+    from hearth_nb.tools.lists import named_list_tools
+
+    monkeypatch.setenv(FLAG, enabled)
+    tool = next(t for t in named_list_tools() if t.name == "add_to_list")
+    asyncio.run(tool.execute(
+        list_name="shopping", items=[" mac and cheese ", "MAC AND CHEESE", "", "tea"], item="Tea and coffee"
+    ))
+    db = get_hearth_db(settings.data_dir).conn
+    assert [row[0] for row in db.execute("SELECT item_text FROM list_items ORDER BY id")] == expected
+
+
+@pytest.mark.parametrize("item", ["'90s hits playlist", "parents' anniversary gift", "Mom’s gift"])
+def test_hea469_ordinary_apostrophe_add_stays_simple(settings, item):
+    reply = asyncio.run(chat(f"Add {item} to my to-dos", settings=settings, chat_id="synthetic"))
+    assert reply == f"Added {item} to your to-dos list."
+    assert get_lists_store().items_for_list(chat_id="synthetic", list_name="to-dos")[0] == [item]

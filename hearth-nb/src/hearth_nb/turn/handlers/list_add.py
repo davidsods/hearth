@@ -34,7 +34,8 @@ def parse_simple_list_add(text: str) -> tuple[str, list[str]] | None:
     from hearth_nb.tools.lists import _expand_item_phrase
 
     syntax = text
-    if list_deadlines_enabled():
+    deadlines = list_deadlines_enabled()
+    if deadlines:
         syntax = fold_typographic_apostrophes(mask_list_quotes(text))
     if _BLOCKED.search(syntax):
         return None
@@ -43,6 +44,10 @@ def parse_simple_list_add(text: str) -> tuple[str, list[str]] | None:
         return None
     start, end = m.span("items")
     items = _expand_item_phrase(text[start:end], syntax=m.group("items"))
+    # Multiple apostrophes make separator boundaries ambiguous. Let the model
+    # supply structured items instead of guessing which marks form a pair.
+    if deadlines and len(items) > 1 and m.group("items").count("'") >= 2:
+        return None
     name = m.group("name").strip()
     if not items or not name or re.search(r"\bto\b", m.group("items"), re.IGNORECASE):
         return None
