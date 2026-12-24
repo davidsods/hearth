@@ -2,37 +2,181 @@
 
 from __future__ import annotations
 
-from hearth_nb.meeting_prep import TOOL_NAME, handle_meeting_prep_turn, nb_meeting_prep_enabled
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic
+
+from hearth_nb.finalize_reply import finalize_turn_reply
+from hearth_nb.meeting_prep import (
+    TOOL_NAME,
+    MeetingPrepChoices,
+    nb_meeting_prep_enabled,
+    prepare_meeting,
+    user_message_requests_meeting_prep,
+)
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
+from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
+
+_CHOICE = re.compile(r"(?:option\s+|#)?([0-9]{1,9})[.!]?", re.IGNORECASE)
+_CHOICE_TTL_SECONDS = 300
+_MAX_PENDING = 128
+
+
+@dataclass(frozen=True)
+class _PendingChoice:
+    expires_at: float
+    choices: MeetingPrepChoices
+    telegram_reply_id: int | None
+    user_text: str
+    prompt: str
+    previous_message: str | None
+
+
+def _telegram_message_id(ctx: TurnContext) -> int | None:
+    raw = ctx.source_message_id or ""
+    if ctx.trace_channel == "telegram" and re.fullmatch(r"[1-9][0-9]{0,18}", raw):
+        return int(raw)
+    return None
 
 
 class MeetingPrepHandler:
     name = "meeting_prep_early"
+
+    def __init__(self) -> None:
+        self._pending: dict[tuple[Path, str, str, str], _PendingChoice] = {}
+
+    @staticmethod
+    def _key(ctx: TurnContext) -> tuple[Path, str, str, str] | None:
+        user_id = ctx.user_id or ""
+        if not user_id.strip():
+            return None
+        if ctx.trace_channel == "telegram":
+            from hearth_nb.channels.telegram import _attributable_user_id
+
+            user_id = _attributable_user_id(user_id)
+        if not user_id:
+            return None
+        return ctx.settings.data_dir, ctx.trace_channel, ctx.chat_id, user_id
+
+    def _choices_for(self, ctx: TurnContext) -> _PendingChoice | None:
+        key = self._key(ctx)
+        pending = self._pending.get(key) if key is not None else None
+        if pending is None or pending.expires_at <= monotonic():
+            return None
+        if ctx.trace_channel == "telegram":
+            if (
+                pending.telegram_reply_id is not None
+                and pending.telegram_reply_id == _telegram_message_id(ctx)
+            ):
+                return pending
+        elif ctx.history is not None:
+            latest = ctx.history.messages(ctx.settings.ollama_num_ctx)
+            previous_message = latest[-3]["content"] if len(latest) > 2 else None
+            if (
+                len(latest) >= 2
+                and previous_message == pending.previous_message
+                and latest[-2] == {"role": "user", "content": pending.user_text}
+                and page_plaintext_from_tool_payload(latest[-1]["content"]) == pending.prompt
+            ):
+                return pending
+        return None
+
+    def _remember_choices(
+        self,
+        ctx: TurnContext,
+        key: tuple[Path, str, str, str],
+        choices: MeetingPrepChoices,
+        reply: str,
+        expires_at: float,
+    ) -> None:
+        message_id = _telegram_message_id(ctx)
+        telegram_reply_id = None
+        previous_message = None
+        if message_id is not None:
+            from nanobot.channels.telegram import runtime as telegram_runtime
+
+            # Count chunks using the same splitter as the non-streaming transport.
+            chunks = telegram_runtime._split_telegram_markdown(reply, telegram_runtime.TELEGRAM_MAX_MESSAGE_LEN)
+            telegram_reply_id = message_id + len(chunks) + 1
+        elif ctx.history is not None:
+            latest = ctx.history.messages(ctx.settings.ollama_num_ctx)
+            previous_message = latest[-1]["content"] if latest else None
+        if len(self._pending) >= _MAX_PENDING:
+            self._pending.pop(next(iter(self._pending)))
+        self._pending[key] = _PendingChoice(
+            expires_at=expires_at,
+            choices=choices,
+            telegram_reply_id=telegram_reply_id,
+            user_text=redact_secrets(ctx.user_text),
+            prompt=page_plaintext_from_tool_payload(redact_secrets(reply)),
+            previous_message=previous_message,
+        )
 
     def match(self, ctx: TurnContext) -> bool:
         if not nb_meeting_prep_enabled():
             return False
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
-        from hearth_nb.meeting_prep import user_message_requests_meeting_prep
-
-        return user_message_requests_meeting_prep(ctx.user_text)
+        return user_message_requests_meeting_prep(ctx.user_text) or (
+            _CHOICE.fullmatch(ctx.user_text.strip()) is not None and self._choices_for(ctx) is not None
+        )
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
-        reply = handle_meeting_prep_turn(
-            ctx.user_text,
-            data_dir=ctx.settings.data_dir,
-        )
-        if reply is None:
+        if not self.match(ctx):
             return None
+        key = self._key(ctx)
+        data_dir = ctx.settings.data_dir
+        has_position = _telegram_message_id(ctx) is not None or (
+            ctx.trace_channel != "telegram" and ctx.history is not None
+        )
+        remember = None
+        selection = _CHOICE.fullmatch(ctx.user_text.strip())
+        if selection is not None:
+            pending = self._choices_for(ctx)
+            if pending is None or key is None:
+                return None
+            choices = pending.choices
+            self._pending.pop(key, None)
+            number = int(selection[1])
+            if 1 <= number <= len(choices.events):
+                reply = choices.brief(number, data_dir=data_dir)
+            else:
+                reply = f"Please pick a number from 1 to {len(choices.events)}.\n{choices.prompt()}"
+                remember = choices, pending.expires_at
+        else:
+            if key is not None:
+                self._pending.pop(key, None)
+            result = prepare_meeting(ctx.user_text, data_dir=data_dir)
+            if isinstance(result, MeetingPrepChoices):
+                reply = result.prompt(allow_selection=key is not None and has_position)
+                if key is not None and has_position:
+                    remember = result, monotonic() + _CHOICE_TTL_SECONDS
+            else:
+                reply = result
         reply = redact_secrets(reply)
+        finalized = remember is not None and ctx.trace_channel == "telegram"
+        if finalized:
+            # Count the finalized text that Telegram will split.
+            reply = finalize_turn_reply(
+                ctx.user_text,
+                reply,
+                tool_results=ctx.state.tool_results,
+                page_observations=ctx.state.page_observations,
+                memory=ctx.state.memory,
+                pattern_saved=ctx.state.pattern_saved,
+            )
+        if remember is not None and key is not None and "Reply with its number." in reply:
+            choices, expires_at = remember
+            self._remember_choices(ctx, key, choices, reply, expires_at)
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool(TOOL_NAME, result=reply)
         return HandlerResult(
             reply=reply,
-            run_finalize_reply=True,
+            run_finalize_reply=not finalized,
+            carry_untrusted=True,
             reset_fetch=True,
             reset_briefing=True,
             record_why=False,
