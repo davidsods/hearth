@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import re
 
-from hearth_nb.lists.deadlines import deadline_reply, parse_request
-from hearth_nb.reply_sanitize import sanitize_assistant_reply
+from hearth_nb.lists.deadlines import deadline_reply, mask_list_quotes, parse_request
+from hearth_nb.lists.runtime import list_deadlines_enabled
+from hearth_nb.reply_sanitize import fold_typographic_apostrophes, sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
@@ -32,12 +33,16 @@ def parse_simple_list_add(text: str) -> tuple[str, list[str]] | None:
     """Return ``(list_name, items)`` for a bare add-to-list request, else ``None``."""
     from hearth_nb.tools.lists import _expand_item_phrase
 
-    if _BLOCKED.search(text):
+    syntax = text
+    if list_deadlines_enabled():
+        syntax = fold_typographic_apostrophes(mask_list_quotes(text))
+    if _BLOCKED.search(syntax):
         return None
-    m = _SIMPLE_ADD.match(text)
+    m = _SIMPLE_ADD.match(syntax)
     if m is None:
         return None
-    items = _expand_item_phrase(m.group("items"))
+    start, end = m.span("items")
+    items = _expand_item_phrase(text[start:end], syntax=m.group("items"))
     name = m.group("name").strip()
     if not items or not name or re.search(r"\bto\b", m.group("items"), re.IGNORECASE):
         return None

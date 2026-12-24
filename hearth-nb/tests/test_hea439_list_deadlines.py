@@ -165,6 +165,166 @@ def test_quoted_deadline_add_trims_inner_padding(settings):
     ]
 
 
+@pytest.mark.parametrize("item", [
+    '"buy milk, bread and eggs by Friday and remind me at noon" poster',
+    '“the "Buy milk by Friday at noon" poster”',
+    '“Buy milk by Friday at noon for the picnic” poster',
+])
+def test_quoted_deadline_phrase_stays_in_plain_item_text(settings, item):
+    reply = asyncio.run(chat(f"Add {item} to my shopping list", settings=settings, chat_id="synthetic"))
+
+    assert reply == f"Added {item} to your shopping list."
+    db = get_hearth_db(settings.data_dir).conn
+    assert [tuple(row) for row in db.execute("SELECT item_text, due_date, due_at FROM list_items")] == [
+        (item, None, None),
+    ]
+
+
+@pytest.mark.parametrize("prompt, item, list_key", [
+    ("Add renew passport to my to-dos by Friday", "renew passport", "to-dos"),
+    ('Add "buy milk by Monday" poster by Friday to my shopping list', '"buy milk by Monday" poster', "shopping"),
+    ('Add “the "Buy milk by Monday at noon" poster” by Friday to my shopping list',
+     'the "Buy milk by Monday at noon" poster', "shopping"),
+    ("Add ’90s poster to my shopping list by Friday", "’90s poster", "shopping"),
+    ("Add '90s poster by Friday to my parents' list", "'90s poster", "parents'"),
+    ("Add 'tickets' by Friday to my parents' list", "'tickets'", "parents'"),
+    ("Add ‘tickets’ by Friday to my parents’ list", "‘tickets’", "parents'"),
+    ("Add ‘tickets’ by Friday to my parents' list", "‘tickets’", "parents'"),
+    ("Add ‘tickets’ by Friday to my parents’ places to visit list", "‘tickets’", "parents' places to visit"),
+])
+def test_deadline_add_keeps_an_unquoted_due_date(settings, prompt, item, list_key):
+    assert "is due Fri" in asyncio.run(chat(prompt, settings=settings, chat_id="synthetic"))
+    assert "is due Fri" in _request(settings, prompt)
+    db = get_hearth_db(settings.data_dir).conn
+    assert [tuple(row) for row in db.execute("SELECT item_text, list_key, due_date, due_at FROM list_items")] == [
+        (item, list_key, "2035-01-12", None),
+    ]
+
+
+def test_possessive_list_name_resolves_to_one_key_across_turns(settings):
+    def say(prompt):
+        return asyncio.run(chat(prompt, settings=settings, chat_id="synthetic"))
+
+    assert "is due Fri" in say("Add stakes by Friday to my parents’ list")
+    assert "Checked off 'stakes'" in say("Check off stakes on my parents’ list")
+    assert "stakes [done]" in say("Show me my parents' list")
+    assert "already on" in say("Add stakes to my parents' list")
+    assert "Added gloves" in say("Add gloves to my parents' list")
+    assert "is due Mon" in say("Set the due date for gloves on my parents’ list to Monday")
+    db = get_hearth_db(settings.data_dir).conn
+    assert [tuple(row) for row in db.execute(
+        "SELECT list_key, item_text, checked_at IS NOT NULL FROM list_items ORDER BY id"
+    )] == [("parents'", "stakes", 1), ("parents'", "gloves", 0)]
+
+
+def test_set_deadline_matches_curly_apostrophe_in_existing_item(settings):
+    assert "is due Fri" in _request(settings, "Add Mom’s gift by Friday to my shopping list")
+    db = get_hearth_db(settings.data_dir).conn
+    item_id = db.execute("SELECT id FROM list_items").fetchone()[0]
+    assert "is due Fri" in _request(settings, "Add Mom's gift by Friday to my shopping list")
+    assert "'Mom’s gift' on shopping is due Mon" in _request(
+        settings, "Set the due date for Mom’s gift on my shopping list to Monday",
+    )
+    assert [tuple(row) for row in db.execute("SELECT id, item_text, due_date FROM list_items")] == [
+        (item_id, "Mom’s gift", "2035-01-15"),
+    ]
+
+
+def test_undo_snapshot_preserves_legacy_list_key(settings):
+    store = get_lists_store()
+    store.add_items(chat_id="synthetic", list_name="Parents’", items=["stakes"])
+    store.add_items(chat_id="synthetic", list_name="Parents'", items=["stakes"])
+    snapshot = store.deletion_snapshot("synthetic", "Parents’")
+    store.clear_list(chat_id="synthetic", list_name="Parents’")
+
+    assert store.restore_items(snapshot["rows"], snapshot["reminders"])
+    assert store.items_for_list(chat_id="synthetic", list_name="Parents’") == (["stakes"], "Parents’")
+    assert store.items_for_list(chat_id="synthetic", list_name="Parents'") == (["stakes"], "Parents'")
+
+
+@pytest.mark.parametrize("text", ["'tickets, maps and posters'", "‘tickets, maps and posters’", '"unpaired'])
+def test_mask_list_quotes_leaves_single_and_unpaired_quotes_visible(text):
+    assert deadlines.mask_list_quotes(text) == text
+
+
+def test_expand_item_phrase_ignores_separators_inside_double_quotes(settings):
+    from hearth_nb.tools.lists import _expand_item_phrase
+
+    assert _expand_item_phrase('"milk, bread and eggs", “tea and coffee” and pears') == [
+        '"milk, bread and eggs"', '“tea and coffee”', "pears",
+    ]
+
+
+@pytest.mark.parametrize("stored, requested", [("’", "'"), ("'", "’")])
+def test_check_off_matches_apostrophe_styles_without_changing_item_text(settings, stored, requested):
+    def say(prompt):
+        return asyncio.run(chat(prompt, settings=settings, chat_id="synthetic"))
+
+    item = f"Mom{stored}s birthday gift"
+    assert "Added" in say(f"Add {item} to my shopping list")
+    db = get_hearth_db(settings.data_dir).conn
+    item_id = db.execute("SELECT id FROM list_items").fetchone()[0]
+    assert "Checked off" in say(f"Check off Mom{requested}s birthday gift")
+    assert [tuple(row) for row in db.execute("SELECT id, item_text, checked_at IS NOT NULL FROM list_items")] == [
+        (item_id, item, 1),
+    ]
+
+
+@pytest.mark.parametrize("entry_point", ["tool", "chat"])
+def test_plain_add_to_curly_apostrophe_list_supports_scoped_updates(settings, entry_point):
+    from hearth_nb.tools.lists import named_list_tools
+
+    async def add():
+        if entry_point == "chat":
+            return await chat("Add gloves to my parents’ list", settings=settings, chat_id="synthetic")
+        tool = next(t for t in named_list_tools() if t.name == "add_to_list")
+        reminders.set_reminder_turn_context(reminders.ReminderTurnContext("synthetic", ""))
+        return str(await tool.execute(list_name="parents’", item="gloves"))
+
+    assert "Added" in asyncio.run(add())
+    assert "Checked off 'gloves'" in _request(settings, "Check off gloves on my parents' list")
+    assert "'gloves' on parents' is due" in _request(
+        settings, "Set the due date for gloves on my parents' list to Monday"
+    )
+    db = get_hearth_db(settings.data_dir).conn
+    assert [tuple(row) for row in db.execute(
+        "SELECT list_key, item_text, checked_at IS NOT NULL, due_date FROM list_items"
+    )] == [("parents'", "gloves", 1, "2035-01-15")]
+
+
+@pytest.mark.parametrize("action_type", ["list_remove", "list_clear"])
+@pytest.mark.parametrize("collision", [True, False])
+def test_undo_pre_upgrade_list_deletion_checks_for_accent_collision(settings, monkeypatch, action_type, collision):
+    from hearth_nb.action_journal import journal_store
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    journal = journal_store(settings.data_dir)
+    legacy = {"list_name": "pastry", "items": ["stencil", "Éclair"]}
+    journal.record(chat_id="synthetic", action_type=action_type, forward=legacy, inverse=legacy)
+    store = get_lists_store()
+    if collision:
+        store.add_items(chat_id="synthetic", list_name="pastry", items=["Eclair"])
+    store.add_items(chat_id="synthetic", list_name="picnic", items=["Eclair"])
+    store.add_items(chat_id="other", list_name="pastry", items=["Eclair"])
+    db = get_hearth_db(settings.data_dir).conn
+    before = list(map(tuple, db.execute("SELECT * FROM list_items ORDER BY id")))
+
+    reply = asyncio.run(chat("Undo that", settings=settings, chat_id="synthetic"))
+
+    if collision:
+        assert "couldn't undo" in reply and "matching item already exists" in reply
+        assert list(map(tuple, db.execute("SELECT * FROM list_items ORDER BY id"))) == before
+        assert journal.newest_open("synthetic") is not None
+    else:
+        expected = {
+            "list_remove": "Undid: put back 2 item(s) on pastry.",
+            "list_clear": "Undid: restored 2 item(s) to pastry.",
+        }
+        assert reply == expected[action_type]
+        assert store.items_for_list(chat_id="synthetic", list_name="pastry")[0] == ["stencil", "Éclair"]
+        assert journal.newest_open("synthetic") is None
+
+
 @pytest.mark.parametrize("item", ['" seed packets "', '“ seed packets ”'])
 def test_check_off_matches_padded_quoted_plain_add(settings, item):
     assert asyncio.run(chat(f"Add {item} to my garden list", settings=settings, chat_id="synthetic")) == (

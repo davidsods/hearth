@@ -1,0 +1,97 @@
+name: hea463-lists-followup
+cases:
+  - name: keeps-a-quoted-deadline-in-item-text
+    inputs:
+      prompt: Show me my shopping list
+      preturns:
+        - 'Add "buy milk by Friday" poster to my shopping list'
+    metadata: &list_case
+      source: HEA-463
+      flag: HEARTH_NB_LIST_DEADLINES_ENABLED
+      area: multi-turn
+      HEARTH_NB_LISTS_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: I need more details.
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Your shopping list has:\n- \"buy milk by Friday\" poster"}
+  - name: keeps-a-deadline-between-an-abbreviated-decade-and-a-possessive-list-name
+    inputs:
+      prompt: "What's due Friday?"
+      preturns:
+        - "Add '90s poster by Friday to my parents' list"
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["List items due Friday", "'90s poster (due Fri", "parents'"]}
+  - name: keeps-quoted-reminder-words-in-one-item
+    inputs:
+      prompt: Show me my shopping list
+      preturns:
+        - 'Add "buy milk by Friday and remind me at noon" poster to my shopping list'
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Your shopping list has:\n- \"buy milk by Friday and remind me at noon\" poster"}
+  - name: keeps-an-unquoted-friday-deadline
+    inputs:
+      prompt: "What's due Friday?"
+      preturns:
+        - Add renew passport to my to-dos by Friday
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["List items due Friday", "renew passport (due Fri", to-dos]}
+  - name: keeps-an-unquoted-deadline-before-a-possessive-list-name
+    inputs:
+      prompt: "What's due Friday?"
+      preturns:
+        - Add ‘tickets’ by Friday to my parents’ list
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["List items due Friday", "'tickets' (due Fri", "parents'"]}
+  - name: checks-off-the-existing-item-across-apostrophe-styles
+    inputs:
+      prompt: Show me my shopping list
+      preturns:
+        - Add Mom’s birthday gift to my shopping list
+        - "Check off Mom's birthday gift"
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Your shopping list has:\n- Mom’s birthday gift [done]"}
+  - name: asks-which-item-for-an-ambiguous-check-off
+    inputs:
+      prompt: Check off gloves
+      preturns:
+        - Add gloves to my greenhouse list
+        - Add gloves to my workshop list
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Which item did you mean? gloves (greenhouse), gloves (workshop)."}
+  - name: reports-a-missing-check-off-item
+    inputs: {prompt: Check off brass compass}
+    metadata: *list_case
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "I couldn't find 'brass compass' on any of your lists."}
+  - name: legacy-undo-reports-an-accent-collision
+    inputs: {prompt: Undo that}
+    metadata:
+      <<: *list_case
+      HEARTH_NB_UNDO_ENABLED: "1"
+      legacy_list_undo_fixture:
+        action_type: list_remove
+        list_name: pastry
+        removed_items: [stencil, Éclair]
+        current_items: [Eclair]
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "I couldn't undo the last action because a matching item already exists on the list. Nothing was changed."}
+  - name: legacy-undo-without-a-collision-restores-items
+    inputs: {prompt: Undo that}
+    metadata:
+      <<: *list_case
+      HEARTH_NB_UNDO_ENABLED: "1"
+      legacy_list_undo_fixture:
+        action_type: list_clear
+        list_name: pastry
+        removed_items: [stencil, Éclair]
+        current_items: []
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Undid: restored 2 item(s) to pastry."}

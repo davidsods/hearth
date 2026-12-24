@@ -25,6 +25,7 @@ _UNDO_WINDOW = timedelta(hours=24)
 _MSG_NOTHING = "Nothing to undo."
 _MSG_UNSEND = "I can't unsend messages or other actions that don't have a safe reverse."
 _MSG_FAILED = "I couldn't undo the last action. Nothing was changed."
+_MSG_LIST_CONFLICT = "I couldn't undo the last action because a matching item already exists on the list. Nothing was changed."
 
 
 def undo_enabled() -> bool:
@@ -458,10 +459,7 @@ def _apply_list_inverse(inv: dict[str, Any], *, action_type: str, data_dir: Path
                         if data["status"] == "pending" and service._can_schedule(reminder := Reminder(**data)):
                             service._schedule(reminder)
             return True
-        label = str(inv.get("list_label") or list_name)
-        store.add_items(chat_id=chat_id, list_name=list_name, items=items)
-        _ = label
-        return True
+        return store.restore_legacy_items(chat_id=chat_id, list_name=list_name, items=items)
     return False
 
 
@@ -602,7 +600,9 @@ def undo_newest_action(
         else:
             fwd = json.loads(row.forward_json)
             ok = apply_inverse(row, data_dir=data_dir)
-            if not ok or not store.mark_undone(row.id):
+            if not ok and row.action_type in {"list_remove", "list_clear"}:
+                reply = _MSG_LIST_CONFLICT
+            elif not ok or not store.mark_undone(row.id):
                 reply = _MSG_FAILED
             else:
                 reply = _describe_undo(row, fwd)
