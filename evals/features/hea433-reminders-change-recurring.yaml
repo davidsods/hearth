@@ -6,11 +6,12 @@ cases:
     metadata:
       source: HEA-433
       flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: [add_reminder]
       nb_mock_tool_arguments:
         add_reminder: {title: "join standup", due_iso: "2035-01-08T09:00:00Z", recurrence: "weekly:mon"}
-      mock_reply: "Done."
+      mock_reply: "Recurring reminder set, every Monday at 9:00 AM: join standup."
     evaluators:
       - ExpectedToolsCheck: {require_tools: [add_reminder]}
       - HearthBehaviorCheck:
@@ -18,15 +19,16 @@ cases:
           require_substrings: ["Recurring reminder set", "every Monday at 9:00 AM"]
 
   - name: snooze-with-nothing-fired-asks-which
-    inputs: {prompt: "Snooze that for 10 minutes"}
+    inputs: {prompt: "Can you snooze that reminder for 10 minutes?"}
     metadata:
       source: HEA-433
       flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: [snooze_reminder]
       nb_mock_tool_arguments:
         snooze_reminder: {minutes: 10}
-      mock_reply: "Done."
+      mock_reply: "No reminder has gone off recently. Which reminder should I snooze?"
     evaluators:
       - ExpectedToolsCheck: {require_tools: [snooze_reminder]}
       - HearthBehaviorCheck:
