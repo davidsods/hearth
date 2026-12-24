@@ -28,6 +28,7 @@ cases:
           forbid_substrings: ["Created the Apple note", "Unexpected fallback"]
   - name: unrelated-turn-without-a-pending-preview
     inputs:
+      preturns: ["cancel"]
       prompt: "What should I pack for a synthetic picnic?"
     metadata:
       source: HEA-465
@@ -36,6 +37,8 @@ cases:
       flag: HEARTH_NB_APPLE_NOTES_WRITE_ENABLED
       HEARTH_NB_APPLE_NOTES_ENABLED: "1"
       HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
       nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: []
