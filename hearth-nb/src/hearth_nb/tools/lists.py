@@ -32,6 +32,11 @@ class _T(Tool):
     async def execute(self, **kw: Any) -> ToolResult:
         if not nb_lists_enabled():
             return ToolResult(_OFF)
+        if self.name in {"remove_from_list", "clear_list"}:
+            store = get_lists_store()
+            with store._lock, store._c:
+                store._c.execute("BEGIN IMMEDIATE")
+                return ToolResult(await self._fn(**kw))
         return ToolResult(await self._fn(**kw))
 
 
@@ -101,40 +106,40 @@ async def _remove(list_name: str, **kw: Any) -> str:
         return "TOOL_ERROR: No items to remove."
     cid = _cid()
     store = get_lists_store()
-    rows, _ = store.items_for_list(chat_id=cid, list_name=list_name, exact=True)
-    requested = {item.lower() for item in items}
-    removed_items = [item for item in rows if item.lower() in requested]
-    n, label = store.remove_items(chat_id=cid, list_name=list_name, items=items)
+    snapshot = store.deletion_snapshot(cid, list_name, items)
+    n, label = store.remove_items(chat_id=cid, list_name=list_name, items=items, commit=False)
     if n:
         from hearth_nb.action_journal import record_list_remove
 
         record_list_remove(
             chat_id=cid or "hearth-nb",
             list_name=list_name,
-            items=removed_items,
+            items=[row["item_text"] for row in snapshot["rows"]],
+            snapshot=snapshot,
             source_message_id=_sid(),
         )
     return f"Removed {n} item(s) from {label}." if n else f"No matching items removed from {label}."
 
 
 async def _read(list_name: str, **_kw: Any) -> str:
-    items, label = get_lists_store().items_for_list(chat_id=_cid(), list_name=list_name)
+    items, label = get_lists_store().items_for_list(chat_id=_cid(), list_name=list_name, show_details=True)
     return format_list_for_model(items, list_label=label)
 
 
 async def _clear(list_name: str, **_kw: Any) -> str:
     cid = _cid()
     store = get_lists_store()
-    snapshot, list_label = store.items_for_list(chat_id=cid, list_name=list_name, exact=True)
-    n, label = store.clear_list(chat_id=cid, list_name=list_name)
+    snapshot = store.deletion_snapshot(cid, list_name)
+    n, label = store.clear_list(chat_id=cid, list_name=list_name, commit=False)
     if n:
         from hearth_nb.action_journal import record_list_clear
 
         record_list_clear(
             chat_id=cid or "hearth-nb",
             list_name=list_name,
-            list_label=list_label,
-            items=snapshot,
+            list_label=label,
+            items=[row["item_text"] for row in snapshot["rows"]],
+            snapshot=snapshot,
             source_message_id=_sid(),
         )
     return f"{label} was already empty." if not n else f"Cleared {n} item(s) from {label}."

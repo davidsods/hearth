@@ -52,6 +52,7 @@ class Reminder:
     tz: str
     status: ReminderStatus
     created_at: str
+    list_item_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -164,7 +165,7 @@ class SQLiteReminderStore:
     def list_for_chat(self, chat_id: str) -> list[Reminder]:
         with self._lock:
             rows = self._c.execute(
-                "SELECT * FROM reminders WHERE chat_id=? AND status='pending' ORDER BY due_at_utc",
+                "SELECT * FROM reminders WHERE chat_id=? AND status='pending' AND list_item_id IS NULL ORDER BY due_at_utc",
                 (str(chat_id),),
             ).fetchall()
         return [self._one(r) for r in rows if r]
@@ -172,7 +173,7 @@ class SQLiteReminderStore:
     def find_match(self, chat_id: str, needle: str) -> Reminder | None:
         with self._lock:
             row = self._c.execute(
-                "SELECT * FROM reminders WHERE chat_id=? AND status='pending' AND text LIKE ? "
+                "SELECT * FROM reminders WHERE chat_id=? AND status='pending' AND list_item_id IS NULL AND text LIKE ? "
                 "ORDER BY created_at DESC LIMIT 1",
                 (str(chat_id), f"%{needle.strip()}%"),
             ).fetchone()
@@ -267,7 +268,8 @@ class SQLiteReminderStore:
         """Most recent reminder that fired: a finished one-off or a series that has fired."""
         sql = (
             "SELECT r.* FROM reminders r LEFT JOIN reminder_recurrence q ON q.reminder_id=r.id "
-            "WHERE r.chat_id=? AND (r.status='fired' OR (r.status='pending' AND q.last_fired_at IS NOT NULL))"
+            "WHERE r.chat_id=? AND r.list_item_id IS NULL "
+            "AND (r.status='fired' OR (r.status='pending' AND q.last_fired_at IS NOT NULL))"
         )
         args: list[str] = [str(chat_id)]
         if needle and needle.strip():
@@ -302,11 +304,11 @@ class ReminderService:
         if self._started:
             return
         await self._cron.start()
-        known = {j.id for j in self._cron.list_jobs(include_disabled=True)}
-        pending = self.store.list_pending() if self._schedule_reminders else []
+        known = {j.id: j for j in self._cron.list_jobs(include_disabled=True)}
+        pending = self.store.list_pending()
         for r in pending:
             jid = f"hearth-rem-{r.id}"
-            if jid not in known:
+            if self._can_schedule(r) and (jid not in known or (r.list_item_id and not known[jid].state.next_run_at_ms)):
                 self._schedule(r)
         if important_dates.enabled():
             self._cron.register_system_job(
@@ -327,9 +329,15 @@ class ReminderService:
             self.store.close()
             self._started = False
 
+    def _can_schedule(self, reminder: Reminder) -> bool:
+        from hearth_nb.lists.runtime import list_deadlines_enabled
+        return list_deadlines_enabled() if reminder.list_item_id is not None else self._schedule_reminders
+
     def _schedule(self, r: Reminder) -> None:
         due_ms = int(datetime.fromisoformat(r.due_at_utc).astimezone(timezone.utc).timestamp() * 1000)
         now = self._now_ms()
+        if r.list_item_id is not None and due_ms <= now:
+            due_ms = now + 1_000  # nanobot needs a future instant to recover a missed one-shot.
         if (rec := self.store.get_recurrence(r.id)) is not None:
             self._cron.register_system_job(
                 CronJob(
@@ -374,18 +382,18 @@ class ReminderService:
             if self._deliver:
                 await self._deliver(row.chat_id, job.payload.message or row.text)
             return
-        if not self._schedule_reminders or not job.id.startswith("hearth-rem-"):
+        if not job.id.startswith("hearth-rem-"):
             raise CronJobSkippedError("skip")
         rid = job.id.removeprefix("hearth-rem-")
         row = self.store.get(rid)
-        if row is not None and row.status == "pending" and self.store.get_recurrence(rid) is not None:
+        if row and self._can_schedule(row) and row.status == "pending" and self.store.get_recurrence(rid) is not None:
             fired_iso = datetime.fromtimestamp(self._now_ms() / 1000, timezone.utc).isoformat()
             if self.store.stamp_occurrence(rid, fired_iso):
                 raise CronJobSkippedError("skipped occurrence")
             if self._deliver:
                 await self._deliver(row.chat_id, job.payload.message or row.text)
             return
-        if row is None or row.status != "pending" or not self.store.mark_fired(rid):
+        if row is None or row.status != "pending" or not self._can_schedule(row) or not self.store.mark_fired(rid):
             raise CronJobSkippedError("done")
         if self._deliver:
             await self._deliver(row.chat_id, job.payload.message or row.text)
@@ -502,9 +510,10 @@ async def stop_reminder_cron() -> None:
 
 
 def get_reminder_service(settings: Any, *, for_delivery: bool = False) -> ReminderService | None:
+    from hearth_nb.lists.runtime import list_deadlines_enabled
     global _ACTIVE
     reminders_enabled = nb_reminders_enabled()
-    if not (reminders_enabled or (for_delivery and important_dates.enabled())):
+    if not (reminders_enabled or (for_delivery and (important_dates.enabled() or list_deadlines_enabled()))):
         return None
     if _ACTIVE is None:
         _ACTIVE = ReminderService(settings.data_dir, schedule_reminders=reminders_enabled)

@@ -69,7 +69,7 @@ def read_list_reply(*, chat_id: str, list_name: str) -> str:
     from hearth_nb.documents.sanitize import sanitize_document_text
     from hearth_nb.lists.runtime import get_lists_store
 
-    items, label = get_lists_store().items_for_list(chat_id=chat_id, list_name=list_name)
+    items, label = get_lists_store().items_for_list(chat_id=chat_id, list_name=list_name, show_details=True)
     safe_label = sanitize_document_text(label) or "named"
     safe_items = [c for c in (sanitize_document_text(i) for i in items) if c]
     if not safe_items:

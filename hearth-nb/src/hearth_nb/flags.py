@@ -181,6 +181,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-48",
     ),
+    FlagSpec("HEARTH_NB_LIST_DEADLINES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-439"),
     FlagSpec(
         "HEARTH_NB_LISTS_ENABLED",
         FlagKind.OPT_OUT_UNSET,

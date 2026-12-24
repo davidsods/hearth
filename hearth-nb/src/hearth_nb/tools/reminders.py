@@ -110,7 +110,7 @@ async def _add(title: str, due_iso: str | None = None, recurrence: str | None = 
 
 
 def _find(svc, cid: str, rid: str | None, match: str | None) -> Reminder | None:
-    if rid and (row := svc.store.get(rid)):
+    if rid and (row := svc.store.get(rid)) and row.list_item_id is None:
         return row
     return svc.store.find_match(cid, match or "") if match else None
 
@@ -177,7 +177,7 @@ async def _snooze(
     if delay < 1 or delay > 7 * 24 * 60:
         return "How long should I snooze it for? For example 10 minutes."
     row = svc.store.get(reminder_id) if reminder_id else svc.store.last_fired(cid, text_match)
-    if row is None or row.chat_id != cid:
+    if row is None or row.chat_id != cid or row.list_item_id is not None:
         return "No reminder has gone off recently. Which reminder should I snooze?"
     return svc.snooze(row, delay)
 
