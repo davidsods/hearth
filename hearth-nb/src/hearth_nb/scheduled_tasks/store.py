@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from hearth_nb.scheduled_tasks.schedule import ParsedJob, due_slot_ms
+from hearth_nb.scheduled_tasks.schedule import ParsedJob, due_slot_ms, routine_text_safe
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 
 MAX_JOBS_PER_CHAT = 20
@@ -22,6 +22,13 @@ class ScheduledJob:
     request_text: str
     created_at_ms: int
     last_fired_slot_ms: int | None
+    paused_until_ms: int | None = None  # -1 means paused indefinitely
+    anchor_ms: int | None = None
+    updated_ms: int = 0
+    read_only: bool = False
+
+    def has_safe_text(self) -> bool:
+        return routine_text_safe(self.schedule_text) and routine_text_safe(self.request_text)
 
 
 class TooManyJobsError(RuntimeError):
@@ -48,9 +55,11 @@ class SQLiteScheduledJobStore:
             schedule_text=row["schedule_text"], request_text=row["request_text"],
             created_at_ms=int(row["created_at_ms"]),
             last_fired_slot_ms=None if row["last_fired_slot_ms"] is None else int(row["last_fired_slot_ms"]),
+            paused_until_ms=row["paused_until_ms"], anchor_ms=row["anchor_ms"],
+            updated_ms=row["updated_ms"], read_only=bool(row["read_only"]),
         )
 
-    def add(self, chat_id: str, job: ParsedJob, *, now_ms: int) -> ScheduledJob:
+    def add(self, chat_id: str, job: ParsedJob | ScheduledJob, *, now_ms: int, anchor_ms: int | None = None) -> ScheduledJob:
         with self._lock:
             n = self._c.execute(
                 "SELECT COUNT(*) FROM scheduled_jobs WHERE chat_id=?", (str(chat_id),)
@@ -60,8 +69,8 @@ class SQLiteScheduledJobStore:
             job_id = uuid.uuid4().hex[:12]
             self._c.execute(
                 "INSERT INTO scheduled_jobs (id, chat_id, cron_expr, tz, schedule_text, request_text,"
-                " created_at_ms) VALUES (?,?,?,?,?,?,?)",
-                (job_id, str(chat_id), job.cron_expr, job.tz, job.schedule_text, job.request_text, now_ms),
+                " created_at_ms, anchor_ms, updated_ms, read_only) VALUES (?,?,?,?,?,?,?,?,?,1)",
+                (job_id, str(chat_id), job.cron_expr, job.tz, job.schedule_text, job.request_text, now_ms, anchor_ms, now_ms),
             )
             self._c.commit()
         return self.get(job_id)  # type: ignore[return-value]
@@ -87,13 +96,22 @@ class SQLiteScheduledJobStore:
             self._c.commit()
         return cur.rowcount == 1
 
-    def claim_slot(self, job_id: str, slot_ms: int) -> bool:
+    def set_pause(self, job: ScheduledJob, *, now_ms: int) -> bool:
+        with self._lock, self._c:
+            return self._c.execute(
+                "UPDATE scheduled_jobs SET paused_until_ms=?, updated_ms=? WHERE id=? AND chat_id=? AND updated_ms=?",
+                (job.paused_until_ms, max(now_ms, job.updated_ms + 1), job.id, job.chat_id, job.updated_ms),
+            ).rowcount == 1
+
+    def claim_slot(self, job_id: str, slot_ms: int, *, version: int | None = None) -> bool:
         """Atomically record a slot as fired. True for exactly one caller per slot."""
         with self._lock:
             cur = self._c.execute(
                 "UPDATE scheduled_jobs SET last_fired_slot_ms=? WHERE id=?"
-                " AND (last_fired_slot_ms IS NULL OR last_fired_slot_ms < ?)",
-                (slot_ms, job_id, slot_ms),
+                " AND (last_fired_slot_ms IS NULL OR last_fired_slot_ms < ?)"
+                " AND updated_ms=COALESCE(?, updated_ms) AND updated_ms < ?"
+                " AND (paused_until_ms IS NULL OR paused_until_ms BETWEEN 0 AND ?)",
+                (slot_ms, job_id, slot_ms, version, slot_ms, slot_ms),
             )
             self._c.commit()
         return cur.rowcount == 1
@@ -105,9 +123,12 @@ class SQLiteScheduledJobStore:
         out: list[tuple[ScheduledJob, int]] = []
         for row in rows:
             job = self._job(row)
+            pause = job.paused_until_ms or 0
+            if pause == -1 or pause > now_ms:
+                continue
             slot = due_slot_ms(
-                job.cron_expr, job.tz, created_at_ms=job.created_at_ms,
-                last_fired_slot_ms=job.last_fired_slot_ms, now_ms=now_ms,
+                job.cron_expr, job.tz, created_at_ms=max(job.created_at_ms, job.updated_ms, pause - 1),
+                last_fired_slot_ms=job.last_fired_slot_ms, now_ms=now_ms, anchor_ms=job.anchor_ms,
             )
             if slot is not None:
                 out.append((job, slot))

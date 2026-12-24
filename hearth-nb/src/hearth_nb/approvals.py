@@ -29,6 +29,7 @@ from hearth_nb.approvals_store import (
     CALENDAR_APPROVAL_TOOLS,
     PERSISTED_ONLY_APPROVAL_TOOLS,
     PHOTO_LIST_ADD_ACTION,
+    ROUTINE_CHANGE_ACTION,
     SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS,
     SEND_APPROVAL_TTL_SECONDS,
     ApprovalRow,
@@ -1232,7 +1233,7 @@ class ApprovalGate:
             ttl_seconds = _CALENDAR_APPROVAL_TTL_SECONDS
         elif action_type == "send_outbound_message":
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
-        elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION}:
+        elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION, ROUTINE_CHANGE_ACTION}:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
         elif action_type == PHOTO_LIST_ADD_ACTION:
             ttl_seconds = 300
@@ -1539,6 +1540,9 @@ class ApprovalGate:
         if browser_id and reply_to is not None and (pending is None or browser_id != pending.action_id):
             expected_approval_id = browser_id
         decision = parse_bound_confirmation(text)
+        if (pending and pending.action_type == ROUTINE_CHANGE_ACTION
+                and decision and decision[0] and not re.fullmatch(r"\s*yes(?:\s*:[\w-]+)?\s*[.!]?\s*", text, re.I)):
+            return _shortcut_confirm_reply(pending)
         store = self._organize_store
         cancel_id = (decision[1] or expected_approval_id) if decision and not decision[0] else None
         if store is not None and not browser_id and cancel_id and (pending is None or cancel_id != pending.action_id):

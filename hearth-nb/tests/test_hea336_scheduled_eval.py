@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -24,9 +25,9 @@ def test_eval_yaml_case(case: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: P
     db = tmp_path / "nb" / "hearth.db"
     gate = ApprovalGate(PendingApprovalStore(db))
     try:
-        reply = handle_scheduled_task_turn(
+        reply = asyncio.run(handle_scheduled_task_turn(
             case["inputs"]["prompt"], chat_id="eval", data_dir=tmp_path, approval_gate=gate, user_id="eval-user"
-        )
+        ))
         assert reply is not None
         for ev in case["evaluators"]:
             if "HearthBehaviorCheck" in ev:

@@ -13,6 +13,8 @@ def describe_job(schedule_text: str, request_text: str) -> str:
 
 
 def scheduled_task_approval_summary(tool_name: str, kwargs: dict[str, Any]) -> str:
+    if tool_name == "change_routine":
+        return kwargs["preview"]
     if tool_name == "schedule_task":
         from hearth_nb.reminders.runtime import default_user_timezone
 

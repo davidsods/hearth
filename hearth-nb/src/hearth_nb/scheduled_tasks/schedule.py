@@ -10,11 +10,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from html import unescape
+from unicodedata import normalize
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
+from markdown_it import MarkdownIt
+
+from hearth_nb.reply_sanitize import fold_typographic_quotes, sanitize_assistant_reply
+from hearth_nb.secret_redaction import redact_credentials
 
 MAX_REQUEST_CHARS = 500
+UNSAFE_REQUEST = "Use plain text without credentials or hidden markup for the routine."
+_MARKDOWN = MarkdownIt()
 
 _DAYS = {
     "sunday": 0, "monday": 1, "tuesday": 2, "wednesday": 3,
@@ -22,6 +30,11 @@ _DAYS = {
 }
 _DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 _PARTS = {"morning": (8, 0), "evening": (18, 0), "night": (21, 0)}
+_SCHEDULE_CONTINUATION = re.compile(
+    r"(?:\b(?:and|or|through|to|plus)\s+|[&/]\s*)?(?:at\s+)?(?:afternoon\b|"
+    + "(?:" + "|".join(_DAYS) + r")s?\b(?!['’])|\d{1,2}(?::\d{2}|\s*[ap]\.?m\.?)\b)"
+    r"|(?:and|or|plus|&)\s+(?:at\s+)?\d{1,2}\b", re.I,
+)
 
 _RE = re.compile(
     r"^\s*(?:every|each)\s+"
@@ -61,10 +74,24 @@ def schedule_request_start(text: str) -> int | None:
     return match.start("req") if match is not None and (match["day"] or match["part"]) else None
 
 
+def routine_text_safe(text: str) -> bool:
+    decoded = re.sub(r"\\u([0-9a-fA-F]{4})", lambda match: chr(int(match[1], 16)), text)
+    normalized = fold_typographic_quotes(normalize("NFKC", unescape(decoded)).strip())
+    if re.search(r"(?m)^[ \t]*\[[^\]\n]+\]:|<(?:[!?/a-zA-Z|]|\s+[a-zA-Z])|[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]", normalized):
+        return False
+    env = {}
+    return (redact_credentials(text) == text and redact_credentials(sanitize_assistant_reply(normalized)) == normalized
+            and not re.search(r"""(?i)(["'])[^"'\n]*(?:password|token|secret|api[_-]?key)\1\s*[:=]""", normalized)
+            and all(not t.info and all(not child.attrs for child in t.children or ()) for t in _MARKDOWN.parse(normalized, env))
+            and not env.get("references"))
+
+
 def parse_scheduled_request(text: str, tz: str) -> ParsedJob | ScheduleClarify | None:
     """Return None when ``text`` is not an "every ..." request at all."""
     match = _RE.match(text or "")
     if match is None or not (match["day"] or match["part"]):
+        return None
+    if _SCHEDULE_CONTINUATION.match(match["req"]):
         return None
     ZoneInfo(tz)  # fail loudly on a bad zone rather than store it
     request = match["req"].strip().strip(",:-").strip()
@@ -105,6 +132,18 @@ def parse_scheduled_request(text: str, tz: str) -> ParsedJob | ScheduleClarify |
     )
 
 
+def slot_time(cron_expr: str, base: datetime, *, forward: bool, anchor_ms: int | None = None) -> datetime:
+    anchor = datetime.fromtimestamp(anchor_ms / 1000, base.tzinfo).date() if anchor_ms is not None else None
+
+    def next_slot(expr: str) -> datetime:
+        iterator = croniter(expr, base)
+        advance = iterator.get_next if forward else iterator.get_prev
+        slot = advance(datetime)
+        return advance(datetime) if anchor and (slot.date() - anchor) % timedelta(weeks=2) else slot
+
+    return (min if forward else max)(map(next_slot, cron_expr.split(";")), key=datetime.timestamp)
+
+
 def due_slot_ms(
     cron_expr: str,
     tz: str,
@@ -112,6 +151,7 @@ def due_slot_ms(
     created_at_ms: int,
     last_fired_slot_ms: int | None,
     now_ms: int,
+    anchor_ms: int | None = None,
 ) -> int | None:
     """Latest slot at or before ``now`` that has not fired yet, else None.
 
@@ -119,8 +159,8 @@ def due_slot_ms(
     once per missed slot. Slots before the job existed never fire.
     """
     zone = ZoneInfo(tz)
-    start = datetime.fromtimestamp(now_ms / 1000, tz=zone) + timedelta(seconds=1)
-    slot = croniter(cron_expr, start).get_prev(datetime)
+    start = datetime.fromtimestamp((now_ms + 1) / 1000, tz=zone)
+    slot = slot_time(cron_expr, start, forward=False, anchor_ms=anchor_ms)
     slot_ms = int(slot.timestamp() * 1000)
     baseline = max(created_at_ms, last_fired_slot_ms if last_fired_slot_ms is not None else created_at_ms)
     return slot_ms if slot_ms > baseline else None

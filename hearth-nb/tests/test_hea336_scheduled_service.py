@@ -86,10 +86,10 @@ def _script(monkeypatch: pytest.MonkeyPatch) -> list[list[dict]]:
 
 
 def _create(gate: ApprovalGate, tmp_path: Path) -> None:
-    handle_scheduled_task_turn(
+    asyncio.run(handle_scheduled_task_turn(
         "every day at 8am, tell me what is on my calendar",
         chat_id=CHAT, data_dir=tmp_path, approval_gate=gate, user_id=USER,
-    )
+    ))
     gate.mark_confirm_shown(CHAT)
     out = gate.handle_user_reply(CHAT, "yes", user_id=USER)
     asyncio.run(out) if inspect.isawaitable(out) else out

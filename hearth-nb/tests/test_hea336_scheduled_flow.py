@@ -11,6 +11,7 @@ import pytest
 from hearth_nb import scheduled_tasks as st
 from hearth_nb.approvals import ApprovalGate, PERSISTED_APPROVALS_FLAG, PendingApprovalStore
 from hearth_nb.scheduled_tasks.access import open_store
+from hearth_nb.scheduled_tasks.routines import register_routine_executor
 from hearth_nb.scheduled_tasks.turn import handle_scheduled_task_turn
 from hearth_nb.store.db import drop_hearth_db_handle
 from hearth_nb.tools.registry import wrap_tool
@@ -22,13 +23,14 @@ CREATE = "every weekday at 8am, brief me on my calendar and email"
 
 def _gate(tmp_path: Path, chat: str = CHAT) -> ApprovalGate:
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "nb" / "hearth.db"))
+    register_routine_executor(gate, tmp_path)
     for tool in scheduled_task_tools():
         wrap_tool(tool, gate=gate, chat_id=chat)  # registers the after-yes executors
     return gate
 
 
 def _say(gate: ApprovalGate, tmp_path: Path, text: str, chat: str = CHAT, user: str = USER) -> str | None:
-    return handle_scheduled_task_turn(text, chat_id=chat, data_dir=tmp_path, approval_gate=gate, user_id=user)
+    return asyncio.run(handle_scheduled_task_turn(text, chat_id=chat, data_dir=tmp_path, approval_gate=gate, user_id=user))
 
 
 def _yes(gate: ApprovalGate, chat: str = CHAT, user: str = USER) -> str:

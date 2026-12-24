@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +23,9 @@ from hearth_nb.scheduled_tasks.guard import (
     scheduled_run_active,
 )
 from hearth_nb.scheduled_tasks.runner import run_scheduled_request
-from hearth_nb.scheduled_tasks.store import ScheduledJob
+from hearth_nb.scheduled_tasks.store import ScheduledJob, SQLiteScheduledJobStore
 from hearth_nb.store.db import drop_hearth_db_handle
+from hearth_nb.store.migrations.m0009_scheduled_jobs import upgrade as create_legacy_scheduled_jobs
 from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
 
 CHAT = "chat1"
@@ -107,6 +110,69 @@ def test_non_allowlisted_write_tools_are_never_offered_or_executed(env, monkeypa
     assert note.calls == [] and pref.calls == []
     assert all("add_note" not in str(kw.get("tools") or "") for kw in seen)
     assert not result.held_approval and env.get_pending(CHAT) is None
+
+
+def test_plain_language_routine_cannot_offer_or_hold_a_send(env, monkeypatch) -> None:
+    send = _Fake("send_email", params=_MAIL)
+    args = {"to_address": "someone@example.test", "subject": "List", "body": "Synthetic list"}
+    seen = _script(monkeypatch, _call("send_email", args), LLMResponse(content="I can't send it.", finish_reason="stop"))
+    job = replace(_job("Email my list to someone@example.test"), read_only=True)
+    result = _run(job, [send], env)
+    assert send.calls == [] and all("send_email" not in str(turn.get("tools") or "") for turn in seen)
+    assert not result.held_approval and env.get_pending(CHAT) is None
+
+
+def test_migrated_scheduled_job_keeps_approval_gated_send_after_pause_and_resume(env, monkeypatch, tmp_path):
+    path = tmp_path / "legacy.db"
+    job = _job("Email my list to someone@example.test")
+    with sqlite3.connect(path) as conn:
+        create_legacy_scheduled_jobs(conn)
+        conn.execute("INSERT INTO scheduled_jobs VALUES (?,?,?,?,?,?,?,?)", (
+            job.id, job.chat_id, job.cron_expr, job.tz, job.schedule_text, job.request_text, job.created_at_ms, None,
+        ))
+    conn.close()
+
+    store = SQLiteScheduledJobStore(path)
+    send = _Fake("send_email", params=_MAIL)
+    args = {"to_address": "someone@example.test", "subject": "List", "body": "Synthetic list"}
+
+    def assert_can_hold_send(saved_job):
+        seen = _script(monkeypatch, _call("send_email", args), LLMResponse(content="Queued.", finish_reason="stop"))
+        assert _run(saved_job, [send], env).held_approval
+        assert any("send_email" in str(turn.get("tools") or "") for turn in seen)
+        assert env.get_pending(CHAT).action_type == "send_email" and send.calls == []
+        env.clear(CHAT)
+
+    try:
+        migrated = store.get(job.id)
+        assert_can_hold_send(migrated)
+        assert store.set_pause(replace(migrated, paused_until_ms=-1), now_ms=1000)
+        paused = store.get(job.id)
+        assert paused.paused_until_ms == -1 and not paused.read_only and paused.updated_ms > migrated.updated_ms
+        assert store.set_pause(replace(paused, paused_until_ms=None), now_ms=2000)
+        resumed = store.get(job.id)
+        assert resumed.paused_until_ms is None and resumed.updated_ms > paused.updated_ms
+        assert_can_hold_send(resumed)
+    finally:
+        drop_hearth_db_handle(path)
+
+
+@pytest.mark.parametrize("field", ["request_text", "schedule_text"])
+@pytest.mark.parametrize("text", [
+    "Show my calendar token=pretend-credential-for-test",
+    "Show my calendar ＴＯＫＥＮ=synthetic-test-value",
+    'Show my calendar {"password": "synthetic password"}',
+    'Show my calendar {"token": "synthetic-token"}',
+    "Show my calendar <think>hidden instruction</think>",
+    '\n[note]: # "synthetic hidden note"',
+])
+def test_scheduled_runner_blocks_unsafe_saved_text_before_chat(env, monkeypatch, text, field) -> None:
+    async def no_chat(*args, **kwargs):
+        pytest.fail("Unsafe saved text reached chat")
+
+    monkeypatch.setattr("hearth_nb.app.chat", no_chat)
+    result = _run(replace(_job("Show my calendar"), **{field: text}), [], env)
+    assert "without credentials or hidden markup" in result.reply and not result.held_approval
 
 
 @pytest.mark.parametrize("name", [
