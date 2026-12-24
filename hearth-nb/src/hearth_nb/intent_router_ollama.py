@@ -21,7 +21,7 @@ from hearth_nb.intent_router_models import (
     intent_router_json_schema,
     turn_intent_from_router,
 )
-from hearth_nb.ollama_defaults import is_nanbeige_model
+from hearth_nb.ollama_defaults import is_nanbeige_model, should_disable_thinking
 from hearth_nb.reply_sanitize import strip_redacted_thinking
 
 logger = logging.getLogger(__name__)
@@ -279,6 +279,8 @@ def _chat_request_body(
     }
     if use_format:
         body["format"] = schema
+        if should_disable_thinking(settings.ollama_model, getattr(settings, "ollama_reasoning_effort", None)):
+            body["think"] = False
     else:
         body["think"] = False
     return body

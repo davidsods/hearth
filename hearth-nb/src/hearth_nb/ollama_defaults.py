@@ -1,4 +1,4 @@
-"""Default local Ollama model selection (MVP: Nanbeige 4.3 3B on every Mac)."""
+"""Default local Ollama model selection (MVP: Qwen 4 35B-A3B targeting 48 GB+ Macs)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,10 @@ import subprocess
 from typing import Literal
 
 ReasoningEffort = Literal["none", "low", "medium", "high"]
+
+QWEN4_BASE_MODEL = "qwen4:35b-a3b"
+QWEN4_DOWNLOAD_GIB = 36.0
+RAM_GIB_FOR_QWEN4 = 48
 
 NANBEIGE_BASE_MODEL = "nanbeige/Nanbeige4.3-3B:q6_k"
 NANBEIGE_DOWNLOAD_GIB = 3.7
@@ -31,9 +35,8 @@ def hearth_variant_name_for_base(base_model: str) -> str:
 
 
 def default_base_ollama_model_for_ram(ram_gb: int) -> str:
-    """Default Ollama *base* tag (RAM tiering removed; ``ram_gb`` kept for callers)."""
-    del ram_gb
-    return NANBEIGE_BASE_MODEL
+    """Use Qwen 4 on Macs with at least 48 GiB; unknown RAM uses Nanbeige."""
+    return QWEN4_BASE_MODEL if ram_gb >= RAM_GIB_FOR_QWEN4 else NANBEIGE_BASE_MODEL
 
 
 def resolve_default_base_ollama_model(
@@ -64,6 +67,9 @@ def base_model_from_hearth_variant(variant_name: str) -> str:
     if not name.startswith(_HEARTH_VARIANT_PREFIX):
         return name
     rest = name[len(_HEARTH_VARIANT_PREFIX) :]
+    if rest.startswith("qwen4-"):
+        tag = rest[len("qwen4-") :]
+        return f"qwen4:{tag}" if tag else QWEN4_BASE_MODEL
     if rest.startswith("gpt-oss-"):
         tag = rest[len("gpt-oss-") :]
         return f"gpt-oss:{tag}" if tag else GPT_OSS_20B_MODEL
@@ -85,6 +91,24 @@ def is_gpt_oss_model(model_name: str) -> bool:
     return base_model_from_hearth_variant(model_name).lower().startswith("gpt-oss")
 
 
+def canonical_ollama_model_tag(model_name: str) -> str:
+    """Normalize default Ollama registry/library prefixes to local tag form."""
+    tag = model_name.strip().lower()
+    for prefix in ("registry.ollama.ai/library/", "library/"):
+        if tag.startswith(prefix):
+            tag = tag[len(prefix):]
+            break
+    if ":" not in tag.rsplit("/", 1)[-1]:
+        tag += ":latest"
+    return tag
+
+
+def is_qwen4_model(model_name: str) -> bool:
+    """True for Qwen 4 base tags and Hearth variants derived from them."""
+    name = canonical_ollama_model_tag(model_name).rsplit("/", 1)[-1].split(":", 1)[0]
+    return name in {"qwen4", "hearth-qwen4"} or name.startswith("hearth-qwen4-")
+
+
 def is_nanbeige_model(model_name: str) -> bool:
     """True for Nanbeige base tags and Hearth variants derived from them."""
     name = model_name.strip().lower()
@@ -95,22 +119,33 @@ def is_nanbeige_model(model_name: str) -> bool:
     return base_model_from_hearth_variant(model_name).lower().startswith("nanbeige")
 
 
+def _uses_no_thinking_default(model_name: str) -> bool:
+    return is_qwen4_model(model_name) or is_nanbeige_model(model_name)
+
+
+def should_disable_thinking(model_name: str, reasoning_effort: str | None = None) -> bool:
+    """True when native Ollama /api/chat requests should send ``think: false``."""
+    if reasoning_effort is not None:
+        return str(reasoning_effort).strip().lower() == "none"
+    return _uses_no_thinking_default(model_name)
+
+
 def default_reasoning_effort_for_model(
     model_name: str,
     *,
     explicit_effort: str | None = None,
 ) -> str | None:
-    """Nanbeige uses ``none`` (no thinking); gpt-oss defaults to ``low`` when unset."""
+    """Qwen 4 and Nanbeige use ``none`` (no thinking); gpt-oss defaults to ``low`` when unset."""
     if explicit_effort is not None:
         raw = str(explicit_effort).strip()
         lowered = raw.lower()
         if lowered in {"off", "false", "0"}:
             return None
         if lowered == "none":
-            return "none" if is_nanbeige_model(model_name) else None
+            return "none" if _uses_no_thinking_default(model_name) else None
         if raw:
             return raw
-    if is_nanbeige_model(model_name):
+    if _uses_no_thinking_default(model_name):
         return "none"
     if is_gpt_oss_model(model_name):
         return "low"

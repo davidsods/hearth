@@ -119,7 +119,7 @@ def test_nightly_local_runs_isolated_nb_suite_and_records_score(monkeypatch, tmp
         assert env["HOME"] == str(cwd / "home")
         assert env["HEARTH_USER_TIMEZONE"] == "UTC"
         assert env["HEARTH_OLLAMA_BASE_URL"] == "http://127.0.0.1:11434/v1"
-        assert env["HEARTH_OLLAMA_MODEL"] == "nanbeige/Nanbeige4.3-3B:q6_k"
+        assert env["HEARTH_OLLAMA_MODEL"] == "qwen4:35b-a3b"
         assert "HTTPS_PROXY" not in env and "HEARTH_EVAL_HERMETIC_ONLY" not in env
         if "hearth_nb.eval" in command:
             assert "--mock" not in command

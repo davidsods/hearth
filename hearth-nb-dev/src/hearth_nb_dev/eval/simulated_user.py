@@ -15,9 +15,11 @@ import httpx
 from pydantic_evals import set_eval_attribute
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 
+from hearth_nb.ollama_defaults import QWEN4_BASE_MODEL
+
 OLLAMA_ORIGIN = "http://127.0.0.1:11434"
 USER_MODEL = "gpt-oss:20b"
-HEARTH_MODEL = "nanbeige/Nanbeige4.3-3B:q6_k"
+HEARTH_MODEL = QWEN4_BASE_MODEL
 _STATE = "simulated_user_state"
 _FOLLOWUP_SEARCH_TERMS = {
     "rowan stand": (

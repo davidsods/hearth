@@ -131,15 +131,23 @@ def main() -> None:
             _exit_for_telegram_refusal(exc)
         # Import nanobot/hearth stack before egress hooks so import-time work is
         # not mistaken for unattributed connects (and webui lazy aliases stay off).
+        from hearth_nb.app import warmup_ollama
         from hearth_nb.channels.telegram import run_telegram_bot
         from hearth_nb.egress import maybe_install_egress_hooks
         from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
         from hearth_nb.egress_policy import channel_egress_lifecycle
+        from hearth_nb.ollama_client import OllamaUnavailableError
 
         maybe_install_egress_hooks()
 
         async def _telegram_with_channel_egress() -> None:
             async with channel_egress_lifecycle("telegram", egress_hosts=TELEGRAM_API_HOSTS):
+                try:
+                    preload = await warmup_ollama()
+                    if not preload.ok:
+                        print(preload.detail, file=sys.stderr)
+                except OllamaUnavailableError as exc:
+                    print(str(exc), file=sys.stderr)
                 await run_telegram_bot()
 
         try:
