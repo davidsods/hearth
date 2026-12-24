@@ -1,0 +1,56 @@
+# The interactive eval covers control replies through Telegram ingress. The fake-clock and
+# single-slot HTTP preemption checks run in hearth-nb/tests/test_hea501_idle_scheduler.py.
+name: hea501-idle-background-scheduler-preemption
+cases:
+  - name: pause-background-thinking
+    inputs: {prompt: "Pause background thinking."}
+    metadata:
+      channel: telegram
+      flag: HEARTH_NB_IDLE_BACKGROUND_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: This control should be answered by Hearth.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["paused until you ask me to resume"]
+  - name: stop-working-in-background
+    inputs: {prompt: "Please stop working in the background."}
+    metadata:
+      channel: telegram
+      flag: HEARTH_NB_IDLE_BACKGROUND_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: This control should be answered by Hearth.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["paused until you ask me to resume"]
+  - name: resume-waits-for-idle
+    inputs: {prompt: "Resume background thinking."}
+    metadata:
+      channel: telegram
+      flag: HEARTH_NB_IDLE_BACKGROUND_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: This control should be answered by Hearth.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["waiting until your work is done"]
+  - name: status-is-one-plain-sentence
+    inputs: {prompt: "Is Hearth working in the background?"}
+    metadata:
+      channel: telegram
+      flag: HEARTH_NB_IDLE_BACKGROUND_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: This control should be answered by Hearth.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Background thinking is"]

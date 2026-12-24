@@ -292,7 +292,7 @@ async def run_eval_telegram_turn(
                         return await _dispatch_registered_command(channel, prompt, sent)
                     await accept_telegram_update(channel, update)
                     if channel.bus.inbound.empty():
-                        return ""
+                        return sent[-1] if sent else ""
                     message = await channel.bus.consume_inbound()
                     await deliver_turn(
                         channel,

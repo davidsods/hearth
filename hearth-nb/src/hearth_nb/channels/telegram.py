@@ -62,6 +62,8 @@ from hearth_nb.approvals import (
 )
 from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
 from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.idle_scheduler import active_scheduler, foreground, prioritize_update, serve as serve_idle_background
+from hearth_nb.idle_scheduler.control import control_intent, control_reply
 from hearth_nb.channels.telegram_approvals import approval_buttons_for_pending, approval_gate_for
 from hearth_nb.channels.telegram_confirm import (
     LEGACY_CALLBACK_ANSWER,
@@ -92,7 +94,7 @@ from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 from hearth_nb.test_bot_token import verify_test_bot_token
 from hearth_nb.tools.apple_notes_write import PREVIEW_UNAVAILABLE, notes_approval_fits
-from hearth_nb.traces_cli import telegram_traces_reply
+from hearth_nb.traces_cli import telegram_owner_chat_id, telegram_traces_reply
 from hearth_nb.why_command import WHY_TURN_LABEL, telegram_why_reply, why_enabled
 from hearth_nb.channels.telegram_progress import (
     TelegramTurnProgress,
@@ -566,6 +568,7 @@ class HearthTelegramChannel(TelegramChannel):
         self._settings = settings
         self._allowed = tuple(settings.telegram_allowed_chat_ids)
         self._unrestricted = bool(settings.telegram_allow_unrestricted)
+        self._background_preempted_updates: set[int] = set()
         self.send_progress = False
         self.send_tool_hints = False
         self.show_reasoning = False
@@ -803,6 +806,11 @@ class HearthTelegramChannel(TelegramChannel):
     async def _send_pairing_code_if_private(self, *args: object, **kwargs: object) -> None:
         return
 
+    async def stop(self) -> None:
+        if preempted := getattr(self, "_background_preempted_updates", None):
+            preempted.clear()
+        await super().stop()
+
     async def _start_app(self) -> None:
         if self.config.mode != "webhook":
             await super()._start_app()
@@ -842,6 +850,7 @@ class HearthTelegramChannel(TelegramChannel):
                 filters.Regex(r"^/(?:search-my-files|forget-folder)(?:\s|$)"), self._on_message
             ))
 
+    @prioritize_update
     async def _on_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
         message = update.message
@@ -857,6 +866,7 @@ class HearthTelegramChannel(TelegramChannel):
             build_telegram_start_reply(first_name=getattr(user, "first_name", None))
         )
 
+    @prioritize_update
     async def _on_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
         message = update.message
@@ -871,6 +881,7 @@ class HearthTelegramChannel(TelegramChannel):
         await message.reply_text(help_reply)
         remember_channel_turn(self._settings, str(chat_id), message.text or "/help", help_reply)
 
+    @prioritize_update
     async def _on_callback_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
         query = update.callback_query
@@ -958,6 +969,7 @@ class HearthTelegramChannel(TelegramChannel):
             is_dm=getattr(getattr(message, "chat", None), "type", "private") == "private",
         )
 
+    @prioritize_update
     async def _hearth_on_badreply(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
@@ -980,6 +992,7 @@ class HearthTelegramChannel(TelegramChannel):
             return
         await message.reply_text(reply)
 
+    @prioritize_update
     async def _hearth_on_traces(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
@@ -1002,6 +1015,7 @@ class HearthTelegramChannel(TelegramChannel):
             return
         await message.reply_text(reply)
 
+    @prioritize_update
     async def _hearth_on_why(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
@@ -1032,6 +1046,10 @@ class HearthTelegramChannel(TelegramChannel):
             traced.intent = "why"
             traced.final_reply = reply
         await message.reply_text(reply)
+
+    @prioritize_update
+    async def _forward_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await super()._forward_command(update, context)
 
     async def _process_forward_command(self, update: object) -> None:
         """Nanobot agent slash commands never enter the Hearth bus."""
@@ -1104,6 +1122,7 @@ class HearthTelegramChannel(TelegramChannel):
         )
         return inbound
 
+    @prioritize_update
     async def _on_edited_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """PTB entry for edits: handle cancel-on-edit, then stop later handlers.
 
@@ -1124,6 +1143,16 @@ class HearthTelegramChannel(TelegramChannel):
 
     async def _on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if (edit := getattr(update, "edited_message", None)) is None:
+            data_dir = getattr(getattr(self, "_settings", None), "data_dir", None)
+            if active_scheduler(data_dir) is not None:
+                message = getattr(update, "message", None)
+                chat_id = getattr(message, "chat_id", None) or getattr(getattr(message, "chat", None), "id", None)
+                if self.is_allowed(str(chat_id)):
+                    async with foreground(data_dir) as was_running:
+                        # An existing queue worker may process this update in a different context.
+                        if was_running and getattr(update, "effective_user", None):
+                            self._background_preempted_updates.add(id(update))
+                        return await super()._on_message(update, context)
             return await super()._on_message(update, context)
         if (
             not getattr(edit, "text", None)
@@ -1149,7 +1178,13 @@ class HearthTelegramChannel(TelegramChannel):
                 if edit.message_id in ids or edit.message_id >= start:
                     gate.handle_user_reply(str(edit.chat_id), "no", user_id=pending.user_id, expected_approval_id=pending.action_id)
 
+    @prioritize_update
     async def _process_message_update(self, update: object) -> None:
+        update_key = id(update)
+        preempted = getattr(self, "_background_preempted_updates", None)
+        was_running = preempted is not None and update_key in preempted
+        if was_running:
+            preempted.discard(update_key)
         message = getattr(update, "message", None)
         user = getattr(update, "effective_user", None)
         if message is None or user is None:
@@ -1165,6 +1200,28 @@ class HearthTelegramChannel(TelegramChannel):
         ):
             logger.info("dropping telegram chat_id=%s", chat_id)
             return
+        raw_text = getattr(message, "text", None) or ""
+        user_id = _attributable_user_id(getattr(user, "id", None))
+        settings = getattr(self, "_settings", None)
+        data_dir = getattr(settings, "data_dir", None)
+        action = control_intent(raw_text) if data_dir is not None else None
+        if action and user_id and not _is_forwarded_message(message):
+            if action != "status" and not (
+                getattr(chat, "type", None) == "private"
+                and getattr(user, "is_bot", True) is False
+                and user_id == str(chat_id) == str(telegram_owner_chat_id(settings))
+            ):
+                reply = "Only the bot owner can pause or resume background thinking in a private chat."
+            else:
+                reply = await control_reply(data_dir, action, was_running=was_running)
+            topic = getattr(message, "message_thread_id", None)
+            metadata = {"message_thread_id": topic} if topic is not None else {}
+            await self.send(
+                OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply, metadata=metadata)
+            )
+            remember_channel_turn(settings, str(chat_id), raw_text, reply)
+            return
+
         from hearth_nb.photos import photos_enabled
 
         if photos_enabled():
@@ -1184,15 +1241,13 @@ class HearthTelegramChannel(TelegramChannel):
             if voice_notes_enabled():
                 await self._process_inbound_voice(message, int(chat_id), voice)
             return
-        text = str(getattr(message, "text", None) or "").strip()
+        text = str(raw_text).strip()
         command, *args = text.split(maxsplit=1) or [""]
         if command in {"/search-my-files", "/forget-folder"}:
             from hearth_nb.flags import is_flag_enabled
 
             if is_flag_enabled("HEARTH_NB_SEARCH_MY_FILES"):
                 from hearth_nb.documents.file_index import run_command
-                from hearth_nb.traces_cli import telegram_owner_chat_id
-
                 if getattr(chat, "type", None) == "private" and int(chat_id) == telegram_owner_chat_id(self._settings):
                     reply = await asyncio.to_thread(
                         run_command, self._settings.data_dir, self._settings.ollama_model, command, args[0] if args else ""
@@ -1613,7 +1668,9 @@ async def deliver_turn(
     typed = not any(meta.get(key) for key in ("telegram_forwarded", "is_callback", "inbound_voice", "inbound_audio", "telegram_batched"))
     proof = _TELEGRAM_REPLY_IDS.set((meta.get("message_id"), meta.get("reply_to_message_id")) if typed else None)
     voice = _TELEGRAM_VOICE_REPLY.set(any(meta.get(key) for key in ("inbound_voice", "inbound_audio", "voice_low_confidence")))
+    priority = contextlib.AsyncExitStack()
     try:
+        await priority.enter_async_context(foreground(getattr(settings, "data_dir", None)))
         await _deliver_turn_body(
             channel,
             settings,
@@ -1634,6 +1691,7 @@ async def deliver_turn(
         telegram_draft_turn.reset(draft_token)
         _TELEGRAM_REPLY_IDS.reset(proof)
         _TELEGRAM_VOICE_REPLY.reset(voice)
+        await priority.aclose()
 
 
 async def _deliver_turn_body(
@@ -2004,8 +2062,13 @@ def start_inbound_worker(
             integrity_out=integrity_out,
         )
 
-    if message_batching_enabled():
-        coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched)
+    coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched) if message_batching_enabled() else None
+    if (lane := active_scheduler(getattr(settings, "data_dir", None))) is not None:
+        lane.queued = lambda: (
+            not channel.bus.inbound.empty() or bool(coordinator and coordinator.busy)
+            or any(not worker.done() for worker in channel._inbound_workers.values())
+        )
+    if coordinator is not None:
         return asyncio.create_task(
             serve_inbound_batched(channel.bus.consume_inbound, coordinator)
         )
@@ -2051,7 +2114,7 @@ async def run_telegram_bot() -> None:
         raise RuntimeError("telegram streaming must stay off until after finalize")
     gate = approval_gate_for(settings)
 
-    worker = start_inbound_worker(channel, settings, token, gate)
+    worker = None
     loop = asyncio.get_running_loop()
 
     def _request_stop() -> None:
@@ -2061,11 +2124,14 @@ async def run_telegram_bot() -> None:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, _request_stop)
     try:
-        await channel.start()
+        async with serve_idle_background(settings):
+            worker = start_inbound_worker(channel, settings, token, gate)
+            await channel.start()
     finally:
-        worker.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await worker
+        if worker is not None:
+            worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker
         with contextlib.suppress(Exception):
             await channel.stop()
         if backup_cron_started:

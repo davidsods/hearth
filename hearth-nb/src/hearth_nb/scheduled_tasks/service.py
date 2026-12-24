@@ -16,6 +16,7 @@ from typing import Any, Awaitable, Callable
 from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 
+from hearth_nb.idle_scheduler import foreground
 from hearth_nb.scheduled_tasks.store import ScheduledJob, SQLiteScheduledJobStore
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import resolve_hearth_db_path
@@ -69,7 +70,8 @@ class ScheduledTaskService:
                     continue
                 if not self._store.claim_slot(job.id, slot_ms):
                     continue
-                await self._fire(job)
+                async with foreground(self._data_dir):
+                    await self._fire(job)
 
     async def _fire(self, job: ScheduledJob) -> None:
         try:

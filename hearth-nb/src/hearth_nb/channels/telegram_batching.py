@@ -201,6 +201,7 @@ class _ChatLane:
     queue: asyncio.Queue[InboundMessage]
     worker: asyncio.Task[None] | None = None
     integrity: TurnIntegrityState | None = None
+    busy: bool = False
 
 
 class ChatTurnCoordinator:
@@ -221,6 +222,13 @@ class ChatTurnCoordinator:
         self._sleep = sleep or asyncio.sleep
         self._clock = clock or time.monotonic
         self._lanes: dict[str, _ChatLane] = {}
+
+    @property
+    def busy(self) -> bool:
+        return any(
+            lane.busy or not lane.queue.empty()
+            for lane in self._lanes.values() if lane.worker is not None and not lane.worker.done()
+        )
 
     def _lane(self, chat_id: str) -> _ChatLane:
         lane = self._lanes.get(chat_id)
@@ -243,7 +251,9 @@ class ChatTurnCoordinator:
     async def _worker(self, chat_id: str) -> None:
         lane = self._lane(chat_id)
         while True:
+            lane.busy = False
             first = await lane.queue.get()
+            lane.busy = True
             assert isinstance(first, InboundMessage)
             if not is_batchable_inbound(first, self._gate):
                 await self._deliver(first, None)
