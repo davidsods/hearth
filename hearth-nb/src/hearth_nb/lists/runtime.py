@@ -144,8 +144,11 @@ class SQLiteNamedListsStore:
 
     def remove_items(self, *, chat_id: str, list_name: str, items: list[str], commit: bool = True) -> tuple[int, str]:
         key = _list_key(list_name)
+        return self.remove_items_by_key(chat_id, key, items, commit=commit), list_name.strip() or key
+
+    def remove_items_by_key(self, chat_id: str, key: str, items: list[str], *, commit: bool = True) -> int:
+        """Delete from one stored key, including any reminders linked to those rows."""
         removed = 0
-        label = list_name.strip() or key
         with self._lock:
             for raw in items:
                 text = raw.strip()
@@ -158,7 +161,7 @@ class SQLiteNamedListsStore:
                 removed += cur.rowcount
             if commit:
                 self._c.commit()
-        return removed, label
+        return removed
 
     def items_for_list(
         self, *, chat_id: str, list_name: str, exact: bool = False, show_details: bool = False

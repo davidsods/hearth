@@ -445,7 +445,8 @@ def _apply_list_inverse(inv: dict[str, Any], *, action_type: str, data_dir: Path
     if not chat_id or not list_name:
         chat_id = chat_id or "hearth-nb"
     if action_type == "list_add":
-        store.remove_items(chat_id=chat_id, list_name=list_name, items=items)
+        # Historical names encode the exact write key. Two legacy keys can differ only by apostrophe style.
+        store.remove_items_by_key(chat_id, list_name.strip().lower(), items)
         return True
     if action_type in {"list_remove", "list_clear"}:
         if "rows" in inv:
