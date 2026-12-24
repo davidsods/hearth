@@ -25,9 +25,10 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
+from hearth_nb.flags import nb_semantic_preference_routing_enabled
 from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
 from hearth_nb.lists.runtime import LIST_TOOL_NAMES, user_message_requests_list_action
-from hearth_nb.preference_reply import format_preference_saved_reply
+from hearth_nb.preference_reply import format_preference_saved_reply, preference_followup_clauses
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.turn_policy import (
     user_message_needs_mac_tools,
@@ -1535,7 +1536,11 @@ def verify_claimed_actions(
     Order: stub unavailable sentences (HEA-114) first; then send/delete/reminder
     claims. Exact-reply forcing runs later in ``finalize_turn_reply``.
     """
-    templated = stub_capability_template(user_text, tool_results=tool_results)
+    saves = _verified_saves(tool_results, memory, pattern_saved)
+    verified_preference_turn = bool(saves) and nb_semantic_preference_routing_enabled()
+    templated = None if verified_preference_turn else stub_capability_template(
+        user_text, tool_results=tool_results
+    )
     if templated is not None:
         if (reply or "") != templated:
             _log_correction(["stub"], "unavailable_capability", tool_results)
@@ -1543,7 +1548,6 @@ def verify_claimed_actions(
         return reply
 
     text = _without_pending_prompts(reply, tool_results)
-    saves = _verified_saves(tool_results, memory, pattern_saved)
     save_ok = (
         bool(saves)
         or _verified_note_save(user_text, memory)
@@ -1827,26 +1831,35 @@ def verify_claimed_actions(
         ):
             corrections.append(("lookup", MSG_FILES, "lookup_failed"))
 
-    if not corrections:
-        return reply
-
     # One plain sentence. Send and delete-class claims outrank a lookup narration.
-    order = {
-        "send": 0,
-        "list": 0,
-        "list_read": 0,
-        "delete": 0,
-        "reminder_complete": 0,
-        "reminder_update": 0,
-        "reminder": 1,
-        "calendar": 2,
-        "save": 3,
-        "lookup": 4,
-    }
-    corrections.sort(key=lambda item: order[item[0]])
-    kind, message, cause = corrections[0]
-    _log_correction([kind], cause, tool_results)
-    return message
+    if corrections:
+        order = {
+            "send": 0,
+            "list": 0,
+            "list_read": 0,
+            "delete": 0,
+            "reminder_complete": 0,
+            "reminder_update": 0,
+            "reminder": 1,
+            "calendar": 2,
+            "save": 3,
+            "lookup": 4,
+        }
+        kind, reply, cause = min(corrections, key=lambda item: order[item[0]])
+        _log_correction([kind], cause, tool_results)
+    if verified_preference_turn:
+        unavailable = dict.fromkeys(
+            message for clause in preference_followup_clauses(user_text)
+            if (message := stub_capability_template(clause, tool_results=tool_results)) is not None
+        )
+        if unavailable:
+            key, value = saves[-1]
+            if not reply_claims_save(reply) or value.lower() not in reply.lower():
+                confirmation = format_preference_saved_reply(key, value)
+                reply = f"{confirmation}\n\n{reply}" if corrections else confirmation
+            feedback = [message for message in unavailable if message not in reply]
+            reply = "\n\n".join([reply.rstrip(), *feedback])
+    return reply
 
 
 def honest_executor_reply(reply: str) -> str:

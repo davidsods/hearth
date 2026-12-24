@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from hearth_nb.flags import nb_semantic_preference_routing_enabled
 from hearth_nb.intent_router import TurnIntent
 from hearth_nb.intent_router_models import (
     IntentRouterOutput,
@@ -67,7 +68,18 @@ _ROUTER_PROMPT_CALENDAR_WRITE = _ROUTER_PROMPT.replace(
 def router_prompt() -> str:
     from hearth_nb.calendar_write import nb_calendar_write_enabled
 
-    return _ROUTER_PROMPT_CALENDAR_WRITE if nb_calendar_write_enabled() else _ROUTER_PROMPT
+    prompt = _ROUTER_PROMPT_CALENDAR_WRITE if nb_calendar_write_enabled() else _ROUTER_PROMPT
+    if nb_semantic_preference_routing_enabled():
+        prompt += (
+            " Use preference_save when the user clearly asks Hearth to retain a specific fact or "
+            "preference for future conversations. Consider the entire message: greetings, other "
+            "questions, links, and trailing metadata do not cancel an explicit save request. A reminder "
+            "date or reference to a calendar or email by itself is context, not a request to use "
+            "those capabilities. Do not use preference_save for a reminder request alone, a quote, a request to recall a "
+            "fact, an incidental statement, or a save request the user negates or withdraws. "
+            "Use preference_incomplete if the user asks to save a preference without its value."
+        )
+    return prompt
 
 OLLAMA_MIN_CONFIDENCE = 0.55
 INTENT_ROUTER_TIMEOUT_SEC_DEFAULT = 90.0

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sqlite3
 from pathlib import Path
 
+import httpx
 import pytest
 from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.providers.base import LLMResponse, ToolCallRequest
 
+from hearth_nb.action_verify import MSG_STUB_CALENDAR, MSG_STUB_REMINDER
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
-from hearth_nb.app import load_settings
+from hearth_nb.app import chat, load_settings
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.document_memory import hearth_db_store, resolve_hearth_db_path
@@ -33,6 +37,11 @@ _ROUNDTRIP_PREF = (
 )
 _CAPTION = "Remember my units from this file."
 _SAVED = re.compile(r"^Saved preference\s+(\S+)=(.*)$", re.IGNORECASE)
+_TEA_REQUEST = "Please remember that I like blue clover tea."
+_TEA_WITH_METADATA = f"{_TEA_REQUEST} Reminder date: 2026-12-25."
+_TEA_ERRAND = "Please remind me to buy blue clover tea."
+_TEA_REFUSAL = "Please remember that I like blue clover tea and then do not save it."
+_TEA_FOR_CURRENT_TURN = "Keep the blue clover tea label in mind while you answer my question."
 
 
 def _settings_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) -> None:
@@ -56,6 +65,231 @@ def fake_ollama() -> FakeOllamaServer:
         yield server
     finally:
         server.stop()
+
+
+@pytest.fixture
+def preference_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "hybrid")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "qwen4:35b-a3b")
+    monkeypatch.setenv("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    settings = load_settings()
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+
+    def run(
+        prompt: str, router_intent: str | None, key: str, value: str, *, router_failure: str | None = None,
+    ):
+        router_requests = []
+        offered = []
+
+        def route(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/api/chat"
+            router_requests.append(json.loads(request.content))
+            if router_failure == "timeout":
+                raise httpx.ReadTimeout("synthetic router timeout", request=request)
+            confidence = 0.2 if router_failure == "low_confidence" else 0.95
+            payload: dict[str, str | float] = {"confidence": confidence}
+            if router_intent is not None:
+                payload["intent"] = router_intent
+            content = json.dumps(payload)
+            if router_failure == "invalid_json":
+                content = "{invalid"
+            return httpx.Response(200, json={"message": {"content": content}})
+
+        async def answer(self, messages, tools=None, **kwargs):
+            offered.append({tool["function"]["name"] for tool in tools or []})
+            if len(offered) == 1:
+                return LLMResponse(
+                    content=None,
+                    tool_calls=[ToolCallRequest(
+                        id="test-save",
+                        name="save_preference",
+                        arguments=json.dumps({"key": key, "value": value}),
+                    )],
+                    finish_reason="tool_calls",
+                )
+            return LLMResponse(content=f"I saved {value}.")
+
+        monkeypatch.setattr(
+            "hearth_nb.http_egress.httpx_client_extra_kwargs",
+            lambda **kwargs: {"transport": httpx.MockTransport(route)},
+        )
+        monkeypatch.setattr("hearth_nb.app.HearthOllamaProvider.chat_stream", answer)
+        reply = asyncio.run(chat(prompt, settings=settings, chat_id="pref", approval_gate=gate))
+        return reply, router_requests, offered, hearth_db_store(settings.data_dir)
+
+    return run
+
+
+@pytest.mark.parametrize("reminders_enabled", ["0", "1"])
+@pytest.mark.parametrize(
+    ("prompt", "key", "value"),
+    [
+        (_TEA_WITH_METADATA, "tea_preference", "blue clover tea"),
+        (_TEA_REQUEST, "tea_preference", "blue clover tea"),
+        ("Good morning, please remember that I like blue clover tea.", "tea_preference", "blue clover tea"),
+        ("What is 5 + 7, and please remember that I like blue clover tea.", "tea_preference", "blue clover tea"),
+        ("Could you remember that I like blue clover tea?", "tea_preference", "blue clover tea"),
+        (f"{_TEA_REQUEST} Here is the label: https://example.com/tea.", "tea_preference", "blue clover tea"),
+        ("Hi! Keep my fondness for willow tea in mind for next time.", "tea_preference", "willow tea"),
+        ("Please remember that my export format is DOCX. What is 5 + 7?", "export_format", "DOCX"),
+        ("Remember that I like oolong tea.", "tea_preference", "oolong tea"),
+    ],
+)
+def test_hea482_model_can_save_requested_preference(
+    monkeypatch: pytest.MonkeyPatch, preference_model, prompt: str, key: str, value: str,
+    reminders_enabled: str,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", reminders_enabled)
+    reply, router_requests, offered, store = preference_model(prompt, "preference_save", key, value)
+
+    router_request, = router_requests
+    assert router_request["messages"][-1]["content"] == prompt
+    assert "trailing metadata" in router_request["messages"][0]["content"]
+    assert offered[0] == {"save_preference", "list_preferences"}
+    assert value in reply
+    assert MSG_STUB_REMINDER not in reply
+    saved = store.get_preference(key)
+    assert saved is not None and saved.value == value and saved.source == "agent"
+
+
+@pytest.mark.parametrize("prompt", [_TEA_REQUEST, _TEA_WITH_METADATA])
+@pytest.mark.parametrize("failure", ["timeout", "invalid_json", "low_confidence", "no_intent"])
+def test_hea482_router_failure_keeps_preference_tool(preference_model, prompt: str, failure: str) -> None:
+    reply, router_requests, offered, store = preference_model(
+        prompt, None if failure == "no_intent" else "preference_save", "tea_preference",
+        "blue clover tea", router_failure=failure,
+    )
+
+    request, = router_requests
+    assert request["messages"][-1]["content"] == prompt
+    assert "save_preference" in offered[0]
+    assert "blue clover tea" in reply
+    assert store.get_preference("tea_preference").value == "blue clover tea"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        _TEA_ERRAND,
+        _TEA_REFUSAL,
+        _TEA_FOR_CURRENT_TURN,
+        "Remember that I like blue clover tea but I don't want you to store it.",
+        "Remember that I like blue clover tea, but make sure you never store it.",
+        "Remember the blue clover tea label for this answer.",
+        "Remember the blue clover tea label for now.",
+        "Do you remember that I like blue clover tea?",
+    ],
+)
+def test_hea482_wrong_router_intent_cannot_enable_preference_write(
+    monkeypatch: pytest.MonkeyPatch, preference_model, prompt: str,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "0")
+    _, router_requests, offered, store = preference_model(
+        prompt, "preference_save", "tea_preference", "blue clover tea",
+    )
+
+    request, = router_requests
+    assert request["messages"][-1]["content"] == prompt
+    assert offered and all("save_preference" not in tools for tools in offered)
+    assert not store.list_preferences()
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        _TEA_ERRAND,
+        _TEA_REFUSAL,
+        _TEA_FOR_CURRENT_TURN,
+        "Remember that I like blue clover tea but I don't want you to store it.",
+        "Remember that I like blue clover tea, but make sure you never store it.",
+        "Remember the blue clover tea label for this answer.",
+        "Remember the blue clover tea label for now.",
+        "Save my preference file about blue clover tea.",
+        'What does "please remember that I like blue clover tea" mean?',
+        f"{_TEA_REQUEST} Actually, don't save it.",
+    ],
+)
+def test_hea482_save_tool_requires_consent_even_if_offered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prompt: str,
+) -> None:
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED", "1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+
+    async def execute() -> str:
+        registry = build_routed_tool_registry(
+            build_hearth_tool_pool(), user_text=prompt, route=route_turn(_TEA_REQUEST),
+            gate=gate, chat_id="pref",
+        )
+        assert registry.get("save_preference") is not None
+        set_reminder_turn_context(ReminderTurnContext(chat_id="pref", user_turn_text=prompt))
+        result = await registry.execute(
+            "save_preference", {"key": "tea_preference", "value": "blue clover tea"},
+        )
+        return str(result)
+
+    assert "the user must ask to save a preference" in asyncio.run(execute())
+    assert not hearth_db_store(tmp_path / "data").list_preferences()
+
+
+@pytest.mark.parametrize(
+    ("prompt", "unavailable"),
+    [
+        (f"{_TEA_REQUEST} Remind me tomorrow to buy some.", MSG_STUB_REMINDER),
+        (f"{_TEA_REQUEST} Also, remind me tomorrow to buy some.", MSG_STUB_REMINDER),
+        (f"{_TEA_REQUEST.rstrip('.')} and remind me tomorrow to buy some.", MSG_STUB_REMINDER),
+        (f"{_TEA_REQUEST} Could you remind me tomorrow to buy some?", MSG_STUB_REMINDER),
+        (f"{_TEA_REQUEST} Show my calendar tomorrow.", MSG_STUB_CALENDAR),
+    ],
+)
+def test_hea482_separate_unavailable_capability_is_reported_after_save(
+    monkeypatch: pytest.MonkeyPatch, preference_model, prompt: str, unavailable: str,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "0")
+    reply, _, offered, store = preference_model(
+        prompt, "preference_save", "tea_preference", "blue clover tea",
+    )
+
+    assert "save_preference" in offered[0]
+    assert "saved" in reply.lower() and "blue clover tea" in reply
+    assert unavailable in reply
+    assert store.get_preference("tea_preference").value == "blue clover tea"
+
+
+@pytest.mark.parametrize(
+    ("prompt", "router_intent"),
+    [
+        ("Is blue clover tea a kind of herbal tea?", "question_no_tools"),
+        (_TEA_ERRAND, "stub_capability"),
+        ("Please remember that my tea is blue clover tea. Actually, don't save it.", "question_no_tools"),
+        ("Please remember that my tea is blue clover tea. Actually, don't save it.", None),
+        ('What does "please remember my blue clover tea" mean?', "question_no_tools"),
+    ],
+)
+def test_hea482_non_preference_turn_does_not_write(
+    monkeypatch: pytest.MonkeyPatch, preference_model, prompt: str, router_intent: str | None,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "0")
+    _, _, offered, store = preference_model(prompt, router_intent, "tea_preference", "blue clover tea")
+
+    assert offered and not any(offered)
+    assert not store.list_preferences()
+
+
+def test_hea482_semantic_routing_defaults_off(monkeypatch: pytest.MonkeyPatch, preference_model) -> None:
+    monkeypatch.delenv("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED")
+    _, router_requests, offered, store = preference_model(
+        "Please remember that I like blue clover tea. Reminder date: 2026-12-25.",
+        "preference_save", "tea_preference", "blue clover tea",
+    )
+
+    assert not router_requests
+    assert offered and not any(offered)
+    assert not store.list_preferences()
 
 
 @pytest.mark.parametrize("preference_turn_flag", ["0", "1"])

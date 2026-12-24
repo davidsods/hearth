@@ -118,6 +118,8 @@ def _private_target_on_router_failure(text: str) -> bool:
 from enum import Enum
 from typing import Any
 
+from hearth_nb.flags import nb_semantic_preference_routing_enabled
+from hearth_nb.preference_reply import has_memory_cue, maybe_extract_preference, preference_save_request_clauses
 from hearth_nb.tool_prepare import (
     FILE_INTENT_TOOLS,
     SPREADSHEET_INTENT_TOOLS,
@@ -400,6 +402,8 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         )
 
     if intent == TurnIntent.PREFERENCE_SAVE:
+        if nb_semantic_preference_routing_enabled() and not preference_save_request_clauses(user_text):
+            return _ambiguous_no_tools_route()
         return TurnRoute(
             tool_profile="no_web",
             omit_model_history=False,
@@ -655,6 +659,28 @@ async def resolve_turn_route(
 ) -> TurnRoute:
     """Deterministic-first routing with optional Ollama JSON schema (HEA-47)."""
     stripped = user_text.strip()
+    mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
+    semantic_preferences = nb_semantic_preference_routing_enabled()
+    checked_preference = semantic_preferences and has_memory_cue(user_text)
+    preference_intent = None
+    if checked_preference:
+        if mode in ("hybrid", "ollama"):
+            from hearth_nb.intent_router_ollama import classify_turn_intent_ollama
+
+            try:
+                preference_intent = await classify_turn_intent_ollama(user_text, settings)
+            except Exception:
+                logger.exception("Preference intent check failed")
+        if requests := preference_save_request_clauses(user_text):
+            if any(user_message_preference_incomplete(clause) for clause in requests):
+                return build_turn_route(user_text, TurnIntent.PREFERENCE_INCOMPLETE)
+            # Explicit preferences survive router failures and competing clauses.
+            if preference_intent in (None, TurnIntent.PREFERENCE_SAVE) or any(
+                maybe_extract_preference(clause) is not None for clause in requests
+            ):
+                return build_turn_route(user_text, TurnIntent.PREFERENCE_SAVE)
+            if preference_intent == TurnIntent.PREFERENCE_INCOMPLETE:
+                return build_turn_route(user_text, preference_intent)
     if urls_from_user_text(stripped) or private_trip_lookup(stripped) or trip_research_requested(stripped):
         route = route_from_intent(user_text, reply_target_text=reply_target_text)
         return await _url_private_source_recheck(user_text, stripped, settings, route)
@@ -664,7 +690,6 @@ async def resolve_turn_route(
     if availability_request(stripped) is not None:
         return build_turn_route(user_text, TurnIntent.CALENDAR_READ)
 
-    mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
     if mode == "deterministic" or user_message_requests_draft_send(stripped):
         return route_from_intent(user_text, reply_target_text=reply_target_text)
     try:
@@ -707,7 +732,11 @@ async def resolve_turn_route(
         if mode in ("ollama", "hybrid"):
             from hearth_nb.intent_router_ollama import classify_turn_intent_ollama
 
-            ollama_intent = await classify_turn_intent_ollama(user_text, settings)
+            ollama_intent = preference_intent if checked_preference else await classify_turn_intent_ollama(
+                user_text, settings,
+            )
+            if semantic_preferences and ollama_intent == TurnIntent.PREFERENCE_SAVE:
+                ollama_intent = None
             if ollama_intent == TurnIntent.WEB_RESEARCH and web_lookup_vetoed(stripped):
                 if not _negated_lookup_left_to_model(stripped):
                     ollama_intent = det

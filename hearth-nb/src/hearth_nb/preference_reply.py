@@ -5,11 +5,108 @@ from __future__ import annotations
 import re
 
 from hearth_nb.turn_policy import (
+    _mask_lookup_quotes,
+    user_message_is_standalone,
     user_message_preference_incomplete,
     user_message_requests_preference_save,
 )
 
 _ASK_PREFERENCE_VALUE = "What value should I save for that preference?"
+
+# The semantic router gets the whole turn on a broad memory cue. Consent to
+# persist anything still requires a request in the user's own unquoted text.
+_MEMORY_VERB = r"(?:save|store|retain|record|remember|keep)"
+_MEMORY_CUE = re.compile(rf"\b(?:{_MEMORY_VERB}|preferences?|forget|remind|call\s+me)\b", re.I)
+_CLAUSE_BOUNDARY = re.compile(r"\s*[,;]\s*(?:(?:and|but)\s+)?|\s+(?:and|but)\s+", re.I)
+_REQUEST_PREFIX = (
+    r"(?:(?:also|actually|then|please|just|instead),?\s+)*"
+    r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?"
+    r"|i(?:'d| would) like you to\s+|i (?:want|need) you to\s+)?"
+)
+_MEMORY_ACTION = (
+    r"remember\b(?!\s+(?:not|to|what|when|where|who|how|why|if|whether)\b)"
+    r"|(?:don'?t|do not) forget\b(?!\s+(?:to|about)\b)"
+    r"|(?:save|store|retain|record)\s+(?:(?:my|this|that|the)\s+)?preferences?"
+    r"(?=\s*(?:[:=.!?]|$)|\s+(?:about|as|for|that)\b)"
+    r"|(?:save|store|retain|record)\b.*\bin (?:your )?memory\b"
+)
+_MEMORY_REQUEST = re.compile(
+    rf"^(?P<addressed>{_REQUEST_PREFIX})(?:{_MEMORY_ACTION}"
+    r"|(?:keep\b.*\bin mind|call me)\b.*\b(?:for (?:the )?(?:future|next)|from now on)\b)",
+    re.I,
+)
+_MEMORY_WITHDRAWAL = re.compile(
+    rf"(?:^{_REQUEST_PREFIX}|\b(?:then|you)\s+)(?:(?:i\s+)?(?:don'?t|do\s+not|not|never|no\s+need\s+to"
+    r"|(?:you\s+)?(?:should|must)\s+not)\s+"
+    rf"(?:\w+\s+){{0,4}}{_MEMORY_VERB}\b|never\s+mind\b)",
+    re.I,
+)
+_TURN_LOCAL_SCOPE = re.compile(r"\b(?:while you|for now|for this (?:turn|answer|reply|question))\b", re.I)
+_DATED_METADATA = re.compile(r"[\w -]+:\s*\d{4}-\d{2}-\d{2}[.!]?")
+
+
+def _unquoted_text(text: str) -> str:
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    return _mask_lookup_quotes(fold_typographic_quotes(text))
+
+
+def has_memory_cue(text: str) -> bool:
+    """Decide whether to ask the router before another intent takes precedence."""
+    if user_message_is_standalone(text):
+        return False
+    unquoted = _unquoted_text(text)
+    return (
+        _MEMORY_CUE.search(unquoted) is not None
+        or user_message_requests_preference_save(unquoted)
+        or maybe_extract_preference(unquoted) is not None
+    )
+
+
+def _clauses(text: str) -> list[str]:
+    from hearth_nb.calendar_read import message_clauses
+
+    return [
+        clause.strip()
+        for sentence in message_clauses(_unquoted_text(text))
+        for clause in _CLAUSE_BOUNDARY.split(sentence)
+        if clause.strip()
+    ]
+
+
+def _matches_memory_request(clause: str) -> bool:
+    match = _MEMORY_REQUEST.match(clause)
+    if match and (match["addressed"] or not clause.endswith("?")):
+        return True
+    return maybe_extract_preference(clause) is not None
+
+
+def _is_memory_request(clause: str) -> bool:
+    if _TURN_LOCAL_SCOPE.search(clause):
+        return False
+    if _matches_memory_request(clause):
+        return True
+    lead_in = re.split(r":\s+", clause, maxsplit=1)
+    return len(lead_in) == 2 and bool(lead_in[1].strip()) and _matches_memory_request(lead_in[1].strip())
+
+
+def preference_save_request_clauses(text: str) -> list[str]:
+    """Return affirmative, durable memory requests after checking for withdrawal."""
+    if user_message_is_standalone(text):
+        return []
+    clauses = _clauses(text)
+    if any(_MEMORY_WITHDRAWAL.search(clause) for clause in clauses):
+        return []
+    return [clause for clause in clauses if _is_memory_request(clause)]
+
+
+def preference_followup_clauses(text: str) -> list[str]:
+    """Return the other clauses for the existing unavailable-capability checks."""
+    return [
+        clause for clause in _clauses(text)
+        if not _is_memory_request(clause) and not _DATED_METADATA.fullmatch(clause)
+    ]
+
 
 # Narrow patterns aligned with hearth_daemon.session (no model call required).
 _PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [

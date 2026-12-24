@@ -293,6 +293,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-173",
         default_on_approval="HEA-203",
     ),
+    FlagSpec("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-482"),
     FlagSpec(
         "HEARTH_NB_PROGRESS_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
@@ -461,6 +462,10 @@ def goals_enabled() -> bool:
 
 def nb_browser_actions_enabled() -> bool:
     return flag_env_value("HEARTH_NB_BROWSER_ENABLED") and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
+
+
+def nb_semantic_preference_routing_enabled() -> bool:
+    return flag_env_value("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED")
 
 
 def flag_env_value(name: str) -> bool:
