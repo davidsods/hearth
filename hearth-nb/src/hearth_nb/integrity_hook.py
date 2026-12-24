@@ -11,7 +11,12 @@ from nanobot.agent.tools.registry import ToolRegistry
 from hearth_nb.claim_audit import audit_model_reply
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.browser.flags import nb_browser_enabled
-from hearth_nb.browser.handoff import SECRET_REQUEST_HANDOFF, secret_request_step
+from hearth_nb.browser.handoff import (
+    CUT_OFF_REPLY,
+    SECRET_REQUEST_HANDOFF,
+    may_be_soliciting,
+    secret_request_step,
+)
 from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.research_url_policy import normalize_research_url
@@ -47,9 +52,12 @@ def _secret_request_handoff(content: str | None, *, truncated: bool = False) -> 
     try:
         if not nb_browser_enabled():
             return ""
-        # A later continuation can turn a partial sentence into a solicitation.
-        if truncated or (content and secret_request_step(content) != ""):
+        if content and secret_request_step(content) != "":
             return SECRET_REQUEST_HANDOFF
+        # A later continuation can turn a partial sentence into a solicitation, so a
+        # cut-off reply is never delivered; say what happened unless it was asking.
+        if truncated:
+            return SECRET_REQUEST_HANDOFF if may_be_soliciting(content or "") else CUT_OFF_REPLY
     except Exception:
         # Guard errors can include model text. Never log the exception or the input.
         return SECRET_REQUEST_HANDOFF

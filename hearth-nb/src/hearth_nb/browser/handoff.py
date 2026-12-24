@@ -18,6 +18,7 @@ BOOKING = "Review the booking details and confirm the booking on the website."
 SUBMIT = "Review the form and submit it on the website."
 ACTION_LINK = "Review and activate the link yourself on the website."
 SECRET_REQUEST_HANDOFF = "Enter the required information yourself directly in the browser window. Keep it out of this chat."
+CUT_OFF_REPLY = "My reply was cut off before I finished, so I haven't sent it. Please ask me again."
 
 _OTP_PROMPT = (r"\b(?:otp|2fa|totp|mfa|one time (?:code|password)|verification ?code|two factor|passcode|security code|"
                r"code (?:that )?(?:(?:we|i) (?:have )?|you were )?(?:sent|emailed|texted)|pin(?: code| number)?|verify your identity)\b")
@@ -106,7 +107,15 @@ _CHAT_FRAGMENT = re.compile(rf"(?:(?:or|specifically) )?{_CHAT_PLACE}|{_CHAT_OPT
 _CHAT_OFFER = re.compile(rf"^{_REQUEST_LEAD}do (?:this|it|that) {_CHAT_PLACE}")
 _BROWSER_DESTINATION = re.compile(r"\b(?:in|into|on|through|via|at) " + _BROWSER_LOCATION)
 _NAVIGATE = rf"{_REQUEST_LEAD}(?:open|visit|go to|navigate to|switch to|i opened) "
-_OPEN_BROWSER = re.compile(rf"{_NAVIGATE}{_BROWSER_LOCATION}|{_BROWSER_LOCATION} (?:is (?:now )?open|has loaded)")
+_OPEN_BROWSER = re.compile(
+    rf"{_NAVIGATE}{_BROWSER_LOCATION}(?: in (?:the |your |this )?browser(?: window| tab)?)?|"
+    rf"{_BROWSER_LOCATION} (?:is (?:now )?open|has loaded)"
+)
+# Asks only how the user's own step went; matched against the whole clause.
+_STATUS_REPORT = re.compile(
+    r"(?:please )?(?:tell me|let me know) (?:(?:if|whether) (?:it|that|this) (?:works|worked|succeeded|went through)|"
+    r"(?:when|once) (?:you (?:are|re|have) )?(?:done|finished|signed in|logged in))"
+)
 _OTHER_NAVIGATION = re.compile(_NAVIGATE)
 _NO_SHARE = re.compile(
     rf"\b(?:please )?(?:do not|don t|never|should not|shouldn t|must not|mustn t|cannot|can t|"
@@ -130,12 +139,22 @@ _LOCAL_ENTRY = re.compile(
 _THERE = re.compile(r"there\b")
 
 
-def secret_request_step(reply: str) -> str:
-    """Return the fixed handoff for a sensitive request without a clear local destination."""
+def _guard_text(reply: str) -> str:
     # Keep punctuation for clause boundaries while normalizing obfuscated labels and Markdown.
     text = unicodedata.normalize("NFKC", unescape(unquote(reply))).casefold()
     text = "".join(character for character in text if unicodedata.category(character) != "Cf")
-    text = re.sub(r"(?m)^\s*\d+[.)]\s+", " ", text)
+    return re.sub(r"(?m)^\s*\d+[.)]\s+", " ", text)
+
+
+def may_be_soliciting(partial: str) -> bool:
+    """True when a cut-off reply already asks for something or names a secret."""
+    words = re.sub(r"[^\w]+|_", " ", re.sub(r"[*`~]", "", _guard_text(partial))).strip()
+    return bool(_ASK.search(words) or _REPLY_SECRET.search(words))
+
+
+def secret_request_step(reply: str) -> str:
+    """Return the fixed handoff for a sensitive request without a clear local destination."""
+    text = _guard_text(reply)
     sensitive_context = False
     browser_intro = False
     browser_opened = False
@@ -144,7 +163,7 @@ def secret_request_step(reply: str) -> str:
     chat_intro = False
     for clause in _REPLY_CLAUSE.split(text):
         words = re.sub(r"[^\w]+|_", " ", re.sub(r"[*`~]", "", clause)).strip()
-        if not words:
+        if not words or _STATUS_REPORT.fullmatch(words):
             continue
         request = _NO_SHARE.split(words, maxsplit=1)[0].rstrip()
         # A chat fragment can extend a comma-separated entry. A separate
