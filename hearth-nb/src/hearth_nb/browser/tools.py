@@ -39,7 +39,7 @@ from hearth_nb.browser.runtime import (
     browser_session,
     set_browser_session,
 )
-from hearth_nb.browser.scope import BrowserHostScope, navigation_url
+from hearth_nb.browser.scope import PAGE_UNAVAILABLE, BrowserHostScope, navigation_url
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.flags import nb_browser_actions_enabled
@@ -55,7 +55,6 @@ _BROWSER_TOOL_NAMES = frozenset({
 
 # AgentRunner offloads results above 4,000 chars, showing only a preview to the model.
 _MODEL_RESULT_LIMIT = 4_000
-_PAGE_UNAVAILABLE = "The current browser page is no longer available."
 
 
 def _model_result_limit(scope: BrowserHostScope) -> int:
@@ -210,16 +209,16 @@ async def _execute_page_tool(
             return ToolResult.error(scope.handoff)
         if isinstance(state, str):
             if recovering:
-                scope.failure = scope.failure or _PAGE_UNAVAILABLE
+                scope.unavailable_pages.add(navigation_url(previous))
                 return ToolResult.error("TOOL_ERROR: Could not restore the last browser page.")
             if scope.actions_enabled and url and acquired.outcome == "failed":
-                scope.failure = f"I could not open {safe_browser_url(url)}."
-                scope.failed_open_url = navigation_url(url)
+                display_url = safe_browser_url(url)
+                scope.unresolved_open_failures[navigation_url(url)] = display_url
                 recovery = " Use browser_read to recover the last page and see its current links." if previous else ""
-                return ToolResult.error(f"TOOL_ERROR: {scope.failure}{recovery}")
+                return ToolResult.error(f"TOOL_ERROR: I could not open {display_url}.{recovery}")
             if scope.actions_enabled and url is None and previous and session.page is None:
-                scope.failure = scope.failure or _PAGE_UNAVAILABLE
-                return ToolResult.error(f"TOOL_ERROR: {scope.failure} Use browser_read to recover the last page.")
+                scope.unavailable_pages.add(navigation_url(previous))
+                return ToolResult.error(f"TOOL_ERROR: {PAGE_UNAVAILABLE} Use browser_read to recover the last page.")
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)
@@ -272,12 +271,11 @@ async def _execute_page_tool(
             text_chars=text_chars,
             link_count=link_count,
         )
-        if scope.failed_open_url is not None:
-            if tool in {"browser_read", "browser_open"} and navigation_url(acquired.requested_url) == scope.failed_open_url:
-                scope.failure = ""
-                scope.failed_open_url = None
-        elif (url and url != previous) or (recovering and scope.failure == _PAGE_UNAVAILABLE):
-            scope.failure = ""
+        if tool in {"browser_read", "browser_open"}:
+            for page_url in (acquired.requested_url, state.url):
+                normalized_url = navigation_url(page_url)
+                scope.unresolved_open_failures.pop(normalized_url, None)
+                scope.unavailable_pages.discard(normalized_url)
         return ToolResult(body)
     except BaseException:
         observation = replace(
