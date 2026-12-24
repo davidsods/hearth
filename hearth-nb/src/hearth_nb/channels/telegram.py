@@ -56,7 +56,8 @@ from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_
 from hearth_nb.approvals import (
     ApprovalGate, ApprovalReshow, PendingAction, SendApprovalReshow,
     _APPROVAL_CHANGED_MESSAGE, _BrowserCallbackRefusal, _FORGED_MESSAGE, _TELEGRAM_CALLBACK_PROOF,
-    _TELEGRAM_REPLY_IDS, _TELEGRAM_VOICE_REPLY, capture_approval_requests, pending_approval_owner_user_id,
+    _TELEGRAM_REPLY_IDS, _TELEGRAM_VOICE_REPLY, approval_seen_at_turn_start,
+    capture_approval_requests, pending_approval_owner_user_id,
     resolve_approval_reply,
 )
 from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
@@ -634,6 +635,24 @@ class HearthTelegramChannel(TelegramChannel):
             # Telegram may have accepted the message before the connection failed.
             raise GoalDeliveryUnconfirmed from None
 
+    async def _call_with_retry(self, fn, *args, **kwargs):
+        """HEA-465: re-check the preview's approval before every send attempt."""
+        send_confirm = _SEND_CONFIRM_DELIVERY.get()
+        preview_id = _PREVIEW_APPROVAL_ID.get()
+        if send_confirm is not None and send_confirm.send_approval:
+            preview_id = send_confirm.approval_id
+        if not preview_id or "text" not in kwargs:
+            return await super()._call_with_retry(fn, *args, **kwargs)
+        gate = _TELEGRAM_DELIVERY_GATE.get() or approval_gate_for(self._settings)
+
+        async def send_if_current(*a, **kw):
+            # Readiness and retry waits can outlive the preview's pending row.
+            if gate.get_pending_by_id(str(kw.get("chat_id")), preview_id) is None:
+                return None
+            return await fn(*a, **kw)
+
+        return await super()._call_with_retry(send_if_current, *args, **kwargs)
+
     async def _send_text(
         self,
         chat_id: int,
@@ -672,17 +691,8 @@ class HearthTelegramChannel(TelegramChannel):
         )
         if (_LITERAL_SHORTCUT_CONFIRM.get() or draft_id) and not render_as_blockquote:
             app = self._require_app()
-            send_message = app.bot.send_message
-            if preview_gate is not None:
-                async def send_current_preview(**kwargs):
-                    # Readiness and retry waits can outlive the preview's pending row.
-                    if preview_gate.get_pending_by_id(str(chat_id), preview_id) is None:
-                        return None
-                    return await app.bot.send_message(**kwargs)
-
-                send_message = send_current_preview
             sent = await self._call_with_retry(
-                send_message,
+                app.bot.send_message,
                 chat_id=chat_id,
                 text=text,
                 reply_parameters=reply_params,
@@ -1835,7 +1845,7 @@ async def _deliver_turn_body(
             from hearth_nb.send_turn import media_caption_turn
 
             approval_scope.enter_context(media_caption_turn())
-        with capture_approval_requests(gate, chat_id) as requests:
+        with capture_approval_requests(gate, chat_id) as requests, approval_seen_at_turn_start(initial_approval_id):
             reply = await chat(
                 message.content,
                 settings=settings,

@@ -73,6 +73,27 @@ def capture_approval_requests(gate: ApprovalGate, chat_id: str) -> Iterator[list
         _APPROVAL_REQUESTS.reset(token)
 
 
+_APPROVAL_AT_TURN_START: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_nb_approval_at_turn_start", default=None
+)
+
+
+@contextlib.contextmanager
+def approval_seen_at_turn_start(approval_id: str) -> Iterator[None]:
+    """HEA-465: record which approval (``""`` for none) existed when this turn began."""
+    token = _APPROVAL_AT_TURN_START.set(approval_id)
+    try:
+        yield
+    finally:
+        _APPROVAL_AT_TURN_START.reset(token)
+
+
+def approval_appeared_mid_turn(approval_id: str) -> bool:
+    """True when another request wrote this approval after the turn began."""
+    seen = _APPROVAL_AT_TURN_START.get()
+    return seen is not None and approval_id != seen
+
+
 async def resolve_approval_reply(reply):
     return await reply if inspect.isawaitable(reply) else reply
 

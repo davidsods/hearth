@@ -182,8 +182,8 @@ async def test_yes_cannot_deliver_a_send_approval_inserted_during_turn(approval_
             competitor.cancel()
             await asyncio.gather(competitor, return_exceptions=True)
 
-    assert isinstance(reshow, SendApprovalReshow)
-    assert reshow.approval_id == replacement.action_id
+    # HEA-465: the unseen draft is no longer quoted back at all.
+    assert reshow == telegram._APPROVAL_CHANGED_MESSAGE
     assert gate.get_pending(CHAT_ID).action_id == replacement.action_id
     row = store.get_by_id(replacement.action_id)
     assert not row.extra.get("confirm_delivered_at")
@@ -360,8 +360,9 @@ async def test_yes_cannot_deliver_a_notes_preview_inserted_during_turn(approval_
             competitor.cancel()
             await asyncio.gather(competitor, return_exceptions=True)
 
-    assert prepared_reply == replacement.payload["confirm_prompt"]
-    assert not notes_approval_fits(prepared_reply)
+    # HEA-465: the unseen preview is no longer quoted back at all.
+    assert prepared_reply == telegram._APPROVAL_CHANGED_MESSAGE
+    assert not notes_approval_fits(replacement.payload["confirm_prompt"])
     size_check.assert_not_called()
     assert gate.get_pending(CHAT_ID).action_id == replacement.action_id
     assert not store.get_by_id(replacement.action_id).extra.get("confirm_delivered_at")

@@ -11,7 +11,12 @@ from typing import Any
 from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
-from hearth_nb.approvals import ApprovalGate, resolve_approval_reply
+from hearth_nb.approvals import (
+    _APPROVAL_CHANGED_MESSAGE,
+    ApprovalGate,
+    approval_appeared_mid_turn,
+    resolve_approval_reply,
+)
 from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
@@ -153,13 +158,19 @@ async def prepare_turn_context(
                     user_id=user_id,
                 )
                 return ctx, bound_reply, write_request is None and (redact_send_history or bool(browser_reply)), None
-    if approval_gate is not None and approval_gate.has_pending(chat_id):
-        pending_before = approval_gate.get_pending(chat_id)
+    has_pending = approval_gate is not None and approval_gate.has_pending(chat_id)
+    pending_before = approval_gate.get_pending(chat_id) if has_pending else None
+    # HEA-465: an approval another request wrote mid-turn was never shown to this
+    # one. Never quote or decide it: unrelated text runs as a normal turn.
+    unseen = pending_before is not None and approval_appeared_mid_turn(pending_before.action_id)
+    if unseen and parse_bound_confirmation(user_text) is None:
+        has_pending = False
+    if has_pending:
         send_approval_turn = (
             pending_before is not None
             and pending_before.action_type == "send_outbound_message"
         )
-        if send_approval_turn and pending_before is not None and can_decide:
+        if send_approval_turn and pending_before is not None and can_decide and not unseen:
             from hearth_nb.send_turn import redraft_pending_send_from_edit
 
             edit_reply = await redraft_pending_send_from_edit(
@@ -197,7 +208,7 @@ async def prepare_turn_context(
 
             reask = (
                 stale_send_confirm_reask(user_text=user_text, pending=pending_before)
-                if trace_channel == "telegram"
+                if trace_channel == "telegram" and not unseen
                 else None
             )
             if reask is not None:
@@ -224,8 +235,8 @@ async def prepare_turn_context(
                     user_id=user_id,
                 )
                 return ctx, reask, send_approval_turn, None
-        pending_reply = blocked_reply
-        if can_decide:
+        pending_reply = _APPROVAL_CHANGED_MESSAGE if unseen else blocked_reply
+        if can_decide and not unseen:
             pending_reply = approval_gate.handle_user_reply(
                 chat_id, user_text, user_id=user_id, telegram_message_ids=telegram_message_ids,
             )

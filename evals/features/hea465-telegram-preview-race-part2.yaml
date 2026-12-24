@@ -1,0 +1,48 @@
+# The retry and concurrent-turn races run in test_hea465_telegram_preview_race.py;
+# these cases check the ordinary preview and unrelated-turn replies still work.
+name: hea465-telegram-preview-race-part2
+cases:
+  - name: requested-note-preview-is-still-shown
+    inputs:
+      preturns: ["cancel"] # Clear the preceding sample's preview on the shared Telegram chat.
+      prompt: 'Create an Apple note "HEA-465 Fixture" in "Trips": Synthetic lantern inventory'
+    metadata:
+      source: HEA-465
+      area: multi-turn
+      channel: telegram
+      flag: HEARTH_NB_APPLE_NOTES_WRITE_ENABLED
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      notes_eval_messages:
+        - {id: synthetic-trip-log, title: Log, folder: Trips, body: "Synthetic trip entry"}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Unexpected fallback"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I need your approval", "HEA-465 Fixture", "Synthetic lantern inventory", "yes:"]
+          forbid_substrings: ["Created the Apple note", "Unexpected fallback"]
+  - name: unrelated-turn-without-a-pending-preview
+    inputs:
+      preturns: ["cancel"]
+      prompt: "What should I pack for a synthetic picnic?"
+    metadata:
+      source: HEA-465
+      area: multi-turn
+      channel: telegram
+      flag: HEARTH_NB_APPLE_NOTES_WRITE_ENABLED
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Synthetic picnic blanket and water."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Synthetic picnic blanket"]
+          forbid_substrings: ["I need your approval", "explicit yes or no"]
