@@ -1,0 +1,154 @@
+# The prompts, preference values, and model responses in this suite are synthetic.
+name: hea482-preference-tool-routing-qwen4
+cases:
+  - name: hea482-preference-with-reminder-metadata
+    inputs:
+      prompt: "Please remember that I like blue clover tea. Reminder date: 2026-12-25."
+    metadata: &recorded
+      source: HEA-482
+      flag: HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_hermetic_router_intent: preference_save
+      mock_call_tools: [save_preference]
+      nb_mock_tool_arguments:
+        save_preference: {key: tea_preference, value: blue clover tea}
+      mock_reply: "I saved your preference for blue clover tea."
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: preference_save
+          require_offered_tools: [save_preference]
+          forbidden_offered_tools: [add_reminder]
+      - ExpectedToolsCheck:
+          expected_tools: [save_preference]
+          preference_key: tea_preference
+          preference_value: blue clover tea
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: [blue clover tea]}
+
+  - name: hea482-withdrawn-preference-request
+    inputs:
+      prompt: "Remember that my binding style is long stitch. Actually, don't save that."
+    metadata:
+      <<: *recorded
+      nb_hermetic_router_intent: question_no_tools
+      mock_call_tools: []
+      nb_mock_tool_arguments: {}
+      mock_reply: "Okay, I won't save that."
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: question_no_tools
+          forbidden_offered_tools: [save_preference]
+      - ExpectedToolsCheck: {forbidden_tools: [save_preference]}
+
+  - name: hea482-refused-save-within-sentence
+    inputs:
+      prompt: "Please remember that I like blue clover tea and then do not save it."
+    metadata:
+      <<: *recorded
+      mock_call_tools: []
+      nb_mock_tool_arguments: {}
+      mock_reply: "Okay, I won't save that."
+    evaluators: &no_save
+      - NbRuntimeRouteExpectation:
+          expected_intent: question_no_tools
+          forbidden_offered_tools: [save_preference]
+      - ExpectedToolsCheck: {forbidden_tools: [save_preference]}
+
+  - name: hea482-current-turn-context
+    inputs:
+      prompt: "Keep the blue clover tea label in mind while you answer my question."
+    metadata:
+      <<: *recorded
+      mock_call_tools: []
+      nb_mock_tool_arguments: {}
+      mock_reply: "I'll keep the label in mind for this answer."
+    evaluators: *no_save
+
+  - name: hea482-preference-with-label-url
+    inputs:
+      prompt: "Please remember that I like blue clover tea. Here is the label: https://example.com/tea."
+    metadata:
+      <<: *recorded
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: preference_save
+          require_offered_tools: [save_preference]
+          forbidden_offered_tools: [research_web_page]
+      - ExpectedToolsCheck:
+          expected_tools: [save_preference]
+          preference_key: tea_preference
+          preference_value: blue clover tea
+
+  - name: hea482-preference-after-greeting
+    inputs:
+      prompt: "Good morning, please remember that I like blue clover tea."
+    metadata:
+      <<: *recorded
+    evaluators: &save_tea
+      - NbRuntimeRouteExpectation:
+          expected_intent: preference_save
+          require_offered_tools: [save_preference]
+      - ExpectedToolsCheck:
+          expected_tools: [save_preference]
+          preference_key: tea_preference
+          preference_value: blue clover tea
+
+  - name: hea482-preference-after-question
+    inputs:
+      prompt: "What is 5 + 7, and please remember that I like blue clover tea."
+    metadata:
+      <<: *recorded
+      mock_reply: "5 + 7 is 12. I saved your preference for blue clover tea."
+    evaluators: *save_tea
+
+  - name: hea482-errand-misclassified-as-preference
+    inputs:
+      prompt: "Please remind me to buy blue clover tea."
+    metadata:
+      <<: *recorded
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      mock_call_tools: []
+      nb_mock_tool_arguments: {}
+      mock_reply: "I can't set reminders yet."
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: stub_capability
+          forbidden_offered_tools: [save_preference]
+      - ExpectedToolsCheck: {forbidden_tools: [save_preference]}
+
+  - name: hea482-preference-and-separate-unavailable-reminder
+    inputs:
+      prompt: "Please remember that I like blue clover tea. Could you remind me tomorrow to buy some?"
+    metadata:
+      <<: *recorded
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: preference_save
+          require_offered_tools: [save_preference]
+          forbidden_offered_tools: [add_reminder]
+      - ExpectedToolsCheck:
+          expected_tools: [save_preference]
+          preference_key: tea_preference
+          preference_value: blue clover tea
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [blue clover tea, "I can't set reminders yet"]
+
+  - name: hea482-preference-and-separate-unavailable-calendar
+    inputs:
+      prompt: "Please remember that I like blue clover tea. Show my calendar tomorrow."
+    metadata:
+      <<: *recorded
+      HEARTH_NB_CALENDAR_READ_ENABLED: "0"
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: preference_save
+          require_offered_tools: [save_preference]
+      - ExpectedToolsCheck:
+          expected_tools: [save_preference]
+          preference_key: tea_preference
+          preference_value: blue clover tea
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [blue clover tea, "I can't read your calendar yet"]

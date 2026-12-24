@@ -70,6 +70,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_SCHEDULED_TASKS_ENABLED` | off | HEA-336 |  |
 | `HEARTH_NB_SEARCH_MY_FILES` | off | HEA-96 |  |
 | `HEARTH_NB_SEARCH_READS_PAGE_ENABLED` | off | HEA-191 |  |
+| `HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED` | off | HEA-482 |  |
 | `HEARTH_NB_SEND_ENABLED` | off | HEA-53 |  |
 | `HEARTH_NB_SHEETS_ENABLED` | off | HEA-89 |  |
 | `HEARTH_NB_SHORTCUTS_ENABLED` | off | HEA-86 |  |

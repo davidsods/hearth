@@ -17,11 +17,13 @@ from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
+from hearth_nb.flags import nb_semantic_preference_routing_enabled
 from hearth_nb.preference_reply import (
     finalize_preference_turn_reply,
     format_preference_recall_reply,
     format_preference_saved_reply,
     maybe_extract_preference,
+    preference_save_request_clauses,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 from hearth_nb.turn_policy import (
@@ -240,6 +242,8 @@ def save_preference_tool_result(
             "Do not claim the preference was saved."
         )
     ut = (user_turn_text or "").strip()
+    if nb_semantic_preference_routing_enabled() and not preference_save_request_clauses(ut):
+        return "TOOL_ERROR: the user must ask to save a preference before it can be stored."
     doc_excerpt = (
         untrusted_document_text
         if ut and user_message_requests_preference_save(ut) and untrusted_document_text
@@ -493,6 +497,9 @@ async def prepare_preference_turn(
                 )
             from_document = extracted is not None
     if extracted is None:
+        return None
+    if nb_semantic_preference_routing_enabled() and not from_document:
+        # The routed tool handles the request without storing the whole turn as its value.
         return None
     key, value = extracted
     body, record = await _invoke_save_preference(
