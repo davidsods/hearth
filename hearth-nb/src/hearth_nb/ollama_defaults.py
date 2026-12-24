@@ -91,14 +91,22 @@ def is_gpt_oss_model(model_name: str) -> bool:
     return base_model_from_hearth_variant(model_name).lower().startswith("gpt-oss")
 
 
+def canonical_ollama_model_tag(model_name: str) -> str:
+    """Normalize default Ollama registry/library prefixes to local tag form."""
+    tag = model_name.strip().lower()
+    for prefix in ("registry.ollama.ai/library/", "library/"):
+        if tag.startswith(prefix):
+            tag = tag[len(prefix):]
+            break
+    if ":" not in tag.rsplit("/", 1)[-1]:
+        tag += ":latest"
+    return tag
+
+
 def is_qwen4_model(model_name: str) -> bool:
     """True for Qwen 4 base tags and Hearth variants derived from them."""
-    name = model_name.strip().lower()
-    if name.startswith("qwen4"):
-        return True
-    if name.startswith("hearth-qwen4"):
-        return True
-    return base_model_from_hearth_variant(model_name).lower().startswith("qwen4")
+    name = canonical_ollama_model_tag(model_name).rsplit("/", 1)[-1].split(":", 1)[0]
+    return name in {"qwen4", "hearth-qwen4"} or name.startswith("hearth-qwen4-")
 
 
 def is_nanbeige_model(model_name: str) -> bool:

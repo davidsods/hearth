@@ -13,7 +13,7 @@ from hearth_nb.app import HearthSettings, warmup_ollama
 from hearth_nb.ollama_client import OllamaUnavailableError
 from hearth_nb.ollama_defaults import NANBEIGE_BASE_MODEL, QWEN4_BASE_MODEL
 from hearth_nb.ollama_keep_alive import validate_keep_alive
-from hearth_nb.ollama_runtime import merge_openai_model_settings, ollama_extra_body
+from hearth_nb.ollama_runtime import merge_openai_model_settings, ollama_extra_body, preload_ollama_model
 
 
 def _settings(**overrides: object) -> HearthSettings:
@@ -61,6 +61,8 @@ def test_preload_skipped_when_disabled() -> None:
     ("selected", "selected_running", "other", "think"),
     [
         (QWEN4_BASE_MODEL, QWEN4_BASE_MODEL, NANBEIGE_BASE_MODEL, False),
+        ("registry.ollama.ai/library/Qwen4:35b-a3b", QWEN4_BASE_MODEL, NANBEIGE_BASE_MODEL, False),
+        ("library/Qwen4", "qwen4:latest", QWEN4_BASE_MODEL, False),
         (NANBEIGE_BASE_MODEL, NANBEIGE_BASE_MODEL, QWEN4_BASE_MODEL, False),
         ("llama3.2", "llama3.2:latest", QWEN4_BASE_MODEL, None),
     ],
@@ -72,8 +74,11 @@ def test_startup_unloads_other_models_before_preloading(
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.method == "GET" and request.url.path == "/api/ps":
+            models = [{"name": selected_running}]
+            if not calls:
+                models.append({"name": other})
             calls.append("ps")
-            return httpx.Response(200, json={"models": [{"name": selected_running}, {"name": other}]})
+            return httpx.Response(200, json={"models": models})
         assert request.url.path == "/api/generate"
         calls.append(json.loads(request.content))
         return httpx.Response(200, json={"done": True})
@@ -82,10 +87,48 @@ def test_startup_unloads_other_models_before_preloading(
     monkeypatch.setattr("hearth_nb.ollama_runtime.httpx.AsyncClient", lambda **_: client)
     assert asyncio.run(warmup_ollama(_settings(ollama_model=selected))).ok
     assert calls[0] == "ps"
-    assert len(calls) == 3
+    assert len(calls) == 4
     assert calls[1]["model"] == other and calls[1]["keep_alive"] == "0"
-    assert calls[2]["model"] == selected and calls[2]["keep_alive"] == "30m"
-    assert calls[2].get("think") is think
+    assert calls[2] == "ps"
+    assert calls[3]["model"] == selected and calls[3]["keep_alive"] == "30m"
+    assert calls[3].get("think") is think
+
+
+@pytest.mark.parametrize("runner_released", [True, False])
+def test_startup_waits_for_unloaded_runner(monkeypatch, runner_released: bool) -> None:
+    calls = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            calls.append("ps")
+            models = [] if runner_released and calls.count("ps") == 3 else [{"name": NANBEIGE_BASE_MODEL}]
+            return httpx.Response(200, json={"models": models})
+        assert request.url.path == "/api/generate"
+        calls.append(json.loads(request.content)["keep_alive"])
+        return httpx.Response(200, json={"done": True})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr("hearth_nb.ollama_runtime.httpx.AsyncClient", lambda **_: client)
+    result = asyncio.run(warmup_ollama(_settings(ollama_model=QWEN4_BASE_MODEL)))
+    assert result.ok is runner_released
+    if runner_released:
+        assert calls == ["ps", "0", "ps", "ps", "30m"]
+    else:
+        assert calls == ["ps", "0", "ps", "ps", "ps"]
+        assert "still loaded" in result.detail and NANBEIGE_BASE_MODEL in result.detail
+
+
+def test_startup_reconcile_has_a_wall_clock_timeout(monkeypatch) -> None:
+    async def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/ps"
+        await asyncio.Event().wait()
+        pytest.fail("The mock request should have been cancelled")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr("hearth_nb.ollama_runtime.httpx.AsyncClient", lambda **_: client)
+    monkeypatch.setattr("hearth_nb.ollama_runtime._RECONCILE_TIMEOUT_S", 0.01)
+    with pytest.raises(OllamaUnavailableError, match="Timed out reconciling"):
+        asyncio.run(preload_ollama_model(_settings(ollama_model=QWEN4_BASE_MODEL)))
 
 
 def test_startup_skips_preload_if_unloading_fails(monkeypatch) -> None:

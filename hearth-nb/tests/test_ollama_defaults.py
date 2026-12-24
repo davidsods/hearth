@@ -11,6 +11,7 @@ from hearth_nb.ollama_defaults import (
     NANBEIGE_BASE_MODEL,
     QWEN4_BASE_MODEL,
     base_model_from_hearth_variant,
+    canonical_ollama_model_tag,
     default_base_ollama_model_for_ram,
     default_reasoning_effort_for_model,
     hearth_variant_name_for_base,
@@ -102,6 +103,19 @@ def test_reasoning_effort_defaults() -> None:
     assert should_disable_thinking(GPT_OSS_20B_MODEL) is False
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["qwen4", "Qwen4:35b-a3b", "registry.ollama.ai/library/qwen4:35b-a3b", "library/hearth-qwen4-35b-a3b"],
+)
+def test_qwen4_aliases_disable_thinking(model: str) -> None:
+    assert is_qwen4_model(model)
+    assert should_disable_thinking(model) is True
+
+
+def test_canonical_tag_keeps_non_library_namespace() -> None:
+    assert canonical_ollama_model_tag("Registry.Example:443/Team/Model") == "registry.example:443/team/model:latest"
+
+
 @pytest.mark.parametrize("ram_gb", [0, 47, 48])
 def test_load_settings_default_without_explicit_env(
     monkeypatch: pytest.MonkeyPatch, tmp_path: object, ram_gb: int
@@ -152,3 +166,14 @@ def test_load_settings_explicit_model_skips_default(
     settings = load_settings()
     assert settings.ollama_model == "llama3.2"
     assert settings.ollama_reasoning_effort is None
+
+
+def test_canonical_tag_keeps_custom_registry_host() -> None:
+    assert (
+        canonical_ollama_model_tag("registry.example/library/qwen4:35b-a3b")
+        == "registry.example/library/qwen4:35b-a3b"
+    )
+    assert (
+        canonical_ollama_model_tag("registry.example:5000/library/qwen4")
+        == "registry.example:5000/library/qwen4:latest"
+    )

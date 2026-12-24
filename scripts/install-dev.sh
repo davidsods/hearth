@@ -544,11 +544,22 @@ ollama_api_ready() {
 }
 
 require_qwen4_ollama_version() {
-  [[ "${OLLAMA_BASE}" == qwen4:* ]] || return 0
+  local name
+  read -r name <<< "${OLLAMA_BASE}"
+  name="$(printf '%s' "${name##*/}" | tr '[:upper:]' '[:lower:]')"
+  # Match the model component just as hearth_nb.ollama_defaults.is_qwen4_model does.
+  case "${name%%:*}" in
+    qwen4|hearth-qwen4|hearth-qwen4-*) ;;
+    *) return 0 ;;
+  esac
   if ! curl -fsS --max-time 5 "http://127.0.0.1:11434/api/version" | python3 -c '
 import json, re, sys
-version = re.match(r"^(\d+)\.(\d+)\.(\d+)", json.load(sys.stdin)["version"])
-sys.exit(0 if version and tuple(map(int, version.groups())) >= (0, 40, 22) else 1)
+version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(-[\w.-]+)?(?:\+[\w.-]+)?", json.load(sys.stdin)["version"])
+if not version:
+    sys.exit(1)
+release = tuple(map(int, version.groups()[:3]))
+minimum = (0, 40, 22)
+sys.exit(0 if release > minimum or (release == minimum and not version[4]) else 1)
 ' 2>/dev/null; then
     die "Qwen 4 requires Ollama 0.40.22 or newer. Update Ollama and run setup again."
   fi

@@ -128,7 +128,14 @@ def test_main_selects_the_model_right_after_preflight() -> None:
     [
         ("qwen4:35b-a3b", "0.40.21", 1),
         ("qwen4:35b-a3b", "0.40.22", 0),
+        ("qwen4:35b-a3b", "0.40.22-rc1", 1),
+        ("qwen4:35b-a3b", "0.40.22+build.1", 0),
         ("qwen4:35b-a3b", "0.41.0", 0),
+        ("qwen4", "0.40.21", 1),
+        ("Qwen4:35b-a3b", "0.40.21", 1),
+        ("registry.ollama.ai/library/qwen4:35b-a3b", "0.40.21", 1),
+        ("registry.ollama.ai/library/qwen4:35b-a3b", "0.40.22", 0),
+        ("hearth-qwen4-35b-a3b", "0.40.22-rc1", 1),
         ("nanbeige/Nanbeige4.3-3B:q6_k", "0.40.21", 0),
     ],
 )
