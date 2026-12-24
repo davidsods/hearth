@@ -122,6 +122,7 @@ def main() -> None:
         raise SystemExit(run_restore_cli(sys.argv[2:]))
     if command == "telegram":
         import asyncio
+        from contextlib import suppress
 
         from hearth_nb.cutover import MissingTelegramToken, assert_nb_may_use_telegram_source
 
@@ -140,15 +141,23 @@ def main() -> None:
 
         maybe_install_egress_hooks()
 
+        async def _preload() -> None:
+            try:
+                preload = await warmup_ollama()
+                if not preload.ok:
+                    print(preload.detail, file=sys.stderr)
+            except OllamaUnavailableError as exc:
+                print(str(exc), file=sys.stderr)
+
         async def _telegram_with_channel_egress() -> None:
             async with channel_egress_lifecycle("telegram", egress_hosts=TELEGRAM_API_HOSTS):
+                preload_task = asyncio.create_task(_preload(), name="ollama-startup-preload")
                 try:
-                    preload = await warmup_ollama()
-                    if not preload.ok:
-                        print(preload.detail, file=sys.stderr)
-                except OllamaUnavailableError as exc:
-                    print(str(exc), file=sys.stderr)
-                await run_telegram_bot()
+                    await run_telegram_bot()
+                finally:
+                    preload_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await preload_task
 
         try:
             asyncio.run(_telegram_with_channel_egress())
