@@ -1,0 +1,83 @@
+name: hea484-follow-through-paraphrases
+cases:
+  - name: event-time-in-set-to-clause-stays-in-the-title
+    inputs:
+      prompt: "Follow up on the inspection set to take place on Friday at 9 am"
+    metadata: &follow_through
+      source: HEA-484
+      flag: HEARTH_NB_FOLLOW_THROUGH_ENABLED
+      follow_through_eval_fixture: {delay_seconds: null}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the inspection set to take place on Friday at 9 am"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: separate-reminder-time-schedules-once
+    inputs:
+      prompt: "Remind me to follow up on the inspection set to take place on Friday at 9 am, in 1 minute"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture: {delay_seconds: 60}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the inspection set to take place on Friday at 9 am", "Reminder set"]
+
+  - name: set-to-happen-keeps-the-event-time-in-the-title
+    inputs:
+      prompt: "Follow up on the inspection set to happen on Friday at 9 am"
+    metadata:
+      <<: *follow_through
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the inspection set to happen on Friday at 9 am"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: separate-reminder-for-an-inspection-set-to-happen
+    inputs:
+      prompt: "Remind me to follow up on the inspection set to happen on Friday at 9 am, in 1 minute"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture: {delay_seconds: 60}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the inspection set to happen on Friday at 9 am", "Reminder set"]
+
+  - name: noun-phrase-keeps-its-explicit-reminder
+    inputs:
+      prompt: "Remind me to follow up on the chess set to the left in 1 minute"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture: {delay_seconds: 60}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the chess set to the left", "Reminder set"]
+
+  - name: discourse-phrase-keeps-its-explicit-reminder
+    inputs:
+      prompt: "Remind me to follow up on the chess set to begin with in 1 minute"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture: {delay_seconds: 60}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the chess set to begin with", "Reminder set"]
+
+  - name: quoted-nonanswer-after-explanation-keeps-item-open
+    inputs:
+      prompt: "I'm waiting on the landlord, so I don't have an answer yet"
+    metadata:
+      <<: *follow_through
+      follow_through_eval_fixture:
+        delay_seconds: 60
+        setup_reminder: "Remind me to follow up on the lease agreement in 1 minute"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Recorded your response", "Still open", "the lease agreement"]
+          forbid_substrings: ["Reminder set"]

@@ -77,11 +77,15 @@ _ITEM_CLAUSE = re.compile(
     r"\s(?:that|which|who|where|when)\b"
     r"|\b(?!(?:the|a|an|my|our|your|this|these|those)\b)\w+\s+(?:[a-z]{2,}(?:ing|ed)|held)\b"
     r"|\b(?:due|(?:re)?scheduled|booked|planned|set(?: for|$)|expir(?:es?|ed|ing)|start(?:s|ed|ing)?"
+    r"|set to (?:take place|begin|start|occur|happen|be held)(?=$|\s+(?:on|at|in|by|for|from|next|this|tomorrow|today)\b)"
     r"|end(?:s|ed|ing)?|clos(?:es?|ing)|opens|opened|opening|(?:is|are|was|were|will)\s+\w+)\b", re.I,
 )
+_SET_DISCOURSE_SUFFIX = re.compile(r"\bset to start with,?$", re.I)
+_EXPLICIT_DAY = re.compile(r"\b(?:on|today|tomorrow|next|this|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.I)
 _PRIVATE_CHAT = re.compile(r"[1-9][0-9]*")
-_REMINDER_QUOTE = re.compile(r"Follow-through reminder: Item ([1-9][0-9]{0,18}) — .+\.")
+_REMINDER_QUOTE = re.compile(r"Follow-through reminder: Item ([1-9][0-9]{0,18}) — (?P<title>.+)\.")
 _NOT_DONE = r"(?:done|finished|complete|resolved)"
+_NO_ANSWER_OR_UPDATE = r"i (?:still )?(?:have no|(?:don't|do not) have an?) (?:answer|update)(?: yet)?"
 _ITEM_STATUS = (
     rf"it(?:(?:'s| is) (?:still )?not | isn't ){_NOT_DONE}(?: yet)?"
     r"|i (?:still )?(?:haven't|have not) (?:yet )?(?:done|finished|completed|resolved) (?:it|that)(?: yet)?"
@@ -92,19 +96,27 @@ _OPEN_RESPONSE = re.compile(
     r"|still (?:open|pending)|no (?:answer|update)(?: yet)?|no idea|not an answer"
     r"|i (?:don't|do not) know(?: yet)?|i(?:'m| am) not sure(?: yet)?"
     r"|i (?:haven't|have not) (?:checked (?:it|that)|heard back)(?: yet)?"
-    r"|i (?:still )?(?:have no|(?:don't|do not) have an?) (?:answer|update)(?: yet)?"
+    rf"|{_NO_ANSWER_OR_UPDATE}"
     r"|i (?:can't|cannot) answer(?: that)?(?: yet)?|that(?:'s| is) not an answer", re.I,
 )
+_AWAITING_REPLY = re.compile(
+    r"(?:i(?:'m| am) waiting (?:on|for) (?:the landlord|(?P<generic>a reply)),? so"
+    r"|the landlord (?:hasn't|has not) replied\.)\s+"
+    rf"{_NO_ANSWER_OR_UPDATE}", re.I,
+)
+_LANDLORD_ITEM = re.compile(r"\b(?:landlords?|rent(?:al)?|apartment|tenan(?:t|cy)|lease\s+(?:renewal|agreement|terms))\b", re.I)
 _RESPONSE_CLAUSE_BREAK = re.compile(
     rf"(?:{_CLAUSE_BREAK.pattern})(?:(?:and|but|so)\s+)?|\s+(?:because|so)\s+", re.I,
 )
 
 
-def _is_open_response(text: str) -> bool:
+def _is_open_response(text: str, item_title: str) -> bool:
     if text.casefold() == "no":
         return True
     # In a longer reply, an initial "no" needs a status of its own.
     text = re.sub(r"^no[,!.;:]\s*", "", text, flags=re.I)
+    if awaiting := _AWAITING_REPLY.fullmatch(text):
+        return awaiting["generic"] is not None or bool(_LANDLORD_ITEM.search(item_title))
     first, *later = _RESPONSE_CLAUSE_BREAK.split(text)
     if _OPEN_RESPONSE.fullmatch(first.strip()):
         return True
@@ -262,7 +274,7 @@ def reply_for_turn(ctx: TurnContext) -> str | None:
     text = re.sub(r"^(?:please\s+|(?:can|could|would) you\s+)", "", text, flags=re.I)
     add, listing, edit = _ADD.fullmatch(text), _LIST.fullmatch(text), _EDIT.fullmatch(text)
     response_to = _REMINDER_QUOTE.fullmatch(ctx.reply_target_text or "")
-    if response_to and not _is_open_response(text):
+    if response_to and not _is_open_response(text, response_to["title"]):
         response_to = None
     if not (ctx.user_id or "").strip():
         return "I need to know who's asking to access open items." if add or listing or edit or response_to else None
@@ -293,7 +305,8 @@ def reply_for_turn(ctx: TurnContext) -> str | None:
         separated = next((m for m in starts if value[:m.start()].endswith(",")), None)
         start = separated or starts[0]
         prefix = value[:start.start()].strip()
-        descriptive = _ITEM_CLAUSE.search(prefix)
+        # The standalone "start" alternative also matches a trailing "set to start with".
+        descriptive = _ITEM_CLAUSE.search(_SET_DISCOURSE_SUFFIX.sub("", prefix))
         if timed and not separated and descriptive:
             return "When should I remind you? Put a comma before the reminder time."
         candidate = value[start.end():]
@@ -301,7 +314,7 @@ def reply_for_turn(ctx: TurnContext) -> str | None:
         if timed or (
             (separated or (add["follow_up"] and not descriptive))
             and not candidate.casefold().startswith(("by ", "for ", "until "))
-            and not (descriptive and candidate.casefold().startswith("at "))
+            and not (descriptive and candidate.casefold().startswith("at ") and not (separated and _EXPLICIT_DAY.search(candidate)))
         ):
             subject, phrase = prefix.rstrip(",").rstrip(), candidate
 
