@@ -88,8 +88,7 @@ class PageControls(HTMLParser):
                 self._note_control(fields.get("value") or "", submit=submit)
             elif self._form is not None and tag == "input" and field_type != "reset":
                 self._form.add("input")
-            target = fields.get("id") or ""
-            if "disabled" not in fields and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", target):
+            if "disabled" not in fields and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", target := fields.get("id") or ""):
                 label = fields.get("aria-label") or fields.get("name") or target
                 self.targets.append(f"{tag} {field_type} {label[:80]} (use ID {target})")
         elif tag == "form":

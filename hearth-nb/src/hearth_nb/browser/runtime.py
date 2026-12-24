@@ -72,12 +72,11 @@ async def close_browser_turn_session() -> None:
     _BROWSER_SCOPE.set(None)
     if session is None:
         return
-    for key, (held, timer) in tuple(_HELD.items()):
-        if held is session:
-            if not (scope and scope.handoff):
-                return
-            timer.cancel()
-            del _HELD[key]
+    for key in [key for key, (held, _) in _HELD.items() if held is session]:
+        if not (scope and scope.handoff):
+            return
+        _, timer = _HELD.pop(key)
+        timer.cancel()
     close = getattr(session, "close", None)
     if close is not None:
         maybe = close()

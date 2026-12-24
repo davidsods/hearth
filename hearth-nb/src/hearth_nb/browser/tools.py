@@ -244,11 +244,9 @@ async def _execute_page_tool(
 
         body, link_count = None, 0
         if tool == "browser_read":
-            reading = sanitize_document_text(state.text)
-            targets = PageControls(state.html).targets if scope.actions_enabled else []
-            if targets:
-                raw_text = reading = reading + "\n\nControls:\n" + "\n".join(targets[:8])
-            body, link_count = _list_page_links(state, scope, text=reading)
+            if targets := (PageControls(state.html).targets if scope.actions_enabled else []):
+                raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + "\n".join(targets[:8])
+            body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))
         if body is None:
             body = wrap_browser_page_for_tool(state.url, raw_text)
         opened_prefix = ""

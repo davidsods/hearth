@@ -312,6 +312,21 @@ def test_recovery_reopens_the_exact_url_without_exposing_the_query(monkeypatch):
     assert all("fixture-private" not in msg["content"] for msg in exchanges[-1] if msg["role"] == "tool")
 
 
+@pytest.mark.parametrize("with_control", [False, True])
+def test_read_scrubs_queries_and_keeps_controls_on_linked_pages(monkeypatch, with_control):
+    html = FIRST_PAGE + f"<p>Catalog URL: {HOME}?view=fixture-only</p>"
+    if with_control:
+        html += f'<input type="checkbox" id="alerts" aria-label="Alerts {HOME}?view=save_preference">'
+    _, _, exchanges, _ = run_turn(monkeypatch, BrowserFixture({HOME: html}), [
+        opening(HOME), READ, "I read the catalog.",
+    ])
+    reading = next(msg["content"] for msg in exchanges[-1] if msg.get("name") == "browser_read")
+    assert f"Catalog URL: {HOME}" in reading and "?view=" not in reading
+    assert f"- Silver: {FIRST}" in reading
+    assert ("Controls:\n" in reading) is with_control
+    assert ("use ID alerts" in reading) is with_control
+
+
 @pytest.mark.parametrize("recovery_fails", [False, True], ids=["restored", "unavailable"])
 def test_read_recovers_a_lost_query_page(monkeypatch, recovery_fails):
     display_url = "https://browser.example/catalog"

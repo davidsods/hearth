@@ -21,6 +21,7 @@ from hearth_nb.voice.telegram_voice import (
     VOICE_UNREADABLE_REPLY,
     prepare_voice_turn,
 )
+from test_nb_voice_telegram import _clear_nanobot_webui_import  # noqa: E402,F401
 
 VOICE_FIXTURES = Path(__file__).resolve().parents[2] / "evals/fixtures/voice"
 SPEECH_FIXTURE = VOICE_FIXTURES / "two_plus_two.ogg"

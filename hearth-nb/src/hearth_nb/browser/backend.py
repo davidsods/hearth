@@ -268,9 +268,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         completed = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts}) is True
         if completed and self.page:
             with suppress(Exception):
-                text = await self._page.inner_text("body")
-                self.page = replace(self.page, text=cap_browser_visible_text(text or visible_text_from_html(self.page.html)),
-                                    links=await self._capture_links())
+                text = await self._page.inner_text("body") or visible_text_from_html(self.page.html)
+                self.page = replace(self.page, text=cap_browser_visible_text(text), links=await self._capture_links())
         return completed
 
     async def action_snapshot(self, target: str):
@@ -296,9 +295,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
         from hearth_nb.egress_proxy_client import browser_action_proxy
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
-        if (not facts or kind == "submit" or facts["tag"] == "a"
-                or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision)
-                or page_barrier(facts["page"], facts["html"], visible_text_from_html(facts["html"]))):
+        if not facts or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision):
+            return False
+        if kind == "submit" or facts["tag"] == "a" or page_barrier(
+            facts["page"], facts["html"], visible_text_from_html(facts["html"])
+        ):
             return False
         destination = facts["form"][0] if facts["form"] else facts["href"] or facts["page"]
         host, parsed = _page_host(destination), urlparse(destination)
@@ -514,8 +515,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 if scope.actions_enabled and response.status in {401, 407}:
                     return scope.stop(current, SIGN_IN)
                 if scope.actions_enabled and response.status in {403, 429}:
-                    text = await self._page.inner_text("body")
-                    if step := page_barrier(current, await self._page.content(), text):
+                    if step := page_barrier(current, await self._page.content(), await self._page.inner_text("body")):
                         return scope.stop(current, step)
                 if not scope.note_redirect_chain(_redirect_chain_urls(response)) or response.status >= 400:
                     return page_fetch_failed_tool_message(url)

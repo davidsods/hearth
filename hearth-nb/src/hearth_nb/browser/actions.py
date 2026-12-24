@@ -142,20 +142,22 @@ def _page_host(url: str) -> str:
     return parsed.hostname
 
 
-def _action_barrier(kind: ActionKind, element: ElementSnapshot | None) -> str:
+def _action_barrier(kind: ActionKind, element: ElementSnapshot | None, page: Any) -> str:
+    if page and (step := page_barrier(page.url, page.html, page.text)):
+        return step
     if element:
         attrs = dict(element.attrs)
         identity = " ".join(attrs.get(key, "") for key in ("type", "name", "id", "autocomplete", "aria-label"))
         destination = element.form.action_url if element.form else element.navigation_url or ""
         if step := control_barrier(f"{element.target} {identity} {element.label}") or navigation_barrier(destination, final=False):
             return step
+        if kind == "click" and element.tag == "a" and element.navigation_url:
+            return navigation_barrier(element.navigation_url, element.label) or ACTION_LINK
         field_type = attrs.get("type", "").lower()
-        if kind == "click":
-            if element.tag == "a" and element.navigation_url:
-                return navigation_barrier(element.navigation_url, element.label) or ACTION_LINK
-            if element.form and (field_type in {"submit", "image"}
-                                 or element.tag == "button" and field_type not in {"button", "reset"}):
-                return SUBMIT
+        if kind == "click" and element.form and (
+            field_type in {"submit", "image"} or element.tag == "button" and field_type not in {"button", "reset"}
+        ):
+            return SUBMIT
     return SUBMIT if kind == "submit" else ""
 
 
@@ -170,10 +172,10 @@ async def execute_claimed_action(store, approval_id: str, key: tuple[str, str], 
             if nb_browser_actions_enabled() and (kind == "submit" or plan.get("link")):
                 return (message := manual_handoff(plan["snapshot"]["url"], SUBMIT if kind == "submit" else ACTION_LINK))
             live = await session.action_snapshot(args["target"]) if session and nb_browser_actions_enabled() else None
-            page = getattr(session, "page", None)
-            if live and asdict(live) == plan["snapshot"] and nb_browser_actions_enabled() and (element := live.find(args["target"])):
-                step = (page_barrier(page.url, page.html, page.text) if page else "") or _action_barrier(kind, element)
-                if step:
+            if live and asdict(live) == plan["snapshot"] and nb_browser_actions_enabled():
+                if not (element := live.find(args["target"])):
+                    return message
+                if step := _action_barrier(kind, element, getattr(session, "page", None)):
                     return (message := manual_handoff(live.url, step, origin_only=kind == "fill"))
                 message = "TOOL_ERROR: Browser action completion could not be verified."
                 if (outcome := await session.perform_action(kind, args, live)) is False:
@@ -250,11 +252,9 @@ class _BrowserActionTool(Tool):
         element = snapshot.find(target) if snapshot is not None else None
         page_state = getattr(session, "page", None)
         url = snapshot.url if snapshot else page_state.url if page_state else scope.last_page if scope else ""
-        if nb_browser_actions_enabled() and gate is not None:
-            step = page_barrier(page_state.url, page_state.html, page_state.text) if page_state else ""
-            if step := step or _action_barrier(self.kind, element):
-                handoff = scope.stop if scope else manual_handoff
-                return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
+        if gate is not None and nb_browser_actions_enabled() and (step := _action_barrier(self.kind, element, page_state)):
+            handoff = scope.stop if scope else manual_handoff
+            return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
         attrs = dict(element.attrs) if element else {}
         if scope and scope.actions_enabled and scope.edit_target_named(self.kind):
             key = scope.local_edit_key(url, self.kind, target, args.get("value"))
