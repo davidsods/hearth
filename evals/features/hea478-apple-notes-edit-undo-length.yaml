@@ -9,6 +9,8 @@ cases:
     metadata:
       source: HEA-478
       area: multi-turn
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
       flag: HEARTH_NB_APPLE_NOTES_EDIT_ENABLED
       HEARTH_NB_APPLE_NOTES_WRITE_ENABLED: "1"
       HEARTH_NB_APPLE_NOTES_ENABLED: "1"
