@@ -154,17 +154,17 @@ def test_text_reshow_preserves_receipts_while_updating_keyboard_id(
 
 
 def test_callback_reshow_gets_a_keyboard(send_setup, telegram_turn, monkeypatch):
-    """Fails on main, where a stale button reprints the prompt without its keyboard."""
+    """A callback for the current approval can reshow it from an unbound message."""
     _, gate, draft = send_setup
     turn, sent = telegram_turn
     monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
 
     async def run():
-        old = await draft("superseded draft")
+        await draft("superseded draft")
         await turn(1, "show draft")
         (stale,) = sent
         current = await draft()
-        await turn(101, reply_to=stale, callback=f"yes:{old.action_id}")
+        await turn(101, reply_to=stale, callback=f"yes:{current.action_id}")
         assert not recording_backend().attempts
         reprint = sent[-1]
         assert gate.get_pending(CHAT_ID).payload["send_confirm_message_ids"] == [reprint.message_id]
@@ -211,7 +211,7 @@ def test_reshow_does_not_bind_identical_replacement(
 
         assert len(sent) == 2
         reprint = sent[-1]
-        assert reprint.text == current.payload["confirm_prompt"]
+        assert reprint.text == telegram._APPROVAL_CHANGED_MESSAGE
         assert reprint.reply_markup is None
         replacement = gate.get_pending(CHAT_ID)
         assert replacement.action_id != current.action_id
@@ -248,14 +248,11 @@ def test_pending_prompt_does_not_bind_replacement_after_rendering(send_setup, te
             patch.setattr(approval_prompt, "deliver_pending_gate_confirm", replace_after_render)
             await turn(1, "show draft")
 
-        (reprint,) = sent
-        assert reprint.text == current.payload["confirm_prompt"]
-        assert reprint.reply_markup is None
+        assert not sent
         replacement = gate.get_pending(CHAT_ID)
         assert replacement.action_id != current.action_id
         assert not replacement.confirm_shown
         assert not replacement.payload.get("send_confirm_message_ids")
-        await turn(101, reply_to=reprint)
         assert not recording_backend().attempts
 
     asyncio.run(run())

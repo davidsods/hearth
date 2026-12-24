@@ -54,12 +54,14 @@ from hearth_nb.app import (
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.approvals import (
-    ApprovalGate, PendingAction, SendApprovalReshow, _BrowserCallbackRefusal, _FORGED_MESSAGE, _TELEGRAM_CALLBACK_PROOF,
-    _TELEGRAM_REPLY_IDS, _TELEGRAM_VOICE_REPLY, pending_approval_owner_user_id, resolve_approval_reply,
+    ApprovalGate, ApprovalReshow, PendingAction, SendApprovalReshow,
+    _APPROVAL_CHANGED_MESSAGE, _BrowserCallbackRefusal, _FORGED_MESSAGE, _TELEGRAM_CALLBACK_PROOF,
+    _TELEGRAM_REPLY_IDS, _TELEGRAM_VOICE_REPLY, capture_approval_requests, pending_approval_owner_user_id,
+    resolve_approval_reply,
 )
 from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
 from hearth_nb.flags import nb_browser_actions_enabled
-from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
+from hearth_nb.channels.telegram_approvals import approval_buttons_for_pending, approval_gate_for
 from hearth_nb.channels.telegram_confirm import (
     LEGACY_CALLBACK_ANSWER,
     approval_button_rows,
@@ -267,8 +269,11 @@ _TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextva
     "hearth_telegram_delivery_gate",
     default=None,
 )
-# HEA-351: (approval_id, message_id) for calendar confirm chunks sent this turn.
-_CALENDAR_CONFIRM_IDS: contextvars.ContextVar[list[tuple[str, int]] | None] = contextvars.ContextVar(
+_PREVIEW_APPROVAL_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "hearth_preview_approval_id", default="",
+)
+# HEA-351: the turn's stored prompt and receipts for chunks containing it.
+_CALENDAR_CONFIRM_IDS: contextvars.ContextVar[tuple[str, list[int]] | None] = contextvars.ContextVar(
     "hearth_calendar_confirm_ids",
     default=None,
 )
@@ -277,16 +282,6 @@ _CALENDAR_CONFIRM_CHUNKS: contextvars.ContextVar[list[tuple[str, int | None, boo
     "hearth_calendar_confirm_chunks",
     default=None,
 )
-
-
-def _collect_calendar_confirm_chunk(ids: list[tuple[str, int]], gate: ApprovalGate, chat_id: int, text: str, message_id: int) -> None:
-    """A chunk binds only if it holds the full stored prompt (keyboard reshows keep ``confirm_message_id``)."""
-    pending = gate.get_pending(str(chat_id))
-    if pending is None or pending.action_type not in CALENDAR_APPROVAL_TOOLS or not pending.action_id:
-        return
-    prompt = str(pending.payload.get("confirm_prompt") or "").strip()
-    if prompt and prompt in text:
-        ids.append((str(pending.action_id), message_id))
 
 
 async def _send_recording_calendar_confirms(
@@ -300,9 +295,12 @@ async def _send_recording_calendar_confirms(
 ) -> list[int] | None:
     """Return HEA-351 receipts and save any keyboard-free targets for typed replies."""
     gate = _TELEGRAM_DELIVERY_GATE.get()
+    if pending is not None and pending.action_id != approval_id:
+        pending = None
+    confirm_prompt = str(pending.payload.get("confirm_prompt") or "").strip() if pending else ""
+    shows_prompt = bool(confirm_prompt and confirm_prompt in msg.content)
     if pending and pending.action_type == APPLE_NOTES_WRITE_ACTION:
         fallback = msg.buttons if msg.buttons and not getattr(getattr(channel, "config", None), "inline_keyboards", True) else None
-        shows_prompt = (prompt := pending.payload.get("confirm_prompt")) and prompt in msg.content
         fits = not shows_prompt or notes_approval_fits(msg.content, fallback)
         if not fits or not (shows_prompt or pending.payload.get("confirm_delivered_at")):
             if not fits and gate is not None and not pending.payload.get("confirm_delivered_at"):
@@ -310,22 +308,28 @@ async def _send_recording_calendar_confirms(
                     store.claim_for_deny(pending.action_id, chat_id=msg.chat_id, user_id=user_id)
             await channel.send(replace(msg, content=msg.content if fits else PREVIEW_UNAVAILABLE, buttons=None))
             return None
+    stored_prompt = ""
     prompt = ""
     if (
         gate is not None
         and pending is not None
-        and pending.action_id == approval_id
         and pending.action_type in CALENDAR_APPROVAL_TOOLS
         and pending_approval_owner_user_id(pending) == user_id
     ):
-        prompt = msg.content.strip() if reshow else str(pending.payload.get("confirm_prompt") or "").strip()
+        stored_prompt = confirm_prompt
+        prompt = msg.content.strip() if reshow else stored_prompt
     chunks: list[tuple[str, int | None, bool]] | None = [] if prompt and prompt in msg.content else None
     chunks_token = _CALENDAR_CONFIRM_CHUNKS.set(chunks)
-    receipts: list[tuple[str, int]] = []
-    receipts_token = _CALENDAR_CONFIRM_IDS.set(receipts)
+    receipts: list[int] = []
+    receipts_token = _CALENDAR_CONFIRM_IDS.set((stored_prompt, receipts) if stored_prompt else None)
+    preview_id = approval_id if pending is not None and (
+        shows_prompt or msg.buttons or reshow or isinstance(msg.content, ApprovalReshow)
+    ) else ""
+    preview_token = _PREVIEW_APPROVAL_ID.set(preview_id)
     try:
         await channel.send(msg)
     finally:
+        _PREVIEW_APPROVAL_ID.reset(preview_token)
         _CALENDAR_CONFIRM_CHUNKS.reset(chunks_token)
         _CALENDAR_CONFIRM_IDS.reset(receipts_token)
     if gate is not None and chunks and not any(keyboard for _, _, keyboard in chunks):
@@ -341,7 +345,7 @@ async def _send_recording_calendar_confirms(
                 )
             except Exception:
                 logger.exception("calendar typed reply receipt skipped")
-    return [mid for aid, mid in receipts if aid and aid == approval_id]
+    return receipts
 
 
 def _calendar_typed_reply_targets(
@@ -440,6 +444,7 @@ class _SendConfirmDelivery:
     seen: int = 0
     expected_chunks: tuple[tuple[str, bool], ...] | None = None
     sections: tuple[str, ...] = ()
+    send_approval: bool = False
 
     @classmethod
     def for_content(
@@ -448,7 +453,9 @@ class _SendConfirmDelivery:
     ) -> _SendConfirmDelivery:
         if send_approval:
             sections, chunks = _send_prompt_chunks(content, prompt)
-            return cls(approval_id, user_id, None, buttons, expected_chunks=chunks, sections=sections)
+            return cls(
+                approval_id, user_id, None, buttons, expected_chunks=chunks, sections=sections, send_approval=True,
+            )
 
         # Browser approvals retain their existing prompt matching.
         lines = [line.strip() for line in prompt.splitlines() if line.strip()]
@@ -573,10 +580,10 @@ class HearthTelegramChannel(TelegramChannel):
         gate = _TELEGRAM_DELIVERY_GATE.get()
         reprint = isinstance(msg.content, SendApprovalReshow)
         approval_id = msg.content.approval_id if reprint else msg.metadata.get("send_confirm_approval_id")
-        pending = gate.get_pending(msg.chat_id) if gate is not None and approval_id else None
+        pending = gate.get_pending_by_id(msg.chat_id, approval_id) if gate is not None and approval_id else None
         prompt = (
             str(pending.payload.get("confirm_prompt") or "").strip()
-            if pending is not None and pending.action_id == approval_id
+            if pending is not None
             else ""
         )
         send_approval = reprint or pending is None or pending.action_type == "send_outbound_message"
@@ -638,12 +645,17 @@ class HearthTelegramChannel(TelegramChannel):
     ) -> None:
         send_confirm = _SEND_CONFIRM_DELIVERY.get()
         gate = _TELEGRAM_DELIVERY_GATE.get()
+        preview_id = _PREVIEW_APPROVAL_ID.get()
+        if send_confirm is not None and send_confirm.send_approval:
+            preview_id = send_confirm.approval_id
+        preview_gate = (gate or approval_gate_for(self._settings)) if preview_id else None
         closes_prompt = False
         if send_confirm is not None:
             closes_prompt = send_confirm.closes_prompt(text)
-            if closes_prompt and send_confirm.expected_chunks is not None:
-                pending = gate.get_pending(str(chat_id)) if gate is not None else None
-                closes_prompt = pending is not None and pending.action_id == send_confirm.approval_id
+            if closes_prompt:
+                closes_prompt = gate is not None and gate.get_pending_by_id(
+                    str(chat_id), send_confirm.approval_id,
+                ) is not None
             # Place the keyboard on the closing chunk.
             if closes_prompt and send_confirm.buttons:
                 reply_markup = reply_markup or self._build_keyboard(send_confirm.buttons)
@@ -660,8 +672,17 @@ class HearthTelegramChannel(TelegramChannel):
         )
         if (_LITERAL_SHORTCUT_CONFIRM.get() or draft_id) and not render_as_blockquote:
             app = self._require_app()
+            send_message = app.bot.send_message
+            if preview_gate is not None:
+                async def send_current_preview(**kwargs):
+                    # Readiness and retry waits can outlive the preview's pending row.
+                    if preview_gate.get_pending_by_id(str(chat_id), preview_id) is None:
+                        return None
+                    return await app.bot.send_message(**kwargs)
+
+                send_message = send_current_preview
             sent = await self._call_with_retry(
-                app.bot.send_message,
+                send_message,
                 chat_id=chat_id,
                 text=text,
                 reply_parameters=reply_params,
@@ -669,13 +690,13 @@ class HearthTelegramChannel(TelegramChannel):
                 **(thread_kwargs or {}),
             )
             message_id = getattr(sent, "message_id", None)
-            calendar_ids = _CALENDAR_CONFIRM_IDS.get()
-            if (calendar_ids is not None and gate is not None and type(message_id) is int and message_id > 0
-                    and "Reply **yes" in text):
-                try:
-                    _collect_calendar_confirm_chunk(calendar_ids, gate, chat_id, text, message_id)
-                except Exception:
-                    logger.exception("calendar confirm receipt skipped")
+            if message_id is None:
+                return
+            calendar_receipt = _CALENDAR_CONFIRM_IDS.get()
+            if calendar_receipt is not None and type(message_id) is int and message_id > 0:
+                stored_prompt, receipts = calendar_receipt
+                if "Reply **yes" in text and stored_prompt in text:
+                    receipts.append(message_id)
             calendar_chunks = _CALENDAR_CONFIRM_CHUNKS.get()
             if calendar_chunks is not None:
                 calendar_chunks.append((text, message_id, reply_markup is not None))
@@ -686,7 +707,7 @@ class HearthTelegramChannel(TelegramChannel):
             # Only a closing chunk is a reply target and completes delivery.
             if (
                 closes_prompt and send_confirm is not None
-                and gate is not None and message_id is not None
+                and gate is not None
             ):
                 if not gate.mark_confirm_delivered(
                     send_confirm.approval_id,
@@ -698,6 +719,8 @@ class HearthTelegramChannel(TelegramChannel):
             self._store_confirm_message_from_send(
                 chat_id=chat_id, message_id=message_id, reply_markup=reply_markup
             )
+            return
+        if preview_gate is not None and preview_gate.get_pending_by_id(str(chat_id), preview_id) is None:
             return
         await super()._send_text(
             chat_id,
@@ -891,14 +914,19 @@ class HearthTelegramChannel(TelegramChannel):
                     with contextlib.suppress(TelegramError):
                         await query.answer()
                 reply = await resolve_approval_reply(reply)
-                reprint_id = reply.approval_id if isinstance(reply, SendApprovalReshow) else None
+                pending = gate.get_pending_by_id(str(chat_id), approval_id)
+                if isinstance(reply, ApprovalReshow) and (
+                    reply.approval_id != approval_id or pending is None
+                ):
+                    reply = _APPROVAL_CHANGED_MESSAGE
+                    pending = None
                 gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
                 try:
                     outbound = OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
-                    await _send_recording_calendar_confirms(self, outbound, "", pending=gate.get_pending(str(chat_id)))
+                    await _send_recording_calendar_confirms(self, outbound, approval_id, pending=pending)
                 finally:
                     _TELEGRAM_DELIVERY_GATE.reset(gate_token)
-                if (matches_receipt and reprint_id != approval_id and reply != _FORGED_MESSAGE
+                if (matches_receipt and not isinstance(reply, SendApprovalReshow) and reply != _FORGED_MESSAGE
                         and not isinstance(reply, _BrowserCallbackRefusal)):
                     with contextlib.suppress(BadRequest):
                         await query.edit_message_reply_markup(reply_markup=None)
@@ -1612,7 +1640,6 @@ async def _deliver_turn_body(
     prior_messages: list[tuple[str, str]] | None,
 ) -> None:
     from hearth_nb.approvals import (
-        _APPROVAL_CHANGED_MESSAGE,
         _shortcut_confirm_reply,
         parse_bound_confirmation,
     )
@@ -1621,6 +1648,7 @@ async def _deliver_turn_body(
     uncertain_confirmation = meta.get("voice_low_confidence") and confirmation is not None
     # chat() checks approvals again, even if there is no pending approval here.
     pending_before = getattr(gate, "get_pending", lambda _: None)(chat_id)
+    initial_approval_id = pending_before.action_id if pending_before else ""
     send_pending = pending_before is not None and pending_before.action_type == "send_outbound_message"
     forwarded = meta.get("telegram_forwarded")
     forwarded_approval = forwarded and confirmation is not None
@@ -1641,6 +1669,7 @@ async def _deliver_turn_body(
             )
         )
         decision: str | None = None
+        redraft_id = ""
         try:
             if forwarded_approval or (browser_reply and uncertain_confirmation):
                 if pending_before is not None:
@@ -1651,13 +1680,16 @@ async def _deliver_turn_body(
                 if uncertain_confirmation:
                     decision = _shortcut_confirm_reply(pending_before)
                 else:
-                    decision = await redraft_pending_send_from_edit(
-                        message.content,
-                        pending=pending_before,
-                        approval_gate=gate,
-                        chat_id=chat_id,
-                        acting_user_id=approval_user_id,
-                    )
+                    with capture_approval_requests(gate, chat_id) as requests:
+                        decision = await redraft_pending_send_from_edit(
+                            message.content,
+                            pending=pending_before,
+                            approval_gate=gate,
+                            chat_id=chat_id,
+                            acting_user_id=approval_user_id,
+                        )
+                    if requests:
+                        redraft_id = requests[-1]
             if decision is None and not forwarded_approval:
                 if pending_before is None and not browser_reply:
                     if confirmation is not None and not uncertain_confirmation:
@@ -1675,6 +1707,17 @@ async def _deliver_turn_body(
         finally:
             set_reminder_turn_context(None)
         if decision:
+            confirm_approval_id = redraft_id or initial_approval_id
+            pending_for_confirm = (
+                gate.get_pending_by_id(chat_id, confirm_approval_id)
+                if confirm_approval_id and decision != _APPROVAL_CHANGED_MESSAGE else None
+            )
+            if (
+                isinstance(decision, ApprovalReshow)
+                and (decision.approval_id != confirm_approval_id or pending_for_confirm is None)
+            ) or (redraft_id and pending_for_confirm is None):
+                decision = _APPROVAL_CHANGED_MESSAGE
+                pending_for_confirm = None
             approval_changed = decision == _APPROVAL_CHANGED_MESSAGE
             if (
                 not approval_changed
@@ -1684,11 +1727,7 @@ async def _deliver_turn_body(
                 from hearth_nb.tools.shortcuts import present_shortcut_user_decision
 
                 decision = present_shortcut_user_decision(decision)
-            pending_for_confirm = None if approval_changed else gate.get_pending(chat_id)
-            buttons = None if approval_changed else approval_reply_buttons(gate, chat_id)
-            confirm_approval_id = (
-                str(pending_for_confirm.action_id) if pending_for_confirm else ""
-            )
+            buttons = approval_buttons_for_pending(pending_for_confirm)
             send_confirm = isinstance(decision, SendApprovalReshow) or (
                 pending_for_confirm is not None
                 and pending_for_confirm.action_type in BROWSER_APPROVAL_TOOLS | {"send_outbound_message"}
@@ -1721,7 +1760,7 @@ async def _deliver_turn_body(
                 return
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-            if calendar_ids is not None and not forwarded and not send_confirm and not approval_changed:
+            if pending_for_confirm is not None and calendar_ids is not None and not forwarded and not send_confirm:
                 mark_confirm_delivered_after_send(
                     gate,
                     chat_id,
@@ -1755,6 +1794,7 @@ async def _deliver_turn_body(
         await progress.start()
     progress_token = bind_telegram_turn_progress(progress) if progress is not None else None
     meta = dict(message.metadata or {})
+    requested_approval_id = ""
     approval_scope = contextlib.ExitStack()
     try:
         from hearth_nb.integrity_hook import TurnIntegrityState
@@ -1795,20 +1835,23 @@ async def _deliver_turn_body(
             from hearth_nb.send_turn import media_caption_turn
 
             approval_scope.enter_context(media_caption_turn())
-        reply = await chat(
-            message.content,
-            settings=settings,
-            chat_id=chat_id,
-            channel_deliveries=deliveries,
-            trace_channel="telegram",
-            approval_gate=gate,
-            source_message_id=source_message_id,
-            reply_target_text=reply_target_text,
-            integrity_state=integrity_state,
-            prior_messages=prior_messages,
-            user_id=approval_user_id,
-            prefetch_eligible=telegram_prefetch_eligible(message),
-        )
+        with capture_approval_requests(gate, chat_id) as requests:
+            reply = await chat(
+                message.content,
+                settings=settings,
+                chat_id=chat_id,
+                channel_deliveries=deliveries,
+                trace_channel="telegram",
+                approval_gate=gate,
+                source_message_id=source_message_id,
+                reply_target_text=reply_target_text,
+                integrity_state=integrity_state,
+                prior_messages=prior_messages,
+                user_id=approval_user_id,
+                prefetch_eligible=telegram_prefetch_eligible(message),
+            )
+        if requests:
+            requested_approval_id = requests[-1]
     except Exception:
         logger.exception("telegram turn failed")
         reply = "Sorry, I could not complete that turn."
@@ -1821,15 +1864,22 @@ async def _deliver_turn_body(
     from hearth_nb.approval_prompt import deliver_pending_gate_confirm
     from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-    pending_for_confirm = gate.get_pending(chat_id)
-    if not isinstance(reply, SendApprovalReshow):
-        reply = deliver_pending_gate_confirm(gate, chat_id, reply or "", pending_for_confirm)
+    confirm_approval_id = requested_approval_id or (
+        initial_approval_id if isinstance(reply, ApprovalReshow) else ""
+    )
+    pending_for_confirm = (
+        gate.get_pending_by_id(chat_id, confirm_approval_id) if confirm_approval_id else None
+    )
+    if (
+        isinstance(reply, ApprovalReshow)
+        and (reply.approval_id != confirm_approval_id or pending_for_confirm is None)
+    ) or (requested_approval_id and pending_for_confirm is None):
+        pending_for_confirm = None
+        reply = _APPROVAL_CHANGED_MESSAGE
+    elif not isinstance(reply, SendApprovalReshow):
+        reply = deliver_pending_gate_confirm(reply or "", pending_for_confirm)
     if not reply:
         return
-    confirm_approval_id = (
-        reply.approval_id if isinstance(reply, SendApprovalReshow)
-        else pending_for_confirm.action_id if pending_for_confirm else ""
-    )
     send_confirm = isinstance(reply, SendApprovalReshow) or (
         pending_for_confirm is not None
         and pending_for_confirm.action_type in BROWSER_APPROVAL_TOOLS | {"send_outbound_message"}
@@ -1840,6 +1890,7 @@ async def _deliver_turn_body(
 
         reply = low_confidence_prefix(heard) + reply
     # ``chat`` returns only after HearthIntegrityHook.finalize_content.
+    buttons = approval_buttons_for_pending(pending_for_confirm)
     try:
         calendar_ids = await _send_recording_calendar_confirms(
             channel,
@@ -1847,7 +1898,7 @@ async def _deliver_turn_body(
                 channel="telegram",
                 chat_id=chat_id,
                 content=reply,
-                buttons=approval_reply_buttons(gate, chat_id),
+                buttons=buttons,
                 metadata={"send_confirm_approval_id": confirm_approval_id}
                 if send_confirm else {},
             ),
@@ -1858,14 +1909,17 @@ async def _deliver_turn_body(
     except Exception:
         logger.exception("telegram turn reply send failed")
         return
-    if calendar_ids is not None and approval_user_id and not forwarded and not send_confirm:
+    if (
+        pending_for_confirm is not None and calendar_ids is not None
+        and approval_user_id and not forwarded and not send_confirm
+    ):
         mark_confirm_delivered_after_send(
             gate,
             chat_id,
             confirm_approval_id,
             user_id=approval_user_id,
             sent_text=reply,
-            buttons=approval_reply_buttons(gate, chat_id),
+            buttons=buttons,
             message_ids=calendar_ids,
         )
 
