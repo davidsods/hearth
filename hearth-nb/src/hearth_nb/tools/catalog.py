@@ -50,6 +50,9 @@ _NOTEBOOK_TOOLS = frozenset({
     "remember_person",
     "recall_person",
     "forget_person",
+    "review_memory",
+    "forget_memory",
+    "correct_memory",
 })
 
 
@@ -270,6 +273,9 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "disabled",
         "Forget saved person when HEARTH_NB_NOTES_ENABLED (approval-gated).",
     ),
+    ToolCatalogEntry("review_memory", "disabled", "Numbered view of saved preferences, people and notes when HEARTH_NB_NOTES_ENABLED."),
+    ToolCatalogEntry("forget_memory", "disabled", "Forget one remembered item when HEARTH_NB_NOTES_ENABLED (approval-gated)."),
+    ToolCatalogEntry("correct_memory", "disabled", "Change one remembered item when HEARTH_NB_NOTES_ENABLED (approval-gated)."),
     ToolCatalogEntry("add_to_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),
     ToolCatalogEntry("remove_from_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),
     ToolCatalogEntry("read_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),

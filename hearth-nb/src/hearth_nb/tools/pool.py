@@ -99,6 +99,9 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(scheduled_task_tools())
     if nb_notes_enabled():
         tools.extend(notebook_tools())
+        from hearth_nb.tools.memory_review import memory_review_tools
+
+        tools.extend(memory_review_tools())
     if nb_lists_enabled():
         tools.extend(named_list_tools())
     from hearth_nb.send.flags import nb_send_enabled
