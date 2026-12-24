@@ -13,7 +13,14 @@ from typing import Literal
 ToolImplementationStatus = Literal["real", "stub", "disabled"]
 
 _REMINDER_TOOLS = frozenset(
-    {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
+    {
+        "add_reminder",
+        "list_reminders",
+        "update_reminder",
+        "cancel_reminder",
+        "complete_reminder",
+        "snooze_reminder",
+    }
 )
 _CALENDAR_READ_TOOLS = frozenset({"list_calendar_events"})
 _CALENDAR_WRITE_TOOLS = frozenset({"create_event", "update_event"})
@@ -174,6 +181,11 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "complete_reminder",
         "disabled",
         "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "snooze_reminder",
+        "disabled",
+        "Snooze a reminder that just fired when HEARTH_NB_REMINDERS_ENABLED.",
     ),
     ToolCatalogEntry(
         "list_shortcuts",

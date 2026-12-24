@@ -5,7 +5,14 @@ from __future__ import annotations
 import re
 
 REMINDER_TOOL_NAMES = frozenset(
-    {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
+    {
+        "add_reminder",
+        "list_reminders",
+        "update_reminder",
+        "cancel_reminder",
+        "complete_reminder",
+        "snooze_reminder",
+    }
 )
 
 _REMIND_ME_CREATE = re.compile(r"^\s*(?:please\s+)?remind\s+me\b", re.IGNORECASE)
@@ -142,9 +149,10 @@ def reminder_tool_allowlist(user_text: str) -> frozenset[str]:
         return frozenset({"complete_reminder", "list_reminders"})
     if "cancel" in low or "delete" in low or "remove" in low:
         return frozenset({"cancel_reminder", "list_reminders"})
+    if "snooze" in low:
+        return frozenset({"snooze_reminder", "list_reminders"})
     if (
         "change" in low
-        or "snooze" in low
         or "update" in low
         or "reschedule" in low
         or "move" in low
