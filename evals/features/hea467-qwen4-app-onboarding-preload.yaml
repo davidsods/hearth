@@ -1,0 +1,24 @@
+# HEA-467 Part 1 is Telegram CLI startup preload. This hermetic Telegram turn
+# names the ticket so CI can run a feature case; preload timing is covered by
+# hearth-nb/tests/test_hea467_startup.py.
+name: hea467-qwen4-app-onboarding-preload
+cases:
+  - name: telegram-why-still-answers-after-startup
+    inputs:
+      prompt: "/why"
+      preturns:
+        - "What can you help me with?"
+    metadata:
+      source: HEA-467
+      area: multi-turn
+      channel: telegram
+      flag: HEARTH_NB_WHY_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "generic model response"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Reply handler: capabilities_help"]
