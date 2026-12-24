@@ -1,4 +1,4 @@
-# HEA-472 hermetic smoke for the existing Nanbeige default. The Swift
+# HEA-472 hermetic smoke for the current Qwen 4 default. The Swift
 # InstallStateTests cover Qwen selection, preflight, and the pull allowlist.
 name: hea472-qwen-onboarding
 cases:
@@ -14,4 +14,4 @@ cases:
       mock_reply: "Paris."
     evaluators:
       - OllamaProviderRequestCheck:
-          expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"
+          expect_model: "qwen4:35b-a3b"
