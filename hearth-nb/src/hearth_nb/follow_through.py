@@ -36,20 +36,28 @@ _LIST = re.compile(
     r"|do i have (?:any )?(?:open items|follow[ -]?ups)", re.I,
 )
 _ADD = re.compile(
-    r"remind me to follow[ -]?up (?:on|with|about) (.+)"
-    r"|(?:track|save|add|keep open) (?:an? )?(?:follow[ -]?up|open item)[ :]+(.+)"
-    r"|(?:i'll|i will) ((?:check|ask|look|find|review|call|email|follow up) .+?) later", re.I,
+    r"remind me(?: to| (?P<reminder_time>.+?) to) follow[ -]?up (?:on|with|about) (?P<reminder>.+)"
+    r"|follow[ -]?up (?:on|with|about) (?P<follow_up>.+)"
+    r"|(?:track|save|add|keep open) (?:an? )?(?:follow[ -]?up|open item)[ :]+(?P<item>.+)"
+    r"|(?:i'll|i will) (?P<deferred>(?:check|ask|look|find|review|call|email|follow up) .+?) later", re.I,
 )
 _EDIT = re.compile(r"(close|resolve|snooze|remind me (?:about|to follow up on)) (?:the )?"
                    r"(?:(?:open item|item|follow[ -]?up)(?: (?:on|about))? #?(.+)|#(\d+.*))", re.I)
 _DAY = r"today|tomorrow|(?:next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 _ISO_DAY = r"\d{4}-\d{2}-\d{2}"
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?"
+    r"|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+# Recognize the start of a calendar date so its clock is never detached on its own.
+_MONTH_DAY = rf"(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH})"
 _CLOCK = r"([0-9]{1,2})(?::([0-9]{2}))?\s*(am|pm)?"
 _DURATION = re.compile(r"(?:for|in) ([0-9]{1,5})\s*(minute|hour|day|week)s?", re.I)
-_LOCAL_TIME = re.compile(rf"(?:({_DAY})\s+)?(?:at\s+)?{_CLOCK}", re.I)
+_CLOCK_DAY = rf"\s+(?:on\s+)?({_DAY})"
+_LOCAL_TIME = re.compile(rf"(?:({_DAY})\s+)?(?:at\s+)?{_CLOCK}(?:{_CLOCK_DAY})?", re.I)
 _TIME_START = re.compile(
-    rf"\s+(?=(?:(?:until|on|at|by)\s+)?(?:{_ISO_DAY}|{_DAY})\b"
-    rf"|{_DURATION.pattern}\b|at\s+{_CLOCK}$)", re.I,
+    rf"\s+(?=(?:(?:until|on|at|by|for)\s+)?(?:{_ISO_DAY}|{_DAY}|{_MONTH_DAY})\b"
+    rf"|{_DURATION.pattern}\b|at\s+{_CLOCK}(?:{_CLOCK_DAY})?$)", re.I,
 )
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _QUESTION = re.compile(r"^(?:(?:can|could|would) you )?(?:what|which|when|where|who|why|how|"
@@ -63,8 +71,45 @@ _UNANSWERED = re.compile(
 _CLAUSE_BREAK = re.compile(r"[.!?;]+(?:\s+|$)|\n+|[:,—]\s+|\s+(?:and|but|however|although)\s+", re.I)
 _SCOPE_FILLER = set("it at all this that right now yet later time question information details exact exactly".split())
 _ADVICE = re.compile(r"^(?:try|consider)\s+\w+ing\b", re.I)
-_ITEM_CLAUSE = re.compile(r"\b(?:that|which|who|where|when|due|expir\w*|start\w*|end\w*|clos\w*|open\w*)\b", re.I)
+# A relative or participial clause can attach the time to the item. Treat
+# ambiguous postnominal modifiers as part of the title unless the time is set apart.
+_ITEM_CLAUSE = re.compile(
+    r"\s(?:that|which|who|where|when)\b"
+    r"|\b(?!(?:the|a|an|my|our|your|this|these|those)\b)\w+\s+(?:[a-z]{2,}(?:ing|ed)|held)\b"
+    r"|\b(?:due|(?:re)?scheduled|booked|planned|set(?: for|$)|expir(?:es?|ed|ing)|start(?:s|ed|ing)?"
+    r"|end(?:s|ed|ing)?|clos(?:es?|ing)|opens|opened|opening|(?:is|are|was|were|will)\s+\w+)\b", re.I,
+)
 _PRIVATE_CHAT = re.compile(r"[1-9][0-9]*")
+_REMINDER_QUOTE = re.compile(r"Follow-through reminder: Item ([1-9][0-9]{0,18}) — .+\.")
+_NOT_DONE = r"(?:done|finished|complete|resolved)"
+_ITEM_STATUS = (
+    rf"it(?:(?:'s| is) (?:still )?not | isn't ){_NOT_DONE}(?: yet)?"
+    r"|i (?:still )?(?:haven't|have not) (?:yet )?(?:done|finished|completed|resolved) (?:it|that)(?: yet)?"
+    r"|still working on it"
+)
+_OPEN_RESPONSE = re.compile(
+    rf"{_ITEM_STATUS}|not yet|(?:still )?not {_NOT_DONE}(?: yet)?"
+    r"|still (?:open|pending)|no (?:answer|update)(?: yet)?|no idea|not an answer"
+    r"|i (?:don't|do not) know(?: yet)?|i(?:'m| am) not sure(?: yet)?"
+    r"|i (?:haven't|have not) (?:checked (?:it|that)|heard back)(?: yet)?"
+    r"|i (?:still )?(?:have no|(?:don't|do not) have an?) (?:answer|update)(?: yet)?"
+    r"|i (?:can't|cannot) answer(?: that)?(?: yet)?|that(?:'s| is) not an answer", re.I,
+)
+_RESPONSE_CLAUSE_BREAK = re.compile(
+    rf"(?:{_CLAUSE_BREAK.pattern})(?:(?:and|but|so)\s+)?|\s+(?:because|so)\s+", re.I,
+)
+
+
+def _is_open_response(text: str) -> bool:
+    if text.casefold() == "no":
+        return True
+    # In a longer reply, an initial "no" needs a status of its own.
+    text = re.sub(r"^no[,!.;:]\s*", "", text, flags=re.I)
+    first, *later = _RESPONSE_CLAUSE_BREAK.split(text)
+    if _OPEN_RESPONSE.fullmatch(first.strip()):
+        return True
+    # Later clauses need a status tied to the item. Bare uncertainty can concern another topic.
+    return any(re.fullmatch(_ITEM_STATUS, clause.strip(), re.I) for clause in later)
 
 
 def _leaves_open(question: str, reply: str) -> bool:
@@ -97,6 +142,9 @@ def _store(data_dir: Path) -> Iterator[sqlite3.Connection]:
             remind_at INTEGER, UNIQUE(chat, user_id, title_key))""")
         conn.execute("CREATE TABLE IF NOT EXISTS follow_through_user_turns ("
                      "chat TEXT NOT NULL, user_id TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(chat, user_id, source))")
+        conn.execute("""CREATE TABLE IF NOT EXISTS follow_through_responses (
+            item_id INTEGER NOT NULL REFERENCES follow_through_items(id), response TEXT NOT NULL,
+            recorded_at INTEGER NOT NULL)""")
         yield conn
 
 
@@ -115,9 +163,13 @@ def _due(phrase: str, now: float, tz: ZoneInfo) -> int | None:
     if match := _DURATION.fullmatch(phrase):
         seconds = timedelta(**{match[2] + "s": int(match[1])}).total_seconds()
         return int((now + seconds) * 1000) if seconds else None
+    phrase = phrase.removeprefix("for ")
     if match := _LOCAL_TIME.fullmatch(phrase):
         base = datetime.fromtimestamp(now, tz)
-        day, hour_text, minute_text, period = match.groups()
+        day, hour_text, minute_text, period, trailing_day = match.groups()
+        if day and trailing_day:
+            return None
+        day = day or trailing_day
         hour, minute = int(hour_text), int(minute_text or 0)
         if minute > 59 or (period and not 1 <= hour <= 12) or hour > 23:
             return None
@@ -141,6 +193,26 @@ def _due(phrase: str, now: float, tz: ZoneInfo) -> int | None:
 
 def _time_label(due_ms: int, tz: ZoneInfo) -> str:
     return datetime.fromtimestamp(due_ms / 1000, tz).strftime("%a %b %d at %I:%M %p %Z")
+
+
+def _record_response(ctx: TurnContext, quote: re.Match[str]) -> str:
+    with _store(ctx.settings.data_dir) as conn:
+        row = conn.execute(
+            "SELECT * FROM follow_through_items WHERE id=? AND chat=? AND user_id=? AND closed=0",
+            (quote[1], ctx.chat_id, ctx.user_id),
+        ).fetchone()
+        if row is None or quote[0] != f"Follow-through reminder: {_label(row)}.":
+            return "I couldn't find that open item."
+        if ctx.source_message_id and not conn.execute(
+            "INSERT OR IGNORE INTO follow_through_user_turns VALUES (?, ?, ?)",
+            (ctx.chat_id, ctx.user_id, ctx.source_message_id),
+        ).rowcount:
+            return "I already recorded that response."
+        conn.execute(
+            "INSERT INTO follow_through_responses(item_id, response, recorded_at) VALUES (?, ?, ?)",
+            (row["id"], redact_secrets(ctx.user_text.strip()), int(time.time() * 1000)),
+        )
+    return f"Recorded your response. Still open: {_label(row)}."
 
 
 class FollowThroughHistory(ThreadHistory):
@@ -189,10 +261,19 @@ def reply_for_turn(ctx: TurnContext) -> str | None:
     text = ctx.user_text.strip().replace("’", "'").rstrip(".!?")
     text = re.sub(r"^(?:please\s+|(?:can|could|would) you\s+)", "", text, flags=re.I)
     add, listing, edit = _ADD.fullmatch(text), _LIST.fullmatch(text), _EDIT.fullmatch(text)
+    response_to = _REMINDER_QUOTE.fullmatch(ctx.reply_target_text or "")
+    if response_to and not _is_open_response(text):
+        response_to = None
     if not (ctx.user_id or "").strip():
-        return "I need to know who's asking to access open items." if add or listing or edit else None
+        return "I need to know who's asking to access open items." if add or listing or edit or response_to else None
     if ctx.trace_channel == "telegram" and not _PRIVATE_CHAT.fullmatch(ctx.chat_id):
-        return "Use a private Telegram chat to manage open items." if add or listing or edit else None
+        return "Use a private Telegram chat to manage open items." if add or listing or edit or response_to else None
+    if response_to:
+        try:
+            return _record_response(ctx, response_to)
+        except (OSError, sqlite3.Error):
+            _LOG.warning("Could not record an open-item response")
+            return "I couldn't record your response. Please try again."
     if not (add or listing or edit):
         ctx.history = FollowThroughHistory(ctx)
         return None
@@ -201,24 +282,39 @@ def reply_for_turn(ctx: TurnContext) -> str | None:
     if edit:
         action, value = edit[1].lower().split()[0], edit[2] or edit[3]
     elif add:
-        action, value = "add", add[1] or add[2] or add[3]
+        action, value = "add", add[add.lastgroup]
 
-    timed = action in {"snooze", "remind"} or (action == "add" and bool(add[1]))
-    subject, phrase = value, ""
-    if timed and (starts := list(_TIME_START.finditer(value))):
-        start = next((m for m in starts if value[:m.start()].endswith(",")), starts[0])
-        subject, phrase = value[:start.start()].strip(), value[start.end():]
-        if not subject.endswith(",") and _ITEM_CLAUSE.search(subject) and subject.casefold() != "that":
+    timed = action in {"snooze", "remind"} or bool(add and add["reminder"])
+    subject, phrase = value, (add["reminder_time"] or "") if add else ""
+    if (
+        not phrase and (timed or (add and (add["follow_up"] or add["item"])))
+        and (starts := list(_TIME_START.finditer(value)))
+    ):
+        separated = next((m for m in starts if value[:m.start()].endswith(",")), None)
+        start = separated or starts[0]
+        prefix = value[:start.start()].strip()
+        descriptive = _ITEM_CLAUSE.search(prefix)
+        if timed and not separated and descriptive:
             return "When should I remind you? Put a comma before the reminder time."
-        subject = subject.rstrip(",").rstrip()
+        candidate = value[start.end():]
+        # Deadlines and durations of the task itself do not imply a reminder.
+        if timed or (
+            (separated or (add["follow_up"] and not descriptive))
+            and not candidate.casefold().startswith(("by ", "for ", "until "))
+            and not (descriptive and candidate.casefold().startswith("at "))
+        ):
+            subject, phrase = prefix.rstrip(",").rstrip(), candidate
+
+    now = time.time()
+    tz = ZoneInfo(default_user_timezone() if phrase else "UTC")
+    due = _due(phrase, now, tz) if phrase else None
+    if phrase and due is None and not timed:
+        subject, phrase = value, ""
     if action == "add" and subject.casefold() in {"this", "it", "that"}:
         subject = ctx.reply_target_text or ""
     if action == "add" and not _title(subject):
         return "What should I keep open? Give it a name or reply to the relevant message."
 
-    now = time.time()
-    tz = ZoneInfo(default_user_timezone() if phrase else "UTC")
-    due = _due(phrase, now, tz) if phrase else None
     if due is None and (action in {"snooze", "remind"} or phrase):
         return "What future time should I use? For example, tomorrow at 9 am."
     scheduler = _scheduler if _scheduler and _scheduler.data_dir == ctx.settings.data_dir else None
