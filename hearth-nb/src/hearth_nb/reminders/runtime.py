@@ -17,6 +17,7 @@ from typing import Any, Awaitable, Callable, Literal
 from zoneinfo import ZoneInfo
 
 from hearth_nb import important_dates
+from hearth_nb import follow_through
 from hearth_nb.flags import goals_enabled
 from hearth_nb.goals import ensure_goal_cron, stop_goal_cron
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
@@ -495,6 +496,7 @@ class ReminderService:
 async def stop_reminder_cron() -> None:
     global _ACTIVE
     stop_goal_cron()
+    follow_through.stop_delivery()
     from hearth_nb.watch.service import stop_watch_cron
 
     await stop_watch_cron()
@@ -532,6 +534,7 @@ async def ensure_reminder_delivery(
     goal_delivery: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> ReminderService | None:
     """Attach Telegram (or test) delivery and start cron for pending rows."""
+    await follow_through.start_delivery(settings, goal_delivery)
     if goals_enabled():
         from hearth_nb.channels.telegram import telegram_chat_allowed
 

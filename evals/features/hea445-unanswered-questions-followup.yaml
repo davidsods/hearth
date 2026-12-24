@@ -1,0 +1,63 @@
+name: hea445-unanswered-questions-followup
+cases:
+  - name: explicit-follow-up-creates-an-open-item
+    inputs:
+      prompt: "Remind me to follow up on the lease."
+    metadata: &follow_through
+      source: HEA-445
+      flag: HEARTH_NB_FOLLOW_THROUGH_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "When should I remind you?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Kept open", "the lease"]
+          forbid_substrings: ["Reminder set"]
+
+  - name: lists-open-items
+    inputs:
+      preturns: ["Track an open item: check the greenhouse permit"]
+      prompt: "What's still open?"
+    metadata: &multi_turn
+      <<: *follow_through
+      area: multi-turn
+      HEARTH_NB_HISTORY_ENABLED: "1"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Open items", "check the greenhouse permit"]
+
+  - name: closed-items-disappear
+    inputs:
+      preturns:
+        - "Track an open item: confirm the shuttle timetable"
+        - "Close item confirm the shuttle timetable"
+      prompt: "What's still open?"
+    metadata: *multi_turn
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["You have no open items"]
+          forbid_substrings: ["shuttle timetable"]
+
+  - name: unanswered-question-is-carried-forward
+    inputs:
+      preturns: ["When does the greenhouse close?"]
+      prompt: "What's still open?"
+    metadata:
+      <<: *multi_turn
+      mock_reply: "I couldn't verify the greenhouse's closing time yet."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Open items", "When does the greenhouse close"]
+
+  - name: reports-an-empty-list
+    inputs:
+      prompt: "Do I have any open items?"
+    metadata: *follow_through
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["You have no open items"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from hearth_nb import follow_through
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -159,11 +160,15 @@ class ReminderEarlyHandler:
     name = "reminder_early"
 
     def match(self, ctx: TurnContext) -> bool:
+        if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
+            return False
+        return follow_through.enabled() or self._matches_reminder(ctx)
+
+    @staticmethod
+    def _matches_reminder(ctx: TurnContext) -> bool:
         from hearth_nb.reminders.routing import reminder_tool_allowlist
         from hearth_nb.reminders.runtime import nb_reminders_enabled
 
-        if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
-            return False
         if not nb_reminders_enabled():
             return False
         text = ctx.user_text or ""
@@ -180,6 +185,11 @@ class ReminderEarlyHandler:
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
         from hearth_nb.reminders.runtime import format_reminder_list, get_reminder_service
+
+        if (reply := follow_through.reply_for_turn(ctx)) is not None:
+            return HandlerResult(reply=reply, remember_history=False)
+        if follow_through.enabled() and not self._matches_reminder(ctx):
+            return None
 
         text = ctx.user_text or ""
         svc = get_reminder_service(ctx.settings)
