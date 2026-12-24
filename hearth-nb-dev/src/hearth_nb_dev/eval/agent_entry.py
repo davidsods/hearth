@@ -238,7 +238,7 @@ async def run_nb_full_agent_turn(
             enable_eval_file_search(runtime),
             doc_env,
             use_research_eval_fixture(research_fixture) as fixture,
-            use_scheduled_tasks_eval_fixture(meta, runtime.config.work_dir) as scheduled_tasks_fixture,
+            use_scheduled_tasks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as scheduled_tasks_fixture,
         ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
