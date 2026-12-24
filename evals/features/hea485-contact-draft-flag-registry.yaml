@@ -1,0 +1,26 @@
+# HEA-485. Leave HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED unset to exercise its default.
+name: hea485-contact-draft-flag-registry
+cases:
+  - name: contact-message-draft-default-off
+    inputs:
+      prompt: "Draft a text to Casey Example saying the greenhouse opens at noon"
+    metadata:
+      HEARTH_NB_CONTACTS_ENABLED: "1"
+      HEARTH_NB_SEND_ENABLED: "1"
+      HEARTH_NB_SEND_BACKEND: recording
+      HEARTH_NB_PERSISTED_APPROVALS_ENABLED: "1"
+      HEARTH_NB_SEND_ALLOWED_RECIPIENTS: "202-555-0148"
+      contacts_eval_cards:
+        - {display_name: Casey Example, phones: ["202-555-0148"]}
+      send_eval_fixture: true
+      confirm_buttons_eval_fixture: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I can help you write a message to Casey."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I can help you write a message to Casey."]
+          forbid_substrings: ["yes:", "202-555-0148"]
+      - OutboundSendCountCheck: {expected_sends: 0}
