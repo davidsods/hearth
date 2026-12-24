@@ -30,6 +30,7 @@ def _parse_row(item: Mapping[str, Any]) -> MailMessageRow:
         read_val,
         snippet,
         body,
+        str(item.get("mailbox") or ""),
     )
 
 

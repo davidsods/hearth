@@ -18,6 +18,7 @@ from hearth_nb.mail.runtime import (
     _truncate_body,
     fixture_reply_headers,
     fixture_reply_matches,
+    row_in_mailbox,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -175,6 +176,7 @@ def _load_mailbox(path: Path) -> tuple[MailMessageRow, ...]:
                 str(item.get("subject") or ""),
                 str(item.get("date") or ""),
                 body=str(item.get("body") or ""),
+                mailbox=str(item.get("mailbox") or ""),
             )
         )
     return tuple(rows)
@@ -248,8 +250,8 @@ class FixtureMailBackend:
     def list_recent(
         self, *, limit: int, mailbox: str, since_hours: int
     ) -> MailListResult:
-        del mailbox, since_hours
-        rows = tuple(_row_with_snippet(r) for r in self._messages())
+        del since_hours
+        rows = tuple(_row_with_snippet(r) for r in self._messages() if row_in_mailbox(r, mailbox))
         trimmed = rows[: max(1, limit)]
         return MailListResult(
             tuple(self._list_header_row(r) for r in trimmed), "granted"
