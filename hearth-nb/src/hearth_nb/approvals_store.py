@@ -275,6 +275,17 @@ def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
     )
 
 
+def any_live_approval(conn: sqlite3.Connection) -> bool:
+    """Read both approval formats without expiring or otherwise changing rows."""
+    return conn.execute(
+        "SELECT 1 FROM pending_approvals p WHERE NOT EXISTS "
+        "(SELECT 1 FROM approvals a WHERE a.id=json_extract(p.payload_json, '$.action_id')) LIMIT 1"
+    ).fetchone() is not None or any(
+        not approval_deadline_elapsed(_row_from_sql(row))
+        for row in conn.execute("SELECT * FROM approvals WHERE status='pending'")
+    )
+
+
 class ApprovalsStore:
     def __init__(
         self,
