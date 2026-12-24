@@ -1,0 +1,21 @@
+name: hea468-lists-undo-exact-key
+cases:
+  - name: undo-list-add-removes-the-straight-apostrophe-list-item
+    inputs: {prompt: Undo that}
+    metadata:
+      source: HEA-468
+      area: multi-turn
+      HEARTH_NB_LISTS_ENABLED: "1"
+      HEARTH_NB_UNDO_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: I need more details.
+      legacy_list_undo_fixture:
+        action_type: list_add
+        list_name: Parents'
+        removed_items: [anniversary card]
+        current_items: [anniversary card]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Undid:", "removed 1 item"]
