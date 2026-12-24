@@ -4,48 +4,52 @@ from __future__ import annotations
 
 import re
 
-# Only verified order drafts use this bounded list of top-level mailboxes.
-_ORDER_MAILBOXES_JXA = r"""
-function orderMailboxes(Mail) {
-  var accounts = Mail.accounts();
-  if (!Array.isArray(accounts) || accounts.length >= 500) throw new Error('incomplete mailbox search');
-  var mailboxes = [];
-  for (var root of accounts.concat([Mail])) {
-    var boxes = root.mailboxes();
-    if (!Array.isArray(boxes) || mailboxes.length + boxes.length >= 500) {
-      throw new Error('incomplete mailbox search');
-    }
-    mailboxes = mailboxes.concat(boxes);
-  }
-  return mailboxes;
-}
-"""
+from hearth_nb.mail.jxa import MAILBOX_TREE_JXA
 
-FIND_ORDER_RECEIPTS_JXA = _ORDER_MAILBOXES_JXA + r"""
+FIND_ORDER_RECEIPTS_JXA = MAILBOX_TREE_JXA + r"""
+function boundedMessages(specifier, limit) {
+  var count = specifier.length;
+  if (!Number.isSafeInteger(count) || count < 0 || count >= limit) {
+    throw new Error('incomplete receipt search');
+  }
+  if (count === 0) return [];
+  var rows = specifier();
+  if (!Array.isArray(rows) || rows.length !== count) throw new Error('incomplete receipt search');
+  return rows;
+}
+
 function run(argv) {
   var input = JSON.parse(argv[0]);
   var Mail = Application('Mail');
-  var messages = [];
-  for (var mailbox of orderMailboxes(Mail)) {
-    // A nested mailbox may hold another receipt. This search cannot inspect it.
-    var children = mailbox.mailboxes();
-    var count = mailbox.messages.length;
-    if (!Array.isArray(children) || children.length || !Number.isSafeInteger(count) ||
-        count < 0 || messages.length + count >= input.limit) {
-      return JSON.stringify({error: 'incomplete receipt search'});
+  var cutoff = new Date(input.recent_after);
+  var needle = input.order_id.toLowerCase();
+  var coverageLimit = input.limit + input.subject_limit;
+  var candidates = new Map();
+  var recentCount = 0;
+  var subjectCount = 0;
+  for (var mailbox of allMailboxes(Mail, true)) {
+    // An older receipt can name the order only in its body, under any subject.
+    for (var msg of boundedMessages(mailbox.messages, coverageLimit)) {
+      var id = msg.id();
+      if (!Number.isSafeInteger(id)) throw new Error('invalid receipt id');
+      if (candidates.has(id)) continue;
+      var received = msg.dateReceived();
+      var subject = msg.subject();
+      if (!Number.isFinite(received.getTime()) || typeof subject !== 'string') {
+        throw new Error('incomplete receipt search');
+      }
+      if (received >= cutoff) recentCount++;
+      if (needle ? subject.toLowerCase().includes(needle) : /order|receipt/i.test(subject)) subjectCount++;
+      candidates.set(id, {msg, subject});
+      if (candidates.size >= coverageLimit || recentCount >= input.limit || subjectCount >= input.subject_limit) {
+        throw new Error('incomplete receipt search');
+      }
     }
-    // An original can name the order only in its body, under any subject.
-    var batch = mailbox.messages();
-    if (!Array.isArray(batch) || batch.length !== count) {
-      return JSON.stringify({error: 'incomplete receipt search'});
-    }
-    messages = messages.concat(batch);
   }
   var rows = [];
-  for (var msg of messages) {
-    var id = msg.id();
+  for (var [id, {msg, subject}] of candidates) {
     var wasRead = msg.readStatus();
-    if (!Number.isSafeInteger(id) || typeof wasRead !== 'boolean') {
+    if (typeof wasRead !== 'boolean') {
       return JSON.stringify({error: 'incomplete receipt search'});
     }
     var body;
@@ -59,7 +63,7 @@ function run(argv) {
     if (typeof body !== 'string' || !body.trim() || body.length > input.body_limit) {
       return JSON.stringify({error: 'incomplete receipt body'});
     }
-    rows.push({message_id: String(id), sender: msg.sender(), subject: msg.subject(), body: body});
+    rows.push({message_id: String(id), sender: msg.sender(), subject: subject, body: body});
   }
   return JSON.stringify({messages: rows});
 }
@@ -122,7 +126,7 @@ function findMessage(Mail, targetId) {
   var inbox;
   var original;
   if (verifiedReply) {
-    for (var mailbox of orderMailboxes(Mail)) {
+    for (var mailbox of allMailboxes(Mail, true)) {
       var found = lookup(mailbox);
       if (found) return found;
     }
@@ -183,20 +187,6 @@ function findMessage(Mail, targetId) {
   }
   return null;
 }
-function orderMailboxes(Mail) {
-  var accounts = Mail.accounts();
-  if (!Array.isArray(accounts) || accounts.length >= 500) throw new Error('incomplete mailbox search');
-  var mailboxes = [];
-  for (var root of accounts.concat([Mail])) {
-    var boxes = root.mailboxes();
-    if (!Array.isArray(boxes) || mailboxes.length + boxes.length >= 500) {
-      throw new Error('incomplete mailbox search');
-    }
-    mailboxes = mailboxes.concat(boxes);
-  }
-  return mailboxes;
-}
-
 function squash(text) {
   return String(text).replace(/\s+/g, ' ').trim();
 }
@@ -262,6 +252,7 @@ function run(argv) {
   return JSON.stringify({ draft_id: String(draft.id()) });
 }
 """
+SAVE_DRAFT_JXA += MAILBOX_TREE_JXA
 
 _TRANSMIT = re.compile(r"\bsend\b|\bredirect\b|\bforward\b|\bkeystroke\b|System Events", re.IGNORECASE)
 

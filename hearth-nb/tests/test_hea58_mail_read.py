@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -149,6 +150,77 @@ def test_osascript_invocation_passes_json_argv_only(monkeypatch: pytest.MonkeyPa
     assert kwargs.get("shell") is False
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed for the synthetic JXA check")
+def test_hea471_read_and_search_skip_unavailable_nested_mailbox() -> None:
+    stub = r"""
+function mailbox(messages, children = []) {
+  messages.whose = () => messages;
+  return {messages, mailboxes: children};
+}
+function Application() {
+  const unavailable = mailbox(() => { throw new Error('Messages unavailable'); });
+  const unrelated = {
+    id: () => 2, sender: () => 'sender@example.test', subject: () => 'Unrelated subject',
+    dateReceived: () => new Date('2026-12-20T12:00:00Z'), readStatus: () => true,
+    content: () => 'Unrelated body'
+  };
+  return {
+    accounts: () => [{mailboxes: [mailbox(() => [], [unavailable, mailbox(() => [unrelated])])]}],
+    mailboxes: []
+  };
+}
+console.log(run([process.argv[2]]));
+"""
+
+    def run(script, payload):
+        proc = subprocess.run(
+            ["node", "-", json.dumps(payload)], input=script + stub, capture_output=True, text=True, timeout=10,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    message = run(READ_MESSAGE_JXA, {"message_id": "2"})
+    assert message["message_id"] == "2"
+    assert message["body"] == "Unrelated body"
+    search = run(SEARCH_MAIL_JXA, {"subject": "Unrelated subject"})
+    assert [message["message_id"] for message in search["messages"]] == ["2"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed for the synthetic JXA check")
+@pytest.mark.parametrize(
+    ("script", "payload"),
+    [(READ_MESSAGE_JXA, {"message_id": "2"}), (SEARCH_MAIL_JXA, {"subject": "Receipt"})],
+    ids=["read", "search"],
+)
+@pytest.mark.parametrize("error_form", ["number", "text"])
+def test_hea471_mailbox_messages_propagates_automation_denial(script, payload, error_form) -> None:
+    stub = r"""
+const denial = process.argv[3] === 'number'
+  ? Object.assign(new Error('Automation denied'), {errorNumber: -1743})
+  : new Error('Automation denied (-1743)');
+function Application() {
+  const messages = () => { throw denial; };
+  messages.whose = () => messages;
+  const mailbox = {messages, mailboxes: []};
+  return {accounts: () => [{mailboxes: [mailbox]}], mailboxes: []};
+}
+try {
+  console.log(run([process.argv[2]]));
+} catch (error) {
+  console.log(JSON.stringify({propagated: error === denial}));
+}
+"""
+    proc = subprocess.run(
+        ["node", "-", json.dumps(payload), error_form],
+        input=script + stub,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"propagated": True}
+
+
 def test_routing_and_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
     assert user_message_requests_mail_read("Summarize my inbox")
@@ -286,3 +358,37 @@ def test_mail_eval_fixture() -> None:
 def test_tool_execute_when_flag_off() -> None:
     assert "disabled" in str(asyncio.run(MailReadTool().execute(message_id="1"))).lower()
     assert not nb_mail_read_enabled()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed for the synthetic JXA check")
+@pytest.mark.parametrize(
+    ("script", "payload"),
+    [(READ_MESSAGE_JXA, {"message_id": "2"}), (SEARCH_MAIL_JXA, {"subject": "Receipt"})],
+    ids=["read", "search"],
+)
+def test_hea471_mailbox_listing_propagates_text_automation_denial(script, payload) -> None:
+    stub = r"""
+const denial = new Error('Not authorized to send Apple events to Mail. (-1743)');
+function Application() {
+  return {
+    accounts: () => [{
+      get mailboxes() { throw denial; },
+    }],
+    mailboxes: [],
+  };
+}
+try {
+  console.log(run([process.argv[2]]));
+} catch (error) {
+  console.log(JSON.stringify({propagated: error === denial}));
+}
+"""
+    proc = subprocess.run(
+        ["node", "-", json.dumps(payload)],
+        input=script + stub,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert json.loads(proc.stdout.strip()) == {"propagated": True}
