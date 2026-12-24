@@ -5,14 +5,17 @@ import json
 import shutil
 import subprocess
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from hearth_nb import app
 from hearth_nb.mail import drafts, order_drafts, runtime
 from hearth_nb.mail.draft_jxa import FIND_ORDER_RECEIPTS_JXA, SAVE_DRAFT_JXA
-from hearth_nb.mail.jxa import READ_MESSAGE_JXA
+from hearth_nb.mail.jxa import READ_MESSAGE_JXA, SEARCH_MAIL_JXA
+from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture
 
 _FLAG = "HEARTH_NB_ORDERS_RETURNS_ENABLED"
 _PROMPT = "Draft a return request for order fern-237"
@@ -25,6 +28,10 @@ _RECEIPT = runtime.MailMessageRow(
 _OTHER = runtime.MailMessageRow(
     "2", "Fern Outlet <outlet@fern.example>", "Thanks for shopping", "2026-12-21T12:00:00+00:00",
     body="Your order FERN-237 is confirmed.",
+)
+_FORWARDED_HEADERS = (
+    f"From: {_RECEIPT.sender}\nDate: December 20, 2026 at 12:00:00 PM EST\n"
+    f"Subject: {_RECEIPT.subject}\nTo: Customer <customer@example.test>\n\n"
 )
 
 
@@ -86,17 +93,178 @@ def test_saves_review_only_return_draft(mail, tmp_path):
     assert drafts.active_draft_for_chat("hea456-chat", tmp_path) is None
 
 
-@pytest.mark.parametrize("prompt", [_REFUND, "Draft a return request", "Draft a return request for my order"])
-def test_requires_user_to_name_the_order_before_accessing_mail(mail, monkeypatch, prompt):
-    monkeypatch.setattr(runtime, "_backend", lambda: pytest.fail("Implicit request touched Mail"))
-    assert _chat(prompt) == "Please include the order ID. No draft was saved."
+@pytest.mark.parametrize(("prompt", "expected_request"), [
+    (_REFUND, "refund for order FERN-237. The order never arrived."),
+    ("Draft a refund request", "refund for order FERN-237."),
+])
+def test_hea471_saves_draft_for_one_matching_original(mail, prompt, expected_request):
+    assert "Saved a draft in Mail" in _chat(prompt)
+    (draft_id, (message_id, body)), = mail.drafts.items()
+    assert message_id == _RECEIPT.message_id
+    assert body == f"Hi,\n\nI'd like to request a {expected_request} Could you confirm the next steps? Thank you."
+    assert mail.draft_headers[draft_id]["to"] == ["orders@fern.example"]
+    assert not mail.draft_ledger
+
+
+@pytest.mark.parametrize(("prompt", "expected"), [
+    ("Draft a return request for my order", "Please include the order ID. No draft was saved."),
+    ("Draft a return request", "Please include the order ID. No draft was saved."),
+    ("Draft a refund request for order FERN-237", "I can save a return request for a named order. No refund draft was saved."),
+])
+def test_hea456_unsupported_draft_requests_refuse_before_reading_mail(mail, monkeypatch, prompt, expected):
+    monkeypatch.setattr(runtime, "_backend", lambda: pytest.fail("Part 1 refusal touched Mail"))
+    assert _chat(prompt) == expected
     assert not mail.drafts
 
 
-def test_default_off_reads_and_saves_nothing(mail, monkeypatch):
+@pytest.mark.parametrize("prefix", ["Fwd:", "Fw:", "Re:", "Fw: Re:"])
+@pytest.mark.parametrize("prompt", [_PROMPT, _REFUND])
+def test_hea471_matches_only_receipt_in_a_forward_or_reply(mail, prefix, prompt):
+    subject = f"{prefix} {_RECEIPT.subject}"
+    mail.messages = (replace(_RECEIPT, subject=subject),)
+    assert "Saved a draft in Mail" in _chat(prompt)
+    (draft_id, (source, body)), = mail.drafts.items()
+    assert source == _RECEIPT.message_id
+    assert mail.draft_headers[draft_id]["to"] == ["orders@fern.example"]
+    assert "FERN-237" in body
+    assert "another@example.test" not in body
+    assert "TEST-PRIVATE" not in body
+
+
+@pytest.mark.parametrize("marker", ["Begin forwarded message:\n\n", "---------- Forwarded message ---------\n"])
+@pytest.mark.parametrize("prompt", [_PROMPT, _REFUND])
+def test_hea471_matches_only_wrapped_forward(mail, marker, prompt):
+    forwarded = replace(
+        _OTHER, subject=f"Fwd: {_RECEIPT.subject}",
+        body=("For your records.\n\n" + marker + _FORWARDED_HEADERS + _RECEIPT.body).replace("\n", "\r\n"),
+    )
+    mail.messages = (forwarded,)
+    assert "Saved a draft in Mail" in _chat(prompt)
+    (draft_id, (source, body)), = mail.drafts.items()
+    assert source == forwarded.message_id
+    assert mail.draft_headers[draft_id]["to"] == ["outlet@fern.example"]
+    assert "FERN-237" in body
+    assert "another@example.test" not in body
+    assert "TEST-PRIVATE" not in body
+
+
+def test_hea471_eval_saves_against_the_wrapped_forward(mail):
+    path = Path(__file__).resolve().parents[2] / "evals/features/hea471-orders-refund-draft-part2.yaml"
+    case = next(
+        case for case in yaml.safe_load(path.read_text())["cases"]
+        if case["name"] == "hea471_implicit_refund_matches_only_forwarded_receipt"
+    )
+    assert apply_mail_eval_fixture(case["metadata"])
+    backend = runtime._backend()
+    (forwarded,) = backend.messages
+    assert forwarded.subject.startswith("Fwd:")
+    assert "Begin forwarded message:" in forwarded.body
+    assert "Saved a draft in Mail" in _chat(case["inputs"]["prompt"])
+    (source, _), = backend.drafts.values()
+    assert source == forwarded.message_id
+
+
+@pytest.mark.parametrize("wrapper", ["", "Begin forwarded message:\n" + _FORWARDED_HEADERS])
+@pytest.mark.parametrize("prompt", [_PROMPT, _REFUND])
+def test_hea471_refuses_forwarded_faq_with_example_explained_below_quote(mail, wrapper, prompt):
+    mail.messages = (replace(
+        _OTHER, subject=f"Fwd: {_RECEIPT.subject}",
+        body=wrapper + _PURCHASE + "\n> Check your account.\nQ: What should I enter?\nA: The fields above are examples.",
+    ),)
+    _assert_refused(mail, prompt)
+
+
+def test_hea471_wrapped_forwarded_faq_with_trailing_sample_disclaimer(mail):
+    mail.messages = (replace(
+        _OTHER, subject=f"Fwd: {_RECEIPT.subject}",
+        body=("Begin forwarded message:\n" + _FORWARDED_HEADERS + _PURCHASE
+              + "\nThe fields above are sample values for illustration only."),
+    ),)
+    _assert_refused(mail)
+    mail.messages += (_RECEIPT,)
+    assert "Saved a draft in Mail" in _chat(_PROMPT)
+    assert [message_id for message_id, _ in mail.drafts.values()] == [_RECEIPT.message_id]
+
+
+@pytest.mark.parametrize("second_subject", ["Your receipt", "Payment confirmation", "Order confirmation #FERN-238"])
+def test_hea471_implicit_refund_asks_which_order_without_guessing(mail, second_subject):
+    mail.messages += (replace(
+        _OTHER, subject=second_subject, body=_PURCHASE.replace("FERN-237", "FERN-238"),
+    ),)
+    assert "Which order should I use?" in _chat(_REFUND)
+    assert not mail.drafts
+
+
+@pytest.mark.parametrize(("subject", "body"), [
+    ("Fwd: Order confirmation #FERN-237", "Begin forwarded message:\n" + _PURCHASE),
+    (
+        "Fwd: Order confirmation #FERN-237",
+        "Begin forwarded message:\n" + _FORWARDED_HEADERS.replace("FERN-237", "FERN-238") + _PURCHASE,
+    ),
+    (
+        "Fwd: Order confirmation #FERN-237",
+        "Begin forwarded message:\n" + _FORWARDED_HEADERS + "> " + _PURCHASE.replace("\n", "\n> "),
+    ),
+    ("Re: Order confirmation #FERN-237", "On Tuesday, Fern Supply wrote:\n> " + _PURCHASE.replace("\n", "\n> ")),
+    ("Fwd: Fern Supply newsletter", "Begin forwarded message:\nView in browser\n" + _PURCHASE),
+    ("Fwd: Order receipt FAQ", "Q: What does a receipt look like?\n" + _PURCHASE),
+    (_RECEIPT.subject, "FYI\n----- Forwarded message -----\n" + _PURCHASE),
+    (_RECEIPT.subject, "Example receipt:\n" + _PURCHASE),
+    (_RECEIPT.subject, "> " + _PURCHASE.replace("\n", "\n> ")),
+    (_RECEIPT.subject, f'For your records: "Confirmation details\n{_PURCHASE}\nThank you."'),
+])
+def test_hea471_matches_the_original_instead_of_a_forward_reply_or_sample(mail, subject, body):
+    copied_receipt = replace(_OTHER, subject=subject, body=body)
+    mail.messages = (copied_receipt,)
+    assert "couldn't find a matching original receipt" in _chat(_REFUND)
+    assert not mail.drafts
+    mail.messages += (_RECEIPT,)
+    assert "Saved a draft in Mail" in _chat(_REFUND)
+    assert [message_id for message_id, _ in mail.drafts.values()] == [_RECEIPT.message_id]
+
+
+@pytest.mark.parametrize("prefix", ["", "Re: "])
+def test_hea471_uses_the_receipt_fields_before_quoted_history(mail, prefix):
+    mail.messages = (replace(_RECEIPT, subject=f"{prefix}{_RECEIPT.subject}", body=(
+        _PURCHASE + "\n\nOn Tuesday, someone wrote:\n> Order number: OTHER-100\n> Order total: $600"
+    )),)
+    assert "Saved a draft in Mail" in _chat(_REFUND)
+    assert "OTHER-100" not in next(iter(mail.drafts.values()))[1]
+
+
+def test_hea471_older_receipt_with_currency_suffix_and_quoted_history_blocks_draft(mail):
+    mail.messages += (replace(
+        _OTHER, subject=_RECEIPT.subject, date="2000-01-01T12:00:00+00:00",
+        body="Order number: FERN-237\nOrder total: $58.00 USD\n\nOn Tuesday, someone wrote:\n> Thanks!",
+    ),)
+    for prompt in (_PROMPT, _REFUND):
+        assert _chat(prompt) == order_drafts._UNCONFIRMED
+        assert not mail.drafts
+
+
+def test_hea471_implicit_refund_without_receipts_saves_nothing(mail):
+    mail.messages = (replace(_OTHER, subject="Weekly update", body="This week's featured products."),)
+    assert _chat(_REFUND) == "I couldn't find a matching original receipt in Mail. No draft was saved."
+    assert not mail.drafts
+
+
+def test_hea471_shipping_notice_does_not_compete_with_original(mail):
+    mail.messages += (replace(_OTHER, subject="Order #FERN-237 delivered", body="Order number: FERN-237"),)
+    assert "Saved a draft in Mail" in _chat(_REFUND)
+    assert [message_id for message_id, _ in mail.drafts.values()] == [_RECEIPT.message_id]
+
+
+def test_hea471_implicit_refund_with_two_originals_for_one_order_refuses(mail):
+    mail.messages += (replace(_RECEIPT, message_id="2", sender=_OTHER.sender),)
+    assert "couldn't confirm a unique original receipt" in _chat(_REFUND)
+    assert not mail.drafts
+
+
+@pytest.mark.parametrize("prompt", [_PROMPT, _REFUND])
+def test_default_off_reads_and_saves_nothing(mail, monkeypatch, prompt):
     monkeypatch.delenv(_FLAG, raising=False)
     monkeypatch.setattr(runtime, "_backend", lambda: pytest.fail("Flag-off draft touched Mail"))
-    assert _chat(_PROMPT) == "Order return drafts are turned off. No draft was saved."
+    assert _chat(prompt) == "Order return drafts are turned off. No draft was saved."
     assert not mail.drafts
 
 
@@ -104,14 +272,6 @@ def test_mail_read_off_refuses(mail, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
     monkeypatch.setattr(runtime, "_backend", lambda: pytest.fail("Read-disabled draft touched Mail"))
     _assert_refused(mail)
-
-
-def test_explicit_refund_still_refuses(mail, monkeypatch):
-    monkeypatch.setattr(runtime, "_backend", lambda: pytest.fail("Refund request touched Mail"))
-    assert _chat("Draft a refund request for order FERN-237") == (
-        "I can save a return request for a named order. No refund draft was saved."
-    )
-    assert not mail.drafts
 
 
 @pytest.mark.parametrize("sender", [_RECEIPT.sender, _OTHER.sender])
@@ -154,7 +314,7 @@ def test_one_receipt_with_id_only_in_body_can_save_a_draft(mail):
         ("Order confirmation #FERN-238", "Thank you for your order"),
         ("Order #FERN-237 shipped", "Your order FERN-237 is confirmed."),
         ("Thanks for shopping", "Your order FERN-237 is confirmed."),
-        ("Fwd: Order confirmation #FERN-237", _PURCHASE),
+        ("Fwd: Order confirmation #FERN-237", "Begin forwarded message:\n" + _PURCHASE),
         (_RECEIPT.subject, "Begin forwarded message:\nYour order FERN-237 is confirmed."),
         (_RECEIPT.subject, f"===== Forwarded Email =====\n{_PURCHASE}"),
         (_RECEIPT.subject, f"---------- Forwarded conversation ---------\n{_PURCHASE}"),
@@ -212,55 +372,97 @@ def test_recipient_mismatch_leaves_no_draft(mail, monkeypatch):
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed for the synthetic JXA check")
 @pytest.mark.parametrize("layout", [
-    "top-level", "nested", "mixed-nested", "local", "capped", "unavailable", "result-cap", "body-only",
+    "top-level", "nested", "mixed-nested", "local", "many-mailboxes", "late-duplicate", "unavailable",
+    "many-mailboxes-unavailable-child",
+    "recent-cap", "subject-cap", "older-nested", "body-only",
     "duplicate", "payment-duplicate", "count-mismatch", "empty-body", "oversized-body",
+    "older-body-duplicate", "older-payment-ambiguity", "coverage-cap",
 ])
 def test_order_search_cap_is_isolated_from_ordinary_mail_reads(mail, monkeypatch, layout):
     stub = r"""
 const layout = process.argv[3];
+const now = new Date();
+const older = new Date('2000-01-01T12:00:00Z');
 const receipt = {
   id: () => 1, sender: () => 'Fern Supply <orders@fern.example>',
   subject: () => 'Order confirmation #FERN-237',
   content: () => 'Order number: FERN-237\nOrder total: $24.00',
-  dateReceived: () => new Date('2026-12-20T12:00:00Z'), readStatus: () => true
+  dateReceived: () => now, readStatus: () => true
 };
 const generic = {
   ...receipt, id: () => 2, subject: () => layout === 'body-only' ? 'Your order confirmation' : 'Payment confirmation',
   content: () => layout === 'empty-body' ? '' : layout === 'oversized-body' ? 'x'.repeat(4001) : receipt.content()
 };
+function matches(row, criteria) {
+  if (criteria._or) return criteria._or.some(filter => matches(row, filter));
+  if (criteria.dateReceived) return row.dateReceived() >= criteria.dateReceived['>='];
+  return row.subject().toLowerCase().includes(criteria.subject._contains.toLowerCase());
+}
 function mailbox(rows, children = []) {
   function messages() {
     if (layout === 'unavailable') throw new Error('search unavailable');
     return rows;
   }
   Object.defineProperty(messages, 'length', {value: rows.length + (layout === 'count-mismatch' ? 1 : 0)});
-  return {messages, mailboxes: () => children};
+  messages.whose = criteria => {
+    const hits = rows.filter(row => matches(row, criteria));
+    const specifier = () => hits;
+    Object.defineProperty(specifier, 'length', {value: hits.length});
+    return specifier;
+  };
+  return {messages, mailboxes: children};
 }
+const unrelated = {
+  ...generic, subject: () => 'Unrelated subject', content: () => 'Unrelated body'
+};
 function Application() {
   const leaf = mailbox([receipt]);
   const folder = mailbox([], [leaf]);
   let accountBoxes = [leaf];
   if (layout === 'nested') accountBoxes = [folder];
   if (layout === 'mixed-nested') accountBoxes = [leaf, mailbox([], [mailbox([generic])])];
-  if (layout === 'capped') accountBoxes = [leaf, ...Array(500).fill(mailbox([]))];
-  if (layout === 'result-cap') accountBoxes = [leaf, mailbox(Array(29).fill({
-    ...generic, subject: () => 'Unrelated subject', content: () => 'Unrelated body'
-  }))];
+  if (layout === 'many-mailboxes') accountBoxes = [...Array(500).fill(mailbox([])), mailbox([unrelated]), folder];
+  if (layout === 'many-mailboxes-unavailable-child') {
+    const unavailable = {...mailbox([]), get mailboxes() { throw new Error('child collection unavailable'); }};
+    accountBoxes = [unavailable, ...Array(499).fill(mailbox([])), mailbox([unrelated, receipt])];
+  }
+  if (layout === 'late-duplicate') accountBoxes = [leaf, ...Array(500).fill(mailbox([])), mailbox([{
+    ...receipt, id: () => 3
+  }])];
+  if (layout === 'recent-cap') accountBoxes = [leaf, mailbox(Array.from({length: 29}, (_, i) => ({
+    ...unrelated, id: () => i + 2
+  })))];
+  if (layout === 'subject-cap') accountBoxes = [leaf, mailbox([], [mailbox(Array.from({length: 30}, (_, i) => ({
+    ...receipt, id: () => i + 2, dateReceived: () => older
+  })))])];
+  if (layout === 'older-nested') accountBoxes = [mailbox([], [mailbox([
+    {...receipt, dateReceived: () => older},
+    ...Array.from({length: 40}, (_, i) => ({...unrelated, id: () => i + 2, dateReceived: () => older}))
+  ])])];
   if (layout === 'body-only') accountBoxes = [mailbox([generic])];
   if (layout === 'duplicate') accountBoxes = [leaf, mailbox([{...generic, subject: () => 'Your order confirmation'}])];
   if (['payment-duplicate', 'empty-body', 'oversized-body'].includes(layout)) accountBoxes = [leaf, mailbox([generic])];
+  if (layout === 'older-body-duplicate') accountBoxes = [leaf, mailbox([{
+    ...generic, subject: () => 'Your receipt', dateReceived: () => older
+  }])];
+  if (layout === 'older-payment-ambiguity') accountBoxes = [leaf, mailbox([{
+    ...generic, dateReceived: () => older, content: () => receipt.content().replace('FERN-237', 'FERN-238')
+  }])];
+  if (layout === 'coverage-cap') accountBoxes = [leaf, mailbox(Array.from({length: 59}, (_, i) => ({
+    ...unrelated, id: () => i + 2, dateReceived: () => older
+  })))];
   return {
-    accounts: () => [{mailboxes: () => layout === 'local' ? [] : accountBoxes}],
-    mailboxes: () => layout === 'local' ? [leaf] : []
+    accounts: () => [{mailboxes: layout === 'local' ? [] : accountBoxes}],
+    mailboxes: layout === 'local' ? [leaf] : []
   };
 }
 console.log(run([process.argv[2]]));
 """
 
     def run(script, payload):
-        assert script in (FIND_ORDER_RECEIPTS_JXA, READ_MESSAGE_JXA)
+        assert script in (FIND_ORDER_RECEIPTS_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA)
         proc = subprocess.run(
-            ["node", "-", json.dumps(payload), layout], input=script + stub, capture_output=True, text=True,
+            ["node", "-", json.dumps(payload), layout], input=script + stub, capture_output=True, text=True, timeout=10,
         )
         return json.loads(proc.stdout) if proc.returncode == 0 else {"error": "unavailable"}
 
@@ -268,10 +470,20 @@ console.log(run([process.argv[2]]));
     monkeypatch.setattr(order_drafts, "_run_jxa", run)
     mail.messages += (replace(_RECEIPT, message_id="2", subject="Your order confirmation"),)
     monkeypatch.setattr(drafts, "_run_jxa", lambda script, payload: mail.save_draft(**payload))
-    if layout == "capped":
-        assert run(READ_MESSAGE_JXA, {"message_id": "1"})["message_id"] == "1"
-    if layout in {"top-level", "local", "body-only"}:
+    if layout in {"many-mailboxes", "many-mailboxes-unavailable-child"}:
+        assert run(READ_MESSAGE_JXA, {"message_id": "2"})["subject"] == "Unrelated subject"
+        unrelated = run(SEARCH_MAIL_JXA, {"subject": "Unrelated subject"})["messages"]
+        assert [hit["message_id"] for hit in unrelated] == ["2"]
+        hits = run(SEARCH_MAIL_JXA, {"subject": "FERN-237", "limit": 1})["messages"]
+        assert [hit["message_id"] for hit in hits] == ["1"]
+    if layout in {"top-level", "nested", "local", "body-only", "many-mailboxes", "older-nested"}:
         assert "Saved a draft" in _chat(_PROMPT)
+    elif layout == "older-payment-ambiguity":
+        assert _chat(_REFUND) == "I found several possible orders in Mail. Which order should I use? No draft was saved."
+        assert not mail.drafts
+    elif layout in {"recent-cap", "subject-cap", "coverage-cap", "older-body-duplicate", "many-mailboxes-unavailable-child"}:
+        assert _chat(_PROMPT) == order_drafts._UNCONFIRMED
+        assert not mail.drafts
     else:
         _assert_refused(mail)
 
@@ -297,11 +509,11 @@ const draft = {
   save: () => { outcome.saved++; }
 };
 function Application() {
-  const leaf = {messages: {whose: ({id}) => () => id === 1 ? [original] : []}, mailboxes: () => []};
-  const folder = {messages: {whose: () => () => []}, mailboxes: () => [leaf]};
+  const leaf = {messages: {whose: ({id}) => () => id === 1 ? [original] : []}, mailboxes: []};
+  const folder = {messages: {whose: () => () => []}, mailboxes: [leaf]};
   return {
-    accounts: () => [{mailboxes: () => [variant === 'nested' ? folder : leaf]}],
-    mailboxes: () => [],
+    accounts: () => [{mailboxes: [variant === 'nested' ? folder : leaf]}],
+    mailboxes: [],
     reply: () => { outcome.created++; return draft; },
     delete: (value) => { if (value === draft) outcome.discarded++; }
   };
@@ -317,10 +529,11 @@ console.log(JSON.stringify(outcome));
     }
     result = subprocess.run(
         ["node", "-", json.dumps(payload), variant], input=SAVE_DRAFT_JXA + stub,
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, timeout=10,
     )
     outcome = json.loads(result.stdout)
-    assert outcome["saved"] == (variant == "ok")
-    assert outcome["created"] == (variant not in {"source-changed", "nested"})
-    assert outcome["discarded"] == (variant not in {"ok", "source-changed", "nested"})
-    assert ("draft_id" in outcome["result"]) == (variant == "ok")
+    saved = variant in {"ok", "nested"}
+    assert outcome["saved"] == saved
+    assert outcome["created"] == (variant != "source-changed")
+    assert outcome["discarded"] == (not saved and variant != "source-changed")
+    assert ("draft_id" in outcome["result"]) == saved

@@ -4,6 +4,39 @@ from __future__ import annotations
 
 import re
 
+MAILBOX_TREE_JXA = r"""
+function* mailboxesInTree(root, strict) {
+  // Index each collection lazily so one large folder list does not limit the search.
+  var stack = [];
+  function visit(parent) {
+    try {
+      var boxes = parent.mailboxes;
+      var count = boxes.length;
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error('incomplete mailbox search');
+      stack.push({boxes: boxes, count: count, index: 0});
+    } catch (e) {
+      if (strict || e.errorNumber === -1743) throw e;
+    }
+  }
+  visit(root);
+  while (stack.length) {
+    var level = stack[stack.length - 1];
+    if (level.index === level.count) {
+      stack.pop();
+      continue;
+    }
+    var mailbox = level.boxes[level.index++];
+    yield mailbox;
+    visit(mailbox);
+  }
+}
+function* allMailboxes(Mail, strict) {
+  for (var root of Mail.accounts().concat([Mail])) {
+    yield* mailboxesInTree(root, strict);
+  }
+}
+"""
+
 # Read-only Mail.app access. Arguments arrive as argv[0] JSON; never interpolate user text here.
 LIST_RECENT_JXA = r"""
 function run(argv) {
@@ -45,7 +78,7 @@ function run(argv) {
 }
 """
 
-READ_MESSAGE_JXA = r"""
+READ_MESSAGE_JXA = MAILBOX_TREE_JXA + r"""
 function run(argv) {
   var input = JSON.parse(argv[0]);
   var targetId = String(input.message_id || '');
@@ -53,28 +86,27 @@ function run(argv) {
     return JSON.stringify({ error: 'missing_message_id' });
   }
   var Mail = Application('Mail');
-  var accounts = Mail.accounts();
-  for (var a = 0; a < accounts.length; a++) {
-    var mailboxes = accounts[a].mailboxes();
-    for (var b = 0; b < mailboxes.length; b++) {
-      var msgs = mailboxes[b].messages();
-      for (var m = 0; m < msgs.length; m++) {
-        var msg = msgs[m];
-        if (String(msg.id()) === targetId) {
-          var wasRead = msg.readStatus();
-          var body = String(msg.content() || '');
+  for (var mailbox of allMailboxes(Mail)) {
+    try { var msgs = mailbox.messages(); } catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) { throw e; } continue; }
+    for (var msg of msgs) {
+      if (String(msg.id()) === targetId) {
+        var wasRead = msg.readStatus();
+        var body;
+        try {
+          body = String(msg.content() || '');
+        } finally {
           if (wasRead === false && msg.readStatus() === true) {
             msg.readStatus = false;
           }
-          return JSON.stringify({
-            message_id: targetId,
-            sender: String(msg.sender() || ''),
-            subject: String(msg.subject() || ''),
-            date: msg.dateReceived().toISOString(),
-            read: Boolean(wasRead),
-            body: body
-          });
         }
+        return JSON.stringify({
+          message_id: targetId,
+          sender: String(msg.sender() || ''),
+          subject: String(msg.subject() || ''),
+          date: msg.dateReceived().toISOString(),
+          read: Boolean(wasRead),
+          body: body
+        });
       }
     }
   }
@@ -82,7 +114,7 @@ function run(argv) {
 }
 """
 
-SEARCH_MAIL_JXA = r"""
+SEARCH_MAIL_JXA = MAILBOX_TREE_JXA + r"""
 function run(argv) {
   var input = JSON.parse(argv[0]);
   var senderNeedle = (input.sender || '').toLowerCase();
@@ -99,11 +131,9 @@ function run(argv) {
   }
   var Mail = Application('Mail');
   var out = [];
-  var accounts = Mail.accounts();
-  for (var a = 0; a < accounts.length && out.length < limit; a++) {
-    var mailboxes = accounts[a].mailboxes();
-    for (var b = 0; b < mailboxes.length && out.length < limit; b++) {
-      var mailbox = mailboxes[b];
+  var seen = new Set();
+  for (var root of Mail.accounts().concat([Mail])) {
+    for (var mailbox of mailboxesInTree(root)) {
       var msgs;
       try {
         if (subjectNeedle && senderNeedle) {
@@ -121,7 +151,8 @@ function run(argv) {
           msgs = mailbox.messages();
         }
       } catch (e) {
-        msgs = mailbox.messages();
+        if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) { throw e; }
+        try { msgs = mailbox.messages(); } catch (e2) { if (e2 && (e2.errorNumber === -1743 || String(e2).indexOf('-1743') !== -1)) { throw e2; } continue; }
       }
       for (var m = 0; m < msgs.length && out.length < limit; m++) {
         var msg = msgs[m];
@@ -150,6 +181,9 @@ function run(argv) {
         if (!match) {
           continue;
         }
+        var id = String(msg.id());
+        if (seen.has(id)) continue;
+        seen.add(id);
         var source = '';
         if (input.raw_source) {
           // Use the raw source property. The content getter can mark a message read.
@@ -157,7 +191,7 @@ function run(argv) {
           catch (e) { if (e.errorNumber === -1743) throw e; }
         }
         out.push({
-          message_id: String(msg.id()),
+          message_id: id,
           sender: sender,
           subject: subject,
           date: received.toISOString(),
@@ -165,7 +199,9 @@ function run(argv) {
           ...(input.raw_source ? {body: source.length <= 262144 ? source : ''} : {})
         });
       }
+      if (out.length === limit) break;
     }
+    if (out.length === limit) break;
   }
   return JSON.stringify({ messages: out, count: out.length });
 }
