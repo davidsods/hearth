@@ -40,6 +40,15 @@ def clock(monkeypatch):
     ("Follow up on the lease for 5 minutes", "the lease for 5 minutes"),
     ("Follow up on the inspection scheduled for Friday at 9 am", "the inspection scheduled for Friday at 9 am"),
     ("Follow up on the inspection taking place on Friday at 9 am", "the inspection taking place on Friday at 9 am"),
+    ("Follow up on the inspection set to take place on Friday at 9 am",
+     "the inspection set to take place on Friday at 9 am"),
+    ("Follow up on the inspection set to happen on Friday at 9 am",
+     "the inspection set to happen on Friday at 9 am"),
+    ("Follow up on the inspection set to happen at the rental on Friday at 9 am",
+     "the inspection set to happen at the rental on Friday at 9 am"),
+    ("Follow up on the hearing set to begin at 9 am on Friday", "the hearing set to begin at 9 am on Friday"),
+    ("Follow up on the hearing set to begin with opening remarks on Friday at 9 am",
+     "the hearing set to begin with opening remarks on Friday at 9 am"),
     ("Follow up on the hearing occurring at 9 am on Friday", "the hearing occurring at 9 am on Friday"),
     ("Follow up on the inspection being held at the rental on Friday at 9 am",
      "the inspection being held at the rental on Friday at 9 am"),
@@ -72,6 +81,18 @@ def test_description_date_is_kept_without_a_reminder(settings, clock, request_te
     ("Remind me to follow up on the lease that ends March 3, in 1 minute", "the lease that ends March 3", 60),
     ("Follow up on the lease that ends March 3, in 1 minute", "the lease that ends March 3", 60),
     ("Follow up on the lease in 1 minute", "the lease", 60),
+    ("Follow up on the chess set inventory in 1 minute", "the chess set inventory", 60),
+    ("Remind me to follow up on the chess set to the left in 1 minute", "the chess set to the left", 60),
+    ("Remind me to follow up on the chess set to begin with in 1 minute", "the chess set to begin with", 60),
+    ("Remind me to follow up on the chess set to begin my collection in 1 minute",
+     "the chess set to begin my collection", 60),
+    ("Remind me to follow up on the chess set to start with in 1 minute", "the chess set to start with", 60),
+    ("Remind me to follow up on the inspection set to take place on Friday at 9 am, in 1 minute",
+     "the inspection set to take place on Friday at 9 am", 60),
+    ("Remind me to follow up on the inspection set to happen on Friday at 9 am, in 1 minute",
+     "the inspection set to happen on Friday at 9 am", 60),
+    ("Follow up on the inspection set to happen on Friday at 9 am, at 10 am on Thursday",
+     "the inspection set to happen on Friday at 9 am", (3 * 24 - 2) * 3600),
     ("Follow up on the open permit at 9 am", "the open permit", 21 * 3600),
     ("Remind me Friday at 9 am to follow up on the inspection", "the inspection", (4 * 24 - 3) * 3600),
     ("Remind me on Friday at 9 am to follow up on the inspection", "the inspection", (4 * 24 - 3) * 3600),
@@ -116,10 +137,14 @@ def test_explicit_time_schedules_and_fires_once(settings, clock, request_text, t
     "That's not an answer.",
     "No, it's not done. I'm waiting on the landlord.",
     "I have no answer yet.",
+    "I don't have an answer yet",
+    "I have no update yet",
     "It isn't finished because the landlord hasn't replied.",
     "I have no update yet, but I expect to hear tomorrow.",
     "I still haven't done it",
     "I'm waiting on the landlord, so I haven't done it yet",
+    "I'm waiting on the landlord, so I don't have an answer yet",
+    "The landlord hasn't replied. I still have no update.",
     "The landlord hasn't replied. I haven't yet completed it.",
     "I'm waiting on the landlord and it isn't finished yet.",
 ])
@@ -127,17 +152,18 @@ def test_response_to_reminder_is_recorded_and_keeps_item_open(settings, clock, r
     async def verify():
         opts = dict(settings=settings, chat_id="17", user_id="101", trace_channel="telegram")
         delivery = AsyncMock()
+        title = "the lease agreement"
         await runtime.ensure_reminder_delivery(settings, AsyncMock(), goal_delivery=delivery)
         try:
-            assert "Reminder set" in await app.chat("Remind me to follow up on the lease in 1 minute", **opts)
+            assert "Reminder set" in await app.chat(f"Remind me to follow up on {title} in 1 minute", **opts)
             clock.now_ms += 60_000
             scheduler = follow_through._scheduler
             await scheduler.cron._run_timer()
             _, reminder = delivery.await_args.args
             kwargs = dict(opts, reply_target_text=reminder, source_message_id="2")
-            assert await app.chat(response, **kwargs) == "Recorded your response. Still open: Item 1 — the lease."
+            assert await app.chat(response, **kwargs) == f"Recorded your response. Still open: Item 1 — {title}."
             assert "already recorded" in await app.chat(response, **kwargs)
-            assert await app.chat("What's still open?", **opts) == "Open items\nItem 1 — the lease"
+            assert await app.chat("What's still open?", **opts) == f"Open items\nItem 1 — {title}"
             with follow_through._store(settings.data_dir) as conn:
                 rows = conn.execute("SELECT item_id, response, recorded_at FROM follow_through_responses").fetchall()
                 assert [tuple(row) for row in rows] == [(1, response, clock.now_ms)]
@@ -158,6 +184,8 @@ def test_response_requires_a_matching_open_item_and_clear_status(settings, clock
         for response in (
             "No, it's done", "No. It's done.", "No, please change the subject.",
             "I don't know when the next shuttle runs.", "Thanks for letting me know.",
+            "The shuttle timetable changed, so I don't know yet.",
+            "The shuttle timetable changed, so I don't have an answer about it yet.",
             "The shuttle timetable changed, so I haven't checked it yet.",
             "If I haven't done it by Friday, please ask again.",
         ):
@@ -172,5 +200,35 @@ def test_response_requires_a_matching_open_item_and_clear_status(settings, clock
         assert await app.chat("Not yet", **opts, reply_target_text=quote) == "I couldn't find that open item."
         with follow_through._store(settings.data_dir) as conn:
             assert conn.execute("SELECT count(*) FROM follow_through_responses").fetchone()[0] == 0
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("title,response", [
+    ("the lease", "The shuttle timetable changed, so I don't have an answer yet"),
+    ("the lease", "It's done. The shuttle timetable changed, so I don't have an answer yet"),
+    ("the lease agreement", "It's done. I'm waiting on the landlord, so I don't have an answer yet"),
+    ("the lease", "I'm waiting on the shuttle, so I don't have an answer yet"),
+    ("the shuttle timetable", "I'm waiting on the landlord, so I don't have an answer yet"),
+    ("the shuttle timetable", "The landlord hasn't replied. I still have no update."),
+    ("whether to lease a shuttle for the school trip", "I'm waiting on the landlord, so I don't have an answer yet"),
+])
+def test_later_nonanswer_requires_item_context(settings, clock, title, response):
+    async def verify():
+        opts = dict(settings=settings, chat_id="17", user_id="101", trace_channel="telegram")
+        delivery = AsyncMock()
+        await runtime.ensure_reminder_delivery(settings, AsyncMock(), goal_delivery=delivery)
+        try:
+            request = f"Remind me to follow up on {title} in 1 minute"
+            assert f"Kept open: Item 1 — {title}. Reminder set for" in await app.chat(request, **opts)
+            clock.now_ms += 60_000
+            await follow_through._scheduler.cron._run_timer()
+            delivery.assert_awaited_once_with("17", f"Follow-through reminder: Item 1 — {title}.")
+            _, quote = delivery.await_args.args
+            assert await app.chat(response, **opts, reply_target_text=quote) == "Understood."
+            with follow_through._store(settings.data_dir) as conn:
+                assert conn.execute("SELECT count(*) FROM follow_through_responses").fetchone()[0] == 0
+        finally:
+            await runtime.stop_reminder_cron()
 
     asyncio.run(verify())
