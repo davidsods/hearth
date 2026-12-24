@@ -379,6 +379,18 @@ def _draft_reply(data_dir: Path, ledger: dict, chat: dict, request: dict[str, st
     return _write(data_dir, ledger, chat, thread, args.message)
 
 
+def draft_for_message(data_dir: Path, chat_id: str, thread: dict[str, str], message: str) -> str:
+    """Save (or update) the one draft reply for ``thread``; used by the needs-reply list (HEA-435)."""
+    with _LOCK:
+        user_id = current_approval_user_id(chat_id)
+        ledger = _load(data_dir)
+        owners = ledger.get(chat_id, {}).get("owners", {})
+        chat = owners.get(user_id, {"drafts": {}})
+        owners[user_id] = chat
+        ledger[chat_id] = {"owners": owners}
+        return _write(data_dir, ledger, chat, thread, message)
+
+
 def handle_draft_turn(user_text: str, *, chat_id: str, data_dir: Path) -> str | None:
     """Reply text when this turn drafts or edits a reply; ``None`` to continue as usual."""
     with _LOCK:

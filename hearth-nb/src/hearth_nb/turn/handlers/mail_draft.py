@@ -18,9 +18,10 @@ class MailDraftHandler:
             return False
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
+        from hearth_nb.mail.flags import nb_mail_read_enabled
         from hearth_nb.send.contact_draft import enabled
 
-        return nb_mail_draft_enabled() or enabled()
+        return nb_mail_draft_enabled() or enabled() or nb_mail_read_enabled()
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
         from hearth_nb.send.contact_draft import draft_contact_message
@@ -28,6 +29,25 @@ class MailDraftHandler:
         reply = await draft_contact_message(ctx)
         if reply is not None:
             return HandlerResult(reply=reply, redact_send_history=True, reset_fetch=True, reset_briefing=True)
+        from hearth_nb.mail.flags import nb_mail_read_enabled
+        from hearth_nb.mail.needs_reply import handle_needs_reply_turn
+
+        waiting = await to_thread_with_context(
+            handle_needs_reply_turn,
+            ctx.user_text,
+            chat_id=ctx.chat_id,
+            data_dir=ctx.settings.data_dir,
+            read_enabled=nb_mail_read_enabled(),
+            draft_enabled=nb_mail_draft_enabled(),
+        )
+        if waiting is not None:
+            return HandlerResult(
+                reply=redact_secrets(waiting),
+                reset_fetch=True,
+                reset_briefing=True,
+                record_why=False,
+                remember_history_plain=True,
+            )
         if not nb_mail_draft_enabled():
             return None
 

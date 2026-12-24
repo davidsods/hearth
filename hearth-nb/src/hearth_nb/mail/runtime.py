@@ -102,6 +102,19 @@ class MailMessageRow:
     read: bool | None = None
     snippet: str = ""
     body: str = ""
+    mailbox: str = ""  # fixtures only; "" means the inbox
+
+
+_SENT_NAMES = frozenset({"sent", "sent messages", "sent mail"})
+
+
+def row_in_mailbox(row: MailMessageRow, mailbox: str) -> bool:
+    """Fixture backends hold several mailboxes; rows with no mailbox belong to the inbox."""
+    want = (mailbox or "INBOX").strip().casefold()
+    have = (row.mailbox or "INBOX").strip().casefold()
+    if want in _SENT_NAMES:
+        return have in _SENT_NAMES
+    return have == want
 
 
 @dataclass(frozen=True)
@@ -233,6 +246,7 @@ def _row_with_snippet(row: MailMessageRow) -> MailMessageRow:
         row.read,
         snippet,
         row.body,
+        row.mailbox,
     )
 
 
@@ -310,13 +324,14 @@ class FakeMailBackend:
             row.read,
             snippet,
             body="",
+            mailbox=row.mailbox,
         )
 
     def list_recent(self, *, limit: int, mailbox: str, since_hours: int) -> MailListResult:
-        del mailbox
         if self.permission != "granted":
             return MailListResult((), self.permission, _mail_denied_copy())
-        rows = self._filter_since(self._rows(), since_hours)[: max(1, limit)]
+        rows = tuple(r for r in self._rows() if row_in_mailbox(r, mailbox))
+        rows = self._filter_since(rows, since_hours)[: max(1, limit)]
         return MailListResult(tuple(self._list_header_row(r) for r in rows), "granted")
 
     def read_message(self, *, message_id: str) -> MailListResult:
