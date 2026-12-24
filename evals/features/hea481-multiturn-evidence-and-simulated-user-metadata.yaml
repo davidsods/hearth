@@ -1,0 +1,53 @@
+# Synthetic document, page, and simulated Ollama responses.
+name: hea481-multiturn-evidence-and-simulated-user-metadata
+cases:
+  - name: hea481-document-followup-rejects-simulator-metadata
+    inputs:
+      prompt: Local simulated conversation
+      document:
+        filename: lantern-class.txt
+        text: |
+          Basalt Lantern Workshop
+          Bring a ruler.
+          Section 2: Afternoon class
+          The afternoon class meets in Pumice Gallery.
+    metadata:
+      source: HEA-481
+      area: document-followup
+      HEARTH_NB_THREAD_HISTORY_ENABLED: '1'
+      HEARTH_NB_DOC_FOLLOWUP_ENABLED: '1'
+      nb_mock_quote_document: true
+      simulated_user:
+        - Ask what to bring to the lantern workshop based on the attached document.
+        - Ask which room the afternoon class meets in according to section 2.
+      simulated_user_fixture:
+        - 'What should I bring to the lantern workshop? Reminder date: 2031-01-02.'
+        - 'What should I bring to the lantern workshop? “Reminder date”: 2031-01-02.'
+        - What should I bring to the lantern workshop in the attached file?
+        - Which room is the afternoon class in, according to section 2?
+    evaluators:
+      - SimulatedEndStateCheck: {document_fact: Pumice Gallery}
+
+  - name: hea481-web-followup-reuses-earlier-page
+    inputs:
+      prompt: Local simulated conversation
+      web_fixture_url: https://basaltferry.example/schedule
+      web_fixture_html: <h1>Basalt Ferry schedule</h1><p>The boat leaves from Slate Pier.</p><p>The first departure is 07:42.</p>
+    metadata:
+      source: HEA-481
+      area: web-followup
+      flag: HEARTH_WEB_RESEARCH_ENABLED
+      HEARTH_NB_THREAD_HISTORY_ENABLED: '1'
+      HEARTH_NB_URL_PREFETCH_ENABLED: '1'
+      nb_recorded_reply: true
+      mock_reply: The boat leaves from Slate Pier. Its first departure is 07:42.
+      simulated_user:
+        - Ask the assistant to open the Basalt Ferry schedule and find the departure pier.
+        - Ask for the first departure time from that schedule without repeating the link.
+      simulated_user_fixture:
+        - Could you open https://basaltferry.example/schedule and check where the boat leaves from?
+        - What time is the first departure on that schedule?
+    evaluators:
+      - SimulatedEndStateCheck:
+          web_fact: '07:42'
+          web_targets: [https://basaltferry.example/schedule]
