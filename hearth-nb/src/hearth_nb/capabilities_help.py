@@ -49,17 +49,24 @@ _CAPABILITY_LINES: dict[str, str] = {
     **dict.fromkeys(
         ("add_to_list", "remove_from_list", "read_list", "clear_list"), "Keep named lists"
     ),
+    "apply_file_organize_plan": "Organize files in a folder (after you approve the plan)",
+    **dict.fromkeys(
+        ("browser_open", "browser_read", "browser_extract", "browser_find_links"),
+        "Open and read web pages in a browser",
+    ),
+    **dict.fromkeys(("travel_time", "search_nearby"), "Travel times, directions and nearby places"),
+    **dict.fromkeys(("create_event", "update_event"), "Add or move Calendar events (after you approve)"),
+    **dict.fromkeys(("list_shortcuts", "run_shortcut"), "Run your Shortcuts (after you approve)"),
+    "apple_reminders_add": "Add to Apple Reminders (after you approve)",
+    **dict.fromkeys(("schedule_task", "unschedule_task"), "Run a task on a schedule (after you approve)"),
 }
 
-_MCP_ALLOWLIST_HINT = (
-    "Add a local MCP server under ~/Library/Application Support/Hearth/mcp-servers.json "
-    "(or set HEARTH_MCP_CONFIG_PATH) and enable HEARTH_MCP_ENABLED."
-)
+_NOT_AVAILABLE = "not available yet"
 
 _UNAVAILABLE_CATEGORY_LINES: dict[str, str] = {
-    "email": f"Email (read or send) — {_MCP_ALLOWLIST_HINT}",
-    "calendar": f"Calendar — {_MCP_ALLOWLIST_HINT}",
-    "reminders": f"Reminders — {_MCP_ALLOWLIST_HINT}",
+    "email": f"Email (read or send) — {_NOT_AVAILABLE}",
+    "calendar": f"Calendar — {_NOT_AVAILABLE}",
+    "reminders": f"Reminders — {_NOT_AVAILABLE}",
     "outbound": "Messaging someone else for you",
 }
 
@@ -155,7 +162,7 @@ def _unavailable_categories() -> list[str]:
         seen.add(key)
         line = _UNAVAILABLE_CATEGORY_LINES[key]
         if key == "calendar" and tool_name_offered_to_model("list_calendar_events"):
-            line = f"Creating calendar events — {_MCP_ALLOWLIST_HINT}"
+            line = f"Creating calendar events — {_NOT_AVAILABLE}"
         if key == "email" and any(
             tool_name_offered_to_model(n) for n in ("mail_list_recent", "mail_read", "mail_search")
         ):
