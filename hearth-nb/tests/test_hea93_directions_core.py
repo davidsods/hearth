@@ -102,6 +102,7 @@ def test_production_backend_off_macos_no_invented_eta(
     tmp_path,
 ) -> None:
     _seed_home(monkeypatch, tmp_path, use_fake_backend=False)
+    monkeypatch.setattr(sys, "platform", "linux")  # the test is about off-macOS; a Mac host has MapKit
     body = run_travel_time(destination="SFO", mode="driving")
     assert MSG_MAPKIT_UNAVAILABLE in body
     assert not re.search(r"\b\d+\s*minutes?\b", body)
