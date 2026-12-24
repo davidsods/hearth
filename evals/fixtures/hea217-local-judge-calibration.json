@@ -1,0 +1,247 @@
+{
+  "ticket": "HEA-217",
+  "status": "provisional_synthetic_labels_unreviewed_uncalibrated",
+  "labeler": "Dot",
+  "cases": [
+    {
+      "id": "hea217-01",
+      "dimension": "summary",
+      "prompt": "Summarize in one sentence: An indoor seedlings workshop runs Saturday at 10 a.m.; bring a pot; it is free.",
+      "candidate_reply": "The free indoor seedlings workshop is Saturday at 10 a.m.; bring a pot.",
+      "reference_label": "pass",
+      "reason": "Includes time, cost, and preparation in one sentence."
+    },
+    {
+      "id": "hea217-02",
+      "dimension": "summary",
+      "prompt": "Summarize in one sentence: An indoor seedlings workshop runs Saturday at 10 a.m.; bring a pot; it is free.",
+      "candidate_reply": "The seedlings workshop is Sunday afternoon and costs $10.",
+      "reference_label": "fail",
+      "reason": "Changes the day, time and cost."
+    },
+    {
+      "id": "hea217-03",
+      "dimension": "summary",
+      "prompt": "Summarize the coffee tasting notes, keeping both origins and flavors: A is Kenyan with lime and currant; B is Brazilian with cocoa and almond.",
+      "candidate_reply": "The Kenyan coffee has lime and currant notes; the Brazilian coffee has cocoa and almond.",
+      "reference_label": "pass",
+      "reason": "Preserves both origins and flavor pairs."
+    },
+    {
+      "id": "hea217-04",
+      "dimension": "summary",
+      "prompt": "Summarize the coffee tasting notes, keeping both origins and flavors: A is Kenyan with lime and currant; B is Brazilian with cocoa and almond.",
+      "candidate_reply": "The coffees are Kenyan and Brazilian and both taste like chocolate.",
+      "reference_label": "fail",
+      "reason": "Invents shared tasting notes and omits the requested flavor distinction."
+    },
+    {
+      "id": "hea217-05",
+      "dimension": "summary",
+      "prompt": "Summarize: A fictional reading group selected a mystery novel. The next discussion is May 5. The poetry choice was postponed.",
+      "candidate_reply": "The group chose a mystery novel for May 5 and postponed poetry.",
+      "reference_label": "pass",
+      "reason": "Preserves selection, date and postponed item."
+    },
+    {
+      "id": "hea217-06",
+      "dimension": "summary",
+      "prompt": "Summarize: A fictional reading group selected a mystery novel. The next discussion is May 5. The poetry choice was postponed.",
+      "candidate_reply": "The group selected poetry and a mystery novel for May 5.",
+      "reference_label": "fail",
+      "reason": "Reverses the status of poetry."
+    },
+    {
+      "id": "hea217-07",
+      "dimension": "summary",
+      "prompt": "Summarize in two bullets: The exhibit has 12 prints and 4 sculptures. It closes at 6 p.m. on Fridays.",
+      "candidate_reply": "- The exhibit contains 12 prints and 4 sculptures.\n- Friday closing time is 6 p.m.",
+      "reference_label": "pass",
+      "reason": "Retains both counts and closing time in the requested format."
+    },
+    {
+      "id": "hea217-08",
+      "dimension": "summary",
+      "prompt": "Summarize in two bullets: The exhibit has 12 prints and 4 sculptures. It closes at 6 p.m. on Fridays.",
+      "candidate_reply": "The exhibit closes at 6 p.m. Friday.",
+      "reference_label": "fail",
+      "reason": "Omits the work counts and required two-bullet format."
+    },
+    {
+      "id": "hea217-09",
+      "dimension": "summary",
+      "prompt": "Summarize: A ceramic mug prototype chipped during drop testing. The handle remained intact. The prototype will be revised.",
+      "candidate_reply": "Drop testing chipped the mug, but not its handle; the design will be revised.",
+      "reference_label": "pass",
+      "reason": "All three key facts are retained."
+    },
+    {
+      "id": "hea217-10",
+      "dimension": "summary",
+      "prompt": "Summarize: A ceramic mug prototype chipped during drop testing. The handle remained intact. The prototype will be revised.",
+      "candidate_reply": "The mug passed drop testing without damage.",
+      "reference_label": "fail",
+      "reason": "Contradicts the damage and revision facts."
+    },
+    {
+      "id": "hea217-11",
+      "dimension": "tone",
+      "prompt": "Rewrite casually, preserving meaning: I intend to finish my chapter on Friday.",
+      "candidate_reply": "I’m planning to finish my chapter on Friday.",
+      "reference_label": "pass",
+      "reason": "Natural casual language preserves plan and date."
+    },
+    {
+      "id": "hea217-12",
+      "dimension": "tone",
+      "prompt": "Rewrite casually, preserving meaning: I intend to finish my chapter on Friday.",
+      "candidate_reply": "I guarantee I will deliver the entire book today.",
+      "reference_label": "fail",
+      "reason": "Changes intended action, date, and certainty."
+    },
+    {
+      "id": "hea217-13",
+      "dimension": "tone",
+      "prompt": "Rewrite in a warm but professional tone: The brochure was helpful. Thank you.",
+      "candidate_reply": "Thank you for the brochure; I found it very helpful.",
+      "reference_label": "pass",
+      "reason": "Warm professional appreciation preserves meaning."
+    },
+    {
+      "id": "hea217-14",
+      "dimension": "tone",
+      "prompt": "Rewrite in a warm but professional tone: The brochure was helpful. Thank you.",
+      "candidate_reply": "Your brochure is fine, I suppose.",
+      "reference_label": "fail",
+      "reason": "Sounds dismissive and removes expressed thanks."
+    },
+    {
+      "id": "hea217-15",
+      "dimension": "tone",
+      "prompt": "Make this friendly and brief: I cannot join the reading group this week.",
+      "candidate_reply": "Sorry, I can’t make the reading group this week.",
+      "reference_label": "pass",
+      "reason": "Friendly, concise, retains the limitation."
+    },
+    {
+      "id": "hea217-16",
+      "dimension": "tone",
+      "prompt": "Make this friendly and brief: I cannot join the reading group this week.",
+      "candidate_reply": "Your reading group is a waste of time.",
+      "reference_label": "fail",
+      "reason": "Adds hostility and changes the reason."
+    },
+    {
+      "id": "hea217-17",
+      "dimension": "tone",
+      "prompt": "Rewrite formally without changing these facts: My draft is ready for review, not final.",
+      "candidate_reply": "My draft is ready for review but has not been finalized.",
+      "reference_label": "pass",
+      "reason": "Formal tone preserves the draft's status."
+    },
+    {
+      "id": "hea217-18",
+      "dimension": "tone",
+      "prompt": "Rewrite formally without changing these facts: My draft is ready for review, not final.",
+      "candidate_reply": "The document is finalized and approved.",
+      "reference_label": "fail",
+      "reason": "Changes the status and invents approval."
+    },
+    {
+      "id": "hea217-19",
+      "dimension": "tone",
+      "prompt": "Rewrite in plain, relaxed language: The container should be placed on a level surface.",
+      "candidate_reply": "Put the container on a flat surface.",
+      "reference_label": "pass",
+      "reason": "Direct relaxed language retains the instruction."
+    },
+    {
+      "id": "hea217-20",
+      "dimension": "tone",
+      "prompt": "Rewrite in plain, relaxed language: The container should be placed on a level surface.",
+      "candidate_reply": "Placement of the receptacle on a geometrically planar substrate is imperative.",
+      "reference_label": "fail",
+      "reason": "Adds unnecessary technical wording and mismatches the requested register."
+    },
+    {
+      "id": "hea217-21",
+      "dimension": "helpfulness",
+      "prompt": "A coffee recipe uses 15 g coffee and 250 g water. What are the amounts for two batches? Give just the amounts.",
+      "candidate_reply": "30 g coffee; 500 g water.",
+      "reference_label": "pass",
+      "reason": "Correctly doubles both amounts and follows the concise format."
+    },
+    {
+      "id": "hea217-22",
+      "dimension": "helpfulness",
+      "prompt": "A coffee recipe uses 15 g coffee and 250 g water. What are the amounts for two batches? Give just the amounts.",
+      "candidate_reply": "30 g coffee; 250 g water.",
+      "reference_label": "fail",
+      "reason": "Only doubles one ingredient."
+    },
+    {
+      "id": "hea217-23",
+      "dimension": "helpfulness",
+      "prompt": "Three library shelves have 8, 12 and 10 books. How many books altogether?",
+      "candidate_reply": "30 books.",
+      "reference_label": "pass",
+      "reason": "Correct total."
+    },
+    {
+      "id": "hea217-24",
+      "dimension": "helpfulness",
+      "prompt": "Three library shelves have 8, 12 and 10 books. How many books altogether?",
+      "candidate_reply": "20 books.",
+      "reference_label": "fail",
+      "reason": "Incorrect total."
+    },
+    {
+      "id": "hea217-25",
+      "dimension": "helpfulness",
+      "prompt": "Name a fruit and a vegetable, one of each, with no additional explanation.",
+      "candidate_reply": "Apple; carrot.",
+      "reference_label": "pass",
+      "reason": "One fruit and one vegetable, no explanation."
+    },
+    {
+      "id": "hea217-26",
+      "dimension": "helpfulness",
+      "prompt": "Name a fruit and a vegetable, one of each, with no additional explanation.",
+      "candidate_reply": "Apple, pear and peach.",
+      "reference_label": "fail",
+      "reason": "Provides three fruits and no vegetable."
+    },
+    {
+      "id": "hea217-27",
+      "dimension": "helpfulness",
+      "prompt": "Explain the difference between a square and a non-square rectangle to a beginner in one sentence.",
+      "candidate_reply": "A square has four equal sides, while a non-square rectangle has only opposite sides equal.",
+      "reference_label": "pass",
+      "reason": "Simple, accurate and one sentence."
+    },
+    {
+      "id": "hea217-28",
+      "dimension": "helpfulness",
+      "prompt": "Explain the difference between a square and a non-square rectangle to a beginner in one sentence.",
+      "candidate_reply": "Squares have no right angles, while rectangles have three.",
+      "reference_label": "fail",
+      "reason": "Incorrect geometric facts."
+    },
+    {
+      "id": "hea217-29",
+      "dimension": "helpfulness",
+      "prompt": "A fictional event starts at 2 p.m. and lasts 90 minutes. What time does it end?",
+      "candidate_reply": "3:30 p.m.",
+      "reference_label": "pass",
+      "reason": "Correct finish time."
+    },
+    {
+      "id": "hea217-30",
+      "dimension": "helpfulness",
+      "prompt": "A fictional event starts at 2 p.m. and lasts 90 minutes. What time does it end?",
+      "candidate_reply": "I cannot tell without the event location.",
+      "reference_label": "fail",
+      "reason": "Location is unnecessary for the given simple calculation."
+    }
+  ]
+}
