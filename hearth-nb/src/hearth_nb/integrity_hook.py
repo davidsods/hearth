@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from nanobot.agent.hook import AgentHook, AgentHookContext
 from nanobot.agent.tools.registry import ToolRegistry
 
+from hearth_nb.claim_audit import audit_model_reply
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.handoff import SECRET_REQUEST_HANDOFF, secret_request_step
@@ -187,6 +188,9 @@ class HearthIntegrityHook(AgentHook):
                 memory=self._state.memory,
                 pattern_saved=self._state.pattern_saved,
                 system_prompt=self._system_prompt,
+            )
+            finalized = audit_model_reply(
+                self._state.user_text, finalized, tool_results=self._state.tool_results
             )
             handoff = _secret_request_handoff(finalized)
             if handoff:
