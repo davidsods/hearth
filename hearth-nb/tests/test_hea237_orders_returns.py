@@ -483,3 +483,196 @@ def test_shipping_notice_without_receipt_or_delivery_does_not_infer_deadline(mai
     monkeypatch.setattr(runtime, "_TEST_BACKEND", backend)
     reply = _chat("Where is order DEMO-101?")
     assert "return deadline not shown in Mail" in reply
+
+
+@pytest.fixture
+def edge_mailbox(mailbox, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_MAIL_FIXTURE", str(_MAILBOX.with_name("hea458-mailbox.json")))
+    return mailbox
+
+
+def test_hea458_combined_shipping_and_return_status(edge_mailbox) -> None:
+    reply = _chat("What is the status of order CEDAR-19?")
+    assert "Cedar Market · order CEDAR-19 · delivered" in reply
+    assert "refund pending" in reply
+    assert "confirmed" not in reply
+    assert "Cedar Market · order CEDAR-19 · refund pending" in _chat(
+        "What is the return status for order CEDAR-19?"
+    )
+    assert not fixture_outbox_path(edge_mailbox).exists()
+
+
+def test_hea458_order_status_phrasings_use_the_same_lookup(edge_mailbox) -> None:
+    assert _chat("What is the order status for order CEDAR-19?") == _chat(
+        "What is the status of order CEDAR-19?"
+    )
+
+
+@pytest.mark.parametrize("return_status", ["refund pending", "cancelled"])
+def test_hea458_mixed_update_preserves_delivery(mailbox, monkeypatch, return_status) -> None:
+    receipt = runtime.MailMessageRow(
+        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
+    )
+    delivered = replace(receipt, message_id="604", subject="Order #CEDAR-19 delivered", date="2026-12-05")
+    update = replace(
+        receipt, message_id="605", subject="Order #CEDAR-19 update", date="2026-12-10",
+        body=f"Order status: processing\nShipping status: delivered\nReturn status: {return_status}",
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt, delivered, update)))
+
+    assert f"Cedar Market · order CEDAR-19 · delivered · {return_status} ·" in _chat(
+        "What is the status of order CEDAR-19?"
+    )
+    assert f"Cedar Market · order CEDAR-19 · {return_status} ·" in _chat(
+        "What is the return status for order CEDAR-19?"
+    )
+
+
+@pytest.mark.parametrize("prior_delivery, expected_status", [(True, "delivered"), (False, "processing")])
+def test_hea458_refund_update_without_shipping_status(mailbox, monkeypatch, prior_delivery, expected_status) -> None:
+    receipt = runtime.MailMessageRow(
+        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
+    )
+    delivered = replace(receipt, message_id="604", subject="Order #CEDAR-19 delivered", date="2026-12-05")
+    update = replace(
+        receipt, message_id="605", subject="Order #CEDAR-19 update", date="2026-12-10",
+        body="Order status: processing\nReturn status: refund pending",
+    )
+    messages = (receipt, delivered, update) if prior_delivery else (receipt, update)
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend(messages))
+
+    reply = _chat("What is the status of order CEDAR-19?")
+    assert f"Cedar Market · order CEDAR-19 · {expected_status} · refund pending ·" in reply
+
+
+@pytest.mark.parametrize("merchant_refund", [False, True])
+def test_hea458_carrier_refund_status_does_not_merge(mailbox, monkeypatch, merchant_refund) -> None:
+    receipt = runtime.MailMessageRow(
+        "701", "Fern Supply <orders@fern.example>", "Order confirmation #FERN-237", "2026-12-04",
+        body="Refund status: refund pending" if merchant_refund else "",
+    )
+    notice = runtime.MailMessageRow(
+        "702", "UPS <updates@notify.ups.com>", "A package update", "2026-12-10",
+        body="Order ID: FERN-237\nShipping status: in transit\n"
+        "Tracking number: 1Z999AA10123456784\nRefund status: refund issued",
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt, notice)))
+
+    reply = _chat("Find order FERN-237")
+    assert reply.count("FERN-237") == 1
+    status = "in transit · refund pending" if merchant_refund else "in transit"
+    assert f"Fern Supply · order FERN-237 · {status} · return deadline" in reply
+    assert "refund issued" not in reply
+    assert _UPS_LINK in reply
+
+
+@pytest.mark.parametrize("merchant_deadline, expected_deadline", [
+    ("Return by: January 4, 2027", "2027-01-04"),
+    ("", "2027-01-05"),
+])
+def test_hea458_carrier_notice_preserves_merchant_return_details(
+    mailbox, monkeypatch, merchant_deadline, expected_deadline,
+) -> None:
+    receipt = runtime.MailMessageRow(
+        "701", "Fern Supply <orders@fern.example>", "Order confirmation #FERN-237", "2026-12-06",
+        body=f"Order date: 2026-12-06\nReturn window: 30 days from purchase\n{merchant_deadline}",
+    )
+    notice = runtime.MailMessageRow(
+        "702", "UPS <updates@notify.ups.com>", "A package update", "2026-12-10",
+        body="Order ID: FERN-237\nShipping status: in transit\nTracking number: 1Z999AA10123456784\n"
+        "Refund status: refund issued\nReturn by: December 20, 2026\n"
+        "Return window: 10 days from purchase\nOrder date: 2026-12-10",
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((receipt, notice)))
+
+    reply = _chat("Find order FERN-237")
+    assert reply.count("FERN-237") == 1
+    assert (
+        "Fern Supply · order FERN-237 · in transit · return window 30 days from purchase · "
+        f"return deadline {expected_deadline}"
+    ) in reply
+    assert _UPS_LINK in reply
+
+
+def test_hea458_carrier_reads_share_the_budget(edge_mailbox, monkeypatch) -> None:
+    read_ids = []
+    read = runtime.read_mail_message
+
+    def record_read(*, message_id):
+        read_ids.append(message_id)
+        return read(message_id=message_id)
+
+    monkeypatch.setattr(runtime, "read_mail_message", record_read)
+
+    reply = _chat("Find order FERN-458")
+    assert reply.count("FERN-458") == 1
+    assert "Fern Supply · order FERN-458 · in transit" in reply
+    assert _UPS_LINK in reply
+    assert len(read_ids) == len(set(read_ids)) <= 103  # 100 carrier reads plus three subject matches
+    assert not fixture_outbox_path(edge_mailbox).exists()
+
+
+@pytest.mark.parametrize("prior_delivery", [False, True])
+def test_hea458_refund_update_preserves_latest_shipment(mailbox, monkeypatch, prior_delivery) -> None:
+    receipt = runtime.MailMessageRow(
+        "603", "Cedar Market <help@cedar.example>", "Order confirmation #CEDAR-19", "2026-12-04",
+    )
+    shipped = replace(
+        receipt, message_id="604", subject="Order #CEDAR-19 shipped", date="2026-12-06T07:00:00Z",
+    )
+    returned = replace(
+        receipt, message_id="605", subject="Order #CEDAR-19 update", date="2026-12-10",
+        body="Order status: processing\nRefund status: refund pending",
+    )
+    messages = (receipt, shipped, returned)
+    if prior_delivery:
+        messages += (replace(
+            receipt, message_id="606", subject="Order #CEDAR-19 delivered", date="2026-12-06T08:00:00+02:00",
+            body="Delivery date: 2026-12-05",
+        ),)
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend(messages))
+
+    assert "Cedar Market · order CEDAR-19 · shipped · refund pending ·" in _chat("Find order CEDAR-19")
+
+
+@pytest.mark.parametrize("with_delivery", [False, True])
+def test_hea458_delivery_window_requires_delivered_event(mailbox, monkeypatch, with_delivery) -> None:
+    receipt = runtime.MailMessageRow(
+        "701", "Fern Supply <orders@fern.example>", "Order confirmation #FERN-237", "2026-12-04",
+        body="Return window: 30 days from delivery",
+    )
+    notice = runtime.MailMessageRow(
+        "702", "UPS <updates@notify.ups.com>", "Package notification", "2026-12-10",
+        body="Order ID: FERN-237\nShipping status: in transit\nDelivered on: 2026-12-12",
+    )
+    delivered = replace(
+        notice, message_id="703", date="2026-12-05",
+        body="Order ID: FERN-237\nShipping status: delivered\nDelivery date: 2026-12-05",
+    )
+    messages = (receipt, notice, delivered) if with_delivery else (receipt, notice)
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend(messages))
+
+    deadline = "2027-01-04" if with_delivery else "not shown in Mail"
+    assert f"return window 30 days from delivery · return deadline {deadline}" in _chat("Find order FERN-237")
+
+
+def test_hea458_carrier_bucket_reads_newest_notice_before_older_bulletins(mailbox, monkeypatch) -> None:
+    receipt = runtime.MailMessageRow(
+        "701", "Fern Supply <orders@fern.example>", "Order confirmation #FERN-237", "2026-12-04",
+    )
+    notice = runtime.MailMessageRow(
+        "702", "UPS <updates@notify.ups.com>", "Package notification", "2026-12-06T07:00:00Z",
+        body="Order ID: FERN-237\nShipping status: in transit\nTracking number: 1Z999AA10123456784",
+    )
+    bulletins = tuple(
+        runtime.MailMessageRow(
+            f"bulletin-{domain}-{index}", f"updates@{domain}", "Service bulletin", "2026-12-06T08:00:00+02:00",
+        )
+        for domain in ("ups.com", "fedex.com")
+        for index in range(50)
+    )
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.FakeMailBackend((*bulletins, receipt, notice)))
+
+    reply = _chat("Find order FERN-237")
+    assert "Fern Supply · order FERN-237 · in transit" in reply
+    assert _UPS_LINK in reply
