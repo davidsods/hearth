@@ -255,6 +255,44 @@ def test_expand_item_phrase_ignores_separators_inside_double_quotes(settings):
     ]
 
 
+@pytest.mark.parametrize("list_name, sibling", [
+    ("Parents'", "Parents’"), ("Parents’", "Parents'"), ("Shopping", None), ("Pâtisserie", None),
+])
+def test_undo_pre_upgrade_list_add_targets_the_original_key(settings, monkeypatch, list_name, sibling):
+    from hearth_nb.action_journal import journal_store
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv(FLAG, "0")
+    store = get_lists_store()
+    now = datetime.now(UTC)
+    due = now + timedelta(days=1)
+    item = "anniversary card"
+    row, reminder = store.update_item(
+        "synthetic", item, list_name, "add", now, due_at=due.isoformat(), limit=due, remind_at=due,
+    )
+    if sibling:
+        store.update_item("synthetic", item, sibling, "add", now, due_at=due.isoformat(), limit=due, remind_at=due)
+    payload = {"list_name": list_name, "items": [item]}
+    journal_store(settings.data_dir).record(chat_id="synthetic", action_type="list_add", forward=payload, inverse=payload)
+    db = get_hearth_db(settings.data_dir).conn
+    expected_items = [tuple(item) for item in db.execute("SELECT * FROM list_items WHERE id != ?", (row["id"],))]
+    expected_reminders = [tuple(r) for r in db.execute("SELECT * FROM reminders WHERE id != ?", (reminder.id,))]
+    expected_count = 1 if sibling else 0
+    assert len(expected_items) == len(expected_reminders) == expected_count
+
+    reset_lists_store_for_tests()
+    reset_journal_store_for_tests()
+    reset_hearth_db_cache_for_tests()
+    monkeypatch.setenv(FLAG, "1")
+    reply = asyncio.run(chat("Undo that", settings=settings, chat_id="synthetic"))
+
+    reply_label = list_name.replace("’", "'")
+    assert reply == f"Undid: removed 1 item(s) from {reply_label}."
+    db = get_hearth_db(settings.data_dir).conn
+    assert [tuple(row) for row in db.execute("SELECT * FROM list_items")] == expected_items
+    assert [tuple(row) for row in db.execute("SELECT * FROM reminders")] == expected_reminders
+
+
 @pytest.mark.parametrize("stored, requested", [("’", "'"), ("'", "’")])
 def test_check_off_matches_apostrophe_styles_without_changing_item_text(settings, stored, requested):
     def say(prompt):
