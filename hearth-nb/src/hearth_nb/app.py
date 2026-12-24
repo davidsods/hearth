@@ -787,8 +787,13 @@ async def chat(
     user_id: str | None = None,
     prefetch_eligible: bool = False,
     telegram_message_ids: tuple[int | None, int | None] | None = None,
+    response_message_id: str | None = None,
+    reply_target_message_id: str | None = None,
 ) -> str:
-    """One turn after sanitize + action_verify. Caller-supplied Telegram IDs are ignored."""
+    """Run one chat turn. Trusted direct callers may supply unique IDs for the response and reply target.
+
+    Caller-supplied Telegram IDs are ignored.
+    """
     from hearth_nb.turn.pipeline import run_chat_handler_pipeline
     from hearth_nb.turn.prepare import prepare_turn_context
 
@@ -879,6 +884,8 @@ async def chat(
         await reset_prepare_turn_installations(ctx)
         raise
     ctx.provider = provider
+    ctx.response_message_id = response_message_id
+    ctx.reply_target_message_id = reply_target_message_id
     reply = await run_chat_handler_pipeline(ctx)
     _mark_direct_chat_confirm_delivered_if_outbound(
         ctx.approval_gate,

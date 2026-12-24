@@ -8,6 +8,7 @@ from typing import Any, Callable, Coroutine
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb.memory_learn import memory_learn_enabled
 from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.notebook.runtime import notebook_backend_from_env
 from hearth_nb.notebook.store import (
@@ -62,7 +63,11 @@ class _T(Tool):
         return self._s
 
     async def execute(self, **kw: Any) -> ToolResult:
-        return ToolResult(_OFF if not nb_notes_enabled() else await self._fn(**kw))
+        if not nb_notes_enabled():
+            return ToolResult(_OFF)
+        if memory_learn_enabled() and self.name in {"remember_person", "add_note"}:
+            return ToolResult("TOOL_ERROR: saving this requires confirmation of Hearth's memory offer.", is_error=True)
+        return ToolResult(await self._fn(**kw))
 
 
 def _display_note(body: str) -> str:

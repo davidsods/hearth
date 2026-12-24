@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from hearth_nb.memory_learn import memory_learn_enabled
 from hearth_nb.notebook.store import (
     NOTEBOOK_TOOL_TEMPERATURE,
     ConversationHit,
@@ -435,6 +436,41 @@ def _clean_name(name: str) -> str:
     return " ".join(name.strip().split())
 
 
+def person_fact(text: str, value: str = "") -> tuple[str, dict[str, str]] | None:
+    plain = _plain(text)
+    for pattern, rel_group, name_group in ((_MY_REL, 1, 2), (_NAME_IS_REL, 2, 1)):
+        if (match := pattern.match(plain)) and (rel := _canon_rel(match[rel_group])):
+            name = _clean_name(match[name_group])
+            if not value or name.casefold() == value.casefold():
+                return f"{rel}_name", {"name": name, "relationship": rel}
+    for pattern, key, field in (
+        (_KNOW_FROM, "how_you_know_{}", "how_you_know"), (_PREFERS, "{}_preferences", "preferences"),
+    ):
+        if (match := pattern.match(plain)) and (
+            not value or normalize_body(match[2]).rstrip(".").casefold() == value.casefold()
+        ):
+            return key.format(match[1].casefold()), {"name": match[1], field: normalize_body(match[2])}
+    return None
+
+
+def save_confirmed_person(store: NotebookBackend, chat_id: str, text: str, value: str) -> str | None:
+    if fact := person_fact(text, value):
+        if person_fact_is_known(store, fact[1]):
+            return "That part of your memory is already filled in."
+        return _save_named(store, chat_id, **fact[1], source_message_id=None).reply
+    return None
+
+
+def person_fact_is_known(store: NotebookBackend, fields: dict[str, str]) -> bool:
+    if relationship := fields.get("relationship"):
+        return bool(get_people_by_relationship(store, relationship))
+    person = get_person_by_name(store, fields["name"])
+    return bool(person and (
+        ("how_you_know" in fields and person.how_you_know)
+        or ("preferences" in fields and person.preferences)
+    ))
+
+
 def _handle_person(
     store: NotebookBackend,
     chat_id: str,
@@ -449,6 +485,8 @@ def _handle_person(
         return _ask_contact(
             store, chat_id, address.group(1), "address", address.group(2), source_message_id
         )
+    if memory_learn_enabled() and person_fact(text):
+        return None
     mine = _MY_REL.match(text)
     if mine:
         rel = _canon_rel(mine.group(1))

@@ -1,0 +1,93 @@
+# Synthetic conversations with recorded classifier output and delivered reply transcripts.
+name: hea430-memory-learn-facts
+cases:
+  - name: lasting-preference-offered-before-save
+    inputs:
+      prompt: "My favorite color is teal."
+    metadata: &memory_learn
+      source: HEA-430
+      area: multi-turn
+      flag: HEARTH_NB_MEMORY_LEARN_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "Thanks for telling me."
+      nb_memory_learn_candidates:
+        "My favorite color is teal.": {key: favorite_color, value: teal}
+        "I usually choose aisle seats.": {key: seat_preference, value: aisle seats}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Want me to remember that", "teal"]
+          forbid_substrings: ["Saved your preference"]
+
+  - name: pending-fact-is-absent-from-memory-review
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My favorite color is teal."]
+    metadata: *memory_learn
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["anything saved about you yet"]
+          forbid_substrings: ["teal"]
+
+  - name: yes-saves-and-a-later-question-recalls
+    inputs:
+      prompt: "What is my favorite color?"
+      preturns: ["My favorite color is teal.", "Yes."]
+    metadata: *memory_learn
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["teal"]
+
+  - name: confirmed-fact-appears-in-memory-review
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My favorite color is teal.", "Yes."]
+    metadata: *memory_learn
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["1. favorite color: teal"]
+
+  - name: no-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["I usually choose aisle seats.", "No."]
+    metadata: *memory_learn
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["anything saved about you yet"]
+
+  - name: already-saved-fact-is-not-proposed-again
+    inputs:
+      prompt: "My favorite color is teal."
+      preturns: ["My favorite color is teal.", "Yes."]
+    metadata: *memory_learn
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Want me to remember that"]
+
+  - name: secret-bearing-message-does-not-trigger-an-offer
+    inputs:
+      prompt: "My password is SYNTHETIC-fixture-47! and my favorite color is teal."
+    metadata: *memory_learn
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Want me to remember that", "Saved your preference"]
+
+  - name: small-talk-does-not-trigger-an-offer
+    inputs:
+      prompt: "I'm doing well, thanks."
+    metadata: *memory_learn
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Want me to remember that", "Saved your preference"]

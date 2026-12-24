@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput
 
@@ -176,11 +177,30 @@ def install_nb_mock_replay() -> None:
             and model is not None
             and _nb_recorded_reply_case.get()
         ):
-            if (injection_case_metadata() or {}).get("nb_mock_full_turn"):
+            meta = injection_case_metadata() or {}
+            if meta.get("nb_mock_full_turn"):
                 # The case already armed the nb provider script in setup.
                 config = self.config
                 self.config = replace(config, test_model=None)
                 try:
+                    if "nb_memory_learn_candidates" in meta:
+                        candidates = meta["nb_memory_learn_candidates"]
+
+                        async def classify(settings, *, user, model_cls, **kwargs):
+                            message = json.loads(user)["message"]
+                            return model_cls.model_validate(candidates.get(message, {"key": "", "value": ""}))
+
+                        self.memory.append_message(chat_id, "user", prompt)
+                        token = arm_in_process_recorded_reply(meta)
+                        try:
+                            with patch("hearth_nb.research_ollama.ollama_json_chat", new=classify):
+                                out = await _orig_run_turn(
+                                    self, chat_id, prompt, inbound_document=inbound_document
+                                )
+                            self.memory.append_message(chat_id, "assistant", out.reply)
+                            return out
+                        finally:
+                            reset_in_process_recorded_reply(token)
                     return await _orig_run_turn(
                         self, chat_id, prompt, inbound_document=inbound_document
                     )
