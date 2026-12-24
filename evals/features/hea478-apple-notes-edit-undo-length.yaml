@@ -8,6 +8,7 @@ cases:
       prompt: "yes"
     metadata:
       source: HEA-478
+      area: multi-turn
       flag: HEARTH_NB_APPLE_NOTES_EDIT_ENABLED
       HEARTH_NB_APPLE_NOTES_WRITE_ENABLED: "1"
       HEARTH_NB_APPLE_NOTES_ENABLED: "1"
