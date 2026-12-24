@@ -261,7 +261,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return False
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
-        if (not facts or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision)
+        if ((self._scope and self._scope.handoff) or not facts
+                or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision)
                 or page_barrier(facts["page"], facts["html"], visible_text_from_html(facts["html"]))):
             return False
         self._scope = None  # A local edit does not authorize any network request.
@@ -295,7 +296,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         from hearth_nb.egress_proxy_client import browser_action_proxy
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
-        if not facts or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision):
+        if ((self._scope and self._scope.handoff) or not facts
+                or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision)):
             return False
         if kind == "submit" or facts["tag"] == "a" or page_barrier(
             facts["page"], facts["html"], visible_text_from_html(facts["html"])
@@ -398,6 +400,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 navigation_frame=self._navigation_frame,
                 record_redirect=self._pending_redirects.__setitem__,
                 scope_active=lambda scope=self._scope: self._scope is scope,
+                primary_frame=getattr(self._page, "main_frame", None),
             )
 
         async def _block_web_socket(route: Any) -> None:
@@ -505,6 +508,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 previous_page = self._page
                 previous_url = previous_page.url
                 response = await self._goto_with_recovery(current)
+                if scope.handoff:
+                    return scope.handoff
                 if response is None:
                     if (
                         hop == 0 and self.page is not None and self._page is previous_page
@@ -541,6 +546,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 title = " ".join(str(await self._page.title() or "").split())[:_MAX_TITLE_CHARS] or None
             except Exception:  # noqa: BLE001
                 title = None
+            if scope.handoff:
+                return scope.handoff
             self.page = BrowserPageState(url=final_url, html=html, text=text, links=links, title=title)
             success = True
             return self.page

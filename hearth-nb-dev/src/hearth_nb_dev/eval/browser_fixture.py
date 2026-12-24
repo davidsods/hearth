@@ -59,9 +59,13 @@ def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     fake_pages = meta.get("browser_fake_pages")
     if isinstance(fake_pages, dict) and fake_pages:
         # HEA-285: multi-host https pages served by FakeBrowserBackend (no network).
-        set_browser_backend_for_tests(
-            FakeBrowserBackend(fixtures={str(k): str(v) for k, v in fake_pages.items()})
-        )
+        fixtures = {str(k): str(v) for k, v in fake_pages.items()}
+        if meta.get("browser_fake_route_iframes"):
+            from hearth_nb_dev.eval.browser_route_fixture import BrowserRouteFixture
+
+            set_browser_backend_for_tests(BrowserRouteFixture(fixtures))
+        else:
+            set_browser_backend_for_tests(FakeBrowserBackend(fixtures=fixtures))
         return True
     pages = meta.get("browser_eval_pages")
     if isinstance(pages, dict) and pages:

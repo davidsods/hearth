@@ -8,6 +8,7 @@ from urllib.parse import unquote, urlsplit
 from hearth_nb.browser.content import safe_browser_url
 
 SIGN_IN = "Sign in on the website."
+SIGN_IN_FRAME = "Complete sign-in yourself in your browser window."
 PASSWORD = "Enter your password on the website."
 OTP = "Complete the two-factor or verification-code step on the website."
 CAPTCHA = "Complete the CAPTCHA on the website."
@@ -27,6 +28,7 @@ _BOOKING_PROMPT = (rf"\b(?:confirm ?(?:(?:your|the) )?{_BOOKING_KIND}|{_BOOKING_
 _BOOKING_QUERY = _BOOKING_PROMPT + r"|^(?=.*\b(?:booking|reservation)\b)(?=.*\bconfirm\b)"
 _FINAL_PROMPT = r"\b(?:review (?:and )?submit|final submission)\b"
 _SIGN_IN = r"\b(?:login|log in|signin|sign in|oauth2?|authenticate)\b"
+_SIGN_IN_SEGMENT = ((rf"^{_SIGN_IN}$", SIGN_IN),)
 _SIGN_IN_PROMPT = r"\b(?:sign ?in|log ?in|authentication) (?:is required|required|to continue)\b"
 _WALLS = (
     (r"captcha|turnstile", CAPTCHA),
@@ -43,6 +45,11 @@ _PAGE_WALLS = tuple((pattern, step) for pattern, step in _WALLS if step != SIGN_
 def control_barrier(text: str, patterns: tuple[tuple[str, str], ...] = _WALLS) -> str:
     words = re.sub(r"[^a-z0-9]+", " ", unescape(unquote(text)).casefold())
     return next((step for pattern, step in patterns if re.search(pattern, words)), "")
+
+
+def is_sign_in_path(path: str) -> bool:
+    """Recognize a sign-in term occupying a complete URL path segment."""
+    return any(control_barrier(segment, _SIGN_IN_SEGMENT) for segment in path.split("/"))
 
 
 def navigation_barrier(url: str, label: str = "", *, final: bool = True) -> str:
