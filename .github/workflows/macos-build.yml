@@ -164,6 +164,11 @@ jobs:
           set -euo pipefail
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
+      - name: Smoke-test bundled Keychain on an ad-hoc host
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
+          bash scripts/ci-bundled-nb-smoke.sh --keychain-only \
+            "$APP/Contents/Resources/hearth-nb/python-x86_64/bin/python3"
       - name: Zip Hearth.app (adhoc)
         run: |
           set -euo pipefail

@@ -1,0 +1,15 @@
+# HEA-356: isolated live Keychain probe and bundled macOS CI smoke fixture.
+# Hermetic probe coverage: hearth-nb/tests/test_hearth_nb_keychain_live.py
+name: hea356-live-probe-ci-smoke
+cases:
+  - name: hea356-agent-smoke-flag-off
+    inputs:
+      prompt: say ok
+    metadata:
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [ok]
