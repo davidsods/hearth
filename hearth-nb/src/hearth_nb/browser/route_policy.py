@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from hearth_nb.browser.egress_log import log_browser_request_host
-from hearth_nb.browser.handoff import navigation_barrier
+from hearth_nb.browser.handoff import SIGN_IN_FRAME, is_sign_in_path, navigation_barrier
 from hearth_nb.browser.scope import (
     MAX_REDIRECT_HOPS,
     READ_ONLY_NAVIGATION_REFUSAL,
@@ -99,6 +99,7 @@ async def dispatch_browser_route(
     navigation_frame: Any,
     record_redirect: Callable[[Any, str], None],
     scope_active: Callable[[], bool] = lambda: True,
+    primary_frame: Any = None,
 ) -> None:
     deny = should_abort_request(request, scope=scope)
     if deny == "non_get":
@@ -115,7 +116,7 @@ async def dispatch_browser_route(
         return
     current = navigation_url(req_url)
     host = host_from_https_url(current)
-    if scope is None or not host:
+    if scope is None or scope.handoff or not host:
         await route.abort("blockedbyclient")
         return
 
@@ -125,22 +126,38 @@ async def dispatch_browser_route(
         await route.abort("blockedbyclient")
         return
     main_frame = frame is not None and frame.parent_frame is None
+
+    async def abort_blocked_navigation(url: str) -> None:
+        try:
+            if not scope.actions_enabled or not scope_active() or primary_frame is None or frame is None or main_frame:
+                return
+            if resource_type_label(request) != "document" or not is_sign_in_path(urlsplit(url).path):
+                return
+            ancestor = frame.parent_frame
+            while ancestor is not None and ancestor is not primary_frame:
+                ancestor = ancestor.parent_frame
+            if ancestor is primary_frame:
+                # Only the primary document's origin is needed in the reply.
+                scope.stop(primary_frame.url, SIGN_IN_FRAME, origin_only=True)
+        finally:
+            await route.abort("blockedbyclient")
+
     if main_frame:
         if frame is not navigation_frame or not scope.allow_top_level_request(req_url):
             await route.abort("blockedbyclient")
             return
     elif not scope.may_request_host(host):
-        await route.abort("blockedbyclient")
+        await abort_blocked_navigation(current)
         return
 
     original_origin = urlsplit(current)[:2]
     fetch_options: dict[str, Any] = {"max_redirects": 0}
     try:
         for hop in range(MAX_REDIRECT_HOPS + 1):
-            if not scope_active():
+            if scope.handoff or not scope_active():
                 return await route.abort("blockedbyclient")
-            if scope.actions_enabled and navigation_barrier(current) and not main_frame:
-                return await route.abort("blockedbyclient")
+            if scope.actions_enabled and not main_frame and navigation_barrier(current):
+                return await abort_blocked_navigation(current)
             log_browser_request_host(tool, host)
             response = await route.fetch(**fetch_options)
             try:
@@ -170,7 +187,7 @@ async def dispatch_browser_route(
                     # Chromium commits a fulfilled body at the original request URL.
                     or urlsplit(target)[:2] != original_origin
                 ):
-                    await route.abort("blockedbyclient")
+                    await abort_blocked_navigation(target)
                     return
             finally:
                 with suppress(Exception):  # The context may close before disposal.

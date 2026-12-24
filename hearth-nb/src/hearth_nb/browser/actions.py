@@ -242,6 +242,8 @@ class _BrowserActionTool(Tool):
                 snapshot = await session.action_snapshot(target)
             except Exception:
                 pass  # Inspection errors can include page or field contents.
+        if scope and scope.handoff:
+            return ToolResult.error(scope.handoff)
         classification = classify_action(snapshot, self.kind, target)
         try:
             _validate_action_args(self.kind, args)

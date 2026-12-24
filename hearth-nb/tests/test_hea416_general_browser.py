@@ -22,6 +22,7 @@ from hearth_nb.browser.actions import (
     BrowserActionSnapshot, BrowserClickTool, BrowserFillTool, BrowserSubmitTool, ElementSnapshot, FormSnapshot,
 )
 from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, PlaywrightBrowserBackend
+from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import PageObservation
 from hearth_nb.browser.handoff import BOOKING, OTP, PAYMENT, SIGN_IN, SUBMIT, page_barrier
 from hearth_nb.browser.profile import (
@@ -41,6 +42,7 @@ from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 from hearth_nb_dev.eval.action_fixture import telegram_approval_proof
+from hearth_nb_dev.eval.browser_route_fixture import BrowserRouteFixture
 
 HOME = "https://browser.example/start"
 FIRST = "https://browser.example/silver"
@@ -927,6 +929,133 @@ def test_playwright_blocks_same_host_iframe_booking_confirmation_get(monkeypatch
 
     route.fetch.assert_not_awaited()
     route.abort.assert_awaited_once_with("blockedbyclient")
+    assert not scope.handoff
+
+
+@pytest.mark.parametrize("frame_origin", ["https://browser.example", "https://identity.example"])
+@pytest.mark.parametrize("frame_path", ["/sign-in", "/login/password"])
+def test_blocked_sign_in_iframe_stops_turn_without_showing_parent(monkeypatch, tmp_path, frame_origin, frame_path):
+    target = HOME + "?state=fixture-parent-query"
+    frame_url = frame_origin + frame_path + "?state=fixture-frame-query"
+    backend = BrowserRouteFixture({
+        HOME: f'<p>Fixture parent content</p><iframe src="{frame_url}"></iframe>',
+        frame_url.partition("?")[0]: '<form><input type="password" value="fixture-field-value"></form>',
+    })
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    request_log = Mock(wraps=log_browser_request_host)
+    monkeypatch.setattr("hearth_nb.browser.route_policy.log_browser_request_host", request_log)
+    reply, state, exchanges, deliveries = run_turn(monkeypatch, backend, [opening(target), READ],
+                                                    prompt=f"Use your browser to open {target}.")
+
+    assert reply.startswith("I stopped at https://browser.example.")
+    assert "Manual step: Complete sign-in yourself in your browser window." in reply
+    assert deliveries == [reply] and len(exchanges) == 1
+    assert backend.fetched == [target] and backend.aborted == [frame_url]
+    request_log.assert_called_once_with("browser_open", "browser.example")
+    backend._fixture_page.content.assert_not_awaited()
+    assert backend.page is None
+    assert all(obs.text_chars == 0 for obs in state.page_observations)
+    for output in (reply, log.read_text()):
+        for private in ("fixture-parent-query", "fixture-frame-query", "fixture-field-value", frame_path):
+            assert private not in output
+
+
+@pytest.mark.parametrize(("html", "manual_step"), [
+    ('<h1>Sign in to continue</h1>', "Sign in on the website."),
+    ('<iframe src="/sign-in?state=fixture-query"></iframe>', "Complete sign-in yourself in your browser window."),
+])
+def test_sign_in_handoff_refuses_tools_until_turn_ends(html, manual_step):
+    backend = BrowserRouteFixture({HOME: html})
+
+    async def run():
+        begin_browser_turn(f"Open {HOME}")
+        set_browser_session(backend)
+        try:
+            opened = await BrowserOpenTool().execute(url=HOME)
+            assert str(opened) == browser_host_scope().handoff
+            assert f"Manual step: {manual_step}" in str(opened)
+            assert str(await BrowserReadTool().execute()) == str(opened)
+            assert backend.fetched == [HOME]
+        finally:
+            await close_browser_turn_session()
+        backend._fixture_context.close.assert_awaited_once()
+        assert backend.page is None and browser_session() is None and browser_host_scope() is None
+
+        for reply in ("done", "continue", "stop"):
+            begin_browser_turn(reply)
+            try:
+                scope = browser_host_scope()
+                assert not scope.last_page and not scope.incomplete_reply()
+                assert browser_session() is None
+            finally:
+                await close_browser_turn_session()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("frame_origin", ["https://browser.example", "https://video.example"])
+@pytest.mark.parametrize("frame_path", ["/video?show_sign_in=false", "/help/sign-in-guide"])
+def test_blocked_catalog_iframe_does_not_handoff(monkeypatch, frame_origin, frame_path):
+    frame_url = frame_origin + frame_path
+    backend = BrowserRouteFixture({
+        HOME: f'<nav><button>Sign in</button></nav><h1>Public catalog</h1><iframe src="{frame_url}"></iframe>',
+        frame_url.partition("?")[0]: '<p>Catalog help and media placeholder.</p>',
+    })
+    answer = "I read the public catalog."
+    reply, _, exchanges, deliveries = run_turn(monkeypatch, backend, [opening(HOME), READ, answer])
+
+    assert reply == answer and deliveries == [answer]
+    assert any("Public catalog" in msg["content"] for msg in exchanges[2] if msg.get("name") == "browser_read")
+    assert backend.fetched == [HOME] and backend.aborted == [frame_url]
+
+
+@pytest.mark.parametrize("host", ["browser.example", "identity.example"])
+def test_iframe_redirect_to_sign_in_is_aborted_before_redirect_fetch(host):
+    scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
+    assert scope.note_open(HOME) is None and scope.allow_top_level_request(HOME)
+    primary_frame = SimpleNamespace(parent_frame=None, url=HOME)
+    frame = SimpleNamespace(parent_frame=primary_frame)
+    request = SimpleNamespace(
+        url=FIRST, method="GET", resource_type="document", headers={}, frame=frame,
+        is_navigation_request=lambda: True,
+    )
+    response = SimpleNamespace(status=302, headers={"location": f"https://{host}/oauth?state=fixture"},
+                               dispose=AsyncMock())
+    route = SimpleNamespace(fetch=AsyncMock(return_value=response), fulfill=AsyncMock(), abort=AsyncMock())
+
+    asyncio.run(dispatch_browser_route(
+        route, request, scope=scope, tool="browser_open", navigation_frame=None, primary_frame=primary_frame,
+        record_redirect=Mock(),
+    ))
+
+    route.fetch.assert_awaited_once_with(max_redirects=0)
+    route.abort.assert_awaited_once_with("blockedbyclient")
+    route.fulfill.assert_not_awaited()
+    response.dispose.assert_awaited_once()
+    assert "Complete sign-in yourself in your browser window." in scope.handoff
+    assert "/oauth" not in scope.handoff and "fixture" not in scope.handoff
+
+
+@pytest.mark.parametrize("resource_type,primary_tree", [("script", True), ("document", False)])
+def test_blocked_sign_in_url_outside_primary_iframe_does_not_handoff(resource_type, primary_tree):
+    scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
+    primary_frame = SimpleNamespace(parent_frame=None, url=HOME)
+    root = primary_frame if primary_tree else SimpleNamespace(parent_frame=None, url="https://popup.example")
+    request = SimpleNamespace(
+        url="https://browser.example/sign-in", method="GET", resource_type=resource_type,
+        frame=SimpleNamespace(parent_frame=root), is_navigation_request=lambda: resource_type == "document",
+    )
+    route = SimpleNamespace(fetch=AsyncMock(), abort=AsyncMock())
+
+    asyncio.run(dispatch_browser_route(
+        route, request, scope=scope, tool="browser_open", navigation_frame=None, primary_frame=primary_frame,
+        record_redirect=Mock(),
+    ))
+
+    route.fetch.assert_not_awaited()
+    route.abort.assert_awaited_once_with("blockedbyclient")
+    assert not scope.handoff
 
 
 @pytest.mark.parametrize("resource_type", ["image", "script", "stylesheet"])
