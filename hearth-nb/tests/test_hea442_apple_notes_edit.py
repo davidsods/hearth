@@ -149,17 +149,22 @@ def test_edit_without_verified_inverse_does_not_offer_undo(settings, house, monk
     assert approval_gate_for(settings).get_pending("notes-chat") is None
 
 
-def test_edit_without_room_for_inverse_preview_does_not_offer_undo(settings, house, monkeypatch):
+def test_edit_whose_inverse_preview_is_too_long_still_offers_shortened_undo(settings, house, monkeypatch):
+    # HEA-478: this used to fail closed ("Undo is unavailable"); the undo preview is now shortened instead.
     monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "0")
     house["folder"] = "Synthetic Home"
-    # The forward prompt fits, but the longer undo heading takes the inverse over the limit.
+    original_body = house["body"]
     replacement = "x" * 3752
     first = ask(settings, f"Change the wifi line in my House note to {replacement}", "Wifi: Old", replacement)
     outcome = chat(settings, f"yes:{first}")
     assert house["body"] == f"House\n{replacement}\nGuest network"
-    assert "Changed the Apple note. Undo is unavailable" in outcome
-    assert "Undo is unavailable" in chat(settings, f"Undo Apple Notes change {first}")
-    assert approval_gate_for(settings).get_pending("notes-chat") is None
+    assert "To undo, say Undo Apple Notes change" in outcome
+    prompt = chat(settings, f"Undo Apple Notes change {first}")
+    assert len(prompt) <= 4000 and "more characters" in prompt and '"House"' in prompt
+    pending = approval_gate_for(settings).get_pending("notes-chat")
+    assert pending is not None and house["body"] == f"House\n{replacement}\nGuest network"
+    chat(settings, f"yes:{pending.action_id}")
+    assert house["body"] == original_body
 
 
 def test_formatted_line_cannot_match_duplicate_phrase_inside_another_line(settings, house, monkeypatch):
