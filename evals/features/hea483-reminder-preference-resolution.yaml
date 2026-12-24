@@ -1,0 +1,31 @@
+name: hea483-reminder-preference-resolution
+cases:
+  - name: saved-battery-type-in-reminder
+    inputs: {prompt: "Remind me to buy the lamp batteries at 8 tomorrow."}
+    metadata:
+      <<: &reminders
+        source: HEA-483
+        flag: HEARTH_NB_REMINDERS_ENABLED
+        HEARTH_NB_REMINDER_PREFERENCE_RESOLUTION_ENABLED: '1'
+      nb_eval_preferences: {lamp_battery_type: LR44}
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderStatusCheck: {text: buy LR44 batteries, expected_status: pending}
+
+  - name: saved-tea-in-reminder
+    inputs: {prompt: "Remind me at 9 tomorrow to buy the tea."}
+    metadata:
+      <<: *reminders
+      nb_eval_preferences: {tea_preference: blue clover tea}
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderStatusCheck: {text: buy blue clover tea, expected_status: pending}
+
+  - name: original-reminder-without-matching-preference
+    inputs: {prompt: "Remind me at 9 tomorrow to buy the tea."}
+    metadata:
+      <<: *reminders
+      nb_eval_preferences: {lamp_battery_type: LR44}
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderStatusCheck: {text: buy the tea, expected_status: pending}

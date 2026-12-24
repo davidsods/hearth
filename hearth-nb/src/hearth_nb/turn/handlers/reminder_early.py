@@ -5,6 +5,11 @@ from __future__ import annotations
 import re
 
 from hearth_nb import follow_through
+from hearth_nb.document_memory import hearth_db_store
+from hearth_nb.reminders.preferences import (
+    reminder_preference_resolution_enabled,
+    resolve_reminder_title,
+)
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -20,7 +25,8 @@ _CREATE_TO = re.compile(
 )
 _CREATE_AT = re.compile(
     r"^\s*(?:please\s+)?remind\s+me\s+"
-    r"(?:tomorrow\s+)?(?:at|on|by|in)\s+.+?\s+(?:to|about)\s+(?:the\s+)?(?P<task>.+?)\s*[.!?]*\s*$",
+    r"(?:tomorrow\s+)?(?:at|on|by|in)\s+.+?\s+(?:to|about)\s+"
+    r"(?P<reference>(?:the\s+)?(?P<task>.+?))\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 _LIST_ONLY = re.compile(
@@ -39,6 +45,12 @@ _CANCEL = re.compile(
 
 def parse_create_reminder(text: str) -> str | None:
     """Return reminder title for a single-clause create request, else ``None``."""
+    parsed = _parse_create_reminder_titles(text)
+    return parsed[0] if parsed is not None else None
+
+
+def _parse_create_reminder_titles(text: str) -> tuple[str, str] | None:
+    """Return the title and the task phrase used for preference matching."""
     if _BLOCKED.search(text or ""):
         return None
     low = (text or "").lower()
@@ -54,7 +66,8 @@ def parse_create_reminder(text: str) -> str | None:
         if match is not None:
             task = (match.group("task") or "").strip(" .")
             if task and len(task) <= 200:
-                return task
+                reference = match.groupdict().get("reference", task).strip(" .")
+                return task, reference
     return None
 
 
@@ -215,13 +228,19 @@ class ReminderEarlyHandler:
             reply = _approval_user_reply(content) if "APPROVAL_REQUIRED" in content else content
             return HandlerResult(reply=reply, run_finalize_reply=True)
 
-        title = parse_create_reminder(text)
-        if title is None:
+        parsed = _parse_create_reminder_titles(text)
+        if parsed is None:
             task = parse_create_reminder_missing_time(text)
             if task is None:
                 return None
             # HEA-199: ask for the time in plain words; nothing is stored yet.
             return HandlerResult(reply=f"When should I remind you to {task}?", run_finalize_reply=True)
+        title, reference = parsed
+        if reminder_preference_resolution_enabled():
+            preferences = hearth_db_store(ctx.settings.data_dir).list_preferences()
+            title = resolve_reminder_title(reference, preferences, fallback_title=title)
+            if title is None:
+                return None
         reply = await _add_reminder(ctx, title=title)
         _record_tool(ctx, "add_reminder", reply)
         return HandlerResult(reply=reply, run_finalize_reply=True)
