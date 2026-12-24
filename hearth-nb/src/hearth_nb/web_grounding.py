@@ -43,3 +43,12 @@ def page_answers_query(url: str, page: str, *, user_query: str, search_query: st
         if place in _ALIASES.values() and place.split(",")[0].lower() not in haystack:
             return False
     return True
+
+
+def inline_pages_answer_query(body: str, *, user_query: str, search_query: str) -> bool:
+    """The same test for search results that already carry ``Content from`` blocks."""
+    for block in re.split(r"(?=^Content from )", body, flags=re.MULTILINE)[1:]:
+        url = block.split("\n", 1)[0].removeprefix("Content from ").rstrip(":")
+        if page_answers_query(url, block, user_query=user_query, search_query=search_query):
+            return True
+    return False
