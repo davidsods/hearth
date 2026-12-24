@@ -14,7 +14,7 @@ INSTALL = REPO_ROOT / "scripts" / "install-dev.sh"
 
 def _selection_functions() -> str:
     text = INSTALL.read_text(encoding="utf-8")
-    start = text.index('HEARTH_DEFAULT_MODEL="nanbeige/Nanbeige4.3-3B:q6_k"')
+    start = text.index('HEARTH_DEFAULT_MODEL="qwen4:35b-a3b"')
     end = text.index("python_version_triple() {")
     return text[start:end]
 
@@ -23,7 +23,7 @@ def _select(
     *,
     ram: int,
     disk: int = 200,
-    preflight_model: str = "nanbeige/Nanbeige4.3-3B:q6_k",
+    preflight_model: str = "qwen4:35b-a3b",
     env: dict[str, str] | None = None,
 ) -> tuple[str, str, str]:
     exports = "".join(f"export {k}={v!r}\n" for k, v in (env or {}).items())
@@ -53,27 +53,27 @@ def _select(
 
 
 @pytest.mark.parametrize("ram", [8, 16, 23, 24, 48])
-def test_default_model_nanbeige_for_all_memory(ram: int) -> None:
+def test_default_model_qwen4_for_all_memory(ram: int) -> None:
     base, model, _ = _select(ram=ram)
-    expected = "nanbeige/Nanbeige4.3-3B:q6_k"
+    expected = "qwen4:35b-a3b"
     assert base == expected
     assert model == expected
 
 
-def test_mac_shows_nanbeige_download_size() -> None:
+def test_mac_shows_qwen4_download_size() -> None:
     _, _, out = _select(ram=48)
-    assert "Assistant model: nanbeige/Nanbeige4.3-3B:q6_k (about 4 GB download)" in out
+    assert "Assistant model: qwen4:35b-a3b (about 36 GB download)" in out
 
 
 def test_low_disk_falls_back_and_says_why() -> None:
-    base, _, out = _select(ram=48, disk=3)
+    base, _, out = _select(ram=48, disk=10)
     assert base == "llama3.2"
     assert "storage is tight" in out
 
 
-def test_unknown_memory_still_picks_nanbeige_when_disk_ok() -> None:
+def test_unknown_memory_still_picks_qwen4_when_disk_ok() -> None:
     base, _, _ = _select(ram=0)
-    assert base == "nanbeige/Nanbeige4.3-3B:q6_k"
+    assert base == "qwen4:35b-a3b"
 
 
 def test_tiny_mac_keeps_preflight_smallest_model() -> None:
@@ -90,6 +90,7 @@ def test_explicit_base_model_wins() -> None:
 @pytest.mark.parametrize(
     ("explicit", "base"),
     [
+        ("hearth-qwen4-35b-a3b", "qwen4:35b-a3b"),
         ("hearth-gpt-oss-20b", "gpt-oss:20b"),
         ("hearth-nanbeige-Nanbeige4.3-3B-q6_k", "nanbeige/Nanbeige4.3-3B:q6_k"),
         ("hearth-llama3.2", "llama3.2"),
@@ -106,7 +107,7 @@ def test_installer_default_matches_hearth_nb() -> None:
     from hearth_nb import ollama_defaults as d
 
     text = _selection_functions()
-    assert f'HEARTH_DEFAULT_MODEL="{d.NANBEIGE_BASE_MODEL}"' in text
+    assert f'HEARTH_DEFAULT_MODEL="{d.QWEN4_BASE_MODEL}"' in text
     assert f'HEARTH_LLAMA_MODEL="{d.LLAMA32_BASE_MODEL}"' in text
     for ram in (8, 16, 24, 48):
         base, _, _ = _select(ram=ram)

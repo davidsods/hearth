@@ -16,6 +16,7 @@ import httpx
 from pydantic import BaseModel
 
 from hearth_nb.action_verify import classify_tool_result
+from hearth_nb.ollama_defaults import should_disable_thinking
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.files import safe_file_key
 from hearth_nb.documents.make_sheet import (
@@ -361,6 +362,8 @@ async def _fill(settings: Any, user: str, model: type[BaseModel], check, client:
         "format": schema,
         "options": {"num_ctx": settings.ollama_num_ctx, "temperature": 0},
     }
+    if should_disable_thinking(settings.ollama_model, getattr(settings, "ollama_reasoning_effort", None)):
+        body["think"] = False
     owned = client is None
     client = client or httpx.AsyncClient(timeout=120.0)
     try:

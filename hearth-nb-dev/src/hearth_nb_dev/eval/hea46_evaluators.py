@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 
 from hearth_nb.model_bakeoff_catalog import catalog_for_tag, ram_tier_install_model
-from hearth_nb.ollama_defaults import is_nanbeige_model
+from hearth_nb.ollama_defaults import is_nanbeige_model, is_qwen4_model
 
 
 @dataclass
@@ -32,6 +32,6 @@ class BakeoffRamTierCheck(Evaluator):
                 value=False,
                 reason=f"ram {ram} GiB → {actual!r}, expected {expected!r}",
             )
-        if not is_nanbeige_model(actual) and catalog_for_tag(actual) is None:
+        if not is_qwen4_model(actual) and not is_nanbeige_model(actual) and catalog_for_tag(actual) is None:
             return EvaluationReason(value=False, reason=f"no catalog row for {actual!r}")
         return True

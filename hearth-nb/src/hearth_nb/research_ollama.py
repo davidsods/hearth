@@ -12,6 +12,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from hearth_nb.app import require_loopback_ollama_url
+from hearth_nb.ollama_defaults import should_disable_thinking
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,8 @@ async def ollama_json_chat(
         "format": schema,
         "options": {"num_ctx": settings.ollama_num_ctx},
     }
+    if should_disable_thinking(settings.ollama_model, getattr(settings, "ollama_reasoning_effort", None)):
+        body["think"] = False
     url = f"{_ollama_native_base(settings)}/api/chat"
     owns = client is None
     timeout = max(0.1, float(timeout_seconds))

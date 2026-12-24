@@ -187,11 +187,11 @@ if hint:
 }
 
 # Default assistant model (matches hearth-nb/src/hearth_nb/ollama_defaults.py).
-# Nanbeige on every Mac; llama3.2 only when storage is too tight for the download.
-# Roll back: HEARTH_OLLAMA_BASE_MODEL=gpt-oss:20b or HEARTH_OLLAMA_MODEL=...
+# Qwen 4 35B-A3B targeting 48 GB+ Macs; llama3.2 when storage is too tight.
+# Roll back: HEARTH_OLLAMA_MODEL=nanbeige/Nanbeige4.3-3B:q6_k or HEARTH_OLLAMA_BASE_MODEL=...
 # Prints: model, download GB, reason (one per line).
-HEARTH_DEFAULT_MODEL="nanbeige/Nanbeige4.3-3B:q6_k"
-HEARTH_DEFAULT_DOWNLOAD_GB=4
+HEARTH_DEFAULT_MODEL="qwen4:35b-a3b"
+HEARTH_DEFAULT_DOWNLOAD_GB=36
 HEARTH_LLAMA_MODEL="llama3.2"
 HEARTH_LLAMA_DOWNLOAD_GB=2
 
@@ -214,6 +214,7 @@ select_ollama_model_for_this_mac() {
   if [[ -n "${HEARTH_OLLAMA_MODEL:-}" ]]; then
     # Base tag behind a Hearth variant name, as hearth_nb.ollama_defaults does.
     case "${HEARTH_OLLAMA_MODEL}" in
+      hearth-qwen4-*) OLLAMA_BASE="qwen4:${HEARTH_OLLAMA_MODEL#hearth-qwen4-}" ;;
       hearth-gpt-oss-*) OLLAMA_BASE="gpt-oss:${HEARTH_OLLAMA_MODEL#hearth-gpt-oss-}" ;;
       hearth-nanbeige-*-q6_k)
         OLLAMA_BASE="nanbeige/${HEARTH_OLLAMA_MODEL#hearth-nanbeige-}"

@@ -11,12 +11,12 @@ from hearth_nb.model_bakeoff_catalog import (
     filter_planned_bakeoff_model_tags,
     ram_tier_install_model,
 )
-from hearth_nb.ollama_defaults import GPT_OSS_20B_MODEL, LLAMA32_BASE_MODEL, NANBEIGE_BASE_MODEL
+from hearth_nb.ollama_defaults import GPT_OSS_20B_MODEL, LLAMA32_BASE_MODEL, QWEN4_BASE_MODEL
 
 
-def test_ram_tier_install_model_is_nanbeige() -> None:
+def test_ram_tier_install_model_is_qwen4() -> None:
     for ram in (8, 16, 24, 48):
-        assert ram_tier_install_model(ram) == NANBEIGE_BASE_MODEL
+        assert ram_tier_install_model(ram) == QWEN4_BASE_MODEL
 
 
 def test_filter_allows_approved_without_extended(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -88,6 +88,18 @@ def test_gpt_oss_default_reasoning_effort_on_request(
     assert body.get("reasoning_effort") == "low"
 
 
+def test_qwen4_default_reasoning_effort_none_on_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str, fake_ollama: FakeOllamaServer
+) -> None:
+    _use_tmp_home(monkeypatch, tmp_path, ollama_url)
+    monkeypatch.delenv("HEARTH_OLLAMA_MODEL", raising=False)
+    monkeypatch.delenv("HEARTH_OLLAMA_REASONING_EFFORT", raising=False)
+    asyncio.run(chat("ping"))
+    body = fake_ollama.state.chat_requests[0]
+    assert body.get("model") == "qwen4:35b-a3b"
+    assert body.get("reasoning_effort") == "none"
+
+
 def test_nanbeige_default_reasoning_effort_none_on_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str, fake_ollama: FakeOllamaServer
 ) -> None:
