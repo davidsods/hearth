@@ -48,7 +48,7 @@ def _check_availability(ctx: TurnContext, request: AvailabilityRequest) -> Handl
         return HandlerResult(reply="Which date should I check?")
     part = f" in the {part_of_day}" if (part_of_day := request.part_of_day) else ""
     weekend = f" {request.weekend}" if request.weekend else ""
-    when = f"{weekend} {request.clock[2]}" if request.clock else part
+    when = f"{weekend} {request.clock[2]}" if request.clock else f"{part}{weekend}"
     no_slots = f"There are no free slots that fit{when} within your working hours."
     if not windows:
         return HandlerResult(reply=no_slots)

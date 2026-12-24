@@ -276,6 +276,55 @@ def test_this_weekend_only_checks_saturday_and_sunday(calendar):
     assert reply.count("•") == 2
 
 
+@pytest.mark.parametrize(("prompt", "suffix", "expected"), [
+    ("When am I free Thursday morning", " if you have time?", [(_at(4, 9), _at(4, 12))]),
+    ("When am I free Thursday for 90 minutes of the morning", " if you have time?",
+     [(_at(4, 9), _at(4, 12))]),
+    ("When am I free this weekend", ", if you have time?",
+     [(_at(6, 9), _at(6, 17)), (_at(7, 9), _at(7, 17))]),
+    ("Find a free slot for next weekend", " IF YOU HAVE TIME?",
+     [(_at(13, 9), _at(13, 17)), (_at(14, 9), _at(14, 17))]),
+    ("Find a free slot for next weekend", " if you have time, please?",
+     [(_at(13, 9), _at(13, 17)), (_at(14, 9), _at(14, 17))]),
+    ("Find a free slot for next weekend", " if you have time, please…",
+     [(_at(13, 9), _at(13, 17)), (_at(14, 9), _at(14, 17))]),
+    ("Find a free slot for next weekend", " if you have time, thanks!",
+     [(_at(13, 9), _at(13, 17)), (_at(14, 9), _at(14, 17))]),
+    ("Find a free slot for next weekend", " if you have time... please, thanks…",
+     [(_at(13, 9), _at(13, 17)), (_at(14, 9), _at(14, 17))]),
+    ("When am I free Thursday for 90 minutes of the morning", " if you have time, please?",
+     [(_at(4, 9), _at(4, 12))]),
+    ("When am I free Thursday for 90 minutes of the morning", " if you have time…",
+     [(_at(4, 9), _at(4, 12))]),
+    ("When am I free next weekend at 15:00", " if you have time, please?",
+     [(_at(13, 15), _at(13, 16)), (_at(14, 15), _at(14, 16))]),
+])
+def test_hea464_polite_suffix_keeps_availability_windows(calendar, prompt, suffix, expected):
+    plain = availability_request(f"{prompt}?")
+    polite = availability_request(f"{prompt}{suffix}")
+    hours = working_hours("")
+    assert polite.minutes == plain.minutes
+    assert polite.purpose == plain.purpose
+    assert polite.clock == plain.clock
+    assert availability_windows(plain, hours, REFERENCE) == availability_windows(polite, hours, REFERENCE) == expected
+
+
+def test_hea464_fully_booked_next_weekend_names_the_weekend(calendar):
+    set_calendar_backend_for_tests(FakeCalendarBackend([
+        _event(_at(13, 9), _at(13, 17)), _event(_at(14, 9), _at(14, 17)),
+    ]))
+    assert _chat(calendar, "When am I free next weekend?") == (
+        "There are no free slots that fit next weekend within your working hours."
+    )
+
+
+def test_hea464_clock_after_have_time_is_preserved(calendar):
+    request = availability_request("When am I free next weekend if you have time at 15:00?")
+    assert availability_windows(request, working_hours(""), REFERENCE) == [
+        (_at(13, 15), _at(13, 16)), (_at(14, 15), _at(14, 16)),
+    ]
+
+
 @pytest.mark.parametrize(("clock", "busy", "expected_days"), [
     ("3pm", [], ("Sat Jun 6", "Sun Jun 7")),
     ("3pm", [_event(_at(6, 14), _at(6, 15, 30))], ("Sun Jun 7",)),

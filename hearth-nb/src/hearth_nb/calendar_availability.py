@@ -60,6 +60,11 @@ _DAY = re.compile(
 _PARTS = {"morning": (0, 12), "afternoon": (12, 17), "evening": (17, 21), "night": (21, 24)}
 _PART = re.compile(r"\b(" + "|".join(_PARTS) + r")\b", re.I)
 _POLITE = r"(?:please|if\s+(?:possible|you\s+(?:can|could)))"
+_SUFFIX_SEPARATOR = r"[\s,.!?;:…]"
+_IF_YOU_HAVE_TIME = re.compile(
+    rf"[\s,]+if\s+you\s+have\s+time(?:{_SUFFIX_SEPARATOR}+(?:thanks|{_POLITE}))*{_SUFFIX_SEPARATOR}*$",
+    re.I,
+)
 _OF_THE_PART = re.compile(
     rf"the\s+{_PART.pattern}(?=\s*(?:[,.!?]|$)|\s+(?:(?:on|at|{_POLITE})\b|{_DAY.pattern}))",
     re.I,
@@ -119,7 +124,7 @@ def _duration_number(amount: str) -> Fraction:
 def availability_request(text: str) -> AvailabilityRequest | None:
     if not flag_env_value("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED") or not (match := _REQUEST.match(text)):
         return None
-    rest = text[match.end():]
+    rest = _IF_YOU_HAVE_TIME.sub("", text[match.end():])
     if re.match(r"\s+of\b", rest, re.I):
         return None
     purpose = ""
