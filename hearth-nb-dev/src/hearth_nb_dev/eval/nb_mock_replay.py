@@ -37,6 +37,8 @@ def arm_in_process_recorded_reply(meta: dict) -> Any | None:
         mock_reply=meta.get("mock_reply"),
         mock_call_tools=list(meta.get("mock_call_tools") or []),
     )
+    if steps:
+        steps.extend(steps[-1:] * (int(meta.get("nb_mock_reply_repeats", 1)) - 1))
     arguments = meta.get("nb_mock_tool_arguments") or {}
     # A list supplies distinct arguments for successive calls to the same tool.
     call_counts = Counter(step.tool_name for step in steps)
