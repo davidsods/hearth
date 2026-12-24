@@ -1,0 +1,23 @@
+name: hea416-multi-step-browser
+cases:
+  - name: hea416-browser-workflow-finishes-after-six-tool-steps
+    inputs:
+      prompt: Use your browser to open https://browser.example/catalog, list its links, and read and extract the material weights.
+    metadata:
+      source: HEA-416
+      flag: HEARTH_NB_BROWSER_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links, browser_read, browser_extract, browser_read, browser_find_links, browser_extract]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/catalog"}
+        browser_extract: {query: "weights"}
+      mock_reply: Silver weighs 18 grams and gold weighs 24 grams.
+      browser_fake_pages:
+        "https://browser.example/catalog": '<p>Material weights. Silver weighs 18 grams and gold weighs 24 grams.</p><a href="/details">Details</a>'
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open, browser_find_links, browser_read, browser_extract]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Silver weighs 18 grams and gold weighs 24 grams.

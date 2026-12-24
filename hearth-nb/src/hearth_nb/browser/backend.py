@@ -579,6 +579,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             pass
         return None
 
+    def current_page(self) -> BrowserPageState | None:
+        if self._primary_page_closed() or (self.page and self._page.url != self.page.url):
+            self.page = None
+        return self.page
+
     async def _blank_page(self) -> None:
         if self._primary_page_closed():
             return
@@ -737,7 +742,10 @@ async def ensure_browser_page(
     navigating = False
     try:
         if url is None:
-            state = backend.page or "TOOL_ERROR: browser_open must run before other browser tools"
+            page = backend.page
+            if scope.actions_enabled and isinstance(backend, PlaywrightBrowserBackend):
+                page = backend.current_page()
+            state = page or "TOOL_ERROR: browser_open must run before other browser tools"
         elif not scope.may_open_url(url)[0]:
             # A refusal here leaves the captured page available for inspection.
             scope.finish_open(success=False)
@@ -745,10 +753,11 @@ async def ensure_browser_page(
             return page_fetch_failed_tool_message(url), observation
         else:
             navigating = True
+            followed = scope.followed_link_positions(url)
             state = await backend.open_url(url, tool=tool, scope=scope)
         if isinstance(state, BrowserPageState):
             if navigating:
-                scope.note_page(state.url, (href for href, _ in state.links or ()))
+                scope.note_page(state.url, (href for href, _ in state.links or ()), followed=followed)
             committed = True
             outcome: PageOutcome = "no_text"
             if state.text:

@@ -130,12 +130,13 @@ class AgentLoopHandler:
         # HEA-241 refactor briefly dropped that import from app.py while HearthOllamaProvider
         # still called it → NameError in nanobot → byte heuristic (~4459) vs ~1100 real tokens
         # and ContextWindowExceededError at 3072. Restored import in app.py; no budget change.
+        browser_scope = browser_host_scope() if runner_type is HearthAgentRunner else None
         spec = AgentRunSpec(
             initial_messages=messages,
             tools=registry,
             runtime=runtime,
-            max_iterations=6,
-            max_tool_result_chars=4000,
+            max_iterations=12 if runner_type is HearthAgentRunner else 6,
+            max_tool_result_chars=2400 if browser_scope and browser_scope.actions_enabled else 4000,
             hook=hook,
             consolidate_history=_keep_history,
             workspace=ctx.config.workspace_path,
@@ -238,6 +239,10 @@ class AgentLoopHandler:
             await cleanup_agent_loop_turn(ctx, cancellation=cancellation)
 
         assert result is not None
+        if browser_scope and (incomplete := browser_scope.incomplete_reply()) and not state.finalized:
+            result.final_content = incomplete
+            if ctx.channel_deliveries is not None:
+                ctx.channel_deliveries.append(incomplete)
         goal_save_tool = ctx.handler_notes.get("goal_save_tool")
         if goal_save_tool is not None:
             # Iteration limits and provider errors can skip the finalization hook.
@@ -299,7 +304,9 @@ class AgentLoopHandler:
                     state=state,
                     doc_view=ctx.doc_view,
                     file_context=ctx.file_context,
-                    carry_untrusted=saw_untrusted_history,
+                    carry_untrusted=saw_untrusted_history or any(
+                        obs.final_url for obs in state.page_observations
+                    ),
                     redact_send_history=send_history_redact,
                 )
             if result.error:

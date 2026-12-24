@@ -21,6 +21,7 @@ from hearth_nb.browser.content import (
     _UNTRUSTED_START,
     browser_source_text,
     cap_browser_visible_text,
+    safe_browser_url,
     sanitize_browser_text,
     wrap_browser_page_for_tool,
 )
@@ -37,10 +38,11 @@ from hearth_nb.browser.runtime import (
     browser_session,
     set_browser_session,
 )
-from hearth_nb.browser.scope import BrowserHostScope
+from hearth_nb.browser.scope import BrowserHostScope, navigation_url
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({
@@ -52,6 +54,7 @@ _BROWSER_TOOL_NAMES = frozenset({
 
 # AgentRunner offloads results above 4,000 chars, showing only a preview to the model.
 _MODEL_RESULT_LIMIT = 4_000
+_PAGE_UNAVAILABLE = "The current browser page is no longer available."
 
 
 def _model_result_limit(scope: BrowserHostScope) -> int:
@@ -178,22 +181,39 @@ async def _execute_page_tool(
     try:
         if not nb_browser_enabled():
             return ToolResult(browser_disabled_message())
+        if scheduled_run_active():
+            return ToolResult.error("TOOL_ERROR: Browser tools require an interactive turn.")
         if scope is None:
             return ToolResult("TOOL_ERROR: browser turn was not initialized")
         session = browser_session()
         if session is None:
             session = await get_browser_backend()
             set_browser_session(session)
+        previous = scope.last_page
+        recovering = scope.actions_enabled and tool == "browser_read" and bool(previous) and session.page is None
+        if recovering:
+            # Recover the exact approved URL without showing its private query to the model.
+            url = previous
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
             state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
         observation = acquired
         if not isinstance(state, str):
             observation = replace(observation, page_title=state.title)
         if isinstance(state, str):
+            if recovering:
+                scope.failure = scope.failure or _PAGE_UNAVAILABLE
+                return ToolResult.error("TOOL_ERROR: Could not restore the last browser page.")
+            if scope.actions_enabled and url and acquired.outcome == "failed":
+                scope.failure = f"I could not open {safe_browser_url(url)}."
+                scope.failed_open_url = navigation_url(url)
+                recovery = " Use browser_read to recover the last page and see its current links." if previous else ""
+                return ToolResult.error(f"TOOL_ERROR: {scope.failure}{recovery}")
+            if scope.actions_enabled and url is None and previous and session.page is None:
+                scope.failure = scope.failure or _PAGE_UNAVAILABLE
+                return ToolResult.error(f"TOOL_ERROR: {scope.failure} Use browser_read to recover the last page.")
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)
-
         if tool == "browser_find_links":
             if state.links is None:
                 return ToolResult("Links unavailable on this page")
@@ -239,6 +259,12 @@ async def _execute_page_tool(
             text_chars=text_chars,
             link_count=link_count,
         )
+        if scope.failed_open_url is not None:
+            if tool in {"browser_read", "browser_open"} and navigation_url(acquired.requested_url) == scope.failed_open_url:
+                scope.failure = ""
+                scope.failed_open_url = None
+        elif (url and url != previous) or (recovering and scope.failure == _PAGE_UNAVAILABLE):
+            scope.failure = ""
         return ToolResult(body)
     except BaseException:
         observation = replace(
