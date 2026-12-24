@@ -36,7 +36,7 @@ _SHIPPING_SUBJECT = re.compile(
 _BODY_ORDER_ID = re.compile(rf"order(?: (?:id|number|#))?[ :#]+({_ID})[.!]?", re.I | re.ASCII)
 _PAID_TOTAL = re.compile(
     r"(?:order total|grand total|total(?: paid)?|amount paid)[ \t]*:[ \t]*"
-    r"(?:[$€£][ \t]*|[A-Z]{3} )[0-9][0-9.,]*(?:\s+[A-Z]{3})?",
+    r"(?:[$€£][ \t]*|[A-Z]{3} )[0-9][0-9.,]*(?:\s+(?:[A-Z]{3}|\([A-Z]{3}\)))?",
     re.I,
 )
 _HISTORY = re.compile(
@@ -51,13 +51,13 @@ _FORWARD_HEADER = re.compile(
 )
 _SAMPLE = re.compile(
     r"\b(?:example|sample|template)\s+(?:of\s+)?(?:an?\s+|the\s+)?(?:order|receipt|confirmation|subject|e-?mail)\b"
-    r"|\b(?:receipt|confirmation) (?:looks like|would look like|example|sample|template)\b"
-    r"|\b(?:sample values|for illustration only)\b",
+    r"|\b(?:receipt|confirmation)\s+(?:looks\s+like|would\s+look\s+like|example|sample|template)\b"
+    r"|\b(?:sample\s+values|for\s+illustration\s+only)\b",
     re.I,
 )
 _NON_RECEIPT = re.compile(
     rf"^[ \t]*(?:[\"“‘]|[qa] *:)|{_SAMPLE.pattern}"
-    r"|\b(?:newsletter|digest|frequently asked questions|faq|unsubscribe|view in (?:your )?browser)\b",
+    r"|\b(?:newsletter|digest|frequently\s+asked\s+questions|faq|unsubscribe|view in (?:your )?browser)\b",
     re.I | re.M,
 )
 _QUOTED_TEXT = re.compile(r'''"([^"]+)"|“([^”]+)”|‘([^’]+)’|(?<!\w)'([^']+)'(?!\w)''')
@@ -133,7 +133,10 @@ def _receipt_evidence(
         return set(), None
     body = row.body.replace("\r\n", "\n").replace("\r", "\n")
     # Example labels can appear after a quoted line, beyond the receipt fields.
-    non_receipt = _NON_RECEIPT.search("\n".join((title, row.sender, *map(str.strip, body.splitlines()))))
+    disclaimer_text = re.sub(r"^[ \t]*(?:>[ \t]*)+", "", body, flags=re.M)
+    non_receipt = _SAMPLE.search(disclaimer_text) or _NON_RECEIPT.search(
+        "\n".join((title, row.sender, *map(str.strip, body.splitlines())))
+    )
     history = _HISTORY.search(body)
     if history and _FORWARD_SUBJECT.match(subject_text):
         if wrapper := _FORWARD_HEADER.match(body, history.start()):
@@ -148,7 +151,7 @@ def _receipt_evidence(
     lines = [line.strip() for line in body.splitlines() if line.strip()]
     body_ids = {match[1].upper() for line in lines if (match := _BODY_ORDER_ID.fullmatch(line))}
     paid_total = any(_PAID_TOTAL.fullmatch(line) for line in lines)
-    if (history and not (body_ids and paid_total)) or any(_SAMPLE.search(line) for line in lines):
+    if (history and not (body_ids and paid_total)) or _SAMPLE.search(body):
         return set(), None
     quoted_fields = any(
         _RECEIPT_SUBJECT.fullmatch(line) or _BODY_ORDER_ID.fullmatch(line) or _PAID_TOTAL.fullmatch(line)

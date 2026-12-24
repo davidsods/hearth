@@ -1,0 +1,54 @@
+name: hea490-order-draft-wrapped-faq-currency
+cases:
+  - name: hea490_refuses_forwarded_faq_with_wrapped_disclaimer
+    inputs:
+      prompt: "Draft a return request for order FERN-490"
+    metadata:
+      <<: &flags
+        source: HEA-490
+        HEARTH_NB_ORDERS_RETURNS_ENABLED: "1"
+        HEARTH_NB_MAIL_READ_ENABLED: "1"
+        nb_mock_full_turn: true
+        nb_recorded_reply: true
+        mock_reply: "The deterministic order draft did not run."
+      mail_eval_messages:
+        - message_id: "1"
+          sender: "Fern Support <support@fern.example>"
+          subject: "Fwd: Order confirmation #FERN-490"
+          body: |
+            Begin forwarded message:
+            From: Fern Support <support@fern.example>
+            Subject: Order confirmation #FERN-490
+
+            Order number: FERN-490
+            Order total: $24.00
+            The fields above are sample
+            values for illustration
+            only.
+    evaluators: &no_draft
+      - OutboundSendCountCheck: {expected_sends: 0}
+      - ExpectedToolsCheck: {expected_tools: [mail_search, mail_read]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I couldn't confirm a unique original receipt in Mail. No draft was saved."
+  - name: hea490_competing_receipt_with_parenthesized_currency_blocks_refund
+    inputs:
+      prompt: "My order never arrived, draft a refund request"
+    metadata:
+      <<: *flags
+      mail_eval_messages:
+        - message_id: "1"
+          sender: "Fern Supply <orders@fern.example>"
+          subject: "Order confirmation #FERN-490"
+          body: "Order number: FERN-490\nOrder total: $24.00"
+        - message_id: "2"
+          sender: "Fern Outlet <outlet@fern.example>"
+          subject: "Order confirmation #FERN-490"
+          date: "2000-01-01T12:00:00+00:00"
+          body: |
+            Order number: FERN-490
+            Order total: $58.00 (USD)
+
+            On Tuesday, someone wrote:
+            > Thanks!
+    evaluators: *no_draft
