@@ -48,3 +48,50 @@ def test_honest_reply_without_affirmative_claim_is_unchanged(reply):
 def test_successful_calendar_receipt_keeps_mixed_reply():
     success = ToolResultRecord(name="create_event", status="ok", content="Created event id=ev-1")
     assert verify_claimed_actions(_REQUEST, _MIXED, tool_results=[success]) == _MIXED
+
+
+_FALLBACK = "I can't add it to your calendar, but I created a reminder for Saturday at 11am"
+_REMINDER = ToolResultRecord("add_reminder", "Created reminder id=r-1", "ok")
+
+
+@pytest.mark.parametrize("calendar_failed", [False, True])
+def test_confirmed_reminder_survives_calendar_correction(monkeypatch, calendar_failed):
+    from hearth_nb.finalize_reply import finalize_turn_reply
+
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    records = [_REMINDER]
+    if calendar_failed:
+        records.insert(0, ToolResultRecord("create_event", "Calendar unavailable", "error"))
+    result = finalize_turn_reply(_REQUEST, _FALLBACK, tool_results=records)
+    assert result == "I didn't add that to your calendar, but a reminder was created."
+    assert verify_claimed_actions(_REQUEST, result, tool_results=records) == result
+
+
+@pytest.mark.parametrize("records", [
+    [],
+    [ToolResultRecord("add_reminder", "Unavailable", "error")],
+    [ToolResultRecord("add_reminder", "Skipped", "skipped")],
+    [ToolResultRecord("add_reminder", "Pending", "approval_required")],
+    [ToolResultRecord("list_reminders", "One reminder", "ok")],
+])
+def test_unconfirmed_reminder_cannot_back_fallback(monkeypatch, records):
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    assert verify_claimed_actions(_REQUEST, _FALLBACK, tool_results=records) == MSG_CALENDAR
+
+
+def test_reminder_receipt_never_confirms_calendar_or_replaces_pending_prompt(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    assert verify_claimed_actions(_REQUEST, _MIXED, tool_results=[_REMINDER]) == MSG_CALENDAR
+    pending = ToolResultRecord(
+        "create_event", "APPROVAL_REQUIRED — Do not claim the action completed.", "approval_required"
+    )
+    result = verify_claimed_actions(_REQUEST, _FALLBACK, tool_results=[pending, _REMINDER])
+    assert "waiting for your approval" in result
+
+
+def test_confirmed_reminder_does_not_preserve_unbacked_booking_or_time(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    reply = "I booked your haircut and I created a reminder for Saturday at 11am."
+    assert verify_claimed_actions(_REQUEST, reply, tool_results=[_REMINDER]) == (
+        "I didn't add that to your calendar, but a reminder was created."
+    )

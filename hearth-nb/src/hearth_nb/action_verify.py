@@ -1687,6 +1687,9 @@ def verify_claimed_actions(
     # reply cannot serve as evidence for an affirmative booking claim.
     if calendar_claimed and not calendar_ok:
         msg, cause = calendar_failure_reply(tool_results)
+        # Keep the booking correction and avoid repeating unverified reminder details.
+        if msg == MSG_CALENDAR and reminder_claimed and reminder_set_ok:
+            msg = "I didn't add that to your calendar, but a reminder was created."
         corrections.append(("calendar", msg, cause))
 
     if _NOTE_REQUEST.search(user_text or ""):
