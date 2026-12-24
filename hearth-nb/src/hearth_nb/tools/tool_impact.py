@@ -23,8 +23,6 @@ TOOL_IMPACT_BY_NAME: dict[str, str] = {
     # search_web / research_web_page are not OUTBOUND-gated (HEA-201).
     "delete_note": "destructive",
     "forget_person": "destructive",
-    "forget_memory": "destructive",
-    "correct_memory": "destructive",
     "clear_list": "destructive",
     "apply_file_organize_plan": "destructive",
 }

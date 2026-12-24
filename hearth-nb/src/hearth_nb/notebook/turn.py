@@ -211,6 +211,11 @@ def try_handle_notebook_turn(
         logger.info("notebook_turn action=refuse status=refused")
         return NotebookTurnResult(reply=REFUSE_SECRET, action="refuse", status="refused")
 
+    from hearth_nb.memory_review import handle_memory_turn
+
+    memory = handle_memory_turn(store, chat_id, text)
+    if memory is not None:
+        return _result(memory[0], memory[1], "ok")
     note = _handle_note(store, chat_id, text, source_message_id)
     if note is not None:
         return note

@@ -47,10 +47,6 @@ _CAPABILITY_LINES: dict[str, str] = {
         "Remember details about people",
     ),
     **dict.fromkeys(
-        ("review_memory", "forget_memory", "correct_memory"),
-        "Show, correct or forget what I remember",
-    ),
-    **dict.fromkeys(
         ("add_to_list", "remove_from_list", "read_list", "clear_list"), "Keep named lists"
     ),
 }

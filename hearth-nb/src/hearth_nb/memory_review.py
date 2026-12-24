@@ -5,10 +5,10 @@ Combines preferences, saved people and notes. Local only. Secrets are never show
 
 from __future__ import annotations
 
-import os
 import re
+import time
 from dataclasses import dataclass
-from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from hearth_nb.notebook.store import (
     contains_secret,
@@ -20,6 +20,9 @@ from hearth_nb.notebook.store import (
     update_note_body,
     upsert_person,
 )
+if TYPE_CHECKING:
+    from hearth_nb.notebook.backend import NotebookBackend
+
 from hearth_nb.web_content_sanitize import _scrub_text  # noqa: PLC2701 - same scrub as stored-note tool output
 
 _PERSON_FIELDS = ("relationship", "how_you_know", "preferences")
@@ -41,8 +44,30 @@ class MemoryItem:
         return f"{self.label}: {self.value}" if self.value else self.label
 
 
-def _data_dir() -> Path:
-    return Path(os.environ["HEARTH_DATA_DIR"]).expanduser()
+def _pref_rows(store: NotebookBackend) -> list[tuple[str, str]]:
+    with store._lock:  # noqa: SLF001
+        rows = store._conn.execute(  # noqa: SLF001
+            "SELECT key, value FROM preferences ORDER BY key ASC"
+        ).fetchall()
+    return [(str(r[0]), str(r[1])) for r in rows]
+
+
+def _set_pref(store: NotebookBackend, key: str, value: str) -> None:
+    from datetime import datetime, timezone
+
+    with store._lock:  # noqa: SLF001
+        store._conn.execute(  # noqa: SLF001
+            "UPDATE preferences SET value = ?, source = 'user', updated_at = ? WHERE key = ?",
+            (value, datetime.now(timezone.utc).isoformat(), key),
+        )
+        store._conn.commit()  # noqa: SLF001
+
+
+def _delete_pref(store: NotebookBackend, key: str) -> bool:
+    with store._lock:  # noqa: SLF001
+        cur = store._conn.execute("DELETE FROM preferences WHERE key = ?", (key,))  # noqa: SLF001
+        store._conn.commit()  # noqa: SLF001
+    return cur.rowcount > 0
 
 
 def _person_value(p) -> str:
@@ -61,21 +86,10 @@ def _one_line(body: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def collect_items() -> list[MemoryItem]:
-    from hearth_nb.document_memory import hearth_db_store
-    from hearth_nb.notebook.runtime import notebook_backend_from_env
-
-    data_dir = _data_dir()
-    items = [
-        MemoryItem("preference", f.key, f.key.replace("_", " "), f.value)
-        for f in hearth_db_store(data_dir).list_preferences()
-    ]
-    backend = notebook_backend_from_env(data_dir)
-    items += [MemoryItem("person", p.name, p.name, _person_value(p)) for p in list_active_people(backend)]
-    items += [
-        MemoryItem("note", str(n.id), "note", _one_line(n.body))
-        for n in list_active_notes(backend)
-    ]
+def collect_items(store: NotebookBackend) -> list[MemoryItem]:
+    items = [MemoryItem("preference", k, k.replace("_", " "), v) for k, v in _pref_rows(store)]
+    items += [MemoryItem("person", p.name, p.name, _person_value(p)) for p in list_active_people(store)]
+    items += [MemoryItem("note", str(n.id), "note", _one_line(n.body)) for n in list_active_notes(store)]
     return items
 
 
@@ -99,10 +113,13 @@ def resolve(items: list[MemoryItem], target: str) -> tuple[MemoryItem | None, st
             return items[n - 1], None
         return None, f"There is no number {n}; I have {len(items)} saved. Nothing was changed."
     needle = text.casefold()
+    if len(needle) < 3:
+        return None, NOT_FOUND
+    word = re.compile(rf"\b{re.escape(needle)}\b")
     hits = [
         (i, item)
         for i, item in enumerate(items, 1)
-        if needle in item.label.casefold() or needle in item.value.casefold()
+        if word.search(item.label.casefold()) or word.search(item.value.casefold())
     ]
     exact = [h for h in hits if h[1].label.casefold() == needle]
     if len(exact) == 1:
@@ -115,14 +132,10 @@ def resolve(items: list[MemoryItem], target: str) -> tuple[MemoryItem | None, st
     return hits[0][1], None
 
 
-def forget_item(item: MemoryItem) -> str:
-    from hearth_nb.document_memory import hearth_db_store
-    from hearth_nb.notebook.runtime import notebook_backend_from_env
-
+def forget_item(store: NotebookBackend, item: MemoryItem) -> str:
     if item.kind == "preference":
-        ok = hearth_db_store(_data_dir()).delete_preference(item.ref)
-        return f"Forgot: {item.line()}." if ok else NOT_FOUND
-    backend = notebook_backend_from_env(_data_dir())
+        return f"Forgot: {item.line()}." if _delete_pref(store, item.ref) else NOT_FOUND
+    backend = store
     if item.kind == "person":
         person = get_person_by_name(backend, item.ref)
         code = soft_delete_person(backend, person.id) if person else "missing"
@@ -131,10 +144,7 @@ def forget_item(item: MemoryItem) -> str:
     return f"Forgot: {item.line()}." if code == "deleted" else "I couldn't forget that. Nothing was changed."
 
 
-def correct_item(item: MemoryItem, new_value: str, field: str | None = None) -> str:
-    from hearth_nb.document_memory import hearth_db_store
-    from hearth_nb.notebook.runtime import notebook_backend_from_env
-
+def correct_item(store: NotebookBackend, item: MemoryItem, new_value: str, field: str | None = None) -> str:
     value = " ".join((new_value or "").split())
     if not value:
         return "What should it say instead? Nothing was changed."
@@ -142,9 +152,9 @@ def correct_item(item: MemoryItem, new_value: str, field: str | None = None) -> 
         return "I can't store passwords or card numbers. Nothing was changed."
     old = item.line()
     if item.kind == "preference":
-        hearth_db_store(_data_dir()).set_preference(item.ref, value)
+        _set_pref(store, item.ref, value)
         return f"Updated. Was: {old}. Now: {item.label}: {value}."
-    backend = notebook_backend_from_env(_data_dir())
+    backend = store
     if item.kind == "note":
         note, code = update_note_body(backend, int(item.ref), value)
         if note is None or code in {"empty", "refused", "missing"}:
@@ -168,15 +178,74 @@ def correct_item(item: MemoryItem, new_value: str, field: str | None = None) -> 
     return f"Updated. Was: {old}. Now: {saved.name}: {_person_value(saved)}."
 
 
-def approval_summary(tool_name: str, kwargs: dict) -> str:
-    """Plain-language approval text: exactly what will change."""
-    try:
-        item, reply = resolve(collect_items(), str(kwargs.get("item") or ""))
-    except Exception:  # noqa: BLE001 - summary must never break the approval prompt
-        return "Change saved memory? yes/no"
+_REVIEW = re.compile(
+    r"^\s*(?:(?:please|hey)\s+)?(?:what|everything)\b.*\b(?:remember|know|saved|stored|have\s+on\s+me)\b.*\bme\b"
+    r"|^\s*(?:show|list)\s+(?:me\s+)?(?:everything|all)\b.*\b(?:remember|saved|know)\b.*$"
+    r"|^\s*what(?:'s|\s+is)\s+in\s+(?:your\s+)?memory\s*\??\s*$",
+    re.IGNORECASE,
+)
+_FORGET_NUM = re.compile(r"^\s*(?:please\s+)?forget\s+(?:number|no\.?|item|entry|#)\s*(\d{1,4})\s*\.?\s*$", re.IGNORECASE)
+_CHANGE_NUM = re.compile(
+    r"^\s*(?:please\s+)?(?:change|update|correct|fix)\s+(?:number|no\.?|item|entry|#)\s*(\d{1,4})\s+to\s+(.+?)\s*\.?\s*$",
+    re.IGNORECASE,
+)
+_CHANGE_NAME = re.compile(
+    r"^\s*(?:please\s+)?(?:change|update|correct|fix)\s+(?:my\s+)?(.+?)\s+to\s+(.+?)\s*\.?\s*$", re.IGNORECASE
+)
+_FORGET_NAME = re.compile(r"^\s*(?:please\s+)?forget\s+(?:my\s+)?(.+?)(?:\s+preference)?\s*\.?\s*$", re.IGNORECASE)
+_YES = re.compile(r"^\s*(yes|y|yeah|yep|sure|ok|okay)\s*[.!]?\s*$", re.IGNORECASE)
+_NO = re.compile(r"^\s*(no|n|nope|nah)\s*[.!]?\s*$", re.IGNORECASE)
+_PENDING_TTL_S = 600.0
+# chat_id -> (expires_at, action, item, new_value). In memory only: a restart drops it, which is safe.
+_PENDING: dict[str, tuple[float, str, MemoryItem, str]] = {}
+
+
+def reset_pending_for_tests() -> None:
+    _PENDING.clear()
+
+
+def handle_memory_turn(store: NotebookBackend, chat_id: str, text: str) -> tuple[str, str] | None:
+    """Deterministic memory review/correct/forget. Returns (reply, action) or None to fall through."""
+    pending = _PENDING.pop(chat_id, None)
+    if pending is not None and pending[0] >= time.monotonic():
+        _, action, item, new_value = pending
+        if _YES.match(text):
+            current = {(i.kind, i.ref): i for i in collect_items(store)}.get((item.kind, item.ref))
+            if current is None:
+                return NOT_FOUND, f"memory_{action}"
+            reply = forget_item(store, current) if action == "forget" else correct_item(store, current, new_value)
+            return reply, f"memory_{action}"
+        if _NO.match(text):
+            return "OK, nothing was changed.", f"memory_{action}"
+    if _REVIEW.match(text):
+        return format_review(collect_items(store)), "memory_review"
+    if m := _FORGET_NUM.match(text):
+        return _propose(store, chat_id, "forget", m.group(1), "")
+    if m := _CHANGE_NUM.match(text):
+        return _propose(store, chat_id, "change", m.group(1), m.group(2))
+    if m := _CHANGE_NAME.match(text):
+        return _propose(store, chat_id, "change", m.group(1), m.group(2), claim_only_if_found=True)
+    if m := _FORGET_NAME.match(text):
+        return _propose(store, chat_id, "forget", m.group(1), "", claim_only_if_found=True)
+    return None
+
+
+def _propose(
+    store: NotebookBackend,
+    chat_id: str,
+    action: str,
+    target: str,
+    new_value: str,
+    *,
+    claim_only_if_found: bool = False,
+) -> tuple[str, str] | None:
+    item, reply = resolve(collect_items(store), target)
     if item is None:
-        return str(reply)
-    if tool_name == "forget_memory":
-        return f"Forget this: {item.line()}? yes/no"
-    new = " ".join(str(kwargs.get("new_value") or "").split())
-    return f"Change this: {item.line()}\nTo: {new}? yes/no"
+        if claim_only_if_found and reply == NOT_FOUND:
+            return None  # not about saved memory; let the other handlers try
+        return str(reply), f"memory_{action}"
+    _PENDING[chat_id] = (time.monotonic() + _PENDING_TTL_S, "forget" if action == "forget" else "change", item, new_value)
+    if action == "forget":
+        return f"Forget this: {item.line()}? Reply yes or no.", "memory_forget"
+    value = " ".join(new_value.split())
+    return f"Change this: {item.line()}\nTo: {value}? Reply yes or no.", "memory_change"

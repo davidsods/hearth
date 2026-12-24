@@ -1,23 +1,24 @@
-"""HEA-429: numbered memory view, correct and forget one item."""
+"""HEA-429: numbered memory view, correct and forget one item (deterministic notebook turn)."""
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 import pytest
 
-from hearth_nb.approval_prompt import approval_summary_for_gated_tool
 from hearth_nb.document_memory import hearth_db_store
+from hearth_nb.memory_review import reset_pending_for_tests
+from hearth_nb.notebook.chat_hook import try_notebook_early_reply
 from hearth_nb.notebook.runtime import notebook_backend_from_env
 from hearth_nb.notebook.store import list_active_notes, save_note, upsert_person
-from hearth_nb.tools.memory_review import memory_review_tools
 
 
 @pytest.fixture()
 def mem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_NB_NOTES_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
+    reset_pending_for_tests()
     store = hearth_db_store(tmp_path)
     store.set_preference("coffee", "oat flat white")
     store.set_preference("seat", "aisle")
@@ -25,98 +26,111 @@ def mem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     upsert_person(backend, name="Maya", relationship="sister")
     upsert_person(backend, name="Mark", relationship="neighbor")
     save_note(backend, body="Parking code is on the fridge", source_message_id=None, source_chat_id=None)
-    return store, backend
+    yield tmp_path, store, backend
+    reset_pending_for_tests()
 
 
-def _tool(name: str):
-    return next(t for t in memory_review_tools() if t.name == name)
-
-
-def _run(name: str, **kw) -> str:
-    return str(asyncio.run(_tool(name).execute(**kw)))
+def _say(data: Path, text: str, chat: str = "c1") -> str | None:
+    return try_notebook_early_reply(text, data_dir=data, chat_id=chat, source_message_id=None)
 
 
 def test_review_lists_everything_numbered(mem) -> None:
-    out = _run("review_memory")
+    out = _say(mem[0], "What do you remember about me?")
     assert "1. coffee: oat flat white" in out
     assert "2. seat: aisle" in out
     assert "3. Mark: your neighbor" in out
     assert "4. Maya: your sister" in out
     assert "5. note: Parking code is on the fridge" in out
+    assert "Content from" not in out
 
 
 def test_empty_memory_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_NB_NOTES_ENABLED", "1")
-    assert "don't have anything saved" in _run("review_memory")
+    monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
+    assert "don't have anything saved" in _say(tmp_path, "What do you remember about me?")
 
 
-def test_correct_changes_only_that_item_and_recall_returns_new_value(mem) -> None:
-    store, _ = mem
-    out = _run("correct_memory", item="coffee", new_value="decaf")
-    assert "Was: coffee: oat flat white" in out and "Now: coffee: decaf" in out
+def test_correct_by_name_confirms_then_changes_only_that_item(mem) -> None:
+    data, store, _ = mem
+    ask = _say(data, "Change my coffee to decaf")
+    assert "Change this: coffee: oat flat white" in ask and "To: decaf" in ask and "yes or no" in ask
+    assert store.get_preference("coffee").value == "oat flat white"  # nothing before yes
+    done = _say(data, "yes")
+    assert "Was: coffee: oat flat white" in done and "Now: coffee: decaf" in done
     assert store.get_preference("coffee").value == "decaf"
     assert store.get_preference("seat").value == "aisle"
-    assert "1. coffee: decaf" in _run("review_memory")
+    assert "1. coffee: decaf" in _say(data, "What do you remember about me?")
 
 
 def test_forget_by_number_removes_only_that_item(mem) -> None:
-    store, backend = mem
-    out = _run("forget_memory", item="2")
-    assert "Forgot: seat: aisle" in out
+    data, store, backend = mem
+    ask = _say(data, "Forget number 2")
+    assert ask == "Forget this: seat: aisle? Reply yes or no."
+    assert store.get_preference("seat") is not None
+    assert "Forgot: seat: aisle" in _say(data, "yes")
     assert store.get_preference("seat") is None
     assert store.get_preference("coffee") is not None
     assert len(list_active_notes(backend)) == 1
-    assert "Maya" in _run("review_memory")
 
 
-def test_forget_person_and_note(mem) -> None:
-    _, backend = mem
-    assert "Forgot: Maya" in _run("forget_memory", item="Maya")
-    assert "Forgot: note:" in _run("forget_memory", item="parking")
+def test_no_leaves_everything(mem) -> None:
+    data, store, _ = mem
+    _say(data, "forget number 1")
+    assert "nothing was changed" in _say(data, "no")
+    assert store.get_preference("coffee") is not None
+    assert "yes" not in (_say(data, "yes") or "")  # pending is gone; plain yes is not a memory action
+
+
+def test_forget_person_and_note_by_name(mem) -> None:
+    data, _, backend = mem
+    _say(data, "Forget number 4")
+    assert "Forgot: Maya" in _say(data, "yes")
+    _say(data, "Forget number 4")
+    assert "Forgot: note:" in _say(data, "yes")
     assert list_active_notes(backend) == []
-    assert "Maya" not in _run("review_memory")
+    assert "Maya" not in _say(data, "What do you remember about me?")
 
 
 def test_ambiguous_name_asks_and_changes_nothing(mem) -> None:
-    store, _ = mem
-    out = _run("forget_memory", item="Ma")
-    assert "Which one" in out and "Mark" in out and "Maya" in out and "Nothing was changed" in out
-    assert "Maya" in _run("review_memory") and "Mark" in _run("review_memory")
+    data, _, _ = mem
+    upsert_person(mem[2], name="Dana", relationship="sister")
+    out = _say(data, "forget sister")
+    assert "Which one" in out and "Maya: your sister" in out and "Dana: your sister" in out
+    assert "Nothing was changed" in out
+    assert "yes" not in (_say(data, "yes") or "")
 
 
-def test_nothing_matched_is_honest(mem) -> None:
-    assert "Nothing matched" in _run("forget_memory", item="pineapple")
-    assert "no number 9" in _run("forget_memory", item="9")
-    assert len(_run("review_memory").splitlines()) == 7
+def test_missing_item_is_honest(mem) -> None:
+    data, _, _ = mem
+    assert "no number 9" in _say(data, "Forget number 9") and "Nothing was changed" in _say(data, "forget number 9")
+    assert _say(data, "forget pineapple") is None  # not saved memory: other handlers decide
 
 
 def test_secret_value_refused_and_hidden(mem) -> None:
-    store, _ = mem
-    assert "can't store passwords" in _run("correct_memory", item="coffee", new_value="my password is hunter2")
+    data, store, _ = mem
+    out = _say(data, "change my coffee to my password is hunter2")
+    assert "can't store passwords" in out
     assert store.get_preference("coffee").value == "oat flat white"
     store.set_preference("wifi", "password is swordfish")
-    shown = _run("review_memory")
+    shown = _say(data, "What do you remember about me?")
     assert "swordfish" not in shown and "(hidden)" in shown
 
 
 def test_correct_person_asks_which_field_when_ambiguous(mem) -> None:
-    _, backend = mem
+    data, _, backend = mem
     upsert_person(backend, name="Maya", how_you_know="school")
-    out = _run("correct_memory", item="Maya", new_value="cousin")
+    _say(data, "change maya to cousin")
+    out = _say(data, "yes")
     assert "relationship" in out and "Nothing was changed" in out
-    done = _run("correct_memory", item="Maya", new_value="cousin", field="relationship")
-    assert "Now: Maya: your cousin" in done
 
 
-def test_approval_summary_shows_what_will_change(mem) -> None:
-    forget = approval_summary_for_gated_tool("forget_memory", {"item": "2"})
-    assert forget == "Forget this: seat: aisle? yes/no"
-    change = approval_summary_for_gated_tool("correct_memory", {"item": "coffee", "new_value": "decaf"})
-    assert "coffee: oat flat white" in change and "To: decaf" in change
-
-
-def test_flag_off_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_flag_off_does_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_NB_NOTES_ENABLED", "0")
-    assert "disabled" in _run("review_memory")
+    assert _say(tmp_path, "What do you remember about me?") is None
+
+
+def test_unrelated_forget_falls_through_to_existing_handlers(mem) -> None:
+    data, _, _ = mem
+    assert _say(data, "forget about Maya") == "Forgot Maya."  # existing person handler, unchanged
