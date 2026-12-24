@@ -77,7 +77,7 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             from hearth_nb.watch.scheduled import register_scheduled_watch_executor
 
             register_scheduled_watch_executor(gate, settings)
-        register_notes_write_executor(gate)
+        register_notes_write_executor(gate, data_dir=settings.data_dir)
         if photo_save_enabled():
             register_photo_save_executor(gate)
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env

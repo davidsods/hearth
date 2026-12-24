@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from hearth_nb import app, approvals_store
+from hearth_nb.action_journal import journal_store
 from hearth_nb.approval_prompt import approval_summary_for_gated_tool
 from hearth_nb.channels import telegram
 from hearth_nb.channels.telegram_approvals import approval_gate_for
@@ -265,7 +266,7 @@ def jxa_notes(settings, monkeypatch):
         selection[0] = {set body(value) {
             beforeSet();
             if (!matches()) throw Object.assign(new Error("No such object"), {errorNumber: -1728});
-            state.body = value;
+            state.body = state.normalize_on_set ? value.replace("<div>", "<p>").replace("</div>", "</p>") : value;
             state.appends++;
         }};
         return selection;
@@ -331,6 +332,21 @@ def test_append_rechecks_preview_snapshot_in_jxa(settings, jxa_notes, edit):
         assert "target changed" in reply
         assert jxa_notes["appends"] == 0
         assert jxa_notes["body"] == ("<div>First</div>" if edit == "timestamp" else "<div>Concurrent edit</div>")
+
+
+def test_undo_append_verifies_jxa_readback(settings, jxa_notes, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(settings.data_dir / "nb" / "hearth.db"))
+    chat(settings, APPEND)
+    pending = approval_gate_for(settings).get_pending("notes-chat")
+    assert chat(settings, f"yes:{pending.action_id}") == "Appended to the Apple note."
+    store = journal_store(settings.data_dir)
+    entry = store.newest_open("notes-chat")
+    assert entry is not None
+    jxa_notes["normalize_on_set"] = True
+    assert chat(settings, "undo that") == "I couldn't verify the Apple Notes undo."
+    assert jxa_notes["body"] == "<p>First</p>"
+    assert store.newest_open("notes-chat") == entry
 
 
 @pytest.fixture

@@ -1,0 +1,73 @@
+name: hea449-undo-recent-actions
+cases:
+  - name: undo-notebook-save
+    inputs:
+      preturns: [Note that the synthetic map is in the blue drawer]
+      prompt: undo that
+    metadata: &undo
+      source: HEA-449
+      flag: HEARTH_NB_UNDO_ENABLED
+      HEARTH_NB_NOTES_ENABLED: "1"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_mark_delivered: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected fallback
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Undid: removed saved note #"]
+  - name: undo-notebook-delete-then-edit
+    inputs:
+      preturns:
+        - Note that the synthetic map is in the blue drawer
+        - Edit that note to The synthetic map is in the green drawer
+        - Forget that note
+        - undo that
+      prompt: undo that
+    metadata: *undo
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Undid: restored the prior version of note #"]
+  - name: undo-apple-notes-append-after-approval
+    inputs:
+      preturns:
+        - 'Append to Apple note "Log" in "Trips": Synthetic campsite update'
+        - "__callback_yes__"
+        - undo that
+      prompt: Read Apple note trip-log
+    metadata: &apple_notes
+      <<: *undo
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      HEARTH_NB_APPLE_NOTES_WRITE_ENABLED: "1"
+      notes_eval_messages:
+        - {id: trip-log, title: Log, folder: Trips, body: "Original synthetic trip entry"}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Original synthetic trip entry
+  - name: explain-apple-notes-create-without-safe-inverse
+    inputs:
+      preturns:
+        - 'Create Apple note "Packing" in "Trips": Synthetic compass inventory'
+        - "__callback_yes__"
+      prompt: undo that
+    metadata: *apple_notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I can't undo the Apple Notes create for 'Packing' safely."
+  - name: empty-after-undo
+    inputs:
+      preturns:
+        - Note that the synthetic map is in the blue drawer
+        - undo that
+      prompt: undo that
+    metadata: *undo
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Nothing to undo.
