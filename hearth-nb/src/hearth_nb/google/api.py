@@ -6,7 +6,7 @@ import base64
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import quote
 
 from hearth_nb.calendar_read import CalendarEvent
@@ -154,10 +154,12 @@ def _fence_calendar_field(value: str | None) -> str | None:
     return wrapped or None
 
 
-def list_google_calendar_events(*, start: datetime, end: datetime) -> tuple[CalendarEvent, ...] | str:
+def list_google_calendar_events(
+    *, start: datetime, end: datetime, busy_only: bool = False,
+) -> tuple[CalendarEvent, ...] | str:
     maybe = access_token_or_reconnect_message()
     if maybe is None:
-        return ()
+        return "Google client is not set up yet." if busy_only else ()
     if maybe.startswith("Your Google connection"):
         return maybe
     if _TEST_CALENDAR is not None:
@@ -168,22 +170,21 @@ def list_google_calendar_events(*, start: datetime, end: datetime) -> tuple[Cale
             f"timeMin={quote(start.isoformat())}&timeMax={quote(end.isoformat())}"
             "&singleEvents=true&orderBy=startTime"
         )
-        payload = _HTTP.get_json(
-            f"{base}/calendars/primary/events?{params}",
-            tool=_CAL_TOOL,
-            headers=_auth_header(),
-        )
         events: list[CalendarEvent] = []
-        for item in payload.get("items") or []:
+        for item in _calendar_items(f"{base}/calendars/primary/events?{params}", all_pages=busy_only):
             if not isinstance(item, dict):
+                continue
+            if busy_only and (item.get("transparency") == "transparent" or item.get("status") == "cancelled"):
                 continue
             title_raw = str(item.get("summary") or "(No title)")
             title = _fence_calendar_field(title_raw) or "(No title)"
             start_raw = item.get("start", {})
             end_raw = item.get("end", {})
             st = _parse_api_time(start_raw, tz=start.tzinfo)
-            en = _parse_api_time(end_raw, tz=end.tzinfo, fallback=st)
+            en = _parse_api_time(end_raw, tz=end.tzinfo, fallback=None if busy_only else st)
             if st is None or en is None:
+                if busy_only:
+                    return "I couldn't verify all Google Calendar event times."
                 continue
             loc = _fence_calendar_field(str(item.get("location") or ""))
             notes = _fence_calendar_field(str(item.get("description") or ""))
@@ -199,6 +200,18 @@ def list_google_calendar_events(*, start: datetime, end: datetime) -> tuple[Cale
 
             return RECONNECT_MSG
         raise
+
+
+def _calendar_items(url: str, *, all_pages: bool) -> Iterator[dict[str, Any]]:
+    headers = _auth_header()
+    page = url
+    while True:
+        payload = _HTTP.get_json(page, tool=_CAL_TOOL, headers=headers)
+        yield from payload.get("items") or []
+        token = payload.get("nextPageToken")
+        if not all_pages or not token:
+            return
+        page = f"{url}&pageToken={quote(token, safe='')}"
 
 
 def _parse_api_time(block: dict[str, Any], *, tz, fallback: datetime | None = None) -> datetime | None:

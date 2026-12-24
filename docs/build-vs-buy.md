@@ -13,6 +13,20 @@
 
 We do not embed GitHub tokens, private repo URLs with credentials, or a custom CPython build pipeline.
 
+## Calendar availability (HEA-434)
+
+[dateparser](https://github.com/scrapinghub/dateparser/blob/master/pyproject.toml) (BSD-3-Clause)
+and [parsedatetime](https://github.com/bear/parsedatetime) (Apache-2.0) cover broader date parsing.
+Free-time searches reuse Hearth's calendar date parser and resolve weekend ranges
+locally. The stdlib sorts and subtracts busy intervals, and the existing EventKit and
+Google readers provide the event data. This feature adds no dependencies.
+
+The availability check uses the saved `working_hours` preference (for example,
+`09:30–18:00` or `9am to 5pm`) in the user's configured timezone. The default is
+9am–5pm. A named lunch search without a part of day checks 11am–2pm within those hours.
+The read-only reply lists windows that fit the requested duration. Calendar event
+titles and attendee details are unnecessary for the availability reply.
+
 ## Mac eval queue (HEA-84)
 
 | Need | Choice | Why |

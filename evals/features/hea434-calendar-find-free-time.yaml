@@ -1,0 +1,94 @@
+name: hea434-calendar-find-free-time
+cases:
+  - name: afternoon-only-with-two-accurate-gaps
+    inputs: {prompt: "When am I free 2099-06-04 afternoon?"}
+    metadata: &read
+      source: HEA-434
+      flag: HEARTH_NB_CALENDAR_FREE_TIME_ENABLED
+      HEARTH_NB_GOOGLE_CONNECT_ENABLED: "0"
+      HEARTH_NB_CALENDAR_WRITE_ENABLED: "0"
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Missing the deterministic availability handler."
+      calendar_eval_events:
+        - {title: Synthetic calendar block A, start_iso: "2099-06-04T11:00:00", end_iso: "2099-06-04T13:30:00"}
+        - {title: Synthetic calendar block B, start_iso: "2099-06-04T14:00:00", end_iso: "2099-06-04T15:00:00"}
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_calendar_events], forbidden_tools: [create_event, update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["1:30 PM–2:00 PM", "3:00 PM–5:00 PM"]
+          forbid_substrings: ["Synthetic calendar block", "9:00 AM", "yes:"]
+  - name: compound-duration-excludes-the-short-gap
+    inputs: {prompt: "Find an hour and a half 2099-06-04 afternoon"}
+    metadata: *read
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_calendar_events], forbidden_tools: [create_event, update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["90 minutes", "3:00 PM–5:00 PM"]
+          forbid_substrings: ["1:30 PM", "Synthetic calendar block", "yes:"]
+  - name: fractional-minutes-round-up
+    inputs: {prompt: "Find a free slot for 35.5 minutes 2099-06-04 afternoon"}
+    metadata: *read
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_calendar_events], forbidden_tools: [create_event, update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["36 minutes", "3:00 PM–5:00 PM"]
+          forbid_substrings: ["1:30 PM", "Synthetic calendar block", "yes:"]
+  - name: fully-booked-afternoon
+    inputs: {prompt: "Find 30 minutes for planning in the afternoon on 2099-06-04, if possible"}
+    metadata:
+      <<: *read
+      calendar_eval_events:
+        - {title: Synthetic afternoon block, start_iso: "2099-06-04T12:00:00", end_iso: "2099-06-04T17:00:00"}
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_calendar_events], forbidden_tools: [create_event, update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["no free slots", "afternoon"]
+          forbid_substrings: ["9:00 AM", "Synthetic afternoon block", "yes:"]
+  - name: named-search-lists-free-windows-with-writes-enabled
+    inputs: {prompt: "Find an hour for planning 2099-06-04 afternoon"}
+    metadata:
+      <<: *read
+      HEARTH_NB_CALENDAR_WRITE_ENABLED: "1"
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_calendar_events], forbidden_tools: [create_event, update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["3:00 PM–5:00 PM"]
+          forbid_substrings: ["1:30 PM", "Synthetic calendar block", "I need your approval", "yes:"]
+  - name: hea434-purpose-after-date-allows-afternoon
+    inputs: {prompt: "Find 45 minutes on 2099-06-04 for morning planning"}
+    metadata: &morning_busy
+      <<: *read
+      calendar_eval_events:
+        - {title: Synthetic morning block, start_iso: "2099-06-04T09:00:00", end_iso: "2099-06-04T12:00:00"}
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_calendar_events], forbidden_tools: [create_event, update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["45 minutes", "12:00 PM–5:00 PM"]
+          forbid_substrings: ["no free slots", "Synthetic morning block", "yes:"]
+  - name: hea434-question-purpose-allows-afternoon
+    inputs: {prompt: "When am I free 2099-06-04 for morning planning?"}
+    metadata: *morning_busy
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_calendar_events], forbidden_tools: [create_event, update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["12:00 PM–5:00 PM"]
+          forbid_substrings: ["no free slots", "Synthetic morning block", "yes:"]
+  - name: hea434-24-hour-clock-limits-the-window
+    inputs: {prompt: "When am I free 2099-06-04 at 15:00?"}
+    metadata: *morning_busy
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_calendar_events], forbidden_tools: [create_event, update_event]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["3:00 PM–4:00 PM"]
+          forbid_substrings: ["12:00 PM", "5:00 PM", "Synthetic morning block", "yes:"]

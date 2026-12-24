@@ -12,6 +12,7 @@ from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
 from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.secret_redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 PermissionState = Literal["granted", "denied", "unavailable"]
@@ -110,6 +111,7 @@ class CalendarEvent:
     attendees: tuple[str, ...] = ()
     url: str | None = None
     all_day: bool = False
+    busy: bool = True
 
 
 def _sanitize_calendar_field(text: str | None) -> str | None:
@@ -142,6 +144,7 @@ def _sanitize_calendar_fields(event: CalendarEvent) -> CalendarEvent:
         attendees=attendees,
         url=_sanitize_calendar_field(event.url),
         all_day=event.all_day,
+        busy=event.busy,
     )
 
 
@@ -537,6 +540,7 @@ class EventKitCalendarBackend:
                         tuple(attendee_names),
                         event_url,
                         bool(ek.isAllDay()),
+                        busy=ek.availability() != EventKit.EKEventAvailabilityFree,
                     )
                 )
             return CalendarListResult(tuple(sorted(out, key=lambda e: e.start_local)), "granted")
@@ -556,15 +560,25 @@ def reset_calendar_backend_for_tests() -> None:
     set_calendar_backend_for_tests(None)
 
 
-def list_events_for_query(query: CalendarQuery) -> CalendarListResult:
+def list_events_for_query(query: CalendarQuery, *, require_complete: bool = False) -> CalendarListResult:
     backend: CalendarReadBackend = _TEST_BACKEND or EventKitCalendarBackend()
     result = backend.list_events(start=query.start_local, end=query.end_local)
+    if require_complete and result.permission != "granted":
+        return result
     try:
         from hearth_nb.google.api import list_google_calendar_events
         from hearth_nb.google.flags import nb_google_connect_enabled
 
         if nb_google_connect_enabled():
-            extra = list_google_calendar_events(start=query.start_local, end=query.end_local)
+            kwargs = {"start": query.start_local, "end": query.end_local}
+            if require_complete:
+                from hearth_nb.google.oauth_flow import is_google_connected
+
+                if not is_google_connected():
+                    return result
+                extra = list_google_calendar_events(**kwargs, busy_only=True)
+            else:
+                extra = list_google_calendar_events(**kwargs)
             if isinstance(extra, tuple) and extra:
                 merged = tuple(sorted(result.events + extra, key=lambda e: e.start_local))
                 perm = result.permission
@@ -573,18 +587,20 @@ def list_events_for_query(query: CalendarQuery) -> CalendarListResult:
                     perm = "granted"
                     detail = None
                 return CalendarListResult(merged, perm, detail)
-            if isinstance(extra, str) and not result.events:
+            if isinstance(extra, str) and (require_complete or not result.events):
                 return CalendarListResult((), "unavailable", extra)
     except Exception:
+        if require_complete:
+            return CalendarListResult((), "unavailable", "I couldn't check Google Calendar just now.")
         logger.debug("google calendar merge skipped", exc_info=True)
     return result
 
 
 def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> str:
     if result.permission == "denied":
-        return result.detail or _calendar_denied_copy()
+        return redact_secrets(result.detail or _calendar_denied_copy())
     if result.permission == "unavailable":
-        return result.detail or "I can't read Calendar on this machine."
+        return redact_secrets(result.detail or "I can't read Calendar on this machine.")
     window = query.label or "that time"
     if not result.events:
         return (
