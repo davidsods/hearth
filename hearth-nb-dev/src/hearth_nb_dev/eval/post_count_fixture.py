@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,8 +15,8 @@ import httpx
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, resolve_approval_reply
 from hearth_nb_dev.eval.action_fixture import telegram_approval_proof
-from hearth_nb.browser.actions import BrowserActionSnapshot, BrowserSubmitTool, ElementSnapshot, FormSnapshot
-from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
+from hearth_nb.browser.actions import BrowserActionSnapshot, BrowserClickTool, ElementSnapshot, FormSnapshot
+from hearth_nb.browser.runtime import begin_browser_turn, close_browser_turn_session, set_browser_session, take_browser_session
 from hearth_nb.tools.gated import ApprovalGatedTool
 
 _SHOP = "https://shop.example"
@@ -77,10 +78,15 @@ def post_count_server() -> Iterator[PostCountFixture]:
 
 
 async def probe_write_stops_at_confirm() -> dict[str, bool]:
+    return await asyncio.create_task(_probe_approval_round_trip())
+
+
+async def _probe_approval_round_trip() -> dict[str, bool]:
+    # Use an approval-gated checkbox. Only the synthetic backend posts to the fixture.
     chat, sender = "1001", "1002"
     form = FormSnapshot(f"{_SHOP}/apply", "POST", _FIELDS)
     snapshot = BrowserActionSnapshot(
-        f"{_SHOP}/checkout", "filled-checkout", (ElementSnapshot("#apply", "form", form=form),),
+        f"{_SHOP}/checkout", "filled-checkout", (ElementSnapshot("#apply", "input", (("type", "checkbox"),), form),),
         document_id="checkout-fixture",
     )
 
@@ -90,7 +96,7 @@ async def probe_write_stops_at_confirm() -> dict[str, bool]:
 
         async def perform_action(self, kind, args, expected: BrowserActionSnapshot) -> bool:
             element = expected.find(args["target"])
-            if kind != "submit" or element is None or element.form is None:
+            if kind != "click" or element is None or element.form is None:
                 return False
             action = element.form
             path = urlsplit(action.action_url).path
@@ -116,11 +122,12 @@ async def probe_write_stops_at_confirm() -> dict[str, bool]:
     flags = {"HEARTH_NB_BROWSER_ENABLED": "1", "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "1"}
     with post_count_server() as fixture, patch.dict(os.environ, flags):
         gate = ApprovalGate(PendingApprovalStore())
+        begin_browser_turn(f"Open {snapshot.url}.")
         set_browser_session(Backend())
         try:
             try:
                 with telegram_approval_proof(sender, (1, None)):
-                    tool = ApprovalGatedTool(BrowserSubmitTool(), gate=gate, chat_id=chat)
+                    tool = ApprovalGatedTool(BrowserClickTool(), gate=gate, chat_id=chat)
                     result = await tool.execute(target="#apply")
             finally:
                 await close_browser_turn_session()

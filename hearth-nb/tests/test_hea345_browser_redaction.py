@@ -8,7 +8,7 @@ import pytest
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb_dev.eval.action_fixture import action_fixture_snapshot, telegram_approval_proof
-from hearth_nb.browser.actions import ACTION_REFUSAL, BrowserClickTool, BrowserFillTool, BrowserSubmitTool
+from hearth_nb.browser.actions import ACTION_REFUSAL, BrowserClickTool, BrowserFillTool
 from hearth_nb.browser.backend import BrowserPageState
 from hearth_nb.browser.runtime import (
     begin_browser_turn, browser_host_scope, close_browser_turn_session, set_browser_session, take_browser_session,
@@ -70,13 +70,13 @@ def test_browser_read_results_strip_query_and_fragment_in_urls(monkeypatch):
 
 
 @pytest.mark.parametrize("action_path", ["return", "private-name"])
-def test_submit_destination_is_rendered_or_refused(action_path, monkeypatch):
+def test_form_destination_is_rendered_or_refused(action_path, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
     value = "private-name"
     url = f"https://actions.example/{action_path}"
     snapshot = action_fixture_snapshot({
-        "target": "#form", "tag": "form", "form": {
+        "target": "#form", "tag": "input", "attrs": [["type", "checkbox"]], "form": {
             "action_url": f"{url}?search={value}#review", "method": "POST", "fields": [["query", value]],
         },
     }, inert_document=False)
@@ -86,7 +86,7 @@ def test_submit_destination_is_rendered_or_refused(action_path, monkeypatch):
         set_browser_session(SimpleNamespace(action_snapshot=AsyncMock(return_value=snapshot), close=AsyncMock()))
         try:
             with telegram_approval_proof("sender", (1, None)):
-                result = await ApprovalGatedTool(BrowserSubmitTool(), gate=gate, chat_id="chat").execute(target="#form")
+                result = await ApprovalGatedTool(BrowserClickTool(), gate=gate, chat_id="chat").execute(target="#form")
             pending = gate.get_pending("chat")
             if action_path == "return":
                 assert f"Form POST {url}" in pending.payload["confirm_prompt"]
@@ -104,7 +104,7 @@ def test_submit_destination_is_rendered_or_refused(action_path, monkeypatch):
 
 
 @pytest.mark.parametrize("with_destination", [True, False])
-def test_navigation_prompt_requires_link_destination(monkeypatch, with_destination):
+def test_link_handoff_hides_private_url_components(monkeypatch, with_destination):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
     destination = "https://actions.example/account"
@@ -118,14 +118,12 @@ def test_navigation_prompt_requires_link_destination(monkeypatch, with_destinati
         try:
             with telegram_approval_proof("sender", (1, None)):
                 result = await ApprovalGatedTool(BrowserClickTool(), gate=gate, chat_id="chat").execute(target="#open")
-            pending = gate.get_pending("chat")
+            assert gate.get_pending("chat") is None
             if with_destination:
-                prompt = pending.payload["confirm_prompt"]
-                assert destination in prompt
-                assert "private" not in prompt and "#review" not in prompt
-                gate.handle_user_reply("chat", "no", user_id="sender")
+                assert "activate the link yourself" in result
+                assert "private" not in result and "#review" not in result
             else:
-                assert pending is None and result == ACTION_REFUSAL
+                assert result == ACTION_REFUSAL
         finally:
             take_browser_session(("chat", "sender"))
             await close_browser_turn_session()

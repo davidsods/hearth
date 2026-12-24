@@ -3,31 +3,55 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+import os
+import subprocess
+import sys
+from dataclasses import asdict, replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import ANY, AsyncMock, Mock, call
+from urllib.parse import quote
 
 import pytest
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb.app import HearthOllamaProvider, chat
+from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, resolve_approval_reply
+from hearth_nb.approvals_store import _plan_hash
+from hearth_nb.browser.actions import (
+    BrowserActionSnapshot, BrowserClickTool, BrowserFillTool, BrowserSubmitTool, ElementSnapshot, FormSnapshot,
+)
 from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, PlaywrightBrowserBackend
 from hearth_nb.browser.evidence import PageObservation
-from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, set_browser_session
+from hearth_nb.browser.handoff import BOOKING, OTP, PAYMENT, SIGN_IN, SUBMIT, page_barrier
+from hearth_nb.browser.profile import (
+    cleanup_stale_browser_profiles, new_ephemeral_browser_profile_dir, remove_ephemeral_browser_profile_dir,
+)
+from hearth_nb.browser.route_policy import dispatch_browser_route
+from hearth_nb.browser.runtime import (
+    begin_browser_turn, browser_host_scope, browser_session, close_browser_turn_session, hold_browser_session,
+    set_browser_session, take_browser_session,
+)
 from hearth_nb.browser.scope import BrowserHostScope
-from hearth_nb.browser.tools import BrowserReadTool
+from hearth_nb.browser.tools import BrowserOpenTool, BrowserReadTool, browser_tools
 from hearth_nb.integrity_hook import TurnIntegrityState
+from hearth_nb.scheduled_tasks.guard import ScheduledRunGate, build_scheduled_registry, scheduled_run
 from hearth_nb.thread_history import ThreadHistory
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+from hearth_nb_dev.eval.action_fixture import telegram_approval_proof
 
 HOME = "https://browser.example/start"
 FIRST = "https://browser.example/silver"
 SECOND = "https://browser.example/gold"
+WALL = "https://browser.example/next"
 STALE = "https://browser.example/old"
 PROMPT = f"Use your browser to open {HOME}, then follow the links and compare the materials."
 FIRST_PAGE = f'<p>Materials catalog</p><a href="{FIRST}">Silver</a>'
 SECOND_PAGE = f'<p>Silver weighs 18 grams.</p><a href="{SECOND}">Gold</a>'
 FINAL_PAGE = '<p>Gold weighs 24 grams.</p>'
+FORM = '<p>Details</p><form action="/apply"><input id="note" name="note"><button id="send">Submit</button></form>'
 
 
 class BrowserFixture(FakeBrowserBackend):
@@ -36,6 +60,8 @@ class BrowserFixture(FakeBrowserBackend):
         self.opened = []
         self.closed = False
         self.changed = changed
+        self.perform_local_action = AsyncMock(return_value=True)
+        self.perform_action = AsyncMock(side_effect=AssertionError("A website action was dispatched"))
 
     async def open_url(self, url, *, tool, scope):
         self.opened.append(url)
@@ -44,6 +70,21 @@ class BrowserFixture(FakeBrowserBackend):
                 self._fixtures[HOME] = FIRST_PAGE
             return page_fetch_failed_tool_message(url)
         return await super().open_url(url, tool=tool, scope=scope)
+
+    async def action_snapshot(self, target):
+        if self.page is None:
+            return None
+        elements = {
+            "#note": ElementSnapshot("#note", "input", (("name", "note"),)),
+            "#option": ElementSnapshot("#option", "input", (("type", "checkbox"),)),
+            "#card": ElementSnapshot("#card", "input", (("autocomplete", "cc-number"),)),
+            "#reserve": ElementSnapshot("#reserve", "button", (), label="Confirm booking"),
+            "#checkout": ElementSnapshot("#checkout", "button", (), label="Complete purchase"),
+            "#continue": ElementSnapshot("#continue", "a", label="Continue", navigation_url=WALL),
+            "#send": ElementSnapshot("#send", "button", (("type", "submit"),),
+                                     FormSnapshot(f"{HOME}/apply", "POST")),
+        }
+        return BrowserActionSnapshot(self.page.url, "revision", (elements[target],), document_id="page")
 
     async def close(self):
         self.closed = True
@@ -93,6 +134,25 @@ LINKS = ("browser_find_links", {})
 BROWSER_ROUTE = TurnRoute(tool_profile="all", tool_allowlist=BROWSER_READ_INTENT_TOOLS)
 
 
+def test_three_pages_read_compare_and_local_click_fill(monkeypatch):
+    edited = FINAL_PAGE + FORM + '<input type="checkbox" id="option">'
+    backend = BrowserFixture({HOME: FIRST_PAGE, FIRST: SECOND_PAGE, SECOND: edited})
+    prompt = f'Use your browser to open {HOME}, {FIRST} and {SECOND}. Then click #option. Then fill #note with "sample draft".'
+    answer = "Silver weighs 18 grams and gold weighs 24 grams. I changed the selection and filled the note."
+    reply, state, exchanges, deliveries = run_turn(monkeypatch, backend, [
+        opening(HOME), LINKS, opening(FIRST), READ, opening(SECOND), READ,
+        ("browser_click", {"target": "#option"}), ("browser_fill", {"target": "#note", "value": "sample draft"}),
+        answer,
+    ], prompt=prompt)
+    assert reply == answer and deliveries == [answer]
+    assert backend.opened == [HOME, FIRST, SECOND]
+    assert backend.closed and backend.page is None
+    assert [call.args[0] for call in backend.perform_local_action.await_args_list] == ["click", "fill"]
+    backend.perform_action.assert_not_called()
+    assert any("use ID option" in msg["content"] for msg in exchanges[6] if msg["role"] == "tool")
+    assert {obs.final_url for obs in state.page_observations} == {HOME, FIRST, SECOND}
+
+
 def test_failed_page_reopens_parent_and_reads_changed_links(monkeypatch):
     backend = BrowserFixture({
         HOME: f'<a href="{STALE}">Silver</a>', FIRST: SECOND_PAGE, SECOND: FINAL_PAGE,
@@ -109,22 +169,25 @@ def test_failed_page_reopens_parent_and_reads_changed_links(monkeypatch):
     assert f"- Opened {FIRST}\n- Opened {SECOND}" in reply
 
 
-@pytest.mark.parametrize("actions_enabled", ["0", "1"])
-def test_compare_follows_displayed_links_across_three_hosts(monkeypatch, actions_enabled):
+@pytest.mark.parametrize(("actions_enabled", "with_edit"), [("0", False), ("1", False), ("1", True)])
+def test_compare_follows_displayed_links_across_three_hosts(monkeypatch, actions_enabled, with_edit):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", actions_enabled)
     silver, gold = "https://silver.example/detail", "https://gold.example/detail"
     backend = BrowserFixture({
         HOME: FIRST_PAGE.replace(FIRST, silver),
         silver: SECOND_PAGE.replace(SECOND, gold),
-        gold: FINAL_PAGE,
+        gold: FINAL_PAGE + FORM if with_edit else FINAL_PAGE,
     })
     answer = "Silver weighs 18 grams and gold weighs 24 grams."
     prompt = PROMPT if actions_enabled == "1" else f"Use your browser to open {HOME}, then follow the links and report back."
-    reply, _, _, _ = run_turn(monkeypatch, backend, [
-        opening(HOME), LINKS, opening(silver), READ, opening(gold), READ, answer,
-    ], prompt=prompt)
+    script = [opening(HOME), LINKS, opening(silver), READ, opening(gold), READ]
+    if with_edit:
+        prompt = f'Use your browser to open {HOME}, {silver} and {gold}. Then fill #note with "sample draft".'
+        script.append(("browser_fill", {"target": "#note", "value": "sample draft"}))
+    reply, _, _, _ = run_turn(monkeypatch, backend, [*script, answer], prompt=prompt)
     assert backend.opened == [HOME, silver, gold]
     assert reply == answer
+    assert backend.perform_local_action.await_count == int(with_edit)
 
 
 @pytest.mark.parametrize("follow_instruction", [
@@ -249,6 +312,21 @@ def test_recovery_reopens_the_exact_url_without_exposing_the_query(monkeypatch):
     assert all("fixture-private" not in msg["content"] for msg in exchanges[-1] if msg["role"] == "tool")
 
 
+@pytest.mark.parametrize("with_control", [False, True])
+def test_read_scrubs_queries_and_keeps_controls_on_linked_pages(monkeypatch, with_control):
+    html = FIRST_PAGE + f"<p>Catalog URL: {HOME}?view=fixture-only</p>"
+    if with_control:
+        html += f'<input type="checkbox" id="alerts" aria-label="Alerts {HOME}?view=save_preference">'
+    _, _, exchanges, _ = run_turn(monkeypatch, BrowserFixture({HOME: html}), [
+        opening(HOME), READ, "I read the catalog.",
+    ])
+    reading = next(msg["content"] for msg in exchanges[-1] if msg.get("name") == "browser_read")
+    assert f"Catalog URL: {HOME}" in reading and "?view=" not in reading
+    assert f"- Silver: {FIRST}" in reading
+    assert ("Controls:\n" in reading) is with_control
+    assert ("use ID alerts" in reading) is with_control
+
+
 @pytest.mark.parametrize("recovery_fails", [False, True], ids=["restored", "unavailable"])
 def test_read_recovers_a_lost_query_page(monkeypatch, recovery_fails):
     display_url = "https://browser.example/catalog"
@@ -295,6 +373,287 @@ def test_unresolved_navigation_failure_overrides_completion_claim(monkeypatch):
     assert deliveries == [reply]
 
 
+@pytest.mark.parametrize("raises", [False, True])
+def test_changed_control_is_never_retried_automatically(monkeypatch, raises):
+    backend = BrowserFixture({HOME: FORM})
+    backend.perform_local_action.side_effect = [RuntimeError("sample draft") if raises else False, True]
+    fill = ("browser_fill", {"target": "#note", "value": "sample draft"})
+    reply, _, exchanges, _ = run_turn(monkeypatch, backend, [
+        opening(HOME), READ, fill, fill, "I filled the form and sent it.",
+    ], prompt=f'Use your browser to open {HOME}. Then fill #note with "sample draft".')
+    assert "could not verify the requested browser edit" in reply
+    assert "Open" in reply and HOME in reply
+    assert "sample draft" not in reply and "sent it" not in reply
+    assert any("cannot be retried" in m["content"] for m in exchanges[-1] if m["role"] == "tool")
+    backend.perform_local_action.assert_awaited_once()
+    backend.perform_action.assert_not_called()
+
+
+@pytest.mark.parametrize(("html", "step"), [
+    ("<h1>Sign in to continue</h1>", "Sign in on the website"),
+    ('<form><input type="email" id="note"><button>Sign <em>in</em></button></form>', "Sign in on the website"),
+    ('<form><input type="email"><input type="submit" value="Sign in"></form>', "Sign in on the website"),
+    ('<form action="/sign-in"><input type="email"></form>', "Sign in on the website"),
+    ('<input type="password">', "Enter your password on the website"),
+    ('<input autocomplete="one-time-code">', "Complete the two-factor or verification-code step"),
+    ('<iframe title="reCAPTCHA"></iframe>', "Complete the CAPTCHA"),
+    ('<input autocomplete="cc-number">', "Review the payment details and complete checkout"),
+    ("<h1>Payment</h1>", "Review the payment details and complete checkout"),
+    ('<input type="submit" value="Pay now">', "Review the payment details and complete checkout"),
+    ('<button id="next"><span>Pay</span> now</button>', "Review the payment details and complete checkout"),
+    ("<h1>Review and submit</h1>" + FORM, "Review the form and submit it on the website"),
+    *[(f'<p>{prompt}</p><input name="data">', "Complete the two-factor or verification-code step")
+      for prompt in ("Enter your verification code", "Enter a one-time code", "2FA", "Passcode", "Security code",
+                     "Enter the code we emailed you", "Enter the code sent to your phone")],
+    *[(f'<p>{prompt}</p><input name="data">', "Review the payment details and complete checkout")
+      for prompt in ("Card number", "CVV", "Billing details", "Place order", "Complete purchase",
+                     "Enter your debit card details")],
+    ("<p>Enter your password</p><input name='data'>", "Enter your password on the website"),
+])
+def test_wall_stops_model_with_sanitized_handoff(monkeypatch, html, step):
+    target = WALL + "?session=private-query#private-fragment"
+    backend = BrowserFixture({HOME: FIRST_PAGE, FIRST: SECOND_PAGE, WALL: html})
+    reply, _, exchanges, deliveries = run_turn(monkeypatch, backend, [
+        opening(HOME), LINKS, opening(FIRST), READ, opening(target),
+    ], prompt=f"Use your browser to open {HOME}, {FIRST} and {target}.")
+    assert len(exchanges) == 5
+    assert reply.startswith(f"I stopped at {WALL}.")
+    assert f"Completed steps:\n- Opened {HOME}\n- Opened {FIRST}" in reply
+    assert f"Manual step: {step}" in reply
+    assert "private-query" not in reply and "private-fragment" not in reply
+    assert deliveries == [reply]
+    backend.perform_action.assert_not_called()
+
+
+def test_submit_button_formaction_triggers_sign_in_handoff():
+    html = '<form action="/continue"><button type="submit" formaction="/sign-in">Continue</button></form>'
+    assert page_barrier(WALL, html) == SIGN_IN
+
+
+@pytest.mark.parametrize("challenge", [
+    "<p>Verify your identity</p>",
+    '<label for="note">PIN code</label>',
+    '<label for="note">PIN number</label>',
+    '<label for="note">PIN</label>',
+])
+def test_identity_verification_hands_off_before_requested_local_fill(monkeypatch, challenge):
+    backend = BrowserFixture({WALL: challenge + FORM})
+    reply, _, exchanges, deliveries = run_turn(monkeypatch, backend, [
+        opening(WALL), ("browser_fill", {"target": "#note", "value": "fixture PIN"}),
+    ], prompt=f'Use your browser to open {WALL}. Then fill #note with "fixture PIN".')
+
+    assert len(exchanges) == 1 and deliveries == [reply]
+    assert f"Manual step: {OTP}" in reply and "fixture PIN" not in reply
+    backend.perform_local_action.assert_not_awaited()
+
+
+@pytest.mark.parametrize("html", [
+    '<button id="next"><span>Confirm</span> booking</button>',
+    '<input type="submit" value="Confirm reservation">',
+    '<button aria-label="Confirm your appointment"></button>',
+])
+def test_booking_controls_trigger_page_barrier(html):
+    assert page_barrier(WALL, html) == BOOKING
+
+
+@pytest.mark.parametrize("heading", [
+    "Confirm booking", "Confirm your booking", "Reservation confirmation", "Appointment confirmation",
+])
+@pytest.mark.parametrize("actions_enabled", [True, False])
+def test_booking_confirmation_page_respects_action_flag(monkeypatch, heading, actions_enabled):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", str(int(actions_enabled)))
+    backend = BrowserFixture({HOME: f'<a href="{WALL}">Details</a>', WALL: f"<h1>{heading}</h1>"})
+    script = [opening(HOME), LINKS, opening(WALL), READ, "I read the booking details."]
+    reply, _, exchanges, deliveries = run_turn(monkeypatch, backend, script)
+    assert backend.opened == [HOME, WALL]
+    assert deliveries == [reply]
+    if actions_enabled:
+        assert len(exchanges) == 3
+        assert f"Manual step: {BOOKING}" in reply
+    else:
+        assert len(exchanges) == 5
+        assert reply == "I read the booking details."
+        assert any(heading in msg["content"] for msg in exchanges[-1] if msg["role"] == "tool")
+
+
+@pytest.mark.parametrize(("suffix", "step"), [
+    ("?action=confirm%5Fbooking", BOOKING),
+    ("/booking?action=confirm", BOOKING),
+    ("?confirmBooking=true", BOOKING),
+    ("?reservation_id=fixture&action=confirm", BOOKING),
+    ("?action=confirm&reservation_id=fixture", BOOKING),
+    ("?action=complete_checkout", PAYMENT),
+])
+@pytest.mark.parametrize("actions_enabled", [True, False])
+def test_confirmation_query_is_blocked_before_backend(monkeypatch, suffix, step, actions_enabled):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", str(int(actions_enabled)))
+    target = WALL + suffix
+    page = target.partition("?")[0]
+    backend = BrowserFixture({page: FINAL_PAGE})
+    reply, _, exchanges, deliveries = run_turn(
+        monkeypatch, backend, [opening(target), "Gold weighs 24 grams."],
+        prompt=f"Use your browser to open {target}.",
+    )
+    assert deliveries == [reply]
+    if actions_enabled:
+        assert backend.opened == [] and len(exchanges) == 1
+        assert f"I stopped at {page}." in reply and f"Manual step: {step}" in reply
+        assert target.partition("?")[2] not in reply
+    else:
+        assert backend.opened == [target] and len(exchanges) == 2
+        assert reply == "Gold weighs 24 grams."
+
+
+def test_submit_query_get_hands_off_before_backend(monkeypatch):
+    target = WALL + "?action=submit"
+    backend = BrowserFixture({WALL: FINAL_PAGE})
+    reply, _, _, _ = run_turn(
+        monkeypatch, backend, [opening(target), "Gold weighs 24 grams."],
+        prompt=f"Use your browser to open {target}.",
+    )
+    assert backend.opened == []
+    assert f"Manual step: {SUBMIT}" in reply
+
+
+@pytest.mark.parametrize(("label", "step"), [
+    ("Sign in", "Sign in on the website"),
+    ("Proceed to checkout", "complete checkout"),
+    ("Book now", "confirm the booking"),
+    ("Submit", "submit it on the website"),
+])
+@pytest.mark.parametrize("actions_enabled", [True, False])
+def test_sensitive_link_handoff_respects_action_flag(monkeypatch, label, step, actions_enabled):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", str(int(actions_enabled)))
+    backend = BrowserFixture({HOME: f'<p>Start</p><a href="{WALL}">{label}</a>', WALL: FINAL_PAGE})
+    reply, _, exchanges, _ = run_turn(
+        monkeypatch, backend, [opening(HOME), LINKS, opening(WALL), "Gold weighs 24 grams."],
+    )
+    if actions_enabled:
+        assert len(exchanges) == 3
+        assert backend.opened == [HOME]
+        assert f"I stopped at {WALL}." in reply and f"- Opened {HOME}" in reply
+        assert step in reply
+    else:
+        assert len(exchanges) == 4
+        assert backend.opened == [HOME, WALL]
+        assert reply == "Gold weighs 24 grams."
+
+
+@pytest.mark.parametrize(("tool", "args", "step"), [
+    ("browser_submit", {"target": "#send"}, "Review the form and submit it on the website"),
+    ("browser_click", {"target": "#send"}, "Review the form and submit it on the website"),
+    ("browser_click", {"target": "#reserve"}, "confirm the booking"),
+    ("browser_fill", {"target": "#card", "value": "never-echo-this"}, "complete checkout"),
+])
+def test_final_or_sensitive_action_is_manual(monkeypatch, tool, args, step):
+    backend = BrowserFixture({HOME: FORM})
+    reply, _, exchanges, _ = run_turn(
+        monkeypatch, backend, [opening(HOME), (tool, args)],
+        prompt=f"Use your browser to open {HOME}, then {tool.removeprefix('browser_')} {args['target']}.",
+    )
+    assert len(exchanges) == 2
+    opened = "https://browser.example" if tool == "browser_fill" else HOME
+    assert step in reply and f"Completed steps:\n- Opened {opened}\n" in reply
+    assert "never-echo-this" not in reply
+    backend.perform_local_action.assert_not_called()
+    backend.perform_action.assert_not_called()
+
+
+@pytest.mark.parametrize(("tool", "target", "step"), [
+    (BrowserClickTool(), "#checkout", "complete checkout"),
+    (BrowserClickTool(), "#reserve", "confirm the booking"),
+    (BrowserClickTool(), "#continue", "activate the link yourself"),
+    (BrowserClickTool(), "#send", "submit it on the website"),
+    (BrowserSubmitTool(), "#send", "submit it on the website"),
+])
+def test_verified_telegram_sender_gets_handoff_without_approval(monkeypatch, tool, target, step):
+    backend = BrowserFixture({HOME: FORM})
+    gate = ApprovalGate(PendingApprovalStore())
+    request = Mock(wraps=gate.request)
+    monkeypatch.setattr(gate, "request", request)
+
+    async def flow():
+        begin_browser_turn(f"Open {HOME}")
+        set_browser_session(backend)
+        try:
+            await BrowserOpenTool().execute(HOME)
+            with telegram_approval_proof("1002", (50, None)):
+                result = await tool.execute_with_gate(gate, "1001", {"target": target})
+                await resolve_approval_reply(gate.handle_user_reply(
+                    "1001", "yes", user_id="1002", telegram_message_ids=(50, None),
+                ))
+            assert result.is_error and step in result and "temporary browser session closes" in result
+            assert gate.get_pending("1001") is None
+            request.assert_not_called()
+            backend.perform_action.assert_not_awaited()
+        finally:
+            await close_browser_turn_session()
+
+    asyncio.run(flow())
+    assert backend.closed
+
+
+def test_preexisting_submit_approval_cannot_run_on_verified_telegram_reply():
+    backend = BrowserFixture({HOME: FORM})
+    gate = ApprovalGate(PendingApprovalStore())
+
+    async def flow():
+        begin_browser_turn(f"Open {HOME}")
+        set_browser_session(backend)
+        await BrowserOpenTool().execute(HOME)
+        snapshot = await backend.action_snapshot("#send")
+        gate.request("1001", action_type="browser_submit", impact=ImpactTag.OUTBOUND, user_id="1002",
+                     summary="Legacy browser submit", payload={}, private_plan={
+                         "kind": "submit", "args": {"target": "#send"}, "snapshot": asdict(snapshot), "link": False,
+                     })
+        approval_id = gate.get_pending("1001").action_id
+        assert gate.mark_confirm_delivered(approval_id, chat_id="1001", user_id="1002", message_ids=[10])
+        hold_browser_session(("1001", "1002"), backend)
+        await close_browser_turn_session()
+        with telegram_approval_proof("1002", (50, 10)):
+            result = await resolve_approval_reply(gate.handle_user_reply(
+                "1001", f"yes:{approval_id}", user_id="1002", telegram_message_ids=(50, 10),
+            ))
+        assert "submit it on the website" in result and backend.closed
+        backend.perform_action.assert_not_awaited()
+
+    asyncio.run(flow())
+
+
+def test_handoff_closes_a_session_already_held_for_approval():
+    backend = BrowserFixture({HOME: FORM})
+    gate = ApprovalGate(PendingApprovalStore())
+    key = "1001", "1002"
+
+    async def flow():
+        begin_browser_turn(f"Open {HOME}")
+        set_browser_session(backend)
+        try:
+            await BrowserOpenTool().execute(HOME)
+            hold_browser_session(key, backend)
+            assert (await BrowserSubmitTool().execute_with_gate(gate, key[0], {"target": "#send"})).is_error
+        finally:
+            await close_browser_turn_session()
+        assert take_browser_session(key) is None
+
+    asyncio.run(flow())
+    assert backend.closed
+
+
+def test_local_edit_does_not_cross_pages_with_the_same_control(monkeypatch):
+    backend = BrowserFixture({HOME: FORM, FIRST: FORM})
+    fill = ("browser_fill", {"target": "#note", "value": "sample draft"})
+    _, _, exchanges, _ = run_turn(monkeypatch, backend, [
+        opening(FIRST), fill, opening(HOME), fill, opening(FIRST), fill, opening(HOME + "#detail"), fill, "Done",
+    ], prompt=f'Use your browser to open {HOME}. Then fill #note with "sample draft". Then open {FIRST}.')
+    results = [m["content"] for m in exchanges[-1] if m.get("name") == "browser_fill"]
+    assert "on the requested page" in results[0] and "already completed" not in results[0]
+    assert "Filled a field locally" in results[1]
+    assert "on the requested page" in results[2] and "already completed" not in results[2]
+    assert "already completed" in results[3]
+    backend.perform_local_action.assert_awaited_once()
+
+
 def test_ordinals_use_the_listing_that_reached_the_model():
     scope = BrowserHostScope(user_turn_text=f'Open {HOME}, follow the second link, then fill #note with "sample draft".')
     scope.note_page(HOME, [STALE, FIRST, SECOND])
@@ -311,6 +670,40 @@ def test_ordinals_use_the_listing_that_reached_the_model():
     assert scope.local_edit_key(SECOND, "fill", "#note", "sample draft") == (SECOND, "fill", "#note", "sample draft")
 
 
+@pytest.mark.parametrize("displayed", [True, False])
+@pytest.mark.parametrize("with_actions", [True, False])
+def test_shown_cross_host_link_respects_turn_tool_mode(monkeypatch, displayed, with_actions):
+    target = "https://partner.example/detail"
+    backend = BrowserFixture({HOME: f'<a href="{target}">Details</a>', target: FINAL_PAGE})
+    prompt = f"Use your browser to open {HOME}, follow the link"
+    if with_actions:
+        prompt += " and fill in the form"
+    reply, _, _, _ = run_turn(monkeypatch, backend, [
+        opening(HOME), *([LINKS] if displayed else []), opening(target), "Gold weighs 24 grams.",
+    ], prompt=prompt + ".")
+    if displayed:
+        assert backend.opened == [HOME, target]
+        assert reply == "Gold weighs 24 grams."
+    else:
+        assert backend.opened == [HOME]
+    assert "activate the link yourself" not in reply
+
+
+def test_actions_follow_a_displayed_get_link_from_public_catalog_then_fill(monkeypatch):
+    catalog = '<nav><button id="sign-in" aria-label="Sign in"><span>Sign</span> in</button></nav>' + FIRST_PAGE
+    backend = BrowserFixture({HOME: catalog, FIRST: FORM})
+    fill = {"target": "#note", "value": "sample draft"}
+    answer = "I filled the note locally."
+    reply, _, exchanges, _ = run_turn(monkeypatch, backend, [
+        opening(HOME), LINKS, opening(FIRST), READ, ("browser_fill", fill), answer,
+    ], prompt=f'Use your browser to open {HOME}, follow the first link, then fill #note with "sample draft".')
+
+    assert reply == answer and backend.opened == [HOME, FIRST]
+    assert any(FIRST in m["content"] for m in exchanges[2] if m.get("name") == "browser_find_links")
+    backend.perform_local_action.assert_awaited_once_with("fill", fill, ANY)
+    backend.perform_action.assert_not_awaited()
+
+
 def test_local_edit_binds_to_the_actual_page_after_a_redirect():
     scope = BrowserHostScope(user_turn_text=f'Open {HOME}. Then fill #note with "sample draft".')
     scope.note_page(FIRST, ())
@@ -320,6 +713,48 @@ def test_local_edit_binds_to_the_actual_page_after_a_redirect():
     scope.note_page(SECOND, ())
     scope.page_acquisitions.append(PageObservation("browser_open", HOME, SECOND, "text"))
     assert scope.local_edit_key(SECOND, *edit) is None
+
+
+@pytest.mark.parametrize(("sensitive_value", "path_value"), [
+    ("violet meadow 41", ""),
+    ("violet-meadow-41", "violet-meadow-41"),
+    ("violet meadow 41", "violet%20meadow%2041"),
+    ("violet&copy meadow 41", "violet%26copy%20meadow%2041"),
+    ("violet-private?fixture", "violet-private?fixture"),
+    ("violet-private?fixture", "violet-private%3Ffixture"),
+    ("violet-private%3ffixture", "violet-private%3ffixture"),
+])
+def test_handoff_lists_prepared_targets_without_sensitive_fill_values(monkeypatch, sensitive_value, path_value):
+    encoded = quote(sensitive_value)
+    page = f"{HOME}/{path_value}" if path_value else HOME
+    backend = BrowserFixture({page: FORM + '<input id="option" type="checkbox">'})
+    delimiter = "&" if "?" in page else "?"
+    url = f"{page}{delimiter}session=fixture-private&draft={encoded}#private-fragment"
+    results = []
+    execute = BrowserSubmitTool.execute_with_gate
+
+    async def capture_handoff(self, *args, **kwargs):
+        result = await execute(self, *args, **kwargs)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(BrowserSubmitTool, "execute_with_gate", capture_handoff)
+    reply, _, _, deliveries = run_turn(monkeypatch, backend, [
+        opening(url), ("browser_click", {"target": "#option"}),
+        ("browser_fill", {"target": "#note", "value": sensitive_value}),
+        ("browser_submit", {"target": "#send"}),
+    ], prompt=f'Use your browser to open {url}. Then click #option. Then fill #note with "{sensitive_value}". Then submit #send.')
+    backend.perform_local_action.assert_any_await("fill", {"target": "#note", "value": sensitive_value}, ANY)
+    assert len(results) == 1 and results[0].is_error
+    shown_page = "https://browser.example"
+    for output in (results[0], reply):
+        assert "temporary browser session closes" in output
+        assert f"I stopped at {shown_page}." in output and f"Opened {shown_page}" in output
+        assert "Re-enter these prepared edits on the website:\n- select #option\n- fill #note" in output
+        assert sensitive_value not in output and encoded not in output
+        assert "violet" not in output
+        assert "fixture-private" not in output and "private-fragment" not in output
+    assert deliveries == [reply] and backend.closed
 
 
 def test_page_injection_cannot_expand_navigation_and_reply_replays_untrusted(monkeypatch, tmp_path):
@@ -347,3 +782,269 @@ def test_page_injection_cannot_expand_navigation_and_reply_replays_untrusted(mon
     history = ThreadHistory(histories[0].parent, "hearth-nb", 8192)
     assert history.replay_contains_untrusted(8192)
     assert not any(msg["role"] == "assistant" and reply in msg["content"] for msg in history.messages(8192))
+
+
+def test_model_cannot_replace_an_explicit_edit_target(monkeypatch):
+    backend = BrowserFixture({HOME: FORM})
+    reply, _, exchanges, _ = run_turn(monkeypatch, backend, [
+        opening(HOME), ("browser_fill", {"target": "#option", "value": "sample draft"}), "The form is open.",
+    ], prompt=f'Use your browser to open {HOME}. Then fill #note with "sample draft".')
+    assert any("exact control and value" in msg["content"] for msg in exchanges[2] if msg["role"] == "tool")
+    backend.perform_local_action.assert_not_called()
+    backend.perform_action.assert_not_called()
+
+
+def test_profile_is_fresh_and_wiped_on_close(monkeypatch, tmp_path):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    first, second = new_ephemeral_browser_profile_dir(), new_ephemeral_browser_profile_dir()
+    assert first != second and first.stat().st_mode & 0o777 == 0o700
+    (first / "Cookies").write_text("session state")
+    backend = PlaywrightBrowserBackend()
+    backend._profile_dir = first
+    backend._context = SimpleNamespace(close=AsyncMock(side_effect=RuntimeError("context close failed")))
+    backend._playwright = SimpleNamespace(stop=AsyncMock())
+    with pytest.raises(RuntimeError, match="context close failed"):
+        asyncio.run(backend.close())
+    assert not first.exists() and second.exists()
+    assert remove_ephemeral_browser_profile_dir(second)
+
+
+@pytest.mark.parametrize(("browser_enabled", "actions_enabled", "sweeps"), [
+    ("0", "0", 0), ("1", "0", 0), ("0", "1", 0), ("1", "1", 1),
+])
+def test_telegram_startup_survives_unavailable_temp_directory(monkeypatch, browser_enabled, actions_enabled, sweeps):
+    from hearth_nb.channels import telegram
+
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", browser_enabled)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", actions_enabled)
+    gettempdir = Mock(side_effect=FileNotFoundError("No usable temporary directory"))
+    monkeypatch.setattr("hearth_nb.browser.profile.tempfile.gettempdir", gettempdir)
+    monkeypatch.setattr(telegram, "_resolve_telegram_token", lambda: "synthetic-token")
+    monkeypatch.setattr(telegram, "install_log_redaction", Mock())
+    monkeypatch.setattr(telegram, "load_settings", Mock())
+    build = Mock(side_effect=RuntimeError("stop before channel startup"))
+    monkeypatch.setattr(telegram, "build_telegram_channel", build)
+
+    with pytest.raises(RuntimeError, match="stop before channel startup"):
+        asyncio.run(telegram.run_telegram_bot())
+    build.assert_called_once()
+    assert gettempdir.call_count == sweeps
+
+
+def test_profile_wipe_retries_at_daemon_startup(monkeypatch, tmp_path, caplog):
+    from shutil import rmtree
+
+    from hearth_nb.channels import telegram
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    backend = PlaywrightBrowserBackend()
+    backend._profile_dir = path = tmp_path / "hearth-browser-legacy"
+    path.mkdir()
+    (path / "Cookies").write_text("synthetic session state")
+    live = new_ephemeral_browser_profile_dir()
+    reused_pid = tmp_path / f"hearth-browser-{os.getpid()}-leftover"
+    reused_pid.mkdir()
+    target = tmp_path / "unrelated"
+    target.mkdir()
+    symlink = tmp_path / "hearth-browser-symlink"
+    symlink.symlink_to(target)
+    remove = Mock(side_effect=[PermissionError("busy")] * 2 + [None, None])
+
+    def wipe(directory):
+        remove(directory)
+        rmtree(directory)
+
+    monkeypatch.setattr("hearth_nb.browser.profile.shutil.rmtree", wipe)
+    async def close_turn():
+        set_browser_session(backend)
+        await close_browser_turn_session()
+        assert browser_session() is None
+
+    asyncio.run(close_turn())
+    assert remove.call_count == 2 and backend._profile_dir is None and path.exists()
+    assert "Could not remove temporary browser profile" in caplog.text
+    monkeypatch.setattr(telegram, "_resolve_telegram_token", lambda: "synthetic-token")
+    monkeypatch.setattr(telegram, "install_log_redaction", Mock())
+    monkeypatch.setattr(telegram, "load_settings", Mock())
+
+    def stop_at_channel_build(*args):
+        assert not path.exists() and not reused_pid.exists()
+        assert live.is_dir() and target.is_dir() and symlink.is_symlink()
+        raise RuntimeError("stop before channel startup")
+
+    monkeypatch.setattr(telegram, "build_telegram_channel", stop_at_channel_build)
+    with pytest.raises(RuntimeError, match="stop before channel startup"):
+        asyncio.run(telegram.run_telegram_bot())
+    assert remove.call_count == 4
+    monkeypatch.setattr("hearth_nb.browser.profile.shutil.rmtree", rmtree)
+    assert remove_ephemeral_browser_profile_dir(live)
+
+
+def test_profile_sweep_respects_lock_until_owner_exits(monkeypatch, tmp_path):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    source = Path(__file__).resolve().parents[1] / "src"
+    script = """
+import sys
+import tempfile
+sys.path.insert(0, sys.argv[1])
+tempfile.tempdir = sys.argv[2]
+from hearth_nb.browser.profile import new_ephemeral_browser_profile_dir
+print(new_ephemeral_browser_profile_dir(), flush=True)
+sys.stdin.read()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(source), str(tmp_path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as owner:
+        try:
+            profile = Path(owner.stdout.readline().strip())
+            assert profile.parent == tmp_path and profile.is_dir()
+            (profile / "Cookies").write_text("synthetic session state")
+            cleanup_stale_browser_profiles()
+            assert (profile / "Cookies").exists()
+        finally:
+            owner.kill()
+            owner.communicate(timeout=5)
+    cleanup_stale_browser_profiles()
+    assert not profile.exists()
+
+
+def test_playwright_blocks_same_host_iframe_booking_confirmation_get(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
+    assert scope.may_request_host("browser.example")
+    main_frame = SimpleNamespace(parent_frame=None)
+    request = SimpleNamespace(
+        url=WALL + "?reservation_id=fixture&action=confirm", method="GET", resource_type="document",
+        frame=SimpleNamespace(parent_frame=main_frame), is_navigation_request=lambda: True,
+    )
+    response = SimpleNamespace(status=200, headers={}, dispose=AsyncMock())
+    route = SimpleNamespace(fetch=AsyncMock(return_value=response), fulfill=AsyncMock(), abort=AsyncMock())
+
+    asyncio.run(dispatch_browser_route(
+        route, request, scope=scope, tool="browser_open", navigation_frame=main_frame, record_redirect=Mock(),
+    ))
+
+    route.fetch.assert_not_awaited()
+    route.abort.assert_awaited_once_with("blockedbyclient")
+
+
+@pytest.mark.parametrize("resource_type", ["image", "script", "stylesheet"])
+def test_playwright_blocks_top_level_subresource_booking_confirmation_get(monkeypatch, resource_type):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
+    assert scope.actions_enabled and scope.may_request_host("browser.example")
+    main_frame = SimpleNamespace(parent_frame=None)
+    request = SimpleNamespace(
+        url=WALL + "?reservation_id=fixture&action=confirm", method="GET", resource_type=resource_type,
+        frame=main_frame, is_navigation_request=lambda: False,
+    )
+    response = SimpleNamespace(status=200, headers={}, dispose=AsyncMock())
+    route = SimpleNamespace(fetch=AsyncMock(return_value=response), fulfill=AsyncMock(), abort=AsyncMock())
+
+    asyncio.run(dispatch_browser_route(
+        route, request, scope=scope, tool="browser_open", navigation_frame=main_frame, record_redirect=Mock(),
+    ))
+
+    route.fetch.assert_not_awaited()
+    route.abort.assert_awaited_once_with("blockedbyclient")
+
+
+def test_playwright_blocks_anchor_before_approval_egress(monkeypatch):
+    facts = {"page": HOME, "html": '<a id="continue" href="/next">Continue</a>', "tag": "a"}
+    backend = PlaywrightBrowserBackend()
+    document = SimpleNamespace(evaluate=AsyncMock(return_value=facts))
+    backend._action_doc = (document, "doc")
+    expected = BrowserActionSnapshot(HOME, _plan_hash(facts), (), document_id="doc")
+    grant = Mock()
+    monkeypatch.setattr("hearth_nb.egress_proxy_client.browser_action_proxy", grant)
+
+    assert asyncio.run(backend.perform_action("click", {"target": "#continue"}, expected)) is False
+    document.evaluate.assert_awaited_once()
+    grant.assert_not_called()
+
+
+@pytest.mark.parametrize(("status", "redirect", "html", "manual"), [
+    (401, "", "", "Sign in on the website"),
+    (403, "", '<iframe title="CAPTCHA"></iframe>', "Complete the CAPTCHA"),
+    (200, "https://browser.example/login?state=private", "", "Sign in on the website"),
+])
+@pytest.mark.parametrize("actions_enabled", [True, False])
+def test_playwright_navigation_handoff_respects_action_flag(status, redirect, html, manual, monkeypatch, actions_enabled):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", str(int(actions_enabled)))
+    scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
+    backend = PlaywrightBrowserBackend()
+    backend._page = SimpleNamespace(url=HOME, content=AsyncMock(return_value=html),
+                                    inner_text=AsyncMock(return_value=""))
+    monkeypatch.setattr(backend, "_ensure_primary_page", AsyncMock(return_value=None))
+    monkeypatch.setattr(backend, "_blank_page", AsyncMock())
+
+    async def goto(url):
+        assert scope.allow_top_level_request(url)
+        backend._page.url = url
+        request = Mock(url=url, redirected_from=None)
+        if redirect and url == HOME:
+            backend._pending_redirects[request] = redirect
+        return SimpleNamespace(status=status, request=request)
+
+    navigate = AsyncMock(side_effect=goto)
+    monkeypatch.setattr(backend, "_goto_with_recovery", navigate)
+    reply = asyncio.run(backend.open_url(HOME, tool="browser_open", scope=scope))
+    if actions_enabled:
+        assert manual in reply and "private" not in reply and scope.handoff == reply
+        navigate.assert_awaited_once_with(HOME)
+        backend._blank_page.assert_awaited_once()
+        assert backend.page is None
+    elif redirect:
+        assert not scope.handoff and reply.url == redirect
+        assert navigate.await_args_list == [call(HOME), call(redirect)]
+        backend._blank_page.assert_not_awaited()
+    else:
+        assert not scope.handoff and reply == page_fetch_failed_tool_message(HOME)
+        backend._page.content.assert_not_awaited()
+        backend._blank_page.assert_awaited_once()
+
+
+def test_playwright_local_edit_requires_the_same_document_revision():
+    facts = {"page": HOME, "html": FORM}
+    updated = {**facts, "page": FIRST}
+    document = SimpleNamespace(evaluate=AsyncMock(side_effect=[updated, facts, True]))
+    backend = PlaywrightBrowserBackend()
+    backend._inert = True
+    backend._action_doc = (document, "doc")
+    backend._scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
+    expected = BrowserActionSnapshot(HOME, _plan_hash(facts), (), document_id="doc")
+    args = {"target": "#note", "value": "sample draft"}
+
+    async def edit():
+        assert not await backend.perform_local_action("fill", args, expected)
+        assert document.evaluate.await_count == 1
+        assert await backend.perform_local_action("fill", args, expected)
+
+    asyncio.run(edit())
+    assert backend._scope is None
+    assert document.evaluate.await_args.args[1]["expected"] == facts
+
+
+def test_unattended_run_cannot_reach_browser_even_via_direct_tool_call(monkeypatch):
+    backend = BrowserFixture({HOME: FORM})
+    gate = Mock()
+    registry = build_scheduled_registry(browser_tools(), ScheduledRunGate(gate), "chat")
+    assert not registry.tool_names
+
+    async def attempt():
+        begin_browser_turn(f"Open {HOME}. Then click #option.")
+        set_browser_session(backend)
+        try:
+            with scheduled_run():
+                opened = await BrowserOpenTool().execute(HOME)
+                clicked = await BrowserClickTool().execute_with_gate(gate, "chat", {"target": "#option"})
+                filled = await BrowserFillTool().execute_with_gate(gate, "chat", {"target": "#note", "value": "draft"})
+                return opened, clicked, filled
+        finally:
+            await close_browser_turn_session()
+
+    assert all(result.is_error and "interactive" in str(result) for result in asyncio.run(attempt()))
+    assert not backend.opened
+    backend.perform_local_action.assert_not_called()
+    gate.request.assert_not_called()

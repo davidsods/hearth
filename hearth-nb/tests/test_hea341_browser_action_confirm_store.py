@@ -293,14 +293,25 @@ def test_registry_validation_and_rendered_result_omit_fill_values(setup):
     assert value not in answer(gate, "maybe")
 
 
-@pytest.mark.parametrize("tool", [BrowserClickTool(), BrowserSubmitTool()])
-def test_click_and_submit_also_capture_without_running(setup, tool):
+def test_non_final_click_also_captures_without_running(setup):
     _, _, gate = setup
-    pending = request(gate, tool=tool)
-    assert pending.action_type == tool.name
+    pending = request(gate, tool=BrowserClickTool())
+    assert pending.action_type == "browser_click"
     assert pending.payload["fields"] == [["", len(OTHER_VALUE)]]
     receipt(gate, pending)
     assert answer(gate, f"yes:{pending.action_id}") == BROWSER_NOT_EXECUTED
+
+
+def test_final_submit_leaves_no_pending_approval(setup):
+    _, _, gate = setup
+
+    async def submit():
+        runtime.begin_browser_turn("Open https://form.example/example")
+        return await request_action(gate, tool=BrowserSubmitTool())
+
+    result = asyncio.run(submit())
+    assert result.is_error and "submit it on the website" in result
+    assert gate.get_pending(CHAT) is None
 
 
 @pytest.mark.parametrize("flag", ["HEARTH_NB_BROWSER_ENABLED", "HEARTH_NB_BROWSER_ACTIONS_ENABLED"])

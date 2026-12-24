@@ -10,8 +10,8 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import idna
 
-from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import PageObservation
+from hearth_nb.browser.handoff import handoff_url, manual_handoff
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
 
@@ -302,6 +302,7 @@ class BrowserHostScope:
         self.last_page = ""
         self.completed_actions: list[str] = []
         self.edits: dict[_EditKey, bool] = {}
+        self.handoff = ""
         self.failure = ""
         self.failed_open_url: str | None = None
         self._opened_hosts: set[str] = set()
@@ -350,14 +351,26 @@ class BrowserHostScope:
         if self.failed_open_url is None:
             self.failure = ""
 
-    def progress(self) -> str:
-        opened = dict.fromkeys(safe_browser_url(obs.final_url) for obs in self.page_acquisitions
+    def progress(self, *, origin_only: bool = False) -> str:
+        opened = dict.fromkeys(handoff_url(obs.final_url, origin_only=origin_only) for obs in self.page_acquisitions
                                if obs.final_url and obs.tool == "browser_open")
         steps = [*(f"Opened {url}" for url in opened), *self.completed_actions]
         return "Completed steps:\n" + ("\n".join(f"- {step}" for step in steps) or "- None yet")
 
+    def stop(self, url: str, manual_step: str, *, origin_only: bool = False) -> str:
+        if not self.handoff:
+            origin_only = origin_only or any(kind == "fill" for _, kind, _, _ in self._local_actions)
+            prepared = "\n".join(f"- {'fill' if kind == 'fill' else 'select'} {target}"
+                                 for (_, kind, target, _), done in self.edits.items() if done)
+            self.handoff = manual_handoff(url, manual_step, self.progress(origin_only=origin_only), prepared,
+                                          origin_only=origin_only)
+        return self.handoff
+
     def incomplete_reply(self) -> str:
-        return f"{self.failure}\n\n{self.progress()}" if self.failure else ""
+        failure = self.failure
+        if not failure and self.actions_enabled and len(self._local_actions) > sum(self.edits.values()):
+            failure = "I did not complete all of the requested browser edits."
+        return self.handoff or (f"{failure}\n\n{self.progress()}" if failure else "")
 
     def note_link_listing(self, page_url: str, hrefs: Iterable[str], result: str) -> None:
         if page_url == self._page_url:

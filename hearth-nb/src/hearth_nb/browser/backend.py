@@ -8,6 +8,7 @@ import logging
 import re
 import sys
 from abc import ABC, abstractmethod
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -29,6 +30,7 @@ from hearth_nb.browser.evidence import (
     PageOutcome,
     visible_char_count,
 )
+from hearth_nb.browser.handoff import SIGN_IN, navigation_barrier, page_barrier
 from hearth_nb.browser.profile import (
     new_ephemeral_browser_profile_dir,
     remove_ephemeral_browser_profile_dir,
@@ -221,7 +223,7 @@ class FakeBrowserBackend(BrowserBackend):
 
 _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
     const nodes = doc.querySelectorAll(target);
-    if (doc !== document || nodes.length !== 1 || nodes[0].type === 'image') return null;
+    if (doc !== document || nodes.length !== 1) return null;
     const el = nodes[0], form = el.form || el.closest('form');
     const submitter = el.form && el.type === 'submit' ? el : null;
     const url = new URL(submitter?.hasAttribute('formaction') ? submitter.formAction : form?.action ?? el.href ?? doc.URL, doc.baseURI);
@@ -235,13 +237,13 @@ _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
         id: ids.elements.get(el), href: el.href || null, checked: el.checked ?? null,
         radios: !el.form && el.type === 'radio' && el.name ? [...doc.querySelectorAll('input[type=radio]')]
             .filter(peer => !peer.form && peer.name === el.name).map(peer => peer.checked) : null,
-        label: el.labels?.[0]?.textContent || '',
+        label: el.labels?.[0]?.textContent || (['a','button'].includes(el.localName) ? el.textContent : '') || '',
         form: form ? [url.href, method, [...form.elements].flatMap(f =>
             Array.from(f.selectedOptions || [f], item => [f.name, item.value ?? '', f.checked ?? null]))] : null, fields};
     if (!expected) return facts;
     if (JSON.stringify(facts) !== JSON.stringify(expected) || el.matches(':disabled')) return null;
     if (kind === 'fill') {
-        if (!el.name || el.readOnly || !['text','search','email','tel','url','password','textarea'].includes(el.type)) return null;
+        if (!el.name || el.readOnly || !['text','search','email','tel','url','textarea'].includes(el.type)) return null;
         if (Object.assign(el.cloneNode(), {value}).value !== value) return null;
         return Reflect.set(el, 'value', value);
     }
@@ -249,19 +251,27 @@ _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
         el.click();
         return true;
     }
-    url.hash = '';
-    if (!form) return kind === 'click' && el.localName === 'a' && el.href && !el.hasAttribute('download')
-        && !el.hasAttribute('ping') && (el.target || '_self') === '_self' ? [url.href, 'GET', null] : null;
-    if ((kind !== 'submit' && !submitter) || (submitter?.getAttribute('formtarget') || form.target || '_self') !== '_self' ||
-        (submitter?.getAttribute('formenctype') || form.enctype) !== 'application/x-www-form-urlencoded' ||
-        !['GET','POST'].includes(method) || !form.checkValidity()) return null;
-    const body = new URLSearchParams(fields.map(pair => pair.map(s => s.replace(/\r\n?|\n/g, '\r\n')))).toString();
-    if (method === 'GET') url.search = body;
-    return [url.href, method, method === 'POST' ? body : null];
+    return null;
 }"""
 
 
 class PlaywrightBrowserBackend(BrowserBackend):
+    async def perform_local_action(self, kind, args, expected) -> bool:
+        if not self._inert or not self._action_doc or not nb_browser_actions_enabled():
+            return False
+        doc, identity = self._action_doc
+        facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
+        if (not facts or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision)
+                or page_barrier(facts["page"], facts["html"], visible_text_from_html(facts["html"]))):
+            return False
+        self._scope = None  # A local edit does not authorize any network request.
+        completed = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts}) is True
+        if completed and self.page:
+            with suppress(Exception):
+                text = await self._page.inner_text("body") or visible_text_from_html(self.page.html)
+                self.page = replace(self.page, text=cap_browser_visible_text(text), links=await self._capture_links())
+        return completed
+
     async def action_snapshot(self, target: str):
         from hearth_nb.browser.actions import BrowserActionSnapshot, ElementSnapshot, FormSnapshot
 
@@ -280,32 +290,24 @@ class PlaywrightBrowserBackend(BrowserBackend):
         )
         return BrowserActionSnapshot(facts["page"], _plan_hash(facts), (element,), document_id=identity)
 
-    async def perform_action(self, kind, args, expected) -> bool | None:
-        import httpx
+    async def perform_action(self, kind, args, expected) -> bool:
         from hearth_nb.browser.actions import _page_host
         from hearth_nb.egress_proxy_client import browser_action_proxy
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
         if not facts or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision):
             return False
+        if kind == "submit" or facts["tag"] == "a" or page_barrier(
+            facts["page"], facts["html"], visible_text_from_html(facts["html"])
+        ):
+            return False
         destination = facts["form"][0] if facts["form"] else facts["href"] or facts["page"]
         host, parsed = _page_host(destination), urlparse(destination)
         if parsed.scheme != "https" or parsed.port not in (None, 443) or not nb_browser_actions_enabled():
             return False
-        with browser_action_proxy(host) as proxy:
+        with browser_action_proxy(host):
             self._scope = None  # Chromium cannot attach the grant to its subresource requests.
-            result = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts})
-            if not isinstance(result, list):
-                return result is True
-            url, method, body = result
-            headers = {"content-type": "application/x-www-form-urlencoded"} if body is not None else {}
-            if parsed[:2] == urlparse(expected.url)[:2] and (cookies := await self._context.cookies([url])):
-                headers["cookie"] = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
-            if urlparse(url)[:2] != parsed[:2] or await doc.evaluate(_ACTION_DOM, {"target": args["target"]}) != facts:
-                return False
-            async with (httpx.AsyncClient(proxy=proxy, trust_env=False, timeout=8, follow_redirects=False) as client,
-                        client.stream(method, url, content=body, headers=headers) as response):
-                return response.is_success or None
+            return await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts}) is True
 
     def __init__(self) -> None:
         self._playwright: Any = None
@@ -339,6 +341,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 "Install hearth-nb with the browser extra on macOS."
             )
         if self._playwright is None:
+            if self._profile_dir is not None and not remove_ephemeral_browser_profile_dir(self._profile_dir):
+                return "TOOL_ERROR: Could not remove the previous browser profile."
             self._profile_dir = new_ephemeral_browser_profile_dir()
             from hearth_nb.http_egress import egress_http_proxy_url
 
@@ -508,12 +512,19 @@ class PlaywrightBrowserBackend(BrowserBackend):
                     ):
                         break
                     return page_fetch_failed_tool_message(url)
+                if scope.actions_enabled and response.status in {401, 407}:
+                    return scope.stop(current, SIGN_IN)
+                if scope.actions_enabled and response.status in {403, 429}:
+                    if step := page_barrier(current, await self._page.content(), await self._page.inner_text("body")):
+                        return scope.stop(current, step)
                 if not scope.note_redirect_chain(_redirect_chain_urls(response)) or response.status >= 400:
                     return page_fetch_failed_tool_message(url)
                 # A retry may have replaced the request initially sent by goto.
                 target = self._pending_redirects.get(response.request)
                 if target is None:
                     break
+                if scope.actions_enabled and (step := navigation_barrier(target)):
+                    return scope.stop(target, step)
                 if hop == MAX_REDIRECT_HOPS or not scope.allow_redirect_hop(current, target, tool=tool):
                     return page_fetch_failed_tool_message(url)
                 current = target

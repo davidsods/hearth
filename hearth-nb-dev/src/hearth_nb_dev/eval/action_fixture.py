@@ -45,7 +45,7 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
     from unittest.mock import AsyncMock, Mock, patch
 
     from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, resolve_approval_reply
-    from hearth_nb.browser.actions import BrowserSubmitTool
+    from hearth_nb.browser.actions import BrowserClickTool
     from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
     from hearth_nb.channels import telegram
     from hearth_nb.egress_proxy import PermitRegistry, _handle_permit_request
@@ -55,7 +55,7 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
     chat, sender = "1001", "1002"
     host = "actions.example"
     initial = action_fixture_snapshot({
-        "target": "#apply", "tag": "form", "form": {
+        "target": "#apply", "tag": "input", "attrs": [["type", "checkbox"]], "form": {
             "action_url": f"https://{host}/{'private-apply' if mode == 'long_overlap' else 'apply'}",
             "method": "POST", "fields": [["terms", {"short_on": "on", "long_overlap": "private"}.get(mode, "accepted")]],
         },
@@ -109,7 +109,7 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
         gate = ApprovalGate(PendingApprovalStore())
         set_browser_session(Backend())
         with telegram_approval_proof(sender, (1, None)):
-            result = await ApprovalGatedTool(BrowserSubmitTool(), gate=gate, chat_id=chat).execute(target="#apply")
+            result = await ApprovalGatedTool(BrowserClickTool(), gate=gate, chat_id=chat).execute(target="#apply")
         await close_browser_turn_session()
         pending = gate.get_pending(chat)
         if mode == "long_overlap" or not pending:

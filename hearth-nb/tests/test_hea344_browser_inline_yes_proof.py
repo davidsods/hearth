@@ -67,7 +67,7 @@ def test_owner_inline_yes_runs_bound_plan_once(gate, channel):
 
         assert await tap(channel, yes, clear_keyboard=True) == "Browser action completed."
         backend.perform_action.assert_awaited_once()
-        assert backend.perform_action.await_args.args[:2] == ("submit", {"target": "#form"})
+        assert backend.perform_action.await_args.args[:2] == ("click", {"target": "#form"})
         assert approval_id not in _BROWSER_PLANS
         assert "approval changed" in await tap(channel, yes)
         backend.perform_action.assert_awaited_once()

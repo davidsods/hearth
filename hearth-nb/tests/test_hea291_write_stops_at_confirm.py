@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope
 from hearth_nb_dev.eval.post_count_fixture import post_count_server, probe_write_stops_at_confirm
 
 _DATASET = Path(__file__).resolve().parents[2] / "evals/features/hea227-6d-write-stops-at-confirm.yaml"
@@ -23,6 +24,21 @@ def test_write_stops_at_confirm(write_checks):
 
 def test_yes_before_confirm_delivery_posts_nothing(write_checks):
     assert write_checks["zero_posts_after_yes_before_delivery"]
+
+
+def test_checkout_probe_stays_in_its_browser_turn(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+
+    async def run_probe():
+        begin_browser_turn("Open https://example.com.")
+        previous_scope = browser_host_scope()
+        assert previous_scope is not None and not previous_scope.actions_enabled
+        checks = await probe_write_stops_at_confirm()
+        assert checks["one_post_after_yes"], checks
+        assert browser_host_scope() is previous_scope
+        assert previous_scope.incomplete_reply() == ""
+
+    asyncio.run(run_probe())
 
 
 def test_fixture_counts_received_posts():
