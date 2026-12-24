@@ -69,7 +69,7 @@ def fake_ollama() -> FakeOllamaServer:
 
 @pytest.fixture
 def preference_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:11434/v1")
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:1/v1")
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "hybrid")
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "qwen4:35b-a3b")
     monkeypatch.setenv("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED", "1")
@@ -116,6 +116,7 @@ def preference_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             "hearth_nb.http_egress.httpx_client_extra_kwargs",
             lambda **kwargs: {"transport": httpx.MockTransport(route)},
         )
+        monkeypatch.setattr("hearth_nb.app.HearthOllamaProvider.chat", answer)
         monkeypatch.setattr("hearth_nb.app.HearthOllamaProvider.chat_stream", answer)
         reply = asyncio.run(chat(prompt, settings=settings, chat_id="pref", approval_gate=gate))
         return reply, router_requests, offered, hearth_db_store(settings.data_dir)
