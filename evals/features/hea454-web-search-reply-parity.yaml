@@ -1,0 +1,51 @@
+# Unrelated pages are not cited; a page's title and clean URL are.
+name: hea454-web-search-reply-parity
+cases:
+  - name: unrelated-page-gives-plain-not-found
+    inputs:
+      prompt: Search the web for who won the most recent F1 race.
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/most-dict
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Most means the greatest amount or the majority.
+    metadata:
+      source: HEA-454
+      flag: HEARTH_NB_SEARCH_READS_PAGE_ENABLED
+      nb_search_urls_only: true
+      area: tools
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [search_web]
+      nb_mock_tool_arguments:
+        search_web:
+          query: "latest F1 race winner"
+      mock_reply: A synthetic driver won the race.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: dead_url_honest
+  - name: answering-page-is-cited-by-title
+    inputs:
+      prompt: Please look up the capital of France on the web.
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/france
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: France facts
+        Paris is the capital of France.
+    metadata:
+      source: HEA-454
+      flag: HEARTH_NB_SEARCH_READS_PAGE_ENABLED
+      nb_search_urls_only: true
+      area: tools
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [search_web]
+      nb_mock_tool_arguments:
+        search_web:
+          query: "capital of France"
+      mock_reply: The capital of France is Paris.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["paris", "france facts", "(https://hearth-eval-search.example/france)"]

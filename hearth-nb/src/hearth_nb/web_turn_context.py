@@ -84,6 +84,9 @@ def _note_page_source(
     body = content
     if header:
         body = content[header.end() :].lstrip(":\n ")
+    # HEA-454: the page title is the first line inside the untrusted-page fence.
+    if _UNTRUSTED_START.match(body.split("\n", 1)[0].strip()):
+        body = body.partition("\n")[2]
     title, _shown = split_displayed_page(norm, body)
     if norm not in sources:
         sources.append(norm)

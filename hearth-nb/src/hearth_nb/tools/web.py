@@ -7,8 +7,13 @@ from typing import Any
 from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import host_from_https_url
-from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
+from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload, turn_user_query_for_fetch
 from hearth_nb.flags import flag_env_value
+from hearth_nb.web_grounding import (
+    NOT_GROUNDED_TOOL_RESULT,
+    inline_pages_answer_query,
+    page_answers_query,
+)
 from hearth_nb.web_search_runtime import (
     fetch_https_page_result,
     page_fetch_failed_tool_message,
@@ -51,11 +56,16 @@ class SearchWebTool(Tool):
             except Exception as exc:  # noqa: BLE001 — user-facing tool error
                 return ToolResult(f"TOOL_ERROR: search_web failed ({type(exc).__name__})")
 
-            if (
-                not flag_env_value("HEARTH_NB_SEARCH_READS_PAGE_ENABLED")
-                or not body.startswith("Search results:\n")
-                or "\ncontent from " in body.lower()
-            ):
+            if not body.startswith("Search results:\n"):
+                return ToolResult(body)
+            # HEA-454: a backend that already returns page text is judged the same way.
+            if "\nContent from " in body:
+                if inline_pages_answer_query(
+                    body, user_query=turn_user_query_for_fetch(), search_query=query,
+                ):
+                    return ToolResult(body)
+                return ToolResult(NOT_GROUNDED_TOOL_RESULT)
+            if not flag_env_value("HEARTH_NB_SEARCH_READS_PAGE_ENABLED"):
                 return ToolResult(body)
 
             url_list = body
@@ -63,6 +73,7 @@ class SearchWebTool(Tool):
                 url_list = url_list[:_SEARCH_URL_LIST_CHAR_LIMIT].rpartition("\n")[0]
 
             attempts = 0
+            off_topic = False
             for url in body.splitlines()[1:]:
                 if attempts == 2:
                     break
@@ -85,6 +96,11 @@ class SearchWebTool(Tool):
                     page = prepare_fetched_page_tool_payload(url, fetched.text)
                     if not page.startswith(f"Content from {url}:\n"):
                         continue
+                    if not page_answers_query(
+                        url, page, user_query=turn_user_query_for_fetch(), search_query=query,
+                    ):
+                        off_topic = True
+                        continue
 
                     remaining = _SEARCH_RESULT_CHAR_LIMIT - len(url_list) - 2
                     if len(page) > remaining:
@@ -100,7 +116,8 @@ class SearchWebTool(Tool):
                     return ToolResult(f"{url_list}\n\n{page}")
                 except Exception:  # noqa: BLE001 — optional read, keep the search results
                     continue
-            return ToolResult(body)
+            # HEA-454: every page read was about something else; offer no URLs to cite.
+            return ToolResult(NOT_GROUNDED_TOOL_RESULT if off_topic else body)
 
         return await run_with_web_egress("search_web", SEARCH_WEB_BACKEND_HOSTS, run_search)
 
