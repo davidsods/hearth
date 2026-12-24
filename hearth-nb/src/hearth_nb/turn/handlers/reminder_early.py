@@ -238,7 +238,10 @@ class ReminderEarlyHandler:
         title, reference = parsed
         if reminder_preference_resolution_enabled():
             preferences = hearth_db_store(ctx.settings.data_dir).list_preferences()
-            title = resolve_reminder_title(reference, preferences, fallback_title=title)
+            provider = None if "cloud" in ctx.settings.ollama_model.casefold() else ctx.provider
+            title = await resolve_reminder_title(
+                reference, preferences, fallback_title=title, provider=provider
+            )
             if title is None:
                 return None
         reply = await _add_reminder(ctx, title=title)

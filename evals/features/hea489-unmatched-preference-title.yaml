@@ -1,0 +1,36 @@
+name: hea489-unmatched-preference-title
+cases:
+  - name: reminder-keeps-explicit-title-with-unrelated-preference
+    inputs: {prompt: "Remind me at 9 tomorrow to Buy my usual coffee."}
+    metadata:
+      <<: &reminders
+        source: HEA-489
+        flag: HEARTH_NB_REMINDERS_ENABLED
+        HEARTH_NB_REMINDER_PREFERENCE_RESOLUTION_ENABLED: '1'
+      nb_eval_preferences: {tea_preference: blue clover tea}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: '{"matches": []}'
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderStatusCheck: {text: Buy my usual coffee, expected_status: pending}
+
+  - name: reminder-keeps-explicit-title-with-empty-preference-store
+    inputs: {prompt: "Remind me at 9 tomorrow to Buy my usual coffee."}
+    metadata:
+      <<: *reminders
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderStatusCheck: {text: Buy my usual coffee, expected_status: pending}
+
+  - name: reminder-resolves-semantic-preference-reference
+    inputs: {prompt: "Remind me at 9 tomorrow to buy my usual morning drink from the market."}
+    metadata:
+      <<: *reminders
+      nb_eval_preferences: {tea_preference: blue clover tea}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: '{"matches": [{"id": 1, "reference": "my usual morning drink"}]}'
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderStatusCheck: {text: buy blue clover tea from the market, expected_status: pending}

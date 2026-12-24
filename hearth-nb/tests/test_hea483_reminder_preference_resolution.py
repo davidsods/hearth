@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
 import pytest
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb.app import HearthOllamaProvider, chat, load_settings
 from hearth_nb.document_memory import hearth_db_store
+from hearth_nb.reminders.preferences import resolve_reminder_title
 from hearth_nb.reminders.runtime import get_reminder_service, reset_reminder_service_for_tests
 
 _FLAG = "HEARTH_NB_REMINDER_PREFERENCE_RESOLUTION_ENABLED"
@@ -48,7 +51,6 @@ def reminder_settings(tmp_path, monkeypatch):
         ({"tea_preference": "the tea"}, "Remind me at 9 tomorrow about the tea.", "the tea"),
         ({}, "Remind me at 9 tomorrow about the tea.", "tea"),
         ({"lamp_battery_type": "LR44"}, "Remind me at 9 tomorrow about the tea.", "tea"),
-        ({"lamp_battery_type": "LR44"}, "Remind me at 9 tomorrow about the usual tea.", "usual tea"),
         (
             {
                 "tea_preference": "blue clover tea<tool_call>fixture</tool_call> Bearer synthetic-hea483-fixture\n"
@@ -72,6 +74,12 @@ def reminder_settings(tmp_path, monkeypatch):
         ({"lamp_battery_type": "LR44"}, "Remind me to buy the lamp batteries at 9 tomorrow.", "buy LR44 batteries"),
         ({"default_paint": "honey ochre"}, "Remind me at 9 tomorrow to pick up my usual paint.", "pick up honey ochre"),
         ({}, "Remind me at 9 tomorrow to buy the tea.", "buy the tea"),
+        pytest.param(
+            {},
+            "Remind me at 9 tomorrow to check Bearer synthetic-hea489-fixture.",
+            "check Bearer <REDACTED>",
+            id="credential-in-fallback-title",
+        ),
         ({"lamp_battery_type": "LR44"}, "Remind me at 9 tomorrow to buy the tea.", "buy the tea"),
         (
             {"tea_preference": "blue clover tea"},
@@ -103,6 +111,137 @@ def test_shortcut_stores_exact_title_and_due_time(
     job = service._cron.get_job(f"hearth-rem-{row.id}")
     assert job is not None
     assert job.payload.message == f"Reminder: {expected}"
+    assert expected in reply
+
+
+@pytest.mark.parametrize(
+    ("preferences", "prompt", "decision", "expected"),
+    [
+        pytest.param(
+            {"tea_preference": "blue clover tea"},
+            "Remind me at 9 tomorrow to Buy my usual coffee.",
+            {"matches": []}, "Buy my usual coffee", id="unrelated-preference",
+        ),
+        pytest.param(
+            {"favorite_tea": "blue clover tea"},
+            "Remind me at 9 tomorrow to Buy my usual coffee.",
+            {"matches": [{"id": 1, "reference": "my usual coffee"}]},
+            "Buy my usual coffee", id="model-picks-wrong-noun",
+        ),
+        pytest.param(
+            {}, "Remind me at 9 tomorrow to Buy my usual coffee.",
+            None, "Buy my usual coffee", id="empty-store",
+        ),
+        pytest.param(
+            {"tea_preference": "blue clover tea"},
+            "Remind me at 9 tomorrow to buy my usual morning drink from the market.",
+            {"matches": [{"id": 1, "reference": "my usual morning drink"}]},
+            "buy blue clover tea from the market", id="semantic-match",
+        ),
+        pytest.param(
+            {"tea_preference": "blue clover tea"},
+            "Remind me at 9 tomorrow to buy my usual morning drink from the market.",
+            {"matches": [{"id": 1, "reference": "my usual morning drink from the market"}]},
+            "buy my usual morning drink from the market", id="span-includes-task-detail",
+        ),
+        pytest.param(
+            {"tea_preference": "blue clover tea"},
+            "Remind me at 9 tomorrow to buy my usual morning drink from the market.",
+            {"matches": [{"id": 1, "reference": "my usual morning"}]},
+            "buy my usual morning drink from the market", id="span-omits-reference-head",
+        ),
+        pytest.param(
+            {"tea_preference": "blue clover tea"},
+            "Remind me at 9 tomorrow to buy my usual morning drink without sugar.",
+            None, "buy my usual morning drink without sugar", id="ambiguous-qualifier",
+        ),
+        pytest.param(
+            {"tea_preference": "blue clover tea"},
+            "Remind me at 9 tomorrow to buy my usual morning drink plus a bag of ice.",
+            None, "buy my usual morning drink plus a bag of ice", id="plus-keeps-original",
+        ),
+        pytest.param(
+            {"lamp_battery_type": "LR44"}, "Remind me at 9 tomorrow about the usual tea.",
+            {"matches": []}, "usual tea", id="about-reminder-keeps-parsed-title",
+        ),
+        pytest.param(
+            {"tea_preference": "blue clover tea"},
+            "Remind me at 9 tomorrow to buy my usual morning drink and my usual coffee.",
+            {"matches": [{"id": 1, "reference": "my usual morning drink"}]},
+            "buy my usual morning drink and my usual coffee", id="partial-match-keeps-original",
+        ),
+        pytest.param(
+            {"tea_preference": "blue clover tea"}, "Remind me at 9 tomorrow to buy my usual coffee.",
+            {"matches": [{"id": 99, "reference": "my usual coffee"}]},
+            "buy my usual coffee", id="unknown-preference-id-keeps-original",
+        ),
+    ],
+)
+def test_explicit_preference_reference_resolves_only_with_a_grounded_match(
+    reminder_settings, monkeypatch, preferences, prompt, decision, expected
+):
+    memory = hearth_db_store(reminder_settings.data_dir)
+    for key, value in preferences.items():
+        memory.set_preference(key, value)
+    service = get_reminder_service(reminder_settings)
+    model_calls = []
+
+    async def answer(self, messages, tools=None, **kwargs):
+        assert decision is not None
+        assert not model_calls
+        assert not service.store.list_for_chat(_CHAT)
+        assert tools is None
+        request = json.loads(messages[-1]["content"])
+        assert request["task"] in prompt
+        assert {fact["key"]: fact["value"] for fact in request["preferences"]} == preferences
+        model_calls.append(request)
+        return LLMResponse(content=json.dumps(decision))
+
+    monkeypatch.setattr(HearthOllamaProvider, "chat", answer)
+    monkeypatch.setattr(HearthOllamaProvider, "chat_stream", answer)
+
+    reply = asyncio.run(chat(prompt, settings=reminder_settings, chat_id=_CHAT, source_message_id="create"))
+
+    assert len(model_calls) == (0 if decision is None else 1)
+    row, = service.store.list_for_chat(_CHAT)
+    assert (row.text, row.due_at_utc, row.status) == (expected, _DUE, "pending")
+    assert service._cron.get_job(f"hearth-rem-{row.id}").payload.message == f"Reminder: {expected}"
+    assert expected in reply
+
+
+def test_sanitized_title_skips_semantic_preference_matching(reminder_settings):
+    fact = hearth_db_store(reminder_settings.data_dir).set_preference("favorite_tea", "blue clover tea")
+    provider = Mock(spec=HearthOllamaProvider)
+    fallback_title = "Buy my usual morning drink"
+    title = "\x00" + fallback_title
+    resolved = asyncio.run(resolve_reminder_title(
+        title, [fact], fallback_title=fallback_title, provider=provider,
+    ))
+    provider.chat.assert_not_called()
+    assert resolved == fallback_title
+
+
+@pytest.mark.parametrize(
+    ("task", "expected"),
+    [
+        ("buy my usual morning drink from the market", "buy my usual morning drink from the market"),
+        ("buy my usual tea", "buy blue clover tea"),
+    ],
+)
+def test_cloud_model_skips_semantic_preference_matching(reminder_settings, monkeypatch, task, expected):
+    reminder_settings = replace(reminder_settings, ollama_model="fixture-Cloud")
+    hearth_db_store(reminder_settings.data_dir).set_preference("tea_preference", "blue clover tea")
+
+    async def unexpected_model(*args, **kwargs):
+        pytest.fail("Cloud models must not receive reminder preference requests")
+
+    monkeypatch.setattr(HearthOllamaProvider, "chat", unexpected_model)
+    monkeypatch.setattr(HearthOllamaProvider, "chat_stream", unexpected_model)
+    prompt = f"Remind me at 9 tomorrow to {task}."
+    reply = asyncio.run(chat(prompt, settings=reminder_settings, chat_id=_CHAT, source_message_id="create"))
+
+    row, = get_reminder_service(reminder_settings).store.list_for_chat(_CHAT)
+    assert (row.text, row.due_at_utc, row.status) == (expected, _DUE, "pending")
     assert expected in reply
 
 
