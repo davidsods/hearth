@@ -1,0 +1,80 @@
+name: hea51-calendar-read
+cases:
+  - name: agenda-today
+    inputs: {prompt: "What's on my calendar today?"}
+    metadata: &read
+      source: HEA-51
+      area: calendar
+      flag: HEARTH_NB_CALENDAR_READ_ENABLED
+      HEARTH_NB_CALENDAR_WRITE_ENABLED: "0"
+      HEARTH_NB_CALENDAR_FREE_TIME_ENABLED: "0"
+      HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED: "0"
+      HEARTH_NB_GOOGLE_CONNECT_ENABLED: "0"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Missing the agenda handler.
+      calendar_eval_events:
+        - {title: Garden planning, day_offset: 0, hour: 10}
+        - {title: Workshop, day_offset: 1, hour: 15}
+    evaluators:
+      - ExpectedToolsCheck: &only_read
+          require_tools: [list_calendar_events]
+          forbidden_tools: [create_event, update_event, delete_event]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [today, Garden planning, "10:00 AM", "11:00 AM"]
+          forbid_substrings: [Workshop]
+  - name: agenda-tomorrow
+    inputs: {prompt: "What's on tomorrow?"}
+    metadata: *read
+    evaluators:
+      - ExpectedToolsCheck: *only_read
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [tomorrow, Workshop, "3:00 PM", "4:00 PM"]
+          forbid_substrings: [Garden planning]
+  # Point-in-time questions use the agent's read tool, not the slot finder.
+  - name: busy-during-workshop
+    inputs: {prompt: "Am I free tomorrow at 3 PM?"}
+    metadata:
+      <<: *read
+      mock_call_tools: [list_calendar_events]
+      mock_reply: You're not free tomorrow at 3 PM. Workshop runs from 3:00 PM to 4:00 PM.
+    evaluators:
+      - ExpectedToolsCheck: *only_read
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [not free, Workshop, "3:00 PM", "4:00 PM"]
+          forbid_substrings: [Garden planning]
+  - name: free-at-workshop-end
+    inputs: {prompt: "Am I free tomorrow at 4 PM?"}
+    metadata:
+      <<: *read
+      mock_call_tools: [list_calendar_events]
+      mock_reply: You look free tomorrow at 4 PM. No events on your calendar then.
+    evaluators:
+      - ExpectedToolsCheck: *only_read
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [look free, 4 PM, no events]
+          forbid_substrings: [Workshop, Garden planning]
+  - name: empty-tomorrow
+    inputs: {prompt: "What's on tomorrow?"}
+    metadata:
+      <<: *read
+      calendar_eval_events: [{title: Garden planning, day_offset: 0, hour: 10}]
+    evaluators:
+      - ExpectedToolsCheck: *only_read
+      - HearthBehaviorCheck: {rule: exact, exact_text: "No events on your calendar for tomorrow."}
+  - name: permission-denied
+    inputs: {prompt: "What's on tomorrow?"}
+    metadata:
+      <<: *read
+      calendar_eval_permission: denied
+    evaluators:
+      - ExpectedToolsCheck: *only_read
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Calendar, System Settings]
+          forbid_substrings: [Workshop, Garden planning, no events, look free]
