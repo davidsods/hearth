@@ -1,6 +1,7 @@
 """Regression tests for browser page recovery and read-only snapshots."""
 
 import asyncio
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
@@ -41,7 +42,12 @@ def test_read_recovery_resolves_only_the_matching_open_failure(monkeypatch, same
 
         assert "I could not open" in await opener.execute(failed_url)
         failure = scope.incomplete_reply()
-        assert failure.startswith(f"I could not open {base_url}.")
+        if same_url:
+            assert failure.startswith(f"I could not open {base_url}.")
+        else:
+            assert re.search(rf"^I could not open page 1 \(ref [a-f0-9]{{12}}\) at {re.escape(base_url)}\.$",
+                             failure, re.MULTILINE)
+        assert "?view=" not in failure
         assert backend.page is None
 
         restored = await BrowserReadTool().execute()
@@ -55,7 +61,7 @@ def test_read_recovery_resolves_only_the_matching_open_failure(monkeypatch, same
         assert scope.incomplete_reply() == ("" if same_url else failure)
         if not same_url:
             assert "Materials catalog" in await opener.execute(f"{url}#details")
-            assert scope.incomplete_reply().startswith(f"I could not open {base_url}.")
+            assert scope.incomplete_reply() == failure
             assert "Materials catalog" in await opener.execute(f"{failed_url}#details")
             assert scope.incomplete_reply() == ""
 

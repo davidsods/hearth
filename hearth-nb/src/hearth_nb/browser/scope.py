@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
+from hashlib import blake2s
 from ipaddress import IPv4Address, IPv6Address
+from itertools import chain
 from pathlib import Path
-from urllib.parse import quote, urlsplit, urlunsplit
+from secrets import token_bytes
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import idna
 
+from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import PageObservation
 from hearth_nb.browser.handoff import handoff_url, manual_handoff
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
 
+PAGE_UNAVAILABLE = "The current browser page is no longer available."
+
+# Stable across turns in this process without publishing a guessable hash of a private URL.
+_PAGE_REFERENCE_KEY = token_bytes(32)
+_MAX_URL_DECODE_PASSES = 16
 _USER_HOST = re.compile(
     r"(?P<url>https?://[^\s<>\"']+)|(?<![\w.。．｡-])(?P<host>(?:[\w-]+[.。．｡])+[\w-]+)",
     re.IGNORECASE,
@@ -46,6 +56,10 @@ _INTENT_PREFIX = re.compile(
     r"|use (?:your|the) browser(?: to)?"
     r"|(?:after|before) (?:reading|summarizing) the (?:article|page))(?:[,:] *| ))*"
 )
+_FILL_REQUEST = re.compile(
+    rf"(?:^|[.!?,;\n]|\b(?:and|then)\b)\s*{_INTENT_PREFIX.pattern}(?:browser_)?fill\b", re.IGNORECASE
+)
+_FILL_VALUE = re.compile(r'\b(?:browser_)?fill[ \t]+[^"\n]*?\bwith[ \t]+"([^"\n]+)"', re.IGNORECASE)
 _ACTION_JOIN = re.compile(r" *, *(?:and )?(?:then )?| and (?:then )?| then ")
 _FOLLOW_VERB = r"(?:follow|open|click(?: on)?|tap(?: on)?|visit|go to|navigate to)"
 _LINK_QUANTIFIER = r"(?:any|all|each|every|some) (?:available )?"
@@ -258,6 +272,10 @@ def navigation_url(url: str) -> str:
     return urlunsplit((parts.scheme, authority, path, query, ""))
 
 
+def _page_reference(normalized_url: str) -> str:
+    return blake2s(normalized_url.encode(), key=_PAGE_REFERENCE_KEY, digest_size=6).hexdigest()
+
+
 class BrowserHostScope:
     def __init__(
         self, *, user_turn_text: str, page_observations: list[PageObservation] | None = None
@@ -281,6 +299,9 @@ class BrowserHostScope:
             intent_text = _LOCAL_ACTION.sub(r"\g<lead>browser_\g<kind>", intent_text)
         self._follow_intent = user_turn_requests_link_follow(intent_text, actions_enabled=self.actions_enabled)
         self._user_urls = set(_named_action_urls(user_turn_text)) if self.actions_enabled else set()
+        # Detect fills for redaction before enforcing the stricter local action policy.
+        self._fill_values = tuple(value.casefold() for value in _FILL_VALUE.findall(user_turn_text))
+        self._fill_requested = bool(_FILL_REQUEST.search(_INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
         # Integer origins refer to a position on the source page. Zero means any followed link.
         self._local_actions: set[tuple[str | int, str, str, str | None]] = set()
         if self.actions_enabled:
@@ -303,8 +324,9 @@ class BrowserHostScope:
         self.completed_actions: list[str] = []
         self.edits: dict[_EditKey, bool] = {}
         self.handoff = ""
-        self.failure = ""
-        self.failed_open_url: str | None = None
+        self.failure = ""  # Edit verification failure.
+        self.unresolved_open_failures: dict[str, str] = {}  # Normalized URL to safe display URL.
+        self.unavailable_pages: set[str] = set()
         self._opened_hosts: set[str] = set()
         self._redirect_hosts: set[str] = set()
         self._link_navigation = False
@@ -348,29 +370,98 @@ class BrowserHostScope:
     def note_local_action(self, key: _EditKey) -> None:
         self.edits[key] = True
         self.completed_actions.append("Filled a field locally" if key[1] == "fill" else "Changed a selection locally")
-        if self.failed_open_url is None:
-            self.failure = ""
+
+    def _failure_details(self, *, origin_only: bool = False) -> str:
+        unresolved = self.unresolved_open_failures
+        display_counts = Counter()
+        if unresolved and not origin_only:
+            # One identity per display URL, including earlier failures and successful acquisitions.
+            displays = set(unresolved.items())
+            for obs in self.page_acquisitions:
+                if obs.tool not in {"browser_open", "browser_read"}:
+                    continue
+                url = obs.final_url
+                if not url and obs.tool == "browser_open" and obs.outcome == "failed":
+                    url = obs.requested_url
+                if url:
+                    displays.add((navigation_url(url), safe_browser_url(url)))
+            display_counts.update(url for _, url in displays)
+        failures = []
+        for number, (normalized, url) in enumerate(unresolved.items(), start=1):
+            page = self._reply_url(normalized if origin_only else url, origin_only=origin_only)
+            if origin_only or not page or display_counts[url] > 1:
+                label = f"page {number} (ref {_page_reference(normalized)})"
+                connector = "on" if origin_only else "at"
+                page = f"{label} {connector} {page}" if page else label
+            failures.append(f"I could not open {page}.")
+        if self.unavailable_pages:
+            failures.append(PAGE_UNAVAILABLE)
+        if self.failure:
+            failures.append(self.failure)
+        return "\n".join(failures)
 
     def progress(self, *, origin_only: bool = False) -> str:
-        opened = dict.fromkeys(handoff_url(obs.final_url, origin_only=origin_only) for obs in self.page_acquisitions
-                               if obs.final_url and obs.tool == "browser_open")
+        opened = dict.fromkeys(
+            self._reply_url(url, origin_only=origin_only) or f"page (ref {_page_reference(navigation_url(url) or url)})"
+            for obs in self.page_acquisitions if obs.tool == "browser_open" and (url := obs.final_url)
+        )
         steps = [*(f"Opened {url}" for url in opened), *self.completed_actions]
         return "Completed steps:\n" + ("\n".join(f"- {step}" for step in steps) or "- None yet")
 
+    def _url_contains_fill_value(self, url: str) -> bool:
+        if not self._fill_values:
+            return False
+        for _ in range(_MAX_URL_DECODE_PASSES):
+            folded = url.casefold()
+            form_decoded = folded.replace("+", " ")
+            if any(value in folded or value in form_decoded for value in self._fill_values):
+                return True
+            decoded = unquote(url)
+            if decoded == url:
+                return False
+            url = decoded
+        # If decoding has not settled within the bound, suppress the URL component.
+        return True
+
+    def _reply_url(self, url: str, *, origin_only: bool = False) -> str:
+        page = handoff_url(url, origin_only=origin_only)
+        return "" if self._url_contains_fill_value(page) else page
+
+    def _fill_value_in_reply_urls(self, stopped_url: str = "") -> bool:
+        if not self._fill_values:
+            return False
+        unresolved = self.unresolved_open_failures
+        # Check the original requests as well as normalized and display URLs, which can omit fragments or path segments.
+        acquired_urls = (
+            url for obs in self.page_acquisitions
+            if (obs.tool == "browser_open" and obs.final_url)
+            or (obs.outcome == "failed" and navigation_url(obs.requested_url) in unresolved)
+            for url in (obs.requested_url, obs.final_url) if url
+        )
+        return any(
+            self._url_contains_fill_value(url) or self._url_contains_fill_value(safe_browser_url(url))
+            for url in chain(unresolved, unresolved.values(), acquired_urls, (stopped_url,))
+        )
+
     def stop(self, url: str, manual_step: str, *, origin_only: bool = False) -> str:
         if not self.handoff:
-            origin_only = origin_only or any(kind == "fill" for _, kind, _, _ in self._local_actions)
+            origin_only = origin_only or self._fill_requested or self._fill_value_in_reply_urls(url)
             prepared = "\n".join(f"- {'fill' if kind == 'fill' else 'select'} {target}"
                                  for (_, kind, target, _), done in self.edits.items() if done)
-            self.handoff = manual_handoff(url, manual_step, self.progress(origin_only=origin_only), prepared,
-                                          origin_only=origin_only)
+            progress = self.progress(origin_only=origin_only)
+            if failures := self._failure_details(origin_only=origin_only):
+                progress = f"{failures}\n\n{progress}"
+            self.handoff = manual_handoff(self._reply_url(url, origin_only=origin_only), manual_step, progress, prepared)
         return self.handoff
 
     def incomplete_reply(self) -> str:
-        failure = self.failure
+        if self.handoff:
+            return self.handoff
+        origin_only = (self._fill_requested and not self._fill_values) or self._fill_value_in_reply_urls()
+        failure = self._failure_details(origin_only=origin_only)
         if not failure and self.actions_enabled and len(self._local_actions) > sum(self.edits.values()):
             failure = "I did not complete all of the requested browser edits."
-        return self.handoff or (f"{failure}\n\n{self.progress()}" if failure else "")
+        return f"{failure}\n\n{self.progress(origin_only=origin_only)}" if failure else ""
 
     def note_link_listing(self, page_url: str, hrefs: Iterable[str], result: str) -> None:
         if page_url == self._page_url:

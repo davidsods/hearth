@@ -8,9 +8,28 @@ from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from hearth_nb.browser.backend import FakeBrowserBackend, reset_browser_backend_for_tests, set_browser_backend_for_tests
+from hearth_nb.browser.backend import (
+    BrowserPageState,
+    FakeBrowserBackend,
+    reset_browser_backend_for_tests,
+    set_browser_backend_for_tests,
+)
+from hearth_nb.browser.scope import BrowserHostScope
+from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _LOCAL: _LocalHttpFixture | None = None
+
+
+class _TransientFailureBrowserFixture(FakeBrowserBackend):
+    def __init__(self, fixtures: dict[str, str], fail_once: list[str]) -> None:
+        super().__init__(fixtures=fixtures)
+        self._fail_once = set(fail_once)
+
+    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        if url in self._fail_once:
+            self._fail_once.remove(url)
+            return page_fetch_failed_tool_message(url)
+        return await super().open_url(url, tool=tool, scope=scope)
 
 
 class _LocalHttpFixture:
@@ -64,6 +83,8 @@ def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
             from hearth_nb_dev.eval.browser_route_fixture import BrowserRouteFixture
 
             set_browser_backend_for_tests(BrowserRouteFixture(fixtures))
+        elif fail_once := meta.get("browser_fake_fail_once"):
+            set_browser_backend_for_tests(_TransientFailureBrowserFixture(fixtures, fail_once))
         else:
             set_browser_backend_for_tests(FakeBrowserBackend(fixtures=fixtures))
         return True

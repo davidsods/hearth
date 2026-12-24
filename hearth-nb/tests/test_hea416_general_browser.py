@@ -375,6 +375,74 @@ def test_unresolved_navigation_failure_overrides_completion_claim(monkeypatch):
     assert deliveries == [reply]
 
 
+@pytest.mark.parametrize("fill_value", [None, "sample draft", "never share this draft", "never-share-this-draft"],
+                         ids=["without-fill", "with-fill", "encoded-unregistered-fill", "raw-unregistered-fill"])
+def test_handoff_reports_both_unresolved_open_urls(monkeypatch, fill_value):
+    missing_page = f"https://browser.example/missing/{quote(fill_value)}" if fill_value else FIRST
+    missing = f"{missing_page}?view=fixture-private"
+    if fill_value:
+        missing += "#private-fragment"
+    backend = BrowserFixture({WALL: "<h1>Sign in to continue</h1>"})
+    fake_open = backend.open_url
+
+    async def open_url(url, *, tool, scope):
+        if url == missing:
+            return page_fetch_failed_tool_message(url)
+        return await fake_open(url, tool=tool, scope=scope)
+
+    monkeypatch.setattr(backend, "open_url", open_url)
+    prompt = f"Use your browser to open {STALE}, {missing} and {WALL}."
+    if fill_value:
+        prompt += f' Then fill #note with "{fill_value}".'
+    reply, _, exchanges, deliveries = run_turn(monkeypatch, backend, [
+        opening(STALE), opening(missing), opening(WALL), "All three pages are open.",
+    ], prompt=prompt)
+
+    assert len(exchanges) == 3
+    if fill_value:
+        origin = "https://browser.example"
+        assert reply.startswith(f"I stopped at {origin}.")
+        assert f"Completed steps:\n- Opened {origin}" in reply
+        failures = [line for line in reply.splitlines() if line.startswith("I could not open")]
+        assert len(set(failures)) == len(failures) == 2
+        assert all(line.endswith(f"on {origin}.") for line in failures)
+        for redacted in ("/old", "/missing", "/next", quote(fill_value), fill_value):
+            assert redacted not in reply
+        backend.perform_local_action.assert_not_awaited()
+    else:
+        assert reply.startswith(f"I stopped at {WALL}.")
+        assert f"I could not open {STALE}." in reply
+        assert f"I could not open {FIRST}." in reply
+    assert "Manual step: Sign in on the website" in reply
+    assert "fixture-private" not in reply and "private-fragment" not in reply
+    assert "All three pages are open." not in reply
+    assert deliveries == [reply]
+
+
+def test_reopening_failed_url_preserves_edit_verification_failure(monkeypatch):
+    backend = BrowserFixture({FIRST: FIRST_PAGE, SECOND: FORM})
+    backend.perform_local_action.return_value = False
+    fake_open = backend.open_url
+
+    async def open_url(url, *, tool, scope):
+        if url == FIRST and backend.page is None:
+            return page_fetch_failed_tool_message(url)
+        return await fake_open(url, tool=tool, scope=scope)
+
+    monkeypatch.setattr(backend, "open_url", open_url)
+    fill = ("browser_fill", {"target": "#note", "value": "sample draft"})
+    reply, _, _, deliveries = run_turn(monkeypatch, backend, [
+        opening(FIRST), opening(SECOND), fill, opening(FIRST), "I opened both pages and filled the note.",
+    ], prompt=f'Use your browser to open {FIRST} and {SECOND}. Then fill #note with "sample draft".')
+
+    backend.perform_local_action.assert_awaited_once()
+    assert "I could not verify the requested browser edit." in reply
+    assert "Reopen the page and inspect its current controls." in reply
+    assert f"Opened {FIRST}" in reply and f"I could not open {FIRST}." not in reply
+    assert "filled the note" not in reply
+    assert deliveries == [reply]
+
+
 @pytest.mark.parametrize("raises", [False, True])
 def test_changed_control_is_never_retried_automatically(monkeypatch, raises):
     backend = BrowserFixture({HOME: FORM})

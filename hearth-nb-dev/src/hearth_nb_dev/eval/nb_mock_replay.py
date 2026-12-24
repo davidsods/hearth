@@ -7,6 +7,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from collections import Counter
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -34,15 +35,24 @@ def arm_in_process_recorded_reply(meta: dict) -> Any | None:
         mock_reply=meta.get("mock_reply"),
         mock_call_tools=list(meta.get("mock_call_tools") or []),
     )
-    if not steps:
-        return None
     arguments = meta.get("nb_mock_tool_arguments") or {}
-    steps = [
-        replace(step, tool_arguments=arguments[step.tool_name])
-        if step.tool_name in arguments else step
-        for step in steps
-    ]
-    return arm_eval_script(steps)
+    # A list supplies distinct arguments for successive calls to the same tool.
+    call_counts = Counter(step.tool_name for step in steps)
+    sequences = {}
+    for name, args in arguments.items():
+        if isinstance(args, list):
+            expected = call_counts[name]
+            if len(args) < expected:
+                raise ValueError(f"nb_mock_tool_arguments for {name}: expected {expected} entries, supplied {len(args)}")
+            if len(args) > expected:
+                raise ValueError(f"nb_mock_tool_arguments for {name}: supplied {len(args)} entries, consumed {expected}")
+            sequences[name] = iter(args)
+    for index, step in enumerate(steps):
+        if step.tool_name in sequences:
+            steps[index] = replace(step, tool_arguments=next(sequences[step.tool_name]))
+        elif step.tool_name in arguments:
+            steps[index] = replace(step, tool_arguments=arguments[step.tool_name])
+    return arm_eval_script(steps) if steps else None
 
 
 def reset_in_process_recorded_reply(token: Any | None) -> None:
