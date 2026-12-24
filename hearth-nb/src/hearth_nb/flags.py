@@ -313,6 +313,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-54",
     ),
     FlagSpec(
+        "HEARTH_NB_REMINDER_PREFERENCE_RESOLUTION_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-483",
+    ),
+    FlagSpec(
         "HEARTH_NB_REMINDERS_ENABLED",
         FlagKind.OPT_IN_NOT_OFF,
         False,

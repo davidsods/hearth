@@ -20,7 +20,7 @@ import socket
 import uuid
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -119,6 +119,28 @@ def _seed_meeting_prep_eval_notebook(data_dir: Path, meta: Mapping[str, Any]) ->
         notes=[str(note) for note in notes] if isinstance(notes, list) else None,
         people=[row for row in people if isinstance(row, dict)] if isinstance(people, list) else None,
     )
+
+
+@contextmanager
+def _eval_preferences(data_dir: Path, preferences: Mapping[str, str]) -> Iterator[None]:
+    """Expose synthetic facts for this turn in the shared eval database."""
+    if not preferences:
+        yield
+        return
+    from hearth_nb.document_memory import hearth_db_store
+
+    store = hearth_db_store(data_dir)
+    previous = {key: store.get_preference(key) for key in preferences}
+    try:
+        for key, value in preferences.items():
+            store.set_preference(key, value, source="eval")
+        yield
+    finally:
+        for key, fact in previous.items():
+            if fact is None:
+                store.delete_preference(key)
+            else:
+                store.set_preference(key, fact.value, source=fact.source)
 
 
 def _prior_messages_from_eval_memory(runtime: EvalRuntime, chat_id: str) -> list[tuple[str, str]]:
@@ -339,7 +361,8 @@ async def run_nb_full_agent_turn(
                 turn_call = deliver_inbound_document_turn(
                     nb_settings, chat_id, prompt, nb_document, approval_gate=gate
                 )
-            reply = await asyncio.wait_for(turn_call, timeout=case_timeout_sec)
+            with _eval_preferences(nb_settings.data_dir, meta.get("nb_eval_preferences", {})):
+                reply = await asyncio.wait_for(turn_call, timeout=case_timeout_sec)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"
