@@ -5,11 +5,23 @@ from __future__ import annotations
 import json
 import os
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 _LOCK = threading.Lock()
 _DROP_KEYS = frozenset({"extra_headers", "api_key", "authorization", "token", "bot_token"})
+_SUPPRESS_DUMP = ContextVar("hearth_nb_suppress_provider_request_dump", default=False)
+
+
+@contextmanager
+def suppress_provider_request_dump():
+    token = _SUPPRESS_DUMP.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_DUMP.reset(token)
 
 
 def _redact(value: Any) -> Any:
@@ -28,6 +40,8 @@ def _redact(value: Any) -> Any:
 
 def maybe_dump_provider_request(payload: dict[str, Any]) -> None:
     """Append one JSON object per provider call. Never writes ~/.nanobot or API keys."""
+    if _SUPPRESS_DUMP.get():
+        return
     raw = (os.environ.get("HEARTH_NB_DUMP_PROVIDER_REQUEST") or "").strip()
     if not raw:
         return

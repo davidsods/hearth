@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
 from email import message_from_bytes, policy
 from pathlib import Path
 from threading import Lock
@@ -21,7 +22,7 @@ from hearth_nb.mail.jxa import SEARCH_MAIL_JXA
 from hearth_nb.mail.runtime import OsascriptMailBackend, _backend as _mail_backend
 from hearth_nb.memory_review import _REVIEW as _MEMORY_REVIEW
 from hearth_nb.notebook.flags import nb_notes_enabled
-from hearth_nb.notebook.store import _hit_rank, _search_message_hits, _search_summary_hits, _tokens, search_notes
+from hearth_nb.notebook.store import _search_summary_hits, _tokens, search_notes
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import resolve_hearth_db_path
 from hearth_nb.store.session_store import HearthThreadSessionStore
@@ -31,6 +32,7 @@ from hearth_nb.watch.extract import main_text
 
 FLAG = "HEARTH_NB_RECALL_ACROSS_SOURCES_ENABLED"
 _LIMIT = 8
+_DECISION_SEARCH_LIMIT = 100
 _REQUEST = re.compile(
     r"(?P<decision>what did (?:we|i) (?:decide|agree) (?:on|about))\s+(?P<decided_topic>[^?\n]+)"
     r"|(?P<when>when (?:is|was))\s+(?P<event>[^?\n]+)"
@@ -65,11 +67,42 @@ class Evidence(NamedTuple):
     title: str
     date: str
     text: str
+    legacy_summary: bool = False
 
 
 class SourceResult(NamedTuple):
     rows: list[Evidence]
     issue: str = ""
+
+
+class Citation(NamedTuple):
+    source: str
+    title: str
+    date: str
+
+    def display(self, *, decision_alternatives: bool) -> str:
+        date = self.date
+        if self.source == "Indexed files":
+            date = f"modified {date}" if decision_alternatives and date else ""
+        detail = ", ".join(filter(None, (self.title, date)))
+        return f"{self.source} ({detail})" if detail else self.source
+
+
+class RecallExcerpt(NamedTuple):
+    text: str
+    citation: Citation
+
+
+class RecallResults(NamedTuple):
+    facts: dict[str, tuple[str, list[Citation]]]
+    excerpts: list[RecallExcerpt]
+    searched: list[str]
+    unavailable: list[str]
+    summary_keys: set[str]
+
+
+def _topic_terms(text: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(word for word in _WORD.findall(text.casefold()) if word not in _STOP))
 
 
 def recall_request(text: str) -> Query | None:
@@ -82,7 +115,7 @@ def recall_request(text: str) -> Query | None:
     if not match or _MEMORY_REVIEW.match(text):
         return None
     topic = (match["decided_topic"] or match["event"] or match["topic"]).strip(" .")
-    terms = tuple(dict.fromkeys(word for word in _WORD.findall(topic.casefold()) if word not in _STOP))
+    terms = _topic_terms(topic)
     return Query(topic, terms, bool(match["when"]), bool(match["decision"])) if terms else None
 
 
@@ -98,9 +131,11 @@ class _ReadOnlySessions(HearthThreadSessionStore):
 
 
 def _hearth_notes(data_dir: Path, query: Query) -> SourceResult:
+    limit = _DECISION_SEARCH_LIMIT if query.decision else _LIMIT
     with closing(_connect_read_only(resolve_hearth_db_path(data_dir))) as db:
-        notes = search_notes(SimpleNamespace(_conn=db, _lock=Lock()), " ".join(query.terms), limit=_LIMIT)
-    return SourceResult([Evidence("", note.updated_at, note.body) for note in notes])
+        notes = search_notes(SimpleNamespace(_conn=db, _lock=Lock()), " ".join(query.terms), limit=limit)
+    issue = f"search limited to {limit} results" if query.decision and len(notes) == limit else ""
+    return SourceResult([Evidence("", note.updated_at, note.body) for note in notes], issue)
 
 
 def _past_chats(data_dir: Path, query: Query, chat_id: str, source_id: str | None) -> SourceResult:
@@ -109,20 +144,30 @@ def _past_chats(data_dir: Path, query: Query, chat_id: str, source_id: str | Non
     path = resolve_hearth_db_path(data_dir)
     with closing(_connect_read_only(path)) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
-        if "thread_messages" in tables and (tokens := _tokens(" ".join(query.terms))):
+        if "thread_messages" in tables or "thread_summaries" in tables:
             store = SimpleNamespace(_conn=db, _lock=Lock())
             try:
-                hits = _search_message_hits(
-                    store, chat_id=chat_id, tokens=tokens, limit=_LIMIT,
-                    exclude_message_id=int(source_id) if source_id and source_id.isdecimal() else None,
-                )
-                hits.sort(key=lambda hit: _hit_rank(hit, tokens), reverse=True)
-                for hit in hits or _search_summary_hits(store, chat_id=chat_id, tokens=tokens)[:1]:
-                    evidence = Evidence("", hit.created_at, hit.content)
-                    restatement = recall_request(hit.content)
-                    if (restatement is None or restatement.terms != query.terms) and any(_facts(query, evidence)):
-                        rows.append(evidence)
-                        break
+                if "thread_messages" in tables:
+                    # The notebook's top-hit lookup can fill with recent mentions before it
+                    # reaches an older answer. Walk this chat's own rows before ranking excerpts.
+                    current_id = source_id if source_id and source_id.isdecimal() else None
+                    messages = db.execute(
+                        """SELECT content, created_at FROM thread_messages
+                           WHERE chat_id = ? AND role IN ('user', 'assistant')
+                             AND id IS NOT ?
+                           ORDER BY created_at DESC, id DESC""",
+                        (chat_id, current_id),
+                    )
+                    for body, date in messages:
+                        words = set(_WORD.findall(body.casefold()))
+                        if not (words.intersection(query.terms) if query.when else words.issuperset(query.terms)):
+                            continue
+                        restatement = recall_request(body)
+                        if restatement is None or set(restatement.terms) != set(query.terms):
+                            rows.append(Evidence("", date or "", body))
+                if "thread_summaries" in tables and (tokens := _tokens(" ".join(query.terms))):
+                    summaries = _search_summary_hits(store, chat_id=chat_id, tokens=tokens)
+                    rows.extend(Evidence("", hit.created_at, hit.content, legacy_summary=True) for hit in summaries)
             except sqlite3.Error:
                 issue = "older conversations unavailable"
     if "sessions" in tables and (session := _ReadOnlySessions(path).load(f"hearth-nb:{chat_id}")):
@@ -134,28 +179,41 @@ def _past_chats(data_dir: Path, query: Query, chat_id: str, source_id: str | Non
 
 
 def _files(data_dir: Path, query: Query) -> SourceResult:
+    limit = _DECISION_SEARCH_LIMIT if query.decision else _LIMIT
     with closing(_connect_read_only(resolve_hearth_db_path(data_dir))) as db:
-        passages, skipped = search_indexed_passages(db, " ".join(query.terms))
-    rows = [Evidence(safe_display_name(p.path) + (f", page {p.page}" if p.page is not None else ""), "", p.text)
-            for p in passages]
-    return SourceResult(rows, "some indexed files are inaccessible or changed" if skipped else "")
+        passages, skipped = search_indexed_passages(db, " ".join(query.terms), limit=limit)
+    dates: dict[str, str] = {}
+    if query.decision:
+        for path in dict.fromkeys(p.path for p in passages):
+            try:
+                modified = Path(path).stat(follow_symlinks=False).st_mtime
+                dates[path] = datetime.fromtimestamp(modified, tz=timezone.utc).date().isoformat()
+            except (OSError, OverflowError, ValueError):
+                pass
+    rows = [Evidence(safe_display_name(p.path) + (f", page {p.page}" if p.page is not None else ""),
+                     dates.get(p.path, ""), p.text) for p in passages]
+    issues = ["some indexed files are inaccessible or changed"] if skipped else []
+    if query.decision and len(rows) == limit:
+        issues.append(f"search limited to {limit} results")
+    return SourceResult(rows, "; ".join(issues))
 
 
 def _apple_notes(query: Query) -> SourceResult:
     notes: dict[str, Evidence] = {}
     issue = ""
+    limit = _DECISION_SEARCH_LIMIT if query.decision else _LIMIT
     terms = sorted(query.terms, key=len, reverse=True)[:2]
     for needle in dict.fromkeys((query.topic, *terms)):
-        result = scan_apple_notes(needle, limit=_LIMIT, full_text=True)
+        result = scan_apple_notes(needle, limit=limit, full_text=True)
         if error := result.get("error"):
             return SourceResult(list(notes.values()), error)
         issue = "locked notes were not searched" if result.get("locked") else issue
         for row in result.get("rows", []):
             notes.setdefault(row["id"], Evidence(row["title"], row["modified_date"], row["text"]))
-        if len(notes) >= _LIMIT:
-            issue = "; ".join(filter(None, (issue, f"search limited to {_LIMIT} results")))
+        if len(notes) >= limit:
+            issue = "; ".join(filter(None, (issue, f"search limited to {limit} results")))
             break
-    return SourceResult(list(notes.values())[:_LIMIT], issue)
+    return SourceResult(list(notes.values())[:limit], issue)
 
 
 def _mail() -> SourceResult:
@@ -191,33 +249,71 @@ def _clean(text: str) -> str:
     return redact_secrets(sanitize_document_text(text))
 
 
-def _facts(query: Query, row: Evidence):
+def _has_instruction_clause(text: str) -> bool:
+    return any(_INSTRUCTION.match(clause.strip()) for clause in re.split(r"[,;:—]", text))
+
+
+def _excerpts(text: str, *, timing: bool):
+    instruction = _has_instruction_clause if timing else _INSTRUCTION.match
+    for raw in re.split(r"(?<=[.!?])\s+(?=[A-Z])|\n+", _clean(text)):
+        excerpt = " ".join(raw.split()).strip(" -•")
+        if (excerpt and len(excerpt) <= 380 and not excerpt.endswith("?")
+                and not instruction(excerpt)):
+            yield excerpt
+
+
+def _candidate_facts(query: Query, row: Evidence, title: str):
     terms = set(query.terms)
-    title = " ".join(_clean(row.title).split())
-    title_words = set(_WORD.findall(title.casefold()))
-    excerpts = re.split(r"(?<=[.!?])\s+(?=[A-Z])|\n+", _clean(row.text))
+    title_words = _WORD.findall(title.casefold())
+    title_terms = set(title_words)
     if query.when:
-        subject = r"(?:the )?" + re.escape(" ".join(query.topic.casefold().removeprefix("the ").split()))
-        if terms <= title_words:
+        topic = " ".join(query.topic.casefold().removeprefix("the ").split())
+        subject = r"(?:the )?" + re.escape(topic)
+        title_text = reply_sanitize.fold_typographic_apostrophes(title.casefold())
+        # A title naming more than one instance cannot resolve "the recital".
+        if (title_words.count(query.terms[-1]) == 1
+                and re.search(rf"\b{re.escape(topic)}\b", title_text)
+                and len(re.findall(rf"\b{re.escape(query.terms[-1])}\b", row.text, re.I)) == 1):
             subject += rf"|the {re.escape(query.terms[-1])}"
         timing = re.compile(
             rf"(?:{subject})(?: (?:is|was|will be)(?: scheduled)?| (?:starts?|started|begins?|began)"
             rf"| (?:takes|took) place| *[:–—-])? *(?:on |at |from |for )?(?:{_TIME})"
             rf"(?=$|[.;!?)]|, (?:\d{{4}}\b|{_TIME})|,? (?:at|in|on|from|to|morning|afternoon|evening)\b)"
         )
-        excerpts.append(title)
-    for raw in excerpts:
-        text = " ".join(raw.split()).strip(" -•")
-        if not text or len(text) > 380 or text.endswith("?") or _INSTRUCTION.match(text):
-            continue
+    excerpts = _excerpts(f"{row.text}\n{title}" if query.when else row.text, timing=query.when)
+    for text in excerpts:
+        words = set(_topic_terms(text))
         if query.when:
             if timing.match(reply_sanitize.fold_typographic_apostrophes(text.casefold())):
-                yield text
+                yield text, True
+            elif terms <= words and re.search(_TIME, text, re.I):
+                yield text, False
             continue
-        words = set(_WORD.findall(text.casefold()))
-        supports_answer = _DECIDED.search(f"{title}\n{text}") if query.decision else terms & words
-        if supports_answer and terms <= words | title_words and words - terms - _STOP:
-            yield text
+        if terms <= words | title_terms and words - terms and not _has_instruction_clause(text):
+            if query.decision and _DECIDED.search(text):
+                yield text, True
+            elif query.decision and terms <= words:
+                yield text, False
+            elif not query.decision and terms & words:
+                yield text, True
+
+
+def grounds_timing(query: Query, excerpt: str, event: str, time: str) -> bool:
+    if set(_topic_terms(event)) != set(query.terms):
+        return False
+    # The direct subject-first form is handled in _candidate_facts. For an
+    # inverted attribution, the time leads the statement and the event is its
+    # complete target. A subject nested inside a lead-in cannot supply a time.
+    excerpt, event, time = (
+        reply_sanitize.fold_typographic_apostrophes(value.casefold()) for value in (excerpt, event, time)
+    )
+    if not excerpt.startswith(time) or not excerpt.rstrip(".!").endswith(event):
+        return False
+    subject_start = len(excerpt.rstrip(".!")) - len(event)
+    if subject_start <= len(time) or excerpt[subject_start - 1].isalnum():
+        return False
+    times = re.findall(_TIME, time)
+    return bool(times) and times == re.findall(_TIME, excerpt)
 
 
 def _fact_key(query: Query, fact: str) -> str:
@@ -238,7 +334,7 @@ def _fact_key(query: Query, fact: str) -> str:
     return text
 
 
-def recall(query: Query, *, data_dir: Path, chat_id: str, source_id: str | None) -> str:
+def collect_recall(query: Query, *, data_dir: Path, chat_id: str, source_id: str | None) -> RecallResults:
     readers = (
         ("Hearth notes", nb_notes_enabled(), lambda: _hearth_notes(data_dir, query)),
         ("Apple Notes", apple_notes_enabled(), lambda: _apple_notes(query)),
@@ -248,7 +344,9 @@ def recall(query: Query, *, data_dir: Path, chat_id: str, source_id: str | None)
     )
     searched: list[str] = []
     unavailable: list[str] = []
-    facts: dict[str, tuple[str, list[str]]] = {}
+    facts: dict[str, tuple[str, list[Citation]]] = {}
+    excerpts: list[RecallExcerpt] = []
+    summary_keys: set[str] = set()
     for source, enabled, read in readers:
         if not enabled:
             unavailable.append(f"{source} (off)")
@@ -262,28 +360,60 @@ def recall(query: Query, *, data_dir: Path, chat_id: str, source_id: str | None)
         if result.rows or not result.issue:
             searched.append(source)
         for row in result.rows:
-            title = " ".join(_clean(row.title).split())[:120]
+            title = " ".join(_clean(row.title).split())
             date = row.date[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", row.date) else ""
-            detail = ", ".join(filter(None, (title, date)))
-            citation = f"{source} ({detail})" if detail else source
-            for fact in _facts(query, row):
-                _, citations = facts.setdefault(_fact_key(query, fact), (fact, []))
+            citation = Citation(source, title[:120], date)
+            for fact, supported in _candidate_facts(query, row, title):
+                if not supported:
+                    excerpts.append(RecallExcerpt(fact, citation))
+                    continue
+                key = _fact_key(query, fact)
+                if row.legacy_summary:
+                    summary_keys.add(key)
+                _, citations = facts.setdefault(key, (fact, []))
                 if citation not in citations:
                     citations.append(citation)
 
+    ranked_excerpts = []
+    if excerpts and (query.decision or not facts):
+        excerpts = list(dict.fromkeys(excerpts))
+        indices = bm25_top_segment_indices(
+            " ".join(query.terms), [item.text for item in excerpts],
+            top_k=len(excerpts) if query.decision else _LIMIT,
+        )
+        ranked_excerpts = [excerpts[index] for index in indices]
+    return RecallResults(facts, ranked_excerpts, searched, unavailable, summary_keys)
+
+
+def render_recall(query: Query, result: RecallResults, selected: tuple[int, ...] = ()) -> str:
+    facts = {key: (text, citations.copy()) for key, (text, citations) in result.facts.items()}
+    for index in selected:
+        item = result.excerpts[index]
+        _, citations = facts.setdefault(_fact_key(query, item.text), (item.text, []))
+        if item.citation not in citations:
+            citations.append(item.citation)
     candidates = list(facts.values())
     ranked = bm25_top_segment_indices(" ".join(query.terms), [text for text, _ in candidates], top_k=5)
     ranked.extend(i for i in range(len(candidates)) if i not in ranked)
+    if not query.decision and result.summary_keys:
+        keys = list(facts)
+        ranked.sort(key=lambda i: keys[i] not in result.summary_keys)
+    decision_alternatives = query.decision and len(candidates) > 1
     lines = [
-        f'• “{candidates[i][0]}” — {", ".join(candidates[i][1])}'
-        for i in ranked[:3]
+        f'• “{candidates[i][0]}” — '
+        + ", ".join(c.display(decision_alternatives=decision_alternatives) for c in candidates[i][1])
+        for i in (ranked if query.decision else ranked[:3])
     ] or ["I didn't find an answer in your local sources."]
-    lines.append(f"Searched: {', '.join(searched) or 'none'}.")
-    if unavailable:
-        lines.append(f"Not searched or incomplete: {', '.join(unavailable)}.")
+    lines.append(f"Searched: {', '.join(result.searched) or 'none'}.")
+    if result.unavailable:
+        lines.append(f"Not searched or incomplete: {', '.join(result.unavailable)}.")
     # Quote source punctuation that the model-output sanitizer treats as control syntax.
     markers = r"</?\s*(?:think|redacted_thinking|tool_call)\s*>|<\|[^|]+\|>"
     reply = re.sub(markers, lambda m: "‹" + m[0][1:-1] + "›", "\n".join(lines), flags=re.I)
     reply = reply_sanitize._TOOL_JSON_NAME.sub(lambda m: "｛" + m[0][1:], reply)
     reply = reply_sanitize._SOURCE_MSG_ID_LEAK.sub(lambda m: m[0].replace(" ", "\u00a0"), reply)
     return reply_sanitize.sanitize_assistant_reply(reply)
+
+
+def recall(query: Query, *, data_dir: Path, chat_id: str, source_id: str | None) -> str:
+    return render_recall(query, collect_recall(query, data_dir=data_dir, chat_id=chat_id, source_id=source_id))
