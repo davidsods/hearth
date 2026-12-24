@@ -31,8 +31,6 @@ if [ -f "$ENV_FILE" ]; then
 else
   ENV_MODEL=""; ENV_CTX=""
 fi
-EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-${ENV_MODEL:-qwen4:35b-a3b}}"
-
 redact() { sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/<REDACTED>/g'; }
 fail() { local code="$1"; shift; echo "FAIL: $*" | redact >&2; exit "$code"; }
 lp() { launchctl print "$D" 2>/dev/null | awk -v k="$1" '$1==k && $2=="=" {print $3; exit}'; }
@@ -177,16 +175,21 @@ for _ in $(seq 1 15); do
 done
 [ "$OLLAMA_OK" -eq 1 ] || fail 30 "Ollama /api/tags not healthy on 127.0.0.1:11434"
 echo "    Ollama /api/tags OK"
+MEM_GB=0
+if is_macos; then
+  MEM_GB="$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1024/1024/1024)}' || echo 0)"
+fi
+DEFAULT_MODEL="nanbeige/Nanbeige4.3-3B:q6_k"
+if [ "${MEM_GB:-0}" -ge 48 ]; then
+  DEFAULT_MODEL="qwen4:35b-a3b"
+fi
+EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-${HEARTH_OLLAMA_MODEL:-${ENV_MODEL:-${HEARTH_OLLAMA_BASE_MODEL:-$DEFAULT_MODEL}}}}"
 OLLAMA_CTX=""
 if command -v ollama >/dev/null 2>&1; then
   OLLAMA_CTX="$(ollama show "$EXPECT_MODEL" --modelfile 2>/dev/null | awk '/^[Pp][Aa][Rr][Aa][Mm][Ee][Tt][Ee][Rr] num_ctx/{print $3; exit}' || true)"
 fi
 if [ -z "$OLLAMA_CTX" ] && [ -n "${ENV_CTX:-}" ]; then
   OLLAMA_CTX="$ENV_CTX"
-fi
-MEM_GB=0
-if [ "$(uname -s)" = "Darwin" ]; then
-  MEM_GB="$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1024/1024/1024)}' || echo 0)"
 fi
 echo "    Ollama model=$EXPECT_MODEL modelfile_num_ctx=${OLLAMA_CTX:-unknown} ram_gib=${MEM_GB}"
 if [ -n "$OLLAMA_CTX" ]; then

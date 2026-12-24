@@ -71,8 +71,7 @@ CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
 BUNDLED_DAEMON_ROOT="${APP_INSTALL}/Contents/Resources/hearth-daemon"
 BUNDLED_NB_ROOT="${APP_INSTALL}/Contents/Resources/hearth-nb"
-# Empty until select_ollama_model_for_this_mac picks one (HEA-46); an explicit
-# HEARTH_OLLAMA_BASE_MODEL always wins.
+# Empty until select_ollama_model_for_this_mac picks one, unless pinned.
 OLLAMA_BASE="${HEARTH_OLLAMA_BASE_MODEL:-}"
 HEARTH_OLLAMA_SKIP_VARIANT="${HEARTH_OLLAMA_SKIP_VARIANT:-0}"
 MODEL="${HEARTH_OLLAMA_MODEL:-}"
@@ -187,11 +186,14 @@ if hint:
 }
 
 # Default assistant model (matches hearth-nb/src/hearth_nb/ollama_defaults.py).
-# Qwen 4 35B-A3B targeting 48 GB+ Macs; llama3.2 when storage is too tight.
+# Qwen 4 at 48 GiB+, Nanbeige otherwise; Llama when storage is too tight.
 # Roll back: HEARTH_OLLAMA_MODEL=nanbeige/Nanbeige4.3-3B:q6_k or HEARTH_OLLAMA_BASE_MODEL=...
-# Prints: model, download GB, reason (one per line).
+# Prints: model, download GB, and the preferred model when disk is tight.
 HEARTH_DEFAULT_MODEL="qwen4:35b-a3b"
 HEARTH_DEFAULT_DOWNLOAD_GB=36
+HEARTH_QWEN4_MIN_RAM_GB=48
+HEARTH_NANBEIGE_MODEL="nanbeige/Nanbeige4.3-3B:q6_k"
+HEARTH_NANBEIGE_DOWNLOAD_GB=4
 HEARTH_LLAMA_MODEL="llama3.2"
 HEARTH_LLAMA_DOWNLOAD_GB=2
 
@@ -199,18 +201,22 @@ hearth_default_ollama_base_for_mac() {
   local ram_gb="${1:-0}" free_disk_gb="${2:-0}"
   [[ "${ram_gb}" =~ ^[0-9]+$ ]] || ram_gb=0
   [[ "${free_disk_gb}" =~ ^[0-9]+$ ]] || free_disk_gb=0
-  if (( free_disk_gb >= HEARTH_DEFAULT_DOWNLOAD_GB + 1 )); then
-    printf '%s\n%s\n%s\n' "${HEARTH_DEFAULT_MODEL}" "${HEARTH_DEFAULT_DOWNLOAD_GB}" "ok"
-    return 0
+  local preferred="${HEARTH_NANBEIGE_MODEL}" download_gb="${HEARTH_NANBEIGE_DOWNLOAD_GB}"
+  if (( ram_gb >= HEARTH_QWEN4_MIN_RAM_GB )); then
+    preferred="${HEARTH_DEFAULT_MODEL}"
+    download_gb="${HEARTH_DEFAULT_DOWNLOAD_GB}"
   fi
-  printf '%s\n%s\n%s\n' "${HEARTH_LLAMA_MODEL}" "${HEARTH_LLAMA_DOWNLOAD_GB}" "disk_low"
+  if (( free_disk_gb >= download_gb + 1 )); then
+    printf '%s\n%s\n' "${preferred}" "${download_gb}"
+  elif (( free_disk_gb >= HEARTH_LLAMA_DOWNLOAD_GB + 1 )); then
+    printf '%s\n%s\n%s\n' "${HEARTH_LLAMA_MODEL}" "${HEARTH_LLAMA_DOWNLOAD_GB}" "${preferred}"
+  else
+    # Preflight has already verified there is room for at least the 1B model.
+    printf '%s\n%s\n%s\n' "llama3.2:1b" "1.3" "${preferred}"
+  fi
 }
 
 select_ollama_model_for_this_mac() {
-  if [[ -n "${OLLAMA_BASE}" ]]; then
-    log "Assistant model: ${OLLAMA_BASE} (set by HEARTH_OLLAMA_BASE_MODEL)"
-    return 0
-  fi
   if [[ -n "${HEARTH_OLLAMA_MODEL:-}" ]]; then
     # Base tag behind a Hearth variant name, as hearth_nb.ollama_defaults does.
     case "${HEARTH_OLLAMA_MODEL}" in
@@ -228,28 +234,28 @@ select_ollama_model_for_this_mac() {
     log "Assistant model: ${MODEL} (set by HEARTH_OLLAMA_MODEL)"
     return 0
   fi
+  if [[ -n "${OLLAMA_BASE}" ]]; then
+    MODEL="${OLLAMA_BASE}"
+    log "Assistant model: ${MODEL} (set by HEARTH_OLLAMA_BASE_MODEL)"
+    return 0
+  fi
   if [[ "${MODEL:-}" == *":1b" ]]; then
     # Preflight picked the smallest model because memory or storage is very tight.
     OLLAMA_BASE="${MODEL}"
     return 0
   fi
-  local out model size reason ram="${PREFLIGHT_RAM_GB:-0}"
+  local out model size disk_limited_model ram="${PREFLIGHT_RAM_GB:-0}"
   out="$(hearth_default_ollama_base_for_mac "${ram}" "${PREFLIGHT_FREE_DISK_GB:-0}")"
   model="$(printf '%s\n' "${out}" | sed -n '1p')"
   size="$(printf '%s\n' "${out}" | sed -n '2p')"
-  reason="$(printf '%s\n' "${out}" | sed -n '3p')"
+  disk_limited_model="$(printf '%s\n' "${out}" | sed -n '3p')"
   OLLAMA_BASE="${model}"
   MODEL="${model}"
   export MODEL
-  case "${reason}" in
-    ok)
-      log "Assistant model: ${model} (about ${size} GB download). This Mac has ${ram} GB of memory." ;;
-    disk_low)
-      warn "Hearth's default model (${HEARTH_DEFAULT_MODEL}) needs about ${HEARTH_DEFAULT_DOWNLOAD_GB} GB free to download; storage is tight on this Mac."
-      log "Assistant model: ${model} (about ${size} GB download). It is smaller and less reliable with tools. Free up storage and run setup again to switch." ;;
-    *)
-      log "Assistant model: ${model} (about ${size} GB download)." ;;
-  esac
+  if [[ -n "${disk_limited_model}" ]]; then
+    warn "Storage is tight on this Mac. Free up space and run setup again to switch to ${disk_limited_model}."
+  fi
+  log "Assistant model: ${model} (about ${size} GB download). This Mac has ${ram} GB of memory."
 }
 
 python_version_triple() {
@@ -537,6 +543,17 @@ ollama_api_ready() {
   curl -fsS "http://127.0.0.1:11434/api/version" >/dev/null 2>&1
 }
 
+require_qwen4_ollama_version() {
+  [[ "${OLLAMA_BASE}" == qwen4:* ]] || return 0
+  if ! curl -fsS --max-time 5 "http://127.0.0.1:11434/api/version" | python3 -c '
+import json, re, sys
+version = re.match(r"^(\d+)\.(\d+)\.(\d+)", json.load(sys.stdin)["version"])
+sys.exit(0 if version and tuple(map(int, version.groups())) >= (0, 40, 22) else 1)
+' 2>/dev/null; then
+    die "Qwen 4 requires Ollama 0.40.22 or newer. Update Ollama and run setup again."
+  fi
+}
+
 ensure_ollama_running() {
   if ollama_api_ready; then
     log "Ollama API is reachable"
@@ -645,8 +662,12 @@ ensure_hearth_ollama_variant() {
   local mem_gb
   mem_gb="$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1024/1024/1024)}' || echo 0)"
   export HEARTH_INSTALL_RAM_GB="${mem_gb}"
-  local out rebuilt
-  out="$(hearth_ollama_context_py ensure)" || die "Ollama context variant setup failed"
+  local out rebuilt skip_variant="${HEARTH_OLLAMA_SKIP_VARIANT}"
+  if [[ "${HEARTH_OLLAMA_MODEL:-}" == "${OLLAMA_BASE}" ]] ||
+    [[ "${OLLAMA_BASE}" == "${HEARTH_DEFAULT_MODEL}" && -z "${HEARTH_OLLAMA_MODEL:-}" ]]; then
+    skip_variant=1
+  fi
+  out="$(HEARTH_OLLAMA_SKIP_VARIANT="${skip_variant}" hearth_ollama_context_py ensure)" || die "Ollama context variant setup failed"
   MODEL="$(printf '%s\n' "${out}" | sed -n '1p')"
   HEARTH_OLLAMA_NUM_CTX="$(printf '%s\n' "${out}" | sed -n '2p')"
   rebuilt="$(printf '%s\n' "${out}" | sed -n '3p')"
@@ -1067,6 +1088,7 @@ main() {
   log "Selected Ollama model: ${MODEL}"
   install_ollama
   ensure_ollama_running
+  require_qwen4_ollama_version
   pull_base_model
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     clone_repo

@@ -3,9 +3,9 @@
 Tool turns use temperature 0.2. ``num_ctx`` is ``HEARTH_OLLAMA_NUM_CTX`` when set,
 otherwise the installer's RAM tier (48 GiB -> 32768). ``keep_alive`` is the
 settings value (default ``30m``). ``HEARTH_OLLAMA_PRELOAD_ON_STARTUP`` triggers
-``warmup_ollama``. Default model follows RAM tier (24 GiB+ -> ``gpt-oss:20b``)
-with ``HEARTH_OLLAMA_REASONING_EFFORT`` defaulting to ``low`` for gpt-oss. Main
-never sends ``max_tokens``.
+``warmup_ollama``. Qwen 4 is the default on Macs with at least 48 GiB of RAM.
+Nanbeige is the default otherwise. Both default to no thinking. Main never sends
+``max_tokens``.
 """
 
 from __future__ import annotations
@@ -212,9 +212,8 @@ def load_settings() -> HearthSettings:
         )
     ram_env = os.environ.get("HEARTH_INSTALL_RAM_GB", "").strip()
     ram_gb = int(ram_env) if ram_env.isdigit() else detect_physical_ram_gib()
-    ollama_model = resolve_default_base_ollama_model(
+    ollama_model = ollama_model_from_env() or resolve_default_base_ollama_model(
         ram_gb=ram_gb,
-        explicit_model=ollama_model_from_env(),
         explicit_base_model=ollama_base_model_from_env(),
     )
     reasoning_effort = default_reasoning_effort_for_model(

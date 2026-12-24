@@ -92,6 +92,7 @@ def test_qwen4_default_reasoning_effort_none_on_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str, fake_ollama: FakeOllamaServer
 ) -> None:
     _use_tmp_home(monkeypatch, tmp_path, ollama_url)
+    monkeypatch.setenv("HEARTH_INSTALL_RAM_GB", "48")
     monkeypatch.delenv("HEARTH_OLLAMA_MODEL", raising=False)
     monkeypatch.delenv("HEARTH_OLLAMA_REASONING_EFFORT", raising=False)
     asyncio.run(chat("ping"))

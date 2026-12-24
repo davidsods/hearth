@@ -10,6 +10,7 @@ ReasoningEffort = Literal["none", "low", "medium", "high"]
 
 QWEN4_BASE_MODEL = "qwen4:35b-a3b"
 QWEN4_DOWNLOAD_GIB = 36.0
+RAM_GIB_FOR_QWEN4 = 48
 
 NANBEIGE_BASE_MODEL = "nanbeige/Nanbeige4.3-3B:q6_k"
 NANBEIGE_DOWNLOAD_GIB = 3.7
@@ -34,9 +35,8 @@ def hearth_variant_name_for_base(base_model: str) -> str:
 
 
 def default_base_ollama_model_for_ram(ram_gb: int) -> str:
-    """Default Ollama *base* tag (RAM tiering removed; ``ram_gb`` kept for callers)."""
-    del ram_gb
-    return QWEN4_BASE_MODEL
+    """Use Qwen 4 on Macs with at least 48 GiB; unknown RAM uses Nanbeige."""
+    return QWEN4_BASE_MODEL if ram_gb >= RAM_GIB_FOR_QWEN4 else NANBEIGE_BASE_MODEL
 
 
 def resolve_default_base_ollama_model(
@@ -113,13 +113,6 @@ def is_nanbeige_model(model_name: str) -> bool:
 
 def _uses_no_thinking_default(model_name: str) -> bool:
     return is_qwen4_model(model_name) or is_nanbeige_model(model_name)
-
-
-def should_disable_thinking(model_name: str, reasoning_effort: str | None = None) -> bool:
-    """True when native Ollama /api/chat requests should send ``think: false``."""
-    if reasoning_effort is not None:
-        return str(reasoning_effort).strip().lower() == "none"
-    return _uses_no_thinking_default(model_name)
 
 
 def should_disable_thinking(model_name: str, reasoning_effort: str | None = None) -> bool:

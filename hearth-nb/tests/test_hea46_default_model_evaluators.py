@@ -5,13 +5,17 @@ from types import SimpleNamespace
 import pytest
 from pydantic_evals.evaluators import EvaluationReason
 
-from hearth_nb.ollama_defaults import QWEN4_BASE_MODEL
+from hearth_nb.ollama_defaults import NANBEIGE_BASE_MODEL, QWEN4_BASE_MODEL
 from hearth_nb_dev.eval.hea46_evaluators import BakeoffRamTierCheck
 
 
-@pytest.mark.parametrize("ram_gb", [8, 16, 23, 24, 48])
-def test_hea46_qwen4_default_at_each_ram_size(ram_gb: int) -> None:
-    check = BakeoffRamTierCheck(expect_model=QWEN4_BASE_MODEL, ram_gb=ram_gb)
+@pytest.mark.parametrize(
+    ("ram_gb", "expected"),
+    [(8, NANBEIGE_BASE_MODEL), (16, NANBEIGE_BASE_MODEL), (47, NANBEIGE_BASE_MODEL),
+     (48, QWEN4_BASE_MODEL), (64, QWEN4_BASE_MODEL)],
+)
+def test_hea46_default_for_ram_tier(ram_gb: int, expected: str) -> None:
+    check = BakeoffRamTierCheck(expect_model=expected, ram_gb=ram_gb)
 
     assert check.evaluate(SimpleNamespace(metadata={})) is True
 

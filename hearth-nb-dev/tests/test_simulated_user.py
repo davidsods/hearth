@@ -238,7 +238,10 @@ def test_snapshot_reads_this_chats_full_due_instants_and_statuses(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_shared_runner_passes_reply_to_simulator_and_isolates_repeats(monkeypatch, tmp_path):
+@pytest.mark.parametrize("hearth_model", ["qwen4:35b-a3b", "nanbeige/Nanbeige4.3-3B:q6_k"])
+async def test_shared_runner_passes_reply_to_simulator_and_isolates_repeats(
+    monkeypatch, tmp_path, hearth_model
+):
     from hearth_daemon.config import Settings
     from hearth_daemon.eval.loader import load_dataset
     from hearth_daemon.eval.models import HearthEvalOutput
@@ -249,7 +252,7 @@ async def test_shared_runner_passes_reply_to_simulator_and_isolates_repeats(monk
     monkeypatch.delenv("HEARTH_EVAL_HERMETIC_ONLY", raising=False)
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", sim.HEARTH_MODEL)
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", hearth_model)
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", f"{sim.OLLAMA_ORIGIN}/v1")
     chats = []
 
@@ -287,12 +290,20 @@ async def test_shared_runner_passes_reply_to_simulator_and_isolates_repeats(monk
     }
     assert all(case.metadata["ci_skip_hermetic"] for case in dataset.cases)
     config = EvalRunConfig(
-        settings=Settings(ollama_model=sim.HEARTH_MODEL, ollama_base_url=f"{sim.OLLAMA_ORIGIN}/v1"),
+        settings=Settings(ollama_model=hearth_model, ollama_base_url=f"{sim.OLLAMA_ORIGIN}/v1"),
         work_dir=tmp_path, engine="nb", eval_seed=42,
     )
     report, rows, *_ = await evaluate_dataset(
         dataset, config, repeat=2, case_filter={"hea216-correction-replace-preference"},
     )
+    if hearth_model != "qwen4:35b-a3b":
+        assert report.failures
+        assert all(
+            "requires the nightly local Ollama configuration" in failure.error_message
+            for failure in report.failures
+        )
+        assert not chats
+        return
     assert not report.failures, [failure.error_message for failure in report.failures]
     assert len(chats) == 2
     assert len(rows) == 1 and rows[0].pass_count == 1 and rows[0].run_count == 2

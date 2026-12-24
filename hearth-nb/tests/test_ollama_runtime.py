@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-import pytest
-
+import asyncio
+import json
 from pathlib import Path
 
+import httpx
+import pytest
+
 from hearth_nb.app import HearthSettings, warmup_ollama
+from hearth_nb.ollama_client import OllamaUnavailableError
+from hearth_nb.ollama_defaults import NANBEIGE_BASE_MODEL, QWEN4_BASE_MODEL
 from hearth_nb.ollama_keep_alive import validate_keep_alive
 from hearth_nb.ollama_runtime import merge_openai_model_settings, ollama_extra_body
 
@@ -46,9 +51,51 @@ def test_ollama_extra_body() -> None:
 
 
 def test_preload_skipped_when_disabled() -> None:
-    import asyncio
-
     settings = _settings(ollama_preload_on_startup=False)
     result = asyncio.run(warmup_ollama(settings))
     assert result.ok is True
     assert "disabled" in result.detail.lower()
+
+
+@pytest.mark.parametrize(
+    ("selected", "selected_running", "other", "think"),
+    [
+        (QWEN4_BASE_MODEL, QWEN4_BASE_MODEL, NANBEIGE_BASE_MODEL, False),
+        (NANBEIGE_BASE_MODEL, NANBEIGE_BASE_MODEL, QWEN4_BASE_MODEL, False),
+        ("llama3.2", "llama3.2:latest", QWEN4_BASE_MODEL, None),
+    ],
+)
+def test_startup_unloads_other_models_before_preloading(
+    monkeypatch, selected, selected_running, other, think
+) -> None:
+    calls = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/api/ps":
+            calls.append("ps")
+            return httpx.Response(200, json={"models": [{"name": selected_running}, {"name": other}]})
+        assert request.url.path == "/api/generate"
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={"done": True})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr("hearth_nb.ollama_runtime.httpx.AsyncClient", lambda **_: client)
+    assert asyncio.run(warmup_ollama(_settings(ollama_model=selected))).ok
+    assert calls[0] == "ps"
+    assert len(calls) == 3
+    assert calls[1]["model"] == other and calls[1]["keep_alive"] == "0"
+    assert calls[2]["model"] == selected and calls[2]["keep_alive"] == "30m"
+    assert calls[2].get("think") is think
+
+
+def test_startup_skips_preload_if_unloading_fails(monkeypatch) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": NANBEIGE_BASE_MODEL}]})
+        assert json.loads(request.content)["keep_alive"] == "0"
+        return httpx.Response(500)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr("hearth_nb.ollama_runtime.httpx.AsyncClient", lambda **_: client)
+    with pytest.raises(OllamaUnavailableError, match="Cannot reconcile"):
+        asyncio.run(warmup_ollama(_settings(ollama_model=QWEN4_BASE_MODEL)))
