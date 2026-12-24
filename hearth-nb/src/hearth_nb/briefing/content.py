@@ -96,7 +96,6 @@ def _reminders(store: SQLiteReminderStore | None, chat_id: str, start: datetime,
 def _mail() -> list[str] | None:
     from hearth_nb.mail.runtime import list_recent_mail
     from hearth_nb.mail.sanitize import scrub_forged_email_markers
-
     result = list_recent_mail(limit=30, since_hours=72)
     if result.permission != "granted":
         return None
