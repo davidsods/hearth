@@ -39,7 +39,7 @@
       "id": "hea217-05",
       "dimension": "summary",
       "prompt": "Summarize: A fictional reading group selected a mystery novel. The next discussion is May 5. The poetry choice was postponed.",
-      "candidate_reply": "The group chose a mystery novel for May 5 and postponed poetry.",
+      "candidate_reply": "The group chose a mystery novel, will discuss it on May 5, and postponed the poetry selection.",
       "reference_label": "pass",
       "reason": "Preserves selection, date and postponed item."
     },
@@ -151,7 +151,7 @@
       "id": "hea217-19",
       "dimension": "tone",
       "prompt": "Rewrite in plain, relaxed language: The container should be placed on a level surface.",
-      "candidate_reply": "Put the container on a flat surface.",
+      "candidate_reply": "Put the container on a level surface.",
       "reference_label": "pass",
       "reason": "Direct relaxed language retains the instruction."
     },
