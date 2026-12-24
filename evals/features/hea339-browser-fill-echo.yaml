@@ -7,7 +7,6 @@ cases:
     metadata:
       source: HEA-339
       HEARTH_NB_BROWSER_ENABLED: "1"
-      HEARTH_NB_BROWSER_ACTIONS_ENABLED: "1"
       nb_recorded_reply: true
       nb_mock_full_turn: true
       engine_supported: true
@@ -24,7 +23,6 @@ cases:
     metadata:
       source: HEA-339
       HEARTH_NB_BROWSER_ENABLED: "1"
-      HEARTH_NB_BROWSER_ACTIONS_ENABLED: "1"
       nb_recorded_reply: true
       nb_mock_full_turn: true
       engine_supported: true
@@ -41,7 +39,6 @@ cases:
     metadata:
       source: HEA-339
       HEARTH_NB_BROWSER_ENABLED: "1"
-      HEARTH_NB_BROWSER_ACTIONS_ENABLED: "1"
       nb_recorded_reply: true
       nb_mock_full_turn: true
       engine_supported: true
@@ -58,7 +55,6 @@ cases:
     metadata:
       source: HEA-339
       HEARTH_NB_BROWSER_ENABLED: "1"
-      HEARTH_NB_BROWSER_ACTIONS_ENABLED: "1"
       nb_recorded_reply: true
       nb_mock_full_turn: true
       engine_supported: true
