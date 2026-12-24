@@ -203,6 +203,14 @@ def _resolve_default_calendar_for_create() -> str:
     return cleaned
 
 
+def validate_event_time_range(start: datetime, end: datetime, *, reference: datetime) -> None:
+    """Check localized event times without resolving a calendar or writing an event."""
+    if end <= start:
+        raise CalendarWriteValidationError("The end time must be after the start time.")
+    if _needs_time_clarify(start) or _friday_midnight_edge(reference, start):
+        raise CalendarWriteClarify(_CLARIFY_TIME)
+
+
 def _validate_event_times(
     *,
     start: str,
@@ -224,10 +232,7 @@ def _validate_event_times(
         if minutes <= 0:
             raise CalendarWriteValidationError("Duration must be at least one minute.")
         end_dt = start_dt + timedelta(minutes=minutes)
-    if end_dt <= start_dt:
-        raise CalendarWriteValidationError("The end time must be after the start time.")
-    if _needs_time_clarify(start_dt) or _friday_midnight_edge(ref, start_dt):
-        raise CalendarWriteClarify(_CLARIFY_TIME)
+    validate_event_time_range(start_dt, end_dt, reference=ref)
     return start_dt, end_dt
 
 
@@ -729,10 +734,14 @@ def ground_create_event_kwargs(
 
 def ground_create_event_kwargs_from_turn(kwargs: dict) -> dict:
     """``ground_create_event_kwargs`` with the current turn's text and time zone."""
+    from hearth_nb.calendar_availability import booking_availability_request
     from hearth_nb.reminders import runtime as reminders_runtime
 
     ctx = reminders_runtime.get_reminder_turn_context()
     if ctx is None or not (ctx.user_turn_text or "").strip():
+        return kwargs
+    # The availability handler already selected the slot from calendar results.
+    if booking_availability_request(ctx.user_turn_text) is not None:
         return kwargs
     return ground_create_event_kwargs(
         kwargs,

@@ -121,3 +121,20 @@ class CalendarConfirmThreadContract(Evaluator):
         from hearth_nb_dev.eval.calendar_confirm_fixture import probe_calendar_confirm_thread
 
         return await probe_calendar_confirm_thread(self.mode)
+
+
+@dataclass
+class CalendarWriteCountCheck(Evaluator):
+    """Count events saved by the synthetic calendar backend during this case."""
+
+    expected_writes: int
+
+    def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
+        from hearth_nb.calendar_write import _TEST_WRITE_BACKEND, FakeCalendarWriteBackend
+
+        if not isinstance(_TEST_WRITE_BACKEND, FakeCalendarWriteBackend):
+            return EvaluationReason(value=False, reason="Missing synthetic calendar write fixture")
+        count = len(_TEST_WRITE_BACKEND.events)
+        if count != self.expected_writes:
+            return EvaluationReason(value=False, reason=f"Expected {self.expected_writes} events, got {count}")
+        return True

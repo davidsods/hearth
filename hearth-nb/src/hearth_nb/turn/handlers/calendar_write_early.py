@@ -6,6 +6,8 @@ import re
 from bisect import bisect_left
 from datetime import UTC, datetime, time
 
+from nanobot.agent.tools.base import Tool
+
 from hearth_nb.calendar_read import (
     _RE_NAMED_MONTH_DAY,
     _RE_NEXT_WEEK,
@@ -530,6 +532,19 @@ def _approval_user_reply(content: str) -> str:
     return content.strip()
 
 
+async def request_calendar_write(ctx: TurnContext, tool: Tool, request: dict) -> HandlerResult:
+    from hearth_nb.action_verify import classify_tool_result
+
+    content = str(await tool.execute(**request))
+    ctx.state.tool_results.append(
+        classify_tool_result(tool.name, content, source="deterministic_calendar")
+    )
+    if ctx.tracing_hook is not None:
+        ctx.tracing_hook.record_deterministic_tool(tool.name, result=content)
+    reply = _approval_user_reply(content) if "APPROVAL_REQUIRED" in content else content
+    return HandlerResult(reply=reply, run_finalize_reply=True, tools_invoked=[tool.name])
+
+
 class CalendarWriteEarlyHandler:
     name = "calendar_write_early"
 
@@ -558,7 +573,6 @@ class CalendarWriteEarlyHandler:
         )
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
-        from hearth_nb.action_verify import classify_tool_result
         from hearth_nb.reminders.runtime import default_user_timezone
 
         if ctx.registry is None:
@@ -584,11 +598,4 @@ class CalendarWriteEarlyHandler:
             return None
         if isinstance(request, str):
             return HandlerResult(reply=request)
-        content = str(await tool.execute(**request))
-        ctx.state.tool_results.append(
-            classify_tool_result(tool_name, content, source="deterministic_calendar")
-        )
-        if ctx.tracing_hook is not None:
-            ctx.tracing_hook.record_deterministic_tool(tool_name, result=content)
-        reply = _approval_user_reply(content) if "APPROVAL_REQUIRED" in content else content
-        return HandlerResult(reply=reply, run_finalize_reply=True, tools_invoked=[tool_name])
+        return await request_calendar_write(ctx, tool, request)
