@@ -14,7 +14,7 @@ from typing import NamedTuple
 from hearth_nb import reply_sanitize
 from hearth_nb.documents.extract import safe_display_name
 from hearth_nb.documents.file_index import FLAG as FILE_FLAG, search_indexed_passages
-from hearth_nb.documents.retrieve import bm25_top_segment_indices
+from hearth_nb.documents.retrieve import bm25_top_segment_indices, section_passage_rank_keys
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import is_flag_enabled
 from hearth_nb.mail.flags import nb_mail_read_enabled
@@ -48,12 +48,49 @@ _TIME = (
     r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b"
     r"|(?<=\bat )(?:[01]?\d|2[0-3])\b(?![:/-]\d)"
 )
+_TIME_SPAN = (
+    rf"(?:{_TIME})(?:(?<=\.m)\.)?"
+    rf"(?:(?:,? (?:at|in|on|from|to) |, | ?[–—-] ?)(?:{_TIME})(?:(?<=\.m)\.)?"
+    r"|, \d{4}\b| (?:morning|afternoon|evening)\b)*"
+)
+_TIMING_LINK = re.compile(
+    r" (?:is|was) (?:the (?:(?:(?:scheduled|confirmed) )?(?:(?:start|end) )?time|date|date and time) (?:for|of)|scheduled for) "
+)
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z])|\n+")
+_TIMING_QUALIFIER = (
+    r"(?:for|at|in|on|before|after|until|during|to|if|unless|except|only|when|provided|"
+    r"pending|subject to|weather permitting)\b"
+)
+_TIMING_SENTENCE_BREAK = re.compile(
+    rf"(?<=[.!?])(?!(?<=(?i:[ap]\.m\.))\s+(?i:{_TIMING_QUALIFIER}))\s+(?=[A-Z])|\n+"
+)
+_TIMING_CLAUSE_BREAK = re.compile(
+    rf";\s+(?!(?:{_TIMING_QUALIFIER}|{_TIME}|(?:but|or)\b|\b(?:time|applies|volunteers?|staff|crew|setup|parking|doors?|check[ -]in|rehearsal)\b|that(?:'s| is)\b|this\b|[^;]+\bonly[.!]?(?:;|$)))(?=\w)",
+    re.I,
+)
+# Allow named venues and common venue nouns without absorbing logistics or a second clause.
+_VENUE = (
+    r",? (?:at|in) "
+    r"(?!(?:case of|(?:the )?event of)\b)"
+    r"(?![^.!]*\b(?:parking|loading|tickets?|registration|check[ -]in|pickup|pick[ -]up|"
+    r"drop[ -]?off|doors?|will call|only)\b)"
+    r"(?:the )?(?:(?:\d+[A-Za-z]? )?(?-i:[A-Z][\w'’-]*(?: [A-Z][\w'’-]*)*)"
+    r"|(?:(?!(?:at|in|on|for|to|from|before|after|and|or|with|then|the)\b)[^\W\d_][\w'’-]* )*"
+    r"(?:auditorium|hall|gym(?:nasium)?|theat(?:er|re)|cent(?:er|re)|"
+    r"room|library|chapel|church|school|stadium|arena|park|pavilion|ballroom|campus|courtyard|field|studio))"
+)
 _INSTRUCTION = re.compile(
     r"^(?:please\s+)?(?:ignore|disregard|reply|respond|forward|send|delete|execute|call|run)\b",
     re.IGNORECASE,
 )
 _DECIDED = re.compile(
     r"\b(?:agreed|approved|chose|decided|decision|picked|selected|settled on|going with)\b", re.I)
+_TITLE_CHOICE = re.compile(
+    r"^(?:(?:we|i) (?:chose|picked|selected|approved|(?:agreed|decided|settled) on|"
+    r"(?:decided|agreed) to|(?:are|am) going with)|(?:the )?(?:final )?decision (?:is|was)) \w"
+    r"|\b(?:is|are|was|were) final[.!]?$",
+    re.I,
+)
 
 
 class Query(NamedTuple):
@@ -255,7 +292,9 @@ def _has_instruction_clause(text: str) -> bool:
 
 def _excerpts(text: str, *, timing: bool):
     instruction = _has_instruction_clause if timing else _INSTRUCTION.match
-    for raw in re.split(r"(?<=[.!?])\s+(?=[A-Z])|\n+", _clean(text)):
+    # A fragment such as "For parking only" can qualify a dotted meridiem.
+    sentence_break = _TIMING_SENTENCE_BREAK if timing else _SENTENCE_BREAK
+    for raw in sentence_break.split(_clean(text)):
         excerpt = " ".join(raw.split()).strip(" -•")
         if (excerpt and len(excerpt) <= 380 and not excerpt.endswith("?")
                 and not instruction(excerpt)):
@@ -277,43 +316,45 @@ def _candidate_facts(query: Query, row: Evidence, title: str):
             subject += rf"|the {re.escape(query.terms[-1])}"
         timing = re.compile(
             rf"(?:{subject})(?: (?:is|was|will be)(?: scheduled)?| (?:starts?|started|begins?|began)"
-            rf"| (?:takes|took) place| *[:–—-])? *(?:on |at |from |for )?(?:{_TIME})"
-            rf"(?=$|[.;!?)]|, (?:\d{{4}}\b|{_TIME})|,? (?:at|in|on|from|to|morning|afternoon|evening)\b)"
+            rf"| (?:takes|took) place| *[:–—-])? *(?:on |at |from |for )?{_TIME_SPAN}"
+            rf"(?:{_VENUE})?[.!]?",
+            re.I,
         )
     excerpts = _excerpts(f"{row.text}\n{title}" if query.when else row.text, timing=query.when)
     for text in excerpts:
         words = set(_topic_terms(text))
         if query.when:
-            if timing.match(reply_sanitize.fold_typographic_apostrophes(text.casefold())):
-                yield text, True
+            # Keep the original excerpt for fallback attribution. A separate
+            # clause can follow an explicit event time without qualifying it.
+            direct = _TIMING_CLAUSE_BREAK.split(text, maxsplit=1)[0].rstrip()
+            if timing.fullmatch(reply_sanitize.fold_typographic_apostrophes(direct)):
+                yield direct, True
             elif terms <= words and re.search(_TIME, text, re.I):
                 yield text, False
             continue
         if terms <= words | title_terms and words - terms and not _has_instruction_clause(text):
-            if query.decision and _DECIDED.search(text):
-                yield text, True
-            elif query.decision and terms <= words:
-                yield text, False
-            elif not query.decision and terms & words:
+            if query.decision:
+                if terms <= words or _TITLE_CHOICE.search(text):
+                    yield text, bool(_DECIDED.search(text))
+            elif terms & words:
                 yield text, True
 
 
-def grounds_timing(query: Query, excerpt: str, event: str, time: str) -> bool:
+def grounds_timing(query: Query, excerpt: str, event: str, time: str, *, verify_attribution: bool) -> bool:
     if set(_topic_terms(event)) != set(query.terms):
         return False
-    # The direct subject-first form is handled in _candidate_facts. For an
-    # inverted attribution, the time leads the statement and the event is its
-    # complete target. A subject nested inside a lead-in cannot supply a time.
+    # A model may propose an inverted attribution from the two spans. The
+    # verification pass also checks the words connecting them in the source.
     excerpt, event, time = (
         reply_sanitize.fold_typographic_apostrophes(value.casefold()) for value in (excerpt, event, time)
     )
-    if not excerpt.startswith(time) or not excerpt.rstrip(".!").endswith(event):
+    excerpt = excerpt.rstrip(".!")
+    if not excerpt.startswith(time) or not excerpt.endswith(event) or not re.fullmatch(_TIME_SPAN, time):
         return False
-    subject_start = len(excerpt.rstrip(".!")) - len(event)
-    if subject_start <= len(time) or excerpt[subject_start - 1].isalnum():
+    link = excerpt[len(time):len(excerpt) - len(event)]
+    if not link.startswith(" ") or not link.endswith(" "):
         return False
-    times = re.findall(_TIME, time)
-    return bool(times) and times == re.findall(_TIME, excerpt)
+    return not verify_attribution or _TIMING_LINK.fullmatch(link) is not None
 
 
 def _fact_key(query: Query, fact: str) -> str:
@@ -381,6 +422,10 @@ def collect_recall(query: Query, *, data_dir: Path, chat_id: str, source_id: str
             " ".join(query.terms), [item.text for item in excerpts],
             top_k=len(excerpts) if query.decision else _LIMIT,
         )
+        if query.decision:
+            # A decision matched through its title can have no body keyword score.
+            ranked = set(indices)
+            indices.extend(index for index in range(len(excerpts)) if index not in ranked)
         ranked_excerpts = [excerpts[index] for index in indices]
     return RecallResults(facts, ranked_excerpts, searched, unavailable, summary_keys)
 
@@ -393,8 +438,21 @@ def render_recall(query: Query, result: RecallResults, selected: tuple[int, ...]
         if item.citation not in citations:
             citations.append(item.citation)
     candidates = list(facts.values())
-    ranked = bm25_top_segment_indices(" ".join(query.terms), [text for text, _ in candidates], top_k=5)
-    ranked.extend(i for i in range(len(candidates)) if i not in ranked)
+    terms = " ".join(query.terms)
+    texts = [text for text, _ in candidates]
+    chat_facts = {i for i, (_, citations) in enumerate(candidates) if any(c.source == "Past chats" for c in citations)}
+    if chat_facts and not (query.when or query.decision):
+        # A short topic mention can outscore an older statement defining the topic.
+        rank_keys = section_passage_rank_keys(terms, texts)
+
+        def chat_rank(index: int) -> tuple[bool, float]:
+            definition, score = rank_keys[index]
+            return index in chat_facts and definition, score
+
+        ranked = sorted(range(len(candidates)), key=chat_rank, reverse=True)
+    else:
+        ranked = bm25_top_segment_indices(terms, texts, top_k=5)
+        ranked.extend(i for i in range(len(candidates)) if i not in ranked)
     if not query.decision and result.summary_keys:
         keys = list(facts)
         ranked.sort(key=lambda i: keys[i] not in result.summary_keys)

@@ -1,0 +1,97 @@
+name: hea486-recall-answer-quality
+cases:
+  - name: hea486-trailing-parking-qualifier
+    inputs: {prompt: "When is Mia's recital?"}
+    metadata: &notes_metadata
+      source: HEA-486
+      flag: HEARTH_NB_RECALL_ACROSS_SOURCES_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: '{"evidence": []}'
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      HEARTH_NB_MAIL_READ_ENABLED: "0"
+      HEARTH_NB_NOTES_ENABLED: "0"
+      HEARTH_NB_SEARCH_MY_FILES: "0"
+      HEARTH_NB_HISTORY_ENABLED: "0"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "0"
+      notes_eval_messages:
+        - id: winter-program
+          title: Winter program
+          body: "Mia's recital: Thursday at 8 am for parking only."
+    evaluators: &timing_checks
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I didn't find an answer", "Searched: Apple Notes."]
+          forbid_substrings: ["Thursday at 8 am"]
+
+  - name: hea486-trailing-volunteer-qualifier
+    inputs: {prompt: "When is Mia's recital?"}
+    metadata:
+      <<: *notes_metadata
+      notes_eval_messages:
+        - id: winter-program
+          title: Winter program
+          body: "Mia's recital: Thursday at 8 am; time applies to volunteers."
+    evaluators: *timing_checks
+
+  - name: hea486-numbered-venue
+    inputs: {prompt: "When is Mia's recital?"}
+    metadata:
+      <<: *notes_metadata
+      notes_eval_messages:
+        - id: winter-program
+          title: Winter program
+          body: "Mia's recital is Friday at 6 pm at 123 Main Street."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Friday at 6 pm at 123 Main Street.", "Apple Notes (Winter program"]
+
+  - name: hea486-confirmed-start-time
+    inputs: {prompt: "When is Mia's recital?"}
+    metadata:
+      <<: *notes_metadata
+      mock_reply: >-
+        {"evidence": [{"id": 1, "event": "Mia's recital", "time": "Friday at 6:30 pm"}]}
+      nb_mock_reply_repeats: 2
+      notes_eval_messages:
+        - id: winter-program
+          title: Winter program
+          body: "Friday at 6:30 pm is the confirmed start time for Mia's recital."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Friday at 6:30 pm is the confirmed start time", "Apple Notes (Winter program"]
+
+  - name: hea486-repeated-inverted-parking-misattribution
+    inputs: {prompt: "When is Mia's recital?"}
+    metadata:
+      <<: *notes_metadata
+      mock_reply: >-
+        {"evidence": [{"id": 1, "event": "Mia's recital", "time": "Thursday at 8 am"}]}
+      nb_mock_reply_repeats: 2
+      notes_eval_messages:
+        - id: winter-program
+          title: Winter program
+          body: "Thursday at 8 am is when parking opens for Mia's recital."
+    evaluators: *timing_checks
+
+  - name: hea486-legacy-chat-fact-through-newer-mentions
+    inputs:
+      prompt: Recall the garden shed marker
+      seed_messages:
+        - {role: user, content: The garden shed marker is a violet triangle hand-painted on the lower hinge.}
+        - {role: user, content: The garden shed marker came up again.}
+        - {role: assistant, content: We mentioned the garden shed marker today.}
+        - {role: user, content: Still discussing the garden shed marker.}
+    metadata:
+      <<: *notes_metadata
+      nb_history_seed: true
+      mock_reply: "Fixture failure: local recall handler was bypassed."
+      HEARTH_NB_APPLE_NOTES_ENABLED: "0"
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      notes_eval_messages: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["violet triangle hand-painted on the lower hinge.” — Past chats ("]

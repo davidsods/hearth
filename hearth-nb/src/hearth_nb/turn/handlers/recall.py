@@ -27,7 +27,9 @@ async def _ask(ctx: TurnContext, instruction: str, request: dict) -> list:
     return []
 
 
-def _timing_selections(query: Query, excerpts: list[RecallExcerpt], evidence: list) -> dict[int, tuple[str, str]]:
+def _timing_selections(
+    query: Query, excerpts: list[RecallExcerpt], evidence: list, *, verify_attribution: bool,
+) -> dict[int, tuple[str, str]]:
     selected = {}
     for item in evidence:
         if not isinstance(item, dict) or item.keys() != {"id", "event", "time"}:
@@ -35,7 +37,9 @@ def _timing_selections(query: Query, excerpts: list[RecallExcerpt], evidence: li
         index, event, time = item["id"], item["event"], item["time"]
         if type(index) is not int or not 1 <= index <= len(excerpts):
             return {}
-        if isinstance(event, str) and isinstance(time, str) and grounds_timing(query, excerpts[index - 1].text, event, time):
+        if isinstance(event, str) and isinstance(time, str) and grounds_timing(
+            query, excerpts[index - 1].text, event, time, verify_attribution=verify_attribution,
+        ):
             selected[index] = event, time
     return selected
 
@@ -49,7 +53,7 @@ async def _select_batch(ctx: TurnContext, query: Query, excerpts: list[RecallExc
             "the time to. Skip mentions in another activity's description and skip ambiguous excerpts. "
             'Return JSON like {"evidence": [{"id": 1, "event": "team meeting", "time": "Friday at noon"}]}.'
         ), {"excerpts": data})
-        bindings = _timing_selections(query, excerpts, evidence)
+        bindings = _timing_selections(query, excerpts, evidence, verify_attribution=False)
         if not bindings:
             return []
         # Re-read the evidence against the question, without the first pass's claim.
@@ -59,12 +63,13 @@ async def _select_batch(ctx: TurnContext, query: Query, excerpts: list[RecallExc
             "asked event is only mentioned. Copy the event and complete time verbatim. "
             'Return JSON like {"evidence": [{"id": 1, "event": "team meeting", "time": "Friday at noon"}]}.'
         ), {"question": ctx.user_text, "excerpts": [data[index - 1] for index in bindings]})
-        confirmed = _timing_selections(query, excerpts, verified)
+        confirmed = _timing_selections(query, excerpts, verified, verify_attribution=True)
         return [index - 1 for index, claim in bindings.items() if confirmed.get(index) == claim]
 
     evidence = await _ask(ctx, (
         "Copy the words naming the actual settled choice in each excerpt about the question, "
-        "including older choices. Exclude questions, status updates, and open options. "
+        "including older choices. The topic can be implicit in the excerpt. "
+        "Exclude questions, status updates, and open options. "
         'Return JSON like {"evidence": [{"id": 1, "choice": "tile floors"}]}.'
     ), {"question": ctx.user_text, "excerpts": data})
     selected: list[int] = []
@@ -81,6 +86,7 @@ async def _select_batch(ctx: TurnContext, query: Query, excerpts: list[RecallExc
         # span could describe a measurement, proposal or other progress update.
         confirmed = await _ask(ctx, (
             "Which excerpts independently establish what was settled in answer to the question? "
+            "The topic can be implicit, but the excerpt must state a settled choice. "
             "A topic mention or a report of work or measurements is insufficient. "
             "Consider each excerpt on its own, even when choices disagree. "
             'Return JSON like {"evidence": [1]}.'
