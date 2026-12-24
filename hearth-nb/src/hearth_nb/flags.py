@@ -242,6 +242,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-46",
     ),
     FlagSpec(
+        "HEARTH_NB_MEMORY_LEARN_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-430",
+    ),
+    FlagSpec(
         "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
         FlagKind.OPT_OUT_UNSET,
         True,

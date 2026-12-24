@@ -6,6 +6,7 @@ import contextvars
 import logging
 import os
 import re
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,7 @@ from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
 from hearth_nb.flags import nb_semantic_preference_routing_enabled
+from hearth_nb.memory_learn import LearnedFact, memory_learn_enabled, resolve_offer, stage_offer
 from hearth_nb.preference_reply import (
     finalize_preference_turn_reply,
     format_preference_recall_reply,
@@ -227,6 +229,8 @@ def save_preference_tool_result(
     user_turn_text: str | None = None,
     untrusted_document_text: str | None = None,
 ) -> str:
+    if memory_learn_enabled():
+        return "TOOL_ERROR: saving a preference requires confirmation of Hearth's memory offer."
     cleaned_key = key.strip().lower().replace(" ", "_")
     if not cleaned_key:
         return "TOOL_ERROR: preference key must not be empty. Do not claim the preference was saved."
@@ -415,6 +419,7 @@ class PreferenceTurnResult:
     tool_results: list[ToolResultRecord] | None = None
     tools_invoked: list[str] | None = None
     early_reply: str | None = None
+    consent_fact: tuple[str, str] | None = None
 
 
 @dataclass
@@ -423,6 +428,7 @@ class PreferenceTurnSetup:
     store: HearthDbStore | None = None
     early_reply: str | None = None
     model_user_text: str | None = None
+    offer: LearnedFact | None = None
 
 
 async def _invoke_save_preference(
@@ -463,6 +469,8 @@ async def prepare_preference_turn(
     if user_message_preference_incomplete(user_text):
         return PreferenceTurnResult(tool_results=[], tools_invoked=[])
     extracted = maybe_extract_preference(user_text)
+    if memory_learn_enabled():
+        return PreferenceTurnResult(consent_fact=extracted) if extracted is not None else None
     from_document = False
     if extracted is None:
         from hearth_nb.turn.handlers.list_read import turn_has_document_or_file_context
@@ -529,13 +537,59 @@ async def apply_preference_turn_before_agent(
     registry: ToolRegistry | None,
     state: TurnIntegrityState,
     tracing_hook: TracingHook,
+    channel: str = "hearth-nb",
+    reply_target: str | None = None,
+    reply_target_message_id: str | None = None,
+    allow_offer: bool = True,
+    transcript: list[tuple[str, str]] | None = None,
 ) -> PreferenceTurnSetup:
     store = hearth_db_store(settings.data_dir)
     state.memory = store
-    if not preference_turn_enabled():
+    learning = memory_learn_enabled()
+    if not learning and not preference_turn_enabled():
         return PreferenceTurnSetup(store=store)
     token = _TURN_MEMORY.set(store)
     setup = PreferenceTurnSetup(memory_token=token, store=store)
+
+    if learning:
+        from hearth_nb.memory_review import try_memory_review
+        from hearth_nb.notebook.backend import HearthDbNotebookBackend
+        from hearth_nb.notebook.flags import nb_notes_enabled
+
+        decision = resolve_offer(
+            store, user_text, channel=channel, reply_target=reply_target, transcript=transcript,
+            reply_target_message_id=reply_target_message_id,
+        )
+        if decision is not None:
+            from hearth_nb.notebook.turn import save_confirmed_person
+
+            approved, fact, origin = decision
+            if not approved:
+                setup.early_reply = "Okay, I won’t save that."
+                return setup
+            if nb_notes_enabled():
+                setup.early_reply = save_confirmed_person(
+                    HearthDbNotebookBackend(store), origin.chat_id, origin.user_turn_text, fact.value,
+                )
+                if setup.early_reply is not None:
+                    return setup
+            if store.get_preference(fact.key) is not None:
+                setup.early_reply = "That part of your memory is already filled in."
+                return setup
+            try:
+                body = _persist_preference(store, key=fact.key, value=fact.value, source="user")
+            except sqlite3.Error:
+                body = ""
+            if body.startswith("Saved preference"):
+                state.pattern_saved = (fact.key, fact.value)
+                setup.early_reply = format_preference_saved_reply(fact.key, fact.value)
+            else:
+                setup.early_reply = "I couldn’t verify that the memory was saved."
+            return setup
+        if not nb_notes_enabled():
+            setup.early_reply = try_memory_review(HearthDbNotebookBackend(store), user_text)
+            if setup.early_reply is not None:
+                return setup
 
     pref = await prepare_preference_turn(user_text, settings=settings, registry=registry, memory=store)
     if pref is not None:
@@ -558,6 +612,11 @@ async def apply_preference_turn_before_agent(
         block = list_preferences_tool_result(store)
         tracing_hook.record_deterministic_tool("list_preferences", result=block)
         setup.model_user_text = preference_list_model_user_text(user_text, store)
+    elif (
+        learning and channel == "hearth-nb" and allow_offer
+        and (pref is None or pref.consent_fact is not None)
+    ):
+        setup.offer = await stage_offer(settings, store, user_text, extracted=pref and pref.consent_fact)
     return setup
 
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput
 
@@ -172,6 +173,27 @@ def install_nb_mock_replay() -> None:
                 with TemporaryDirectory(dir=self.config.work_dir) as directory:
                     reply = await run_briefing_fixture(Path(directory), "42", fixture)
                 return HearthEvalOutput(reply=reply)
+            if "nb_memory_learn_candidates" in metadata:
+                candidates = metadata["nb_memory_learn_candidates"]
+
+                async def classify(settings, *, user, model_cls, **kwargs):
+                    message = json.loads(user)["message"]
+                    return model_cls.model_validate(candidates.get(message, {"key": "", "value": ""}))
+
+                config = self.config
+                self.config = replace(config, test_model=None)
+                self.memory.append_message(chat_id, "user", prompt)
+                token = arm_in_process_recorded_reply(metadata)
+                try:
+                    with patch("hearth_nb.research_ollama.ollama_json_chat", new=classify):
+                        out = await _orig_run_turn(
+                            self, chat_id, prompt, inbound_document=inbound_document
+                        )
+                    self.memory.append_message(chat_id, "assistant", out.reply)
+                    return out
+                finally:
+                    reset_in_process_recorded_reply(token)
+                    self.config = config
         model = runner._effective_test_model(self.config.test_model)
         if (
             self.config.engine == "nb"

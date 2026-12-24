@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+from hearth_nb.memory_learn import remember_offer
+from hearth_nb.reminders.runtime import get_reminder_turn_context
 from hearth_nb.turn.completion import (
     complete_approval_pending_path,
     complete_handler_path,
@@ -216,7 +218,15 @@ async def run_chat_handler_pipeline(
         )
     cancellation: asyncio.CancelledError | None = None
     try:
-        return await run_handler_pipeline(ctx)
+        origin = get_reminder_turn_context()
+        reply = await run_handler_pipeline(ctx)
+        setup = ctx.pref_setup
+        if setup and setup.store and setup.offer and reply == ctx.handler_notes.get("memory_offer_reply"):
+            remember_offer(
+                setup.store, setup.offer, reply, channel=ctx.trace_channel,
+                turn=origin, message_id=ctx.response_message_id,
+            )
+        return reply
     except asyncio.CancelledError as exc:
         cancellation = exc
         raise

@@ -204,6 +204,12 @@ def reset_pending_for_tests() -> None:
     _PENDING.clear()
 
 
+def try_memory_review(store: NotebookBackend, text: str) -> str | None:
+    if _REVIEW.match(text):
+        return format_review(collect_items(store))
+    return None
+
+
 def handle_memory_turn(store: NotebookBackend, chat_id: str, text: str) -> tuple[str, str] | None:
     """Deterministic memory review/correct/forget. Returns (reply, action) or None to fall through."""
     pending = _PENDING.pop(chat_id, None)
@@ -217,8 +223,8 @@ def handle_memory_turn(store: NotebookBackend, chat_id: str, text: str) -> tuple
             return reply, f"memory_{action}"
         if _NO.match(text):
             return "OK, nothing was changed.", f"memory_{action}"
-    if _REVIEW.match(text):
-        return format_review(collect_items(store)), "memory_review"
+    if (review := try_memory_review(store, text)) is not None:
+        return review, "memory_review"
     if m := _FORGET_NUM.match(text):
         return _propose(store, chat_id, "forget", m.group(1), "")
     if m := _CHANGE_NUM.match(text):

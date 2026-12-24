@@ -57,3 +57,5 @@ class TurnContext:
     turn_torn_down: bool = False
     # Set only by a channel adapter that proved one first-hand typed message.
     prefetch_eligible: bool = False
+    response_message_id: str | None = None
+    reply_target_message_id: str | None = None

@@ -1,8 +1,33 @@
 from __future__ import annotations
 
+from nanobot.agent.hook import AgentHookContext
+
+from hearth_nb.integrity_hook import HearthIntegrityHook
+from hearth_nb.memory_learn import LearnedFact
 from hearth_nb.preference_turn import apply_preference_turn_before_agent
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
+
+
+class _MemoryOfferHook(HearthIntegrityHook):
+    """Pass the proposed offer through the same guards as the rest of the reply."""
+
+    def __init__(self, ctx: TurnContext, fact: LearnedFact) -> None:
+        super().__init__(ctx.registry, ctx.state, channel_deliveries=ctx.channel_deliveries)
+        self.ctx = ctx
+        self.fact = fact
+
+    def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
+        append_offer = (
+            content and content.strip() and not getattr(context.response, "should_execute_tools", False)
+            and not any(rec.status == "approval_required" for rec in self._state.tool_results)
+        )
+        if append_offer:
+            content = f"{content.rstrip()}\n\n{self.fact.offer()}"
+        finalized = super().finalize_content(context, content)
+        if append_offer and finalized:
+            self.ctx.handler_notes["memory_offer_reply"] = finalized
+        return finalized
 
 
 class PreferenceSetupHandler:
@@ -21,8 +46,17 @@ class PreferenceSetupHandler:
             registry=ctx.registry,
             state=ctx.state,
             tracing_hook=ctx.tracing_hook,
+            channel=ctx.trace_channel,
+            reply_target=ctx.reply_target_text,
+            reply_target_message_id=ctx.reply_target_message_id,
+            allow_offer=(
+                ctx.reply_target_text is None and ctx.reply_target_message_id is None and ctx.model_user_text is None
+            ),
+            transcript=ctx.prior_messages,
         )
         ctx.mem_token = ctx.pref_setup.memory_token
+        if ctx.pref_setup.offer is not None and ctx.pref_setup.store is not None:
+            ctx.handler_notes["integrity_hook"] = _MemoryOfferHook(ctx, ctx.pref_setup.offer)
         return None
 
 
