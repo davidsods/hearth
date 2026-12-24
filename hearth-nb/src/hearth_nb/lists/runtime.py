@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import Reminder, default_user_timezone
+from hearth_nb.reply_sanitize import fold_typographic_apostrophes
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 
@@ -184,6 +185,7 @@ class SQLiteNamedListsStore:
 
     def _find_item(self, chat_id: str, name: str, list_name: str | None, *, exact: bool, exact_list: bool) -> sqlite3.Row | str | None:
         def item_key(text: str) -> str:
+            text = fold_typographic_apostrophes(text)
             text = normalize("NFD", text.strip().strip('"“”').strip())
             return ("".join(char for char in text if not combining(char)) or text).casefold()
 
@@ -256,6 +258,15 @@ class SQLiteNamedListsStore:
             if commit:
                 self._c.commit()
         return cur.rowcount, label
+
+    def restore_legacy_items(self, *, chat_id: str, list_name: str, items: list[str]) -> bool:
+        """Restore an Undo entry that only recorded item names."""
+        with self._lock, self._c:
+            self._c.execute("BEGIN IMMEDIATE")
+            if any(self._find_item(chat_id, item, list_name, exact=True, exact_list=True) is not None for item in items):
+                return False
+            self._insert_items(chat_id, list_name, items)
+        return True
 
     def restore_items(self, rows: list[dict], reminders: list[dict]) -> bool:
         ids: dict[int, int] = {}

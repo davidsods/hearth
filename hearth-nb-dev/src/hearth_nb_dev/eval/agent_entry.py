@@ -234,6 +234,18 @@ async def run_nb_full_agent_turn(
             )
             gate = approval_gate_for(nb_settings)
             _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
+            if legacy_list_undo := meta.get("legacy_list_undo_fixture"):
+                from hearth_nb.action_journal import journal_store
+                from hearth_nb.lists.runtime import get_lists_store
+
+                # Each repeat needs its own list and journal state in the shared eval DB.
+                chat_id = f"{chat_id}:legacy-list-undo:{uuid.uuid4()}"
+                list_name = legacy_list_undo["list_name"]
+                inverse = {"list_name": list_name, "items": legacy_list_undo["removed_items"]}
+                get_lists_store().add_items(chat_id=chat_id, list_name=list_name, items=legacy_list_undo["current_items"])
+                journal_store(nb_settings.data_dir).record(
+                    chat_id=chat_id, action_type=legacy_list_undo["action_type"], forward=inverse, inverse=inverse,
+                )
             eval_channel = str(meta.get("channel") or "").strip().lower()
             prior = _prior_messages_from_eval_memory(runtime, chat_id)
             voice_path = meta.get("voice_path")

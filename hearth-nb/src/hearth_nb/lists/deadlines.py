@@ -12,12 +12,16 @@ from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.everyday import EverydayResult, _localize, _parse_iso, _parse_slash, _parse_weekday
 from hearth_nb.lists.runtime import get_lists_store, list_deadlines_enabled
 from hearth_nb.reminders.runtime import default_user_timezone, get_reminder_service
+from hearth_nb.reply_sanitize import fold_typographic_apostrophes
 
 _LIST = r"(?:my |the |our )?(?P<list_name>[^!?;\n]+?) list"
+_ADD_LIST = r"(?:my |the |our )?(?P<list_name>to[ -]?dos|[^!?;\n]+? list)"
 _SCOPE = rf"(?: (?:on|in|from) {_LIST})?"
 _ITEM = r"(?P<item>[^!?;\n]+?)"
 _WHEN = r"(?P<when>[^!?;\n]+?)"
 _ADD_CLAUSE = re.compile(r" (?:due(?: on| by)?|by)(?= )", re.I)
+# Keep the two delimiter styles distinct so straight quotes can appear inside curly quotes.
+_QUOTED_ITEM_SPAN = re.compile(r'"(?:\\.|[^"\\])*"|“(?:\\.|[^”\\])*”')
 _REQUESTS = {
     "set": (rf"set (?:the )?due date for {_ITEM}{_SCOPE} to {_WHEN}",
             rf"(?:set|make|mark) {_ITEM}{_SCOPE} due(?: on| by)? {_WHEN}"),
@@ -34,16 +38,35 @@ _AT = re.compile(r"(?:(.*?)\s+)?at\s+(.+)", re.I)
 class _UnrecognizedDate(ValueError):
     """The phrase has no supported date syntax."""
 
+def mask_list_quotes(text: str) -> str:
+    """Hide paired double quotes and their contents, preserving character offsets."""
+    return _QUOTED_ITEM_SPAN.sub(lambda span: "#" * len(span[0]), text)
+
+
 def parse_request(text: str) -> tuple[str, dict[str, str | None]] | None:
     if not list_deadlines_enabled():
         return None
-    cleaned = text.strip().rstrip(".!?").replace("’", "'")
-    for before, after in ((rf"add {_ITEM} to {_LIST},?", _WHEN), (rf"add {_ITEM}", rf"{_WHEN} to {_LIST}")):
-        for clause in _ADD_CLAUSE.finditer(cleaned):
-            prefix = re.fullmatch(rf"(?:please )?{before}", cleaned[:clause.start()], re.I)
-            suffix = re.fullmatch(after, cleaned[clause.end() + 1:], re.I)
-            if prefix and suffix and _recognizes_deadline(suffix["when"]):
-                return "add", prefix.groupdict() | suffix.groupdict()
+    original = text.strip().rstrip(".!?")
+    cleaned = fold_typographic_apostrophes(original)
+    if re.match(r"(?:please )?add ", cleaned, re.I):
+        masked = mask_list_quotes(original)
+        for before, after in ((rf"add {_ITEM} to {_ADD_LIST},?", _WHEN), (rf"add {_ITEM}", rf"{_WHEN} to {_ADD_LIST}")):
+            for clause in _ADD_CLAUSE.finditer(masked):
+                offset = clause.end() + 1
+                prefix = re.fullmatch(rf"(?:please )?{before}", masked[:clause.start()], re.I)
+                suffix = re.fullmatch(after, masked[offset:], re.I)
+                if not (prefix and suffix):
+                    continue
+                start, end = suffix.span("when")
+                when = cleaned[offset + start:offset + end]
+                if _recognizes_deadline(when):
+                    list_match, list_offset = (prefix, 0) if "list_name" in prefix.re.groupindex else (suffix, offset)
+                    start, end = list_match.span("list_name")
+                    list_name = cleaned[list_offset + start:list_offset + end]
+                    if list_name.lower().endswith(" list"):
+                        list_name = list_name[:-5]
+                    start, end = prefix.span("item")
+                    return "add", {"item": original[start:end], "list_name": list_name, "when": when}
     for kind, patterns in _REQUESTS.items():
         for pattern in patterns:
             if match := re.fullmatch(rf"(?:please )?{pattern}", cleaned, re.I):
@@ -136,7 +159,9 @@ def deadline_reply(chat_id: str, settings: Any, kind: str, match: dict[str, str 
     try:
         if kind == "due":
             return _due_reply(chat_id, match["when"] or "", now)
-        name = (match["item"] or "").strip().strip('"“”').strip()
+        name = (match["item"] or "").strip()
+        if name and (name[0], name[-1]) in {('"', '"'), ('“', '”')}:
+            name = name[1:-1].strip()
         if not name:
             return "Which list item did you mean?"
         if kind == "check":
