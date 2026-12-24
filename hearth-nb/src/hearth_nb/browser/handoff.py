@@ -1,6 +1,7 @@
 """Recognize browser steps that need the user and render a grounded handoff."""
 
 import re
+import unicodedata
 from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
@@ -16,6 +17,7 @@ PAYMENT = "Review the payment details and complete checkout on the website."
 BOOKING = "Review the booking details and confirm the booking on the website."
 SUBMIT = "Review the form and submit it on the website."
 ACTION_LINK = "Review and activate the link yourself on the website."
+SECRET_REQUEST_HANDOFF = "Enter the required information yourself directly in the browser window. Keep it out of this chat."
 
 _OTP_PROMPT = (r"\b(?:otp|2fa|totp|mfa|one time (?:code|password)|verification ?code|two factor|passcode|security code|"
                r"code (?:that )?(?:(?:we|i) (?:have )?|you were )?(?:sent|emailed|texted)|pin(?: code| number)?|verify your identity)\b")
@@ -40,6 +42,150 @@ _WALLS = (
     (_FINAL_PROMPT, SUBMIT),
 )
 _PAGE_WALLS = tuple((pattern, step) for pattern, step in _WALLS if step != SIGN_IN) + ((_SIGN_IN_PROMPT, SIGN_IN),)
+
+_CODE_SIZE = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) digit"
+_RECEIVED_CODE = r"you (?:just )?(?:received|got)"
+_MESSAGE_SOURCE = r"(?:by|via|from|in|over|through) (?:a |an |the |your )?(?:text|sms|email)(?: message)?"
+_CODE_DELIVERY = (
+    rf"(?:that )?(?:(?:(?:we|i) (?:have )?(?:just )?|you were )?(?:sent|emailed|texted)"
+    rf"(?: (?:to )?you)?(?: {_MESSAGE_SOURCE})?|"
+    rf"{_RECEIVED_CODE} (?:{_MESSAGE_SOURCE}|(?:by|via|from|in) (?:a |the |your )?phone))"
+)
+_REPLY_SECRET = re.compile(
+    r"\b(?:pass words?|passwords|credentials?|passphrases?|"
+    rf"(?:recovery|backup|authentication|access|login|confirmation|{_CODE_SIZE}) codes?|"
+    rf"(?:one time|verification|texted|sms) (?:codes?|numbers?)|codes? (?:that )?{_RECEIVED_CODE}|"
+    rf"(?:{_CODE_SIZE} )?(?:codes?|numbers?|digits) {_CODE_DELIVERY}|"
+    rf"{_CODE_SIZE} numbers? (?:(?:shown|displayed|listed|provided) )?{_MESSAGE_SOURCE}|"
+    r"code (?:from|on|in) (?:your |the )?(?:authenticator(?: app)?|phone|text(?: message)?|sms(?: message)?|message)|"
+    r"(?:log in|login|sign in|signing in) (?:details|info(?:rmation)?|credentials?)|"
+    r"(?:credit |debit )?card (?:numbers?|details|info(?:rmation)?|expiry|expiration|security code)|"
+    r"(?:credit|debit) cards?|digits (?:of|on|from) (?:your |the )?card|cvv2?|cvc2?|payment details|"
+    r"bank (?:details|account numbers?|logins?)|routing numbers?|social security numbers?|ssn|"
+    r"secrets?|(?:api|private|access) keys?|(?:access|auth|bearer|session|refresh) tokens?|"
+    rf"(?:seed|recovery|mnemonic) phrases?)\b|{_PASSWORD}|{_OTP_PROMPT}"
+)
+_TRANSFER = (
+    r"\b(?:send|reply|respond|message|dm|text|email|share|post|forward|paste|copy|drop|"
+    r"disclose|reveal|upload|tell|give|show|read out|hand over|let (?:me|us|hearth) (?:know|have|see))\b"
+)
+_ENTRY = r"\b(?:enter|type|provide|supply|input|fill in|submit|put|write|key in)\b"
+_CONFIRM = r"\b(?:confirm(?:ing)?|verif(?:y|ying)(?! your identity\b))\b"
+_MIND_REQUEST = r"(?:can|could|would|will) you (?:please )?mind "
+_LOCAL_ACTION = rf"(?:{_ENTRY}|{_CONFIRM}|paste|{_MIND_REQUEST}(?:entering|typing|providing|pasting))\b"
+_REQUEST_LEAD = (
+    r"(?:(?:manual step|please|kindly) )?"
+    r"(?:(?:can|could|would|will) you (?:please )?(?:mind )?|"
+    r"you (?:can|should|must|(?:will |ll )?need to|have to) )?"
+)
+_ASK = re.compile(
+    rf"{_TRANSFER}|{_ENTRY}|^{_REQUEST_LEAD}(?:{_LOCAL_ACTION}|"
+    rf"{_MIND_REQUEST}(?:sharing|sending|giving|replying|letting)\b)|"
+    r"\b(?:i (?:need|require|must have)|i can use|"
+    r"(?:i|we) (?:will|ll) need|(?:can|may|could) i (?:have|get)|what (?:is|s|was)|"
+    r"(?:awaiting|waiting for) your|(?:goes|belongs) here|(?:is|are) (?:needed|required) here|"
+    r"(?:can t|cannot) continue without)\b"
+)
+_BROWSER_PLACE = (
+    r"(?:browser(?: window| tab)?|(?:sign in |log in |login |payment |checkout |verification )"
+    r"(?:page|form|field|screen)|web ?site|site)\b"
+)
+_BROWSER_LOCATION = r"(?:the |your |this )?" + _BROWSER_PLACE
+_CHAT_CHANNEL = r"(?:chat(?: box| window| field)?|chatbox|conversation|telegram|messages?|reply|thread)\b"
+_CHAT_LOCATION = (
+    rf"\b(?:in|into|via|over|on|through|at) (?:this |the |our |your |its )?"
+    rf"(?:{_BROWSER_PLACE}(?: s)? )?(?:customer (?:support|service) |support |live )?{_CHAT_CHANNEL}"
+)
+_CHAT_PLACE = rf"(?:{_CHAT_LOCATION}|\bhere\b(?! (?:are|is|s)\b))"
+_CHAT_OPTION = rf"\bor use (?:this |the |our |your )?{_CHAT_CHANNEL}"
+_CHAT_DESTINATION = re.compile(
+    rf"{_CHAT_PLACE}|{_CHAT_OPTION}|\b(?:(?:to|with|for) (?:me|us|hearth)|(?:give|tell|show|send|message|text|"
+    r"email|dm|forward|read) (?:me|us|hearth)|(?:reply|respond) (?:below|above)|(?:below|above) this message)\b"
+)
+_CHAT_FRAGMENT = re.compile(rf"(?:(?:or|specifically) )?{_CHAT_PLACE}|{_CHAT_OPTION}")
+_CHAT_OFFER = re.compile(rf"^{_REQUEST_LEAD}do (?:this|it|that) {_CHAT_PLACE}")
+_BROWSER_DESTINATION = re.compile(r"\b(?:in|into|on|through|via|at) " + _BROWSER_LOCATION)
+_NAVIGATE = rf"{_REQUEST_LEAD}(?:open|visit|go to|navigate to|switch to|i opened) "
+_OPEN_BROWSER = re.compile(rf"{_NAVIGATE}{_BROWSER_LOCATION}|{_BROWSER_LOCATION} (?:is (?:now )?open|has loaded)")
+_OTHER_NAVIGATION = re.compile(_NAVIGATE)
+_NO_SHARE = re.compile(
+    rf"\b(?:please )?(?:do not|don t|never|should not|shouldn t|must not|mustn t|cannot|can t|"
+    rf"will not|won t|no need to|avoid|instead of) (?:ever )?(?:{_TRANSFER}|{_ENTRY}|{_CONFIRM})"
+)
+_REPLY_CLAUSE = re.compile(
+    r"(?<=[.!?;,])\s+|\s+[—–]\s+|\n[ \t]*(?=manual step:)|\b(?:but|however|otherwise|and then|then)\b|"
+    rf"\band\s+(?={_NAVIGATE}|{_REQUEST_LEAD}(?:{_TRANSFER}|{_LOCAL_ACTION}|{_MIND_REQUEST}|wait\b))",
+    re.I,
+)
+_REFERENT = re.compile(r"\b(?:it|them|that|those|the (?:value|number|code|details))\b")
+_BARE_ASK = re.compile(r"^(?:(?:manual step|please|kindly|your|the) )+| (?:please|kindly)$")
+_VALUE_PREFIX = r"(?:(?:your|the|a|an) )?(?:(?:current|new|existing|full|required|temporary) )?"
+_LOCAL_ENTRY = re.compile(
+    rf"^{_REQUEST_LEAD}{_LOCAL_ACTION} (?:directly |manually )?"
+    rf"(?:(?:your |the )?(?:user ?name|email(?: address)?) and )?"
+    rf"(?:{_VALUE_PREFIX}(?:{_REPLY_SECRET.pattern})|{_REFERENT.pattern})"
+    rf"(?: and {_VALUE_PREFIX}(?:{_REPLY_SECRET.pattern}))?"
+    r"(?: (?:directly|manually|yourself))*(?: |$)"
+)
+_THERE = re.compile(r"there\b")
+
+
+def secret_request_step(reply: str) -> str:
+    """Return the fixed handoff for a sensitive request without a clear local destination."""
+    # Keep punctuation for clause boundaries while normalizing obfuscated labels and Markdown.
+    text = unicodedata.normalize("NFKC", unescape(unquote(reply))).casefold()
+    text = "".join(character for character in text if unicodedata.category(character) != "Cf")
+    text = re.sub(r"(?m)^\s*\d+[.)]\s+", " ", text)
+    sensitive_context = False
+    browser_intro = False
+    browser_opened = False
+    browser_secret_entry = False
+    browser_entry_continues = False
+    chat_intro = False
+    for clause in _REPLY_CLAUSE.split(text):
+        words = re.sub(r"[^\w]+|_", " ", re.sub(r"[*`~]", "", clause)).strip()
+        if not words:
+            continue
+        request = _NO_SHARE.split(words, maxsplit=1)[0].rstrip()
+        # A chat fragment can extend a comma-separated entry. A separate
+        # offer must refer back to the requested action to override it.
+        chat_offer = _CHAT_OFFER.match(request)
+        if (browser_entry_continues and _CHAT_FRAGMENT.match(request)) or (browser_secret_entry and chat_offer):
+            return SECRET_REQUEST_HANDOFF
+        browser_entry_continues = False
+        introduced_chat = chat_intro
+        chat_intro = bool(chat_offer or (clause.endswith(",") and _CHAT_FRAGMENT.fullmatch(request)))
+        introduced_browser = browser_intro
+        browser_intro = clause.endswith(",") and bool(_BROWSER_DESTINATION.fullmatch(words))
+        # Keep the browser antecedent across intervening steps such as waiting
+        # for the page to load, unless a new location takes its place.
+        if _OPEN_BROWSER.fullmatch(words) or browser_intro:
+            browser_opened = True
+        elif _OTHER_NAVIGATION.match(request):
+            browser_opened = False
+        sensitive = _REPLY_SECRET.search(words)
+        if not sensitive and not (sensitive_context and _REFERENT.search(words)):
+            continue
+        sensitive_context = True
+        bare = _BARE_ASK.sub("", request)
+        asks = _ASK.search(request) or (
+            (bare != request or clause.rstrip().endswith("?")) and _REPLY_SECRET.fullmatch(bare)
+        )
+        if not asks:
+            continue
+        # A website in a purpose clause cannot supply the destination for the entry.
+        entry = _LOCAL_ENTRY.match(request)
+        destination = request[entry.end():] if entry else ""
+        browser_entry = entry and (
+            (introduced_browser and not destination)
+            or _BROWSER_DESTINATION.match(destination)
+            or (browser_opened and _THERE.match(destination))
+        )
+        if introduced_chat or _CHAT_DESTINATION.search(request) or not browser_entry:
+            return SECRET_REQUEST_HANDOFF
+        browser_secret_entry = True
+        browser_entry_continues = clause.endswith(",")
+    return ""
 
 
 def control_barrier(text: str, patterns: tuple[tuple[str, str], ...] = _WALLS) -> str:
