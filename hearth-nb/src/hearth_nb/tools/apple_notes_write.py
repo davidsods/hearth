@@ -16,6 +16,7 @@ from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.secret_redaction import redact_credentials
 from hearth_nb.send_turn import in_media_caption_turn
 from hearth_nb.tools import apple_notes as notes
+from hearth_nb.tools import apple_notes_edit as edit
 
 FLAG = "HEARTH_NB_APPLE_NOTES_WRITE_ENABLED"
 _CREATE = re.compile(r"\s*(?:please +)?create +(?:an? +)?(?:new +)?apple note\b", re.I)
@@ -41,13 +42,16 @@ _SCRIPT = notes._TRASH_LOOKUP + r"""function run(argv) {
     function target(folder) {
         const names = [folder.name()];
         let shared = folder.shared() !== false;
+        let trashed = !usable(folder);
         let parent = folder.container();
         while (!accounts.includes(parent.id())) {
             names.unshift(parent.name());
             shared = shared || parent.shared() !== false;
+            trashed = trashed || !usable(parent);
             parent = parent.container();
         }
-        return {folder: [parent.name(), ...names].join(" / "), folder_id: folder.id(), shared};
+        return {folder: [parent.name(), ...names].join(" / "), folder_id: folder.id(), shared,
+            trashed, account_id: parent.id()};
     }
     const matchesFolder = folder => usable(folder) && (!args.folder ||
         [folder.name(), target(folder).folder].some(name => name.toLowerCase() === args.folder.toLowerCase()));
@@ -56,13 +60,18 @@ _SCRIPT = notes._TRASH_LOOKUP + r"""function run(argv) {
         note.attachments().length === 0 && typeof body === "string" &&
         !/(?:\ufffc|&#(?:65532|x[fF][fF][fF][cC]);)/.test(body) &&
         !body.replace(/<\/?(?:div|p|br|span|font|b|strong|i|em|u|s|strike)(?:\s+(?:style|face|size|color)="[^"<>]*")*\s*\/?>/gi, "").includes("<");
+    let hashBound = false;
     function bodyHash(body) {
-        ObjC.bindFunction("CC_SHA256", ["void *", ["void *", "unsigned int", "void *"]]);
+        if (!hashBound) {
+            ObjC.bindFunction("CC_SHA256", ["void *", ["void *", "unsigned int", "void *"]]);
+            hashBound = true;
+        }
         const data = $(body).dataUsingEncoding($.NSUTF8StringEncoding);
         const digest = $.NSMutableData.dataWithLength(32);
         $.CC_SHA256(data.bytes, data.length, digest.mutableBytes);
         return ObjC.unwrap(digest.base64EncodedStringWithOptions(0));
     }
+""" + edit.SCRIPT + """
     if (args.apply) {
         const folder = app.folders.byId(args.folder_id);
         const changed = JSON.stringify({changed: true});
@@ -122,6 +131,8 @@ _SCRIPT = notes._TRASH_LOOKUP + r"""function run(argv) {
 def notes_write_request(text: str) -> dict[str, str] | str | None:
     if not flag_env_value(FLAG):
         return None
+    if (request := edit.parse(text)) is not None:
+        return request
     if not (prefix := (create := _CREATE.match(text)) or _APPEND.match(text)):
         return None
     tail = text[prefix.end():]
@@ -140,9 +151,12 @@ def notes_write_request(text: str) -> dict[str, str] | str | None:
 
 def notes_write_summary(plan: dict[str, Any]) -> str:
     operation = "Create" if plan["operation"] == "create" else "Append to"
-    fields = [("Folder", plan["folder"]), ("Title", plan["title"]), ("Text", plan["body"])]
+    fields = [("Folder", plan["folder"]), ("Title", plan["title"]), ("Text", plan.get("body", ""))]
     if plan.get("note_id"):
         fields.insert(2, ("Note ID", plan["note_id"]))
+    if plan.get("organize"):
+        operation = "Undo change to" if plan.get("undo_id") else plan["operation"].capitalize()
+        fields = fields[:3] + [("Before", plan["before"]), ("After", plan["after"])]
     lines = (f"{label} = {json.dumps(value, ensure_ascii=False).translate(_BIDI_ESCAPES)}" for label, value in fields)
     summary = "\n".join([f"{operation} an Apple note", *lines]).replace("’", r"\u2019").replace("‘", r"\u2018")
     if (sanitize_assistant_reply(summary) != summary
@@ -154,6 +168,15 @@ def notes_write_summary(plan: dict[str, Any]) -> str:
 def notes_approval_fits(text: str, buttons: list[list[str]] | None = None) -> bool:
     suffix = "\n\n" + TelegramChannel._buttons_as_text(buttons) if buttons else ""
     return len(text) + len(suffix) <= TELEGRAM_MAX_MESSAGE_LEN
+
+
+def _checked_summary(plan: dict[str, Any]) -> str:
+    summary = notes_write_summary(plan)
+    # ApprovalsStore issues 32-character IDs (token_urlsafe(24)).
+    prompt = _approval_prompt_text(ImpactTag.OUTBOUND, summary, replaced_summary=None, approval_id="x" * 32)
+    if not notes_approval_fits(prompt):
+        raise notes.NotesError(PREVIEW_UNAVAILABLE)
+    return summary
 
 
 def _bridge(args: dict[str, Any]) -> Any:
@@ -168,6 +191,8 @@ def _fixture(args: dict[str, Any]) -> dict[str, Any]:
     if notes._TEST_NOTES_PERMISSION != "granted":
         raise notes.NotesError(notes._notes_denied_copy())
     rows = notes._TEST_NOTES_ROWS or ()
+    if args.get("organize"):
+        return edit.fixture(args, rows)
     folder = args["folder"]
     if args.get("apply"):
         if args["operation"] == "create":
@@ -194,10 +219,16 @@ def _fixture(args: dict[str, Any]) -> dict[str, Any]:
 
 def register_notes_write_executor(gate: ApprovalGate) -> None:
     def execute(plan: dict[str, Any]) -> str:
-        if not flag_env_value(FLAG) or scheduled_run_active():
+        if not flag_env_value(FLAG) or scheduled_run_active() or (plan.get("organize") and not edit.enabled()):
             return "Apple Notes writes are unavailable in this turn."
         try:
             notes_write_summary(plan)
+            if plan.get("organize"):
+                store = gate._approval_store_for(APPLE_NOTES_WRITE_ACTION)
+                if store is None:
+                    return "I couldn't access the Apple Notes approval record."
+                with _LOCK:
+                    return edit.apply(plan, _bridge, store, _checked_summary)
             text = plan["body"]
             if plan["operation"] == "create":
                 text = plan["title"] + ("\n" + text if text else "")
@@ -223,6 +254,13 @@ async def request_notes_write(request: dict[str, str] | str, *, gate: ApprovalGa
     if isinstance(request, str):
         return request
     try:
+        if request["operation"] in edit.OPERATIONS | {"undo"}:
+            if not edit.enabled():
+                return "Apple Notes edits are disabled."
+            plan = await to_thread_with_context(
+                edit.plan, request, _bridge, gate._approval_store_for(APPLE_NOTES_WRITE_ACTION), str(chat_id), user_id,
+            )
+            return _request_approval(plan, _checked_summary(plan), gate, chat_id, user_id)
         rows = (await to_thread_with_context(_bridge, {key: value for key, value in request.items() if key != "body"}))["rows"]
         if not rows:
             return "I couldn't find that Apple Notes folder or note."
@@ -240,15 +278,15 @@ async def request_notes_write(request: dict[str, str] | str, *, gate: ApprovalGa
         if target.pop("locked", False):
             return _UNSAFE_NOTE
         plan = {**request, **target}
-        summary = notes_write_summary(plan)
-        # ApprovalsStore issues 32-character IDs (token_urlsafe(24)).
-        prompt = _approval_prompt_text(ImpactTag.OUTBOUND, summary, replaced_summary=None, approval_id="x" * 32)
-        if not notes_approval_fits(prompt):
-            return PREVIEW_UNAVAILABLE
+        summary = _checked_summary(plan)
     except notes.NotesError as exc:
-        return str(exc)
+        return sanitize_assistant_reply(redact_credentials(str(exc)))
     except (KeyError, TypeError, ValueError):
         return notes.UNAVAILABLE
+    return _request_approval(plan, summary, gate, chat_id, user_id)
+
+
+def _request_approval(plan: dict[str, Any], summary: str, gate: ApprovalGate, chat_id: str, user_id: str) -> str:
     register_notes_write_executor(gate)
     return gate.request(chat_id, action_type=APPLE_NOTES_WRITE_ACTION, impact=ImpactTag.OUTBOUND,
                         summary=summary, payload=plan, user_id=user_id)

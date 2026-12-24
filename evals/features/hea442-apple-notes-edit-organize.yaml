@@ -1,0 +1,76 @@
+name: hea442-apple-notes-edit-organize
+cases:
+  - name: line-edit-shows-before-and-after
+    inputs:
+      prompt: 'Change the wifi line in my House note to Wifi: Synthetic new value'
+    metadata: &notes
+      source: HEA-442
+      flag: HEARTH_NB_APPLE_NOTES_EDIT_ENABLED
+      HEARTH_NB_APPLE_NOTES_WRITE_ENABLED: "1"
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      notes_eval_messages:
+        - {id: house, title: House, folder: Home, body: "House\nWifi: Synthetic old value\nGuest network"}
+        - {id: travel, title: Packing, folder: Travel, body: 'Synthetic packing slip'}
+        - {id: travel-log, title: Log, folder: Travel, body: 'Synthetic travel log'}
+        - {id: work-log, title: Log, folder: Work, body: 'Synthetic work log'}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: 'Unexpected fallback'
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['Before = "Wifi: Synthetic old value"', 'After = "Wifi: Synthetic new value"', 'yes:']
+  - name: edits-only-the-approved-line
+    inputs:
+      preturns:
+        - 'Change the wifi line in my House note to Wifi: Synthetic new value'
+        - "__callback_yes__"
+      prompt: Read Apple note house
+    metadata: *notes
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [read_apple_note]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "House\nWifi: Synthetic new value\nGuest network"
+  - name: cancelled-rename-keeps-the-title
+    inputs:
+      preturns:
+        - 'Rename Apple note "House" to "Trip Plan"'
+        - "__callback_no__"
+      prompt: Find my House note
+    metadata: *notes
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['House — Home', 'Read Apple note house']
+          forbid_substrings: ['Trip Plan']
+  - name: confirmed-rename-and-follow-up-move
+    inputs:
+      preturns:
+        - 'Rename Apple note "House" to "Trip Plan"'
+        - "__callback_yes__"
+        - 'Move it to Travel'
+        - "__callback_yes__"
+      prompt: Find my Trip Plan note
+    metadata: *notes
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['Trip Plan — Travel', 'Read Apple note house']
+  - name: ambiguous-title-asks-which-note
+    inputs:
+      prompt: 'Move Apple note "Log" to Home'
+    metadata: *notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['Which note?', 'Travel', 'Work', 'travel-log', 'work-log']
+          forbid_substrings: ['yes:']
