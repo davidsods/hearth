@@ -15,7 +15,7 @@ function* mailboxesInTree(root, strict) {
       if (!Number.isSafeInteger(count) || count < 0) throw new Error('incomplete mailbox search');
       stack.push({boxes: boxes, count: count, index: 0});
     } catch (e) {
-      if (strict || e.errorNumber === -1743) throw e;
+      if (strict || (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1))) throw e;
     }
   }
   visit(root);
@@ -188,7 +188,7 @@ function run(argv) {
         if (input.raw_source) {
           // Use the raw source property. The content getter can mark a message read.
           try { source = String(msg.source() || ''); }
-          catch (e) { if (e.errorNumber === -1743) throw e; }
+          catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) throw e; }
         }
         out.push({
           message_id: id,

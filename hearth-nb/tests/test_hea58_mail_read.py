@@ -358,3 +358,37 @@ def test_mail_eval_fixture() -> None:
 def test_tool_execute_when_flag_off() -> None:
     assert "disabled" in str(asyncio.run(MailReadTool().execute(message_id="1"))).lower()
     assert not nb_mail_read_enabled()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed for the synthetic JXA check")
+@pytest.mark.parametrize(
+    ("script", "payload"),
+    [(READ_MESSAGE_JXA, {"message_id": "2"}), (SEARCH_MAIL_JXA, {"subject": "Receipt"})],
+    ids=["read", "search"],
+)
+def test_hea471_mailbox_listing_propagates_text_automation_denial(script, payload) -> None:
+    stub = r"""
+const denial = new Error('Not authorized to send Apple events to Mail. (-1743)');
+function Application() {
+  return {
+    accounts: () => [{
+      get mailboxes() { throw denial; },
+    }],
+    mailboxes: [],
+  };
+}
+try {
+  console.log(run([process.argv[2]]));
+} catch (error) {
+  console.log(JSON.stringify({propagated: error === denial}));
+}
+"""
+    proc = subprocess.run(
+        ["node", "-", json.dumps(payload)],
+        input=script + stub,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert json.loads(proc.stdout.strip()) == {"propagated": True}
