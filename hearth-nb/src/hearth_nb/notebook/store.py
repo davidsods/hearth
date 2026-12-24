@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from hearth_nb.documents.draft import source_drafting_enabled
+
 if TYPE_CHECKING:
     from hearth_nb.notebook.backend import NotebookBackend
 
@@ -88,6 +90,13 @@ def contains_secret(text: str) -> bool:
 
 def normalize_body(text: str) -> str:
     return " ".join((text or "").strip().split())
+
+
+def _stored_note_body(body: str, cleaned: str) -> str:
+    # Keep a named note's heading while retaining the existing normalized search key.
+    if source_drafting_enabled():
+        return "\n".join(filter(None, map(normalize_body, body.splitlines())))[:len(cleaned)]
+    return cleaned
 
 
 def local_date_label(created_at: str) -> str:
@@ -429,7 +438,7 @@ def save_note(
                     status, created_at, updated_at
                 ) VALUES (?, ?, ?, ?, 'active', ?, ?)
                 """,
-                (cleaned, cleaned, source_message_id, source_chat_id, now, now),
+                (_stored_note_body(body, cleaned), cleaned, source_message_id, source_chat_id, now, now),
             )
             conn.commit()
             row = conn.execute(
@@ -521,7 +530,7 @@ def update_note_body(
                 SET body = ?, body_norm = ?, updated_at = ?
                 WHERE id = ? AND status = 'active'
                 """,
-                (cleaned, cleaned, now, note_id),
+                (_stored_note_body(body, cleaned), cleaned, now, note_id),
             )
             if cur.rowcount != 1:
                 raise sqlite3.OperationalError("note_update_missing")

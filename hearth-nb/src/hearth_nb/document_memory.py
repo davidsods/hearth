@@ -8,15 +8,44 @@ import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import count
 from pathlib import Path
+from time import monotonic
 
+from hearth_nb.documents.draft import source_drafting_enabled
 from hearth_nb.documents.types import StoredDocument
+from hearth_nb.secret_redaction import redact_credentials
 from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
 logger = logging.getLogger(__name__)
 
 _STORES: dict[str, HearthDbStore] = {}
 _STORE_LOCK = threading.Lock()
+_UPLOAD_LOCK = threading.Lock()
+_UPLOADS: dict[tuple[Path, str, str], tuple[float, str, str, str]] = {}
+_UPLOAD_IDS = count(1)
+_UPLOAD_TIMER: threading.Timer | None = None
+_DRAFT_UPLOAD_TTL_S = 3600
+_DRAFT_UPLOAD_MAX = 64
+
+
+def prune_draft_uploads(*, clear: bool = False) -> None:
+    global _UPLOAD_TIMER
+    with _UPLOAD_LOCK:
+        if threading.current_thread() is _UPLOAD_TIMER:
+            _UPLOAD_TIMER = None
+        now = monotonic()
+        if clear or not source_drafting_enabled():
+            _UPLOADS.clear()
+            if _UPLOAD_TIMER:
+                _UPLOAD_TIMER.cancel()
+                _UPLOAD_TIMER = None
+        while _UPLOADS and next(iter(_UPLOADS.values()))[0] <= now:
+            del _UPLOADS[next(iter(_UPLOADS))]
+        if _UPLOADS and _UPLOAD_TIMER is None:
+            _UPLOAD_TIMER = threading.Timer(next(iter(_UPLOADS.values()))[0] - now, prune_draft_uploads)
+            _UPLOAD_TIMER.daemon = True
+            _UPLOAD_TIMER.start()
 
 
 @dataclass(frozen=True)
@@ -50,9 +79,17 @@ class HearthDbStore:
         if shared is not None:
             self._conn = shared.conn
             self._lock = shared.lock
-            return
-        self._conn = open_hearth_connection(self.path)
-        self._lock = threading.RLock()
+        else:
+            self._conn = open_hearth_connection(self.path)
+            self._lock = threading.RLock()
+        with self._lock:
+            if self._conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'draft_uploads'").fetchone():
+                secure_delete = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
+                self._conn.execute("PRAGMA secure_delete = ON")
+                try:
+                    self._conn.execute("DROP TABLE IF EXISTS draft_uploads")
+                finally:
+                    self._conn.execute(f"PRAGMA secure_delete = {secure_delete}")
 
     def upsert_thread_document(
         self,
@@ -118,6 +155,27 @@ class HearthDbStore:
                 ),
             )
             self._conn.commit()
+        with _UPLOAD_LOCK:
+            if source_drafting_enabled() and not file_key.startswith("localfile-"):
+                key = (self.path, str(chat_id), file_key)
+                name = redact_credentials(filename)
+                label = f'{json.dumps(name, ensure_ascii=False)} (upload {next(_UPLOAD_IDS)}, {updated[:19]} UTC)'
+                _UPLOADS.pop(key, None)
+                _UPLOADS[key] = (monotonic() + _DRAFT_UPLOAD_TTL_S, name, label,
+                                 redact_credentials("\n".join(segments)))
+                chat_keys = [k for k in _UPLOADS if k[:2] == key[:2]]
+                for old in chat_keys[:-20]:
+                    del _UPLOADS[old]
+                if len(_UPLOADS) > _DRAFT_UPLOAD_MAX:
+                    del _UPLOADS[next(iter(_UPLOADS))]
+        prune_draft_uploads()
+
+    def find_draft_uploads(self, chat_id: str, name: str) -> list[tuple[str, str]]:
+        prune_draft_uploads()
+        with _UPLOAD_LOCK:
+            return [(label, text) for (path, chat, _), (expiry, filename, label, text) in _UPLOADS.items()
+                    if (path, chat) == (self.path, str(chat_id)) and expiry > monotonic()
+                    and name.casefold() in (filename.casefold(), label.casefold())]
 
     def update_thread_document_window(self, chat_id: str, start: int, end: int) -> None:
         with self._lock:
@@ -332,3 +390,4 @@ def reset_document_memory_stores_for_tests() -> None:
     """Drop cached ``HearthDbStore`` wrappers after test teardown closes handles."""
     with _STORE_LOCK:
         _STORES.clear()
+    prune_draft_uploads(clear=True)
