@@ -35,7 +35,7 @@ def test_synthetic_briefing(case, tmp_path, monkeypatch):
         def unexpected_mail_read(**kwargs):
             pytest.fail("Mail read was called with the feature off")
 
-        monkeypatch.setattr(content, "list_recent_mail", unexpected_mail_read)
+        monkeypatch.setattr("hearth_nb.mail.runtime.list_recent_mail", unexpected_mail_read)
 
     body = asyncio.run(run_briefing_fixture(tmp_path, "42", meta["briefing_eval_fixture"]))
     expected = case["evaluators"][0]["HearthBehaviorCheck"]
@@ -52,7 +52,7 @@ def test_sources_can_fail_independently_on_dst_day(tmp_path, monkeypatch):
     def fail_mail(**kwargs):
         raise RuntimeError("Synthetic exception with data")
 
-    monkeypatch.setattr(content, "list_recent_mail", fail_mail)
+    monkeypatch.setattr("hearth_nb.mail.runtime.list_recent_mail", fail_mail)
     body = asyncio.run(run_briefing_fixture(tmp_path, "42", {
         "now": "2026-11-01T07:30:00-08:00",
         "timezone": "America/Los_Angeles",
