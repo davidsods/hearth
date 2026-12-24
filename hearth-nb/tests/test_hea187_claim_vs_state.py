@@ -97,14 +97,16 @@ def test_positive_set_cancel_update_complete(tmp_path: Path) -> None:
     data = tmp_path / "data"
     conn = _hearth_db_conn(data)
     conn.execute(
-        "INSERT INTO reminders VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO reminders (id, source_message_id, chat_id, text, due_at_utc, tz, status, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
         ("r1", "s1", "c1", "dentist", "2026-12-07T17:00:00+00:00", "UTC", "pending", "t0"),
     )
     conn.commit()
     before = snapshot_hearth_state(data)
 
     conn.execute(
-        "INSERT INTO reminders VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO reminders (id, source_message_id, chat_id, text, due_at_utc, tz, status, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
         ("r2", "s2", "c1", "call mom", "2026-12-08T17:00:00+00:00", "UTC", "pending", "t1"),
     )
     conn.commit()
