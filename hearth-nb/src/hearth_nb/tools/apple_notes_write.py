@@ -247,6 +247,11 @@ def undo_notes_append(inverse: dict[str, Any]) -> bool | None:
 
 
 def register_notes_write_executor(gate: ApprovalGate, *, data_dir: Path | None = None) -> None:
+    if data_dir is None:
+        data_dir = getattr(gate, "_notes_write_data_dir", None)
+    else:
+        gate._notes_write_data_dir = data_dir
+
     def execute(plan: dict[str, Any]) -> str:
         if not flag_env_value(FLAG) or scheduled_run_active() or (plan.get("organize") and not edit.enabled()):
             return "Apple Notes writes are unavailable in this turn."
@@ -305,7 +310,7 @@ async def request_notes_write(
             plan = await to_thread_with_context(
                 edit.plan, request, _bridge, gate._approval_store_for(APPLE_NOTES_WRITE_ACTION), str(chat_id), user_id,
             )
-            return _request_approval(plan, _checked_summary(plan), gate, chat_id, user_id, photo_save=photo_save)
+            return _request_approval(plan, _checked_summary(plan), gate, chat_id, user_id, data_dir=data_dir, photo_save=photo_save)
         rows = (await to_thread_with_context(_bridge, {key: value for key, value in request.items() if key != "body"}))["rows"]
         if not rows:
             return "I couldn't find that Apple Notes folder or note."

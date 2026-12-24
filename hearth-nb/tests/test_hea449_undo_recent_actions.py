@@ -315,3 +315,20 @@ def test_unverified_notes_undo_keeps_journal_entry(synthetic, monkeypatch):
     assert undo(36) == "I couldn't verify the Apple Notes undo."
     assert journal_store().newest_open(CHAT_ID) == entry
     assert undo(36) == "I couldn't verify the Apple Notes undo."
+
+
+def test_interleaved_notes_edit_and_unscoped_registration_preserve_undo(synthetic, monkeypatch):
+    import re
+    from hearth_nb.channels import telegram_approvals
+    settings = synthetic
+    monkeypatch.setenv("HEARTH_NB_APPLE_NOTES_EDIT_ENABLED", "1")
+    assert say(settings, "Take a note: Keep notebook entry") == "Saved that note."
+    prompt = say(settings, 'Append to Apple note "Log" in "Trips": Synthetic addition')
+    approval_id = re.search(r"yes:([A-Za-z0-9_-]+)", prompt).group(1)
+    # Interleave an Apple Notes rename request from another chat and an unscoped registration (data_dir=None).
+    rename_prompt = asyncio.run(chat('Rename Apple note "Log" in "Work" to "Log Renamed"', settings=settings, chat_id="other-chat", user_id="synthetic-user"))
+    assert "yes:" in rename_prompt
+    apple_notes_write.register_notes_write_executor(telegram_approvals.approval_gate_for(settings))
+    assert say(settings, f"yes:{approval_id}") == "Appended to the Apple note."
+    assert undo(38) == "Undid: Apple Notes append for 'Log'."
+    assert note_row(settings)["body"] == "Keep notebook entry"

@@ -226,7 +226,7 @@ async def _propose(gate: ApprovalGate, ctx: TurnContext, request: dict[str, str 
         title, _, body = ocr.partition("\n")
         return await request_notes_write(
             {"operation": "create", "title": title.strip(), "body": body, "folder": ""},
-            gate=gate, chat_id=ctx.chat_id, user_id=ctx.user_id, photo_save=True,
+            gate=gate, chat_id=ctx.chat_id, user_id=ctx.user_id, data_dir=ctx.settings.data_dir, photo_save=True,
         )
     lines = [line.strip() for line in ocr.splitlines() if line.strip()]
     if name := request.get("list_name"):
