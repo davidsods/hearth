@@ -25,14 +25,14 @@ ADDRESS = "Landlord@example.com"
 
 
 @pytest.fixture
-def scenario(monkeypatch, tmp_path):
+def scenario(monkeypatch, tmp_path, request):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_NB_CONTACTS_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
     monkeypatch.setenv("HEARTH_NB_SEND_ALLOWED_RECIPIENTS", f"{NUMBER},{ADDRESS}")
-    monkeypatch.setenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", getattr(request, "param", "1"))
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
     monkeypatch.setenv(FLAG, "1")
@@ -115,8 +115,6 @@ def test_new_request_cancels_old_draft_and_requires_its_own_bound_yes(scenario):
     turn(TEXT)
     old = gate.get_pending(CHAT)
     assert old is not None
-    turn(EMAIL, user_id="another-sender")
-    assert gate.get_pending(CHAT).action_id == old.action_id
     reply = turn(EMAIL)
     new = gate.get_pending(CHAT)
     assert new is not None and new.action_id != old.action_id
