@@ -72,6 +72,18 @@ def _due_ms(event: date, lead: int, tz: ZoneInfo) -> int:
     return int(due.timestamp() * 1000)
 
 
+def list_upcoming_dates(
+    db: HearthDbHandle, chat_id: str, today: date, *, kind: str | None = None,
+) -> list[tuple[date, str, str]]:
+    with db.lock:
+        rows = db.conn.execute(
+            "SELECT name, kind, day FROM important_dates WHERE chat_id=?", (chat_id,),
+        ).fetchall()
+    items = sorted((_occurrence(day, today), name, stored_kind)
+                   for name, stored_kind, day in rows if kind is None or kind == stored_kind)
+    return [item for item in items if (item[0] - today).days <= 30]
+
+
 async def _from_contacts(name: str) -> str:
     if not nb_contacts_enabled():
         raise ValueError("Contacts lookup is disabled. Tell me the birthday to save it.")
@@ -108,17 +120,12 @@ async def reply(
         today = (now or datetime.now(timezone.utc)).astimezone(tz).date()
         db = get_hearth_db(data_dir)
         if listing:
-            with db.lock:
-                rows = db.conn.execute(
-                    "SELECT name, kind, day FROM important_dates WHERE chat_id=?", (chat_id,),
-                ).fetchall()
             category = (listing["singular"] or listing["plural"]).lower()
-            kind = {"birthdays": "birthday", "anniversaries": "anniversary"}.get(category, category)
-            items = sorted((_occurrence(day, today), name, stored_kind)
-                           for name, stored_kind, day in rows
-                           if kind in (stored_kind, "important dates"))
-            lines = [f"- {when:%b %d} · {name} ({category})" for when, name, category in items
-                     if (when - today).days <= 30]
+            kind = {
+                "important dates": None, "birthdays": "birthday", "anniversaries": "anniversary",
+            }.get(category, category)
+            items = list_upcoming_dates(db, chat_id, today, kind=kind)
+            lines = [f"- {when:%b %d} · {name} ({stored_kind})" for when, name, stored_kind in items]
             heading = "Upcoming in the next 30 days" if lines else "No saved dates in the next 30 days."
             return "\n".join([heading, *lines])
 

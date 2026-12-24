@@ -10,20 +10,27 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
+from math import ceil
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
+import httpx
+from nanobot.bus.delivery import ChannelNotReadyError
 from nanobot.cron.service import CronJobSkippedError, CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
+from telegram.error import NetworkError, RetryAfter
 
-from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.briefing.content import compose_briefing
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
-from hearth_nb.reminders.runtime import Reminder, SQLiteReminderStore, default_user_timezone
-from hearth_nb.reply_sanitize import sanitize_assistant_reply
+from hearth_nb.reminders.runtime import SQLiteReminderStore, default_user_timezone
+from hearth_nb.traces_cli import telegram_owner_chat_id
 
 _BRIEFING_JOB_ID = "hearth-briefing"
+_RETRY_JOB_ID = "hearth-briefing-retry"
+_RETRY_PENDING = "retry:"  # retry:<date>|<timezone>[;<prior_claim_date>][@<deadline_ms>]
 _LATE = timedelta(hours=2)
+_PRIVATE_TELEGRAM_CHAT_ID = re.compile(r"[1-9][0-9]*")
 _ACTIVE: BriefingService | None = None
 
 
@@ -61,37 +68,6 @@ def get_briefing_turn_context() -> BriefingTurnContext | None:
     return _TURN.get()
 
 
-def _reminders_due_today(store: SQLiteReminderStore, tz_name: str, ref: datetime) -> list[Reminder]:
-    tz = ZoneInfo(tz_name)
-    today = ref.astimezone(tz).date()
-    start = datetime.combine(today, dt_time.min, tzinfo=tz).astimezone(timezone.utc)
-    end = start + timedelta(days=1)
-    out: list[Reminder] = []
-    for row in store.list_pending():
-        due = datetime.fromisoformat(row.due_at_utc.replace("Z", "+00:00"))
-        if due.tzinfo is None:
-            due = due.replace(tzinfo=timezone.utc)
-        if start <= due < end:
-            out.append(row)
-    return out
-
-
-def _compose_briefing(
-    *,
-    tz_name: str,
-    reference_utc: datetime,
-    reminder_store: SQLiteReminderStore | None,
-) -> str:
-    local = reference_utc.astimezone(ZoneInfo(tz_name))
-    lines = [f"Morning briefing — {local.strftime('%a %b %d, %Y')}"]
-    if reminder_store is not None:
-        due = _reminders_due_today(reminder_store, tz_name, reference_utc)
-        if due:
-            lines.extend(["", "Reminders today:"])
-            lines.extend(f"- {sanitize_document_text(r.text) or '[item]'}" for r in due)
-    return sanitize_assistant_reply("\n".join(lines))
-
-
 def _should_skip_fire(
     *,
     tz_name: str,
@@ -102,7 +78,7 @@ def _should_skip_fire(
 ) -> bool:
     tz = ZoneInfo(tz_name)
     now_local = datetime.fromtimestamp(now_ms / 1000, tz=tz)
-    if last_fired_local_date == now_local.date().isoformat():
+    if last_fired_local_date and now_local.date().isoformat() <= last_fired_local_date:
         return True
     sched = datetime.combine(now_local.date(), dt_time(hour=hour, minute=minute), tzinfo=tz)
     return now_ms > int(sched.timestamp() * 1000) + int(_LATE.total_seconds() * 1000)
@@ -162,22 +138,27 @@ class SQLiteBriefingStore:
             self._c.commit()
         return self.get() or sched
 
-    def mark_fired_today(self, date_key: str) -> None:
-        row = self.get()
-        if row is None:
-            return
-        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        self.upsert(
-            BriefingSchedule(
-                chat_id=row.chat_id,
-                hour=row.hour,
-                minute=row.minute,
-                tz=row.tz,
-                enabled=row.enabled,
-                last_fired_local_date=date_key,
-                updated_at=now,
-            )
-        )
+    def claim_delivery(self, sched: BriefingSchedule, date_key: str) -> bool:
+        """Persist the send attempt before delivery so a restart cannot replay it."""
+        with self._lock, self._c:
+            if self.get() != sched:
+                return False
+            return self._c.execute(
+                "UPDATE briefing_schedule SET last_fired_local_date=? "
+                "WHERE chat_id=? AND enabled=1 AND hour=? AND minute=? AND tz=? "
+                "AND updated_at=? AND last_fired_local_date IS ?",
+                (date_key, sched.chat_id, sched.hour, sched.minute, sched.tz,
+                 sched.updated_at, sched.last_fired_local_date),
+            ).rowcount == 1
+
+    def release_delivery(self, chat_id: str, date_key: str, retry_key: str) -> bool:
+        """Replace a live claim even if the owner edited the schedule during delivery."""
+        with self._lock, self._c:
+            return self._c.execute(
+                "UPDATE briefing_schedule SET last_fired_local_date=? "
+                "WHERE chat_id=? AND enabled=1 AND last_fired_local_date=?",
+                (retry_key, chat_id, date_key),
+            ).rowcount == 1
 
     def disable(self, chat_id: str) -> None:
         row = self.get()
@@ -202,6 +183,7 @@ class BriefingService:
         self,
         data_dir: Path,
         *,
+        owner_chat_id: int | None = None,
         deliver: Callable[[str, str], Awaitable[None]] | None = None,
         now_ms: Callable[[], int] | None = None,
         reminder_store: SQLiteReminderStore | None = None,
@@ -209,6 +191,7 @@ class BriefingService:
         nb = data_dir / "nb"
         nb.mkdir(parents=True, exist_ok=True)
         self.data_dir = data_dir
+        self._owner_chat_id = str(owner_chat_id) if owner_chat_id is not None else None
         get_hearth_db(data_dir)
         self.store = SQLiteBriefingStore(resolve_hearth_db_path(data_dir))
         self._reminders = reminder_store
@@ -258,12 +241,39 @@ class BriefingService:
                 updated_at_ms=now,
             )
         )
+        if (state := sched.last_fired_local_date or "").startswith(_RETRY_PENDING):
+            self._register_retry(sched.chat_id, state)
+
+    def _register_retry(self, chat_id: str, retry_key: str) -> None:
+        _, _, retry_at = retry_key.partition("@")
+        schedule = CronSchedule(kind="at", at_ms=int(retry_at)) if retry_at else CronSchedule(kind="every", every_ms=60_000)
+        job = CronJob(
+            id=_RETRY_JOB_ID, name="Retry morning briefing", schedule=schedule,
+            payload=CronPayload(kind="system_event", message=retry_key, origin_chat_id=chat_id),
+        )
+        if self._cron.register_system_job(job).state.next_run_at_ms is None:  # Wake on the next tick if already due.
+            job.schedule = CronSchedule(kind="every", every_ms=1)
+            self._cron.register_system_job(job)
 
     async def configure(self, *, chat_id: str, hour: int, minute: int, tz: str | None = None) -> str:
+        if not _PRIVATE_TELEGRAM_CHAT_ID.fullmatch(str(chat_id)):
+            return "Set up your morning briefing in a private chat with Hearth."
+        if str(chat_id) != self._owner_chat_id:
+            return "Only the Hearth owner can set up the morning briefing."
         tz_name = (tz or default_user_timezone()).strip()
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        sched = BriefingSchedule(str(chat_id), hour, minute, tz_name, True, None, now)
+        prev = self.store.get()
+        last_fired = prev.last_fired_local_date if prev and prev.chat_id == str(chat_id) else None
+        if prev and last_fired and last_fired.startswith(_RETRY_PENDING):
+            state, sep, deadline = last_fired.partition("@")
+            if not prev.enabled:
+                last_fired = state.partition(";")[2] or None
+            elif "|" not in state:  # Preserve the timezone of an older retry key.
+                last_fired = f"{state}|{prev.tz}{sep}{deadline}"
+        sched = BriefingSchedule(str(chat_id), hour, minute, tz_name, True, last_fired, now)
         self.store.upsert(sched)
+        if not (last_fired or "").startswith(_RETRY_PENDING):
+            self._cron.remove_system_job(_RETRY_JOB_ID)
         self._register_cron(sched)
         label = datetime.now(ZoneInfo(tz_name)).replace(hour=hour, minute=minute, second=0, microsecond=0)
         return f"I'll send your morning briefing around {label.strftime('%I:%M %p').lstrip('0')} ({tz_name}) in this chat."
@@ -276,34 +286,87 @@ class BriefingService:
             return "Only the chat that set the briefing can stop it."
         self.store.disable(chat_id)
         self._cron.enable_job(_BRIEFING_JOB_ID, False)
+        self._cron.remove_system_job(_RETRY_JOB_ID)
         return "Morning briefing stopped."
 
     async def _on_job(self, job: CronJob) -> None:
-        if job.id != _BRIEFING_JOB_ID:
+        if job.id not in {_BRIEFING_JOB_ID, _RETRY_JOB_ID}:
             raise CronJobSkippedError("skip")
+        try:
+            await self._send_due(job)
+        except ChannelNotReadyError:
+            raise CronJobSkippedError("delivery_not_ready") from None
+        finally:
+            if job.id == _RETRY_JOB_ID and self._cron.get_job(job.id) is job:
+                self._cron.remove_system_job(_RETRY_JOB_ID)
+
+    async def _send_due(self, job: CronJob) -> None:
         sched = self.store.get()
         if sched is None or not sched.enabled:
             raise CronJobSkippedError("off")
+        if not _PRIVATE_TELEGRAM_CHAT_ID.fullmatch(sched.chat_id):
+            raise CronJobSkippedError("not_private")
+        if sched.chat_id != self._owner_chat_id:
+            raise CronJobSkippedError("not_owner")
         now_ms = self._now_ms()
-        tz = ZoneInfo(sched.tz)
-        today_key = datetime.fromtimestamp(now_ms / 1000, tz=tz).date().isoformat()
-        if _should_skip_fire(
+        local = datetime.fromtimestamp(now_ms / 1000, tz=ZoneInfo(sched.tz))
+        state, _, retry_at = (sched.last_fired_local_date or "").partition("@")
+        deadline_ms = int(retry_at) if retry_at else None
+        retry_state, _, prior_claim = state.partition(";")
+        pending = retry_state.startswith(_RETRY_PENDING)
+        last_fired = prior_claim if pending else state
+        if pending and deadline_ms is not None and now_ms < deadline_ms:
+            if job.id == _RETRY_JOB_ID or self._cron.get_job(_RETRY_JOB_ID) is None:
+                self._register_retry(sched.chat_id, f"{state}@{retry_at}")
+            raise ChannelNotReadyError("Telegram retry delay has not elapsed")
+        retry_day, _, retry_tz = retry_state.removeprefix(_RETRY_PENDING).partition("|")
+        retry_ms = deadline_ms if deadline_ms is not None and now_ms - deadline_ms <= 1_000 else now_ms
+        retry_local = datetime.fromtimestamp(retry_ms / 1000, ZoneInfo(retry_tz or sched.tz)) if pending else local
+        retry_due = pending and retry_day == retry_local.date().isoformat()
+        retry_matches = (job.payload.origin_chat_id, job.payload.message) == (sched.chat_id, sched.last_fired_local_date)
+        if job.id == _RETRY_JOB_ID and not (retry_due and retry_matches):
+            raise CronJobSkippedError("retry_expired")
+        if job.id == _BRIEFING_JOB_ID and (retry_due or _should_skip_fire(
             tz_name=sched.tz,
             hour=sched.hour,
             minute=sched.minute,
             now_ms=now_ms,
-            last_fired_local_date=sched.last_fired_local_date,
-        ):
-            self.store.mark_fired_today(today_key)
+            last_fired_local_date=last_fired,
+        )):
             raise CronJobSkippedError("late_or_done")
-        body = _compose_briefing(
-            tz_name=sched.tz,
-            reference_utc=datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc),
-            reminder_store=self._reminder_store(),
+        if self._deliver is None:
+            raise CronJobSkippedError("no_delivery")
+        body = await compose_briefing(
+            data_dir=self.data_dir, chat_id=sched.chat_id, local=retry_local if retry_due else local,
+            reminder_store=self._reminder_store,
         )
-        if self._deliver:
+        claim_day = retry_day if retry_due else local.date().isoformat()
+        if not self.store.claim_delivery(sched, claim_day):
+            raise CronJobSkippedError("schedule_changed_or_done")
+        try:
             await self._deliver(sched.chat_id, body)
-        self.store.mark_fired_today(today_key)
+        except (ChannelNotReadyError, NetworkError, RetryAfter) as exc:
+            if isinstance(exc, NetworkError) and not isinstance(
+                exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout),
+            ):
+                raise
+            retry_key = f"{_RETRY_PENDING}{claim_day}|{retry_local.tzinfo if retry_due else sched.tz}"
+            retry_key += f";{last_fired}" if last_fired else ""
+            if isinstance(exc, RetryAfter):
+                delay = exc.retry_after
+                seconds = delay.total_seconds() if isinstance(delay, timedelta) else delay
+                retry_key += f"@{self._now_ms() + ceil(seconds * 1_000)}"
+            if self.store.release_delivery(sched.chat_id, claim_day, retry_key):
+                self._register_retry(sched.chat_id, retry_key)
+            raise ChannelNotReadyError("Briefing was not submitted") from None
+
+
+async def send_telegram_briefing(channel: Any, chat_id: str, body: str) -> None:
+    app = await channel._wait_for_app()
+    if app is None:
+        raise ChannelNotReadyError("Telegram bot not running")
+    # A timeout may mean Telegram already accepted the briefing.
+    await app.bot.send_message(chat_id=int(chat_id), text=body)
 
 
 async def stop_briefing_cron() -> None:
@@ -319,7 +382,7 @@ def get_briefing_service(settings: Any, *, reminder_service: Any | None = None) 
         return None
     if _ACTIVE is None:
         store = reminder_service.store if reminder_service is not None else None
-        _ACTIVE = BriefingService(settings.data_dir, reminder_store=store)
+        _ACTIVE = BriefingService(settings.data_dir, owner_chat_id=telegram_owner_chat_id(settings), reminder_store=store)
     return _ACTIVE
 
 

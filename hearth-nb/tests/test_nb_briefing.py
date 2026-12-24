@@ -22,7 +22,10 @@ from hearth_nb.reminders.runtime import ParsedDue, Reminder, SQLiteReminderStore
 
 
 @pytest.fixture(autouse=True)
-def _reset() -> None:
+def _reset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "nb" / "hearth.db"))
+    for source in ("CALENDAR_READ", "GOOGLE_CONNECT", "IMPORTANT_DATES", "MAIL_READ", "REMINDERS"):
+        monkeypatch.setenv(f"HEARTH_NB_{source}_ENABLED", "0")
     reset_briefing_service_for_tests()
     yield
     reset_briefing_service_for_tests()
@@ -45,6 +48,7 @@ def test_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 async def _tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_TELEGRAM_ALLOWED_CHAT_IDS", "42,43")
     from hearth_nb.briefing.runtime import BriefingTurnContext, set_briefing_turn_context
     from hearth_nb.tools.briefing import briefing_tools
 
@@ -64,6 +68,7 @@ def test_fire_persistence_late_dst(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 async def _fire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
     tz = "America/Los_Angeles"
     base = datetime(2026, 3, 10, 7, 30, tzinfo=ZoneInfo(tz))
     clock = {"t": base.astimezone(timezone.utc)}
@@ -80,7 +85,10 @@ async def _fire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async def deliver(_c: str, b: str) -> None:
         sent.append(b)
 
-    svc = BriefingService(tmp_path, deliver=deliver, now_ms=lambda: int(clock["t"].timestamp() * 1000), reminder_store=store)
+    svc = BriefingService(
+        tmp_path, owner_chat_id=9, deliver=deliver,
+        now_ms=lambda: int(clock["t"].timestamp() * 1000), reminder_store=store,
+    )
     await svc.start()
     await svc.configure(chat_id="9", hour=7, minute=30, tz=tz)
     job = next(j for j in svc._cron.list_jobs() if j.id == "hearth-briefing")
@@ -88,7 +96,10 @@ async def _fire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert sent and "stretch" in sent[0]
     await svc.stop()
     sent.clear()
-    svc2 = BriefingService(tmp_path, deliver=deliver, now_ms=lambda: int(clock["t"].timestamp() * 1000), reminder_store=store)
+    svc2 = BriefingService(
+        tmp_path, owner_chat_id=9, deliver=deliver,
+        now_ms=lambda: int(clock["t"].timestamp() * 1000), reminder_store=store,
+    )
     await svc2.start()
     await svc2._cron.run_job(job.id, force=True)
     assert not sent

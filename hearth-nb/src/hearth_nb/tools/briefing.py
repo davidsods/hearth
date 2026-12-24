@@ -41,8 +41,11 @@ class _T(Tool):
 
 
 def _svc():
+    from hearth_nb.app import _parse_allowed_chat_ids
+
     class _S:
         data_dir = Path(os.environ["HEARTH_DATA_DIR"]).expanduser()
+        telegram_allowed_chat_ids = _parse_allowed_chat_ids()
 
     service = get_briefing_service(_S())
     if service is None:

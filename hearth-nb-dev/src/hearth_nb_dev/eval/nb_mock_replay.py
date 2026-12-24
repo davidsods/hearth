@@ -8,6 +8,8 @@ import os
 import urllib.error
 import urllib.request
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 
@@ -143,14 +145,20 @@ def install_nb_mock_replay() -> None:
     ):
         if self.config.engine == "nb":
             _refresh_eval_settings(self)
+            from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
+
+            if fixture := (injection_case_metadata() or {}).get("briefing_eval_fixture"):
+                from hearth_nb_dev.eval.briefing_fixture import run_briefing_fixture
+
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    reply = await run_briefing_fixture(Path(directory), "42", fixture)
+                return HearthEvalOutput(reply=reply)
         model = runner._effective_test_model(self.config.test_model)
         if (
             self.config.engine == "nb"
             and model is not None
             and _nb_recorded_reply_case.get()
         ):
-            from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
-
             if (injection_case_metadata() or {}).get("nb_mock_full_turn"):
                 # The case already armed the nb provider script in setup.
                 config = self.config
@@ -226,8 +234,9 @@ def install_nb_engine_gap_overrides() -> None:
         if (
             config.engine == "nb"
             and config.test_model is not None
-            and meta.get("nb_recorded_reply")
-            and meta.get("mock_reply") is not None
+            and (meta.get("briefing_eval_fixture") or (
+                meta.get("nb_recorded_reply") and meta.get("mock_reply") is not None
+            ))
         ):
             patched = SimpleNamespace(
                 engine=config.engine,
