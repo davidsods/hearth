@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from calendar import day_name
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unicodedata import category
@@ -11,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from hearth_nb.approvals import ImpactTag
 from hearth_nb.approvals_store import PHOTO_LIST_ADD_ACTION
-from hearth_nb.calendar_read import _RE_NAMED_MONTH_DAY
+from hearth_nb.calendar_read import _RE_NAMED_MONTH_DAY, _WD
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.lists.deadlines import _day, _format_due, _when, mask_list_quotes, parse_request
 from hearth_nb.lists.runtime import get_lists_store, list_deadlines_enabled, nb_lists_enabled
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from hearth_nb.turn.protocol import HandlerResult
 
 FLAG = "HEARTH_NB_PHOTO_SAVE_ENABLED"
+SCHEDULE_FOLLOWUP_FLAG = "HEARTH_NB_PHOTO_SAVE_SCHEDULE_FOLLOWUP_ENABLED"
 _REFERENCE = r"(?:this|that|these|those|it)(?:\s+(?:photo|image|picture|items))?"
 _DEADLINE = r"(?:by|due(?:\s+(?:on|by))?)\s+"
 _REQUEST = re.compile(
@@ -46,9 +48,25 @@ _DAY = r"(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sa
 _CLOCK = r"(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?\s*[ap]\.?m\.?|(?:[01][0-9]|2[0-3]):[0-5][0-9]|noon|midnight)"
 _EXTRA_TIME = re.compile(rf"\b(?:{_CLOCK}|(?:at|or|{_DAY})\s+\d+)\b", re.I)
 _SESSION = re.compile(r"\bsessions?\b", re.I)
+_SESSION_LABEL = re.compile(r"^session\s*:\s*", re.I)
+_PRINTED_WEEKDAY = r"\b(?:" + "|".join(_WD) + r")\b"
+_PARENTHESIZED_WEEKDAY = rf"\(\s*(?P<parenthesized>{_PRINTED_WEEKDAY})\.?\s*\)"
+_WEEKDAY_BEFORE_DATE = re.compile(
+    rf"(?:(?P<plain>{_PRINTED_WEEKDAY})|{_PARENTHESIZED_WEEKDAY})[\s.,:;!?·–—-]*$", re.I,
+)
+_WEEKDAY_AFTER_DATE = re.compile(
+    rf"^(?:[\s,]+(?P<plain>{_PRINTED_WEEKDAY})\.?|[\s,]*{_PARENTHESIZED_WEEKDAY})",
+    re.I,
+)
+_WEEKDAY_AT_END = re.compile(
+    rf"(?:[\s,]*{_PARENTHESIZED_WEEKDAY}[.!?]*|[\s.,:;·–—-]*(?P<plain>{_PRINTED_WEEKDAY})[.,:;!?]*)$",
+    re.I,
+)
+_SCHEDULE_TIME = re.compile(
+    rf"[\s,·]+(?:at\s+)?(?P<start>{_CLOCK})(?:\s*(?:[-–—]|to)\s*(?P<end>{_CLOCK}))?", re.I,
+)
 _WHEN = re.compile(
-    rf"(?:on\s+|{_DEADLINE})?(?P<date>{_DATE}|today|tomorrow|{_DAY})(?:[\s,·]+(?:at\s+)?)"
-    rf"(?P<start>{_CLOCK})(?:\s*(?:[-–—]|to)\s*(?P<end>{_CLOCK}))?",
+    rf"(?:on\s+|{_DEADLINE})?(?P<date>{_DATE}|today|tomorrow|{_DAY}){_SCHEDULE_TIME.pattern}",
     re.I,
 )
 _VENUE = re.compile(r"^(?:location|venue|where):\s*(.+)$", re.I)
@@ -82,14 +100,91 @@ def photo_save_key(chat_id: str, sender_id: str) -> str:
     return f"photo-save:{(chat_id, sender_id)!r}"
 
 
-def _schedule(lines: list[str], schedule: str | None) -> dict[str, str] | str:
+def _weekday_conflict(weekday: str, date_text: str, now: datetime) -> str | None:
+    # Numeric slash dates are already ambiguous to the photo parser.
+    if not (re.fullmatch(_DATE, date_text, re.I) or _RE_NAMED_MONTH_DAY.fullmatch(date_text)):
+        return None
+    try:
+        day = _day(date_text, now)
+    except (ValueError, OverflowError):
+        return None
+    printed_weekday = _WD[weekday.lower()]
+    if printed_weekday == day.weekday():
+        return None
+    return (
+        f"The photo says {day_name[printed_weekday]}, but {day:%B} {day.day}, {day.year} "
+        f"falls on {day_name[day.weekday()]}. Which date should I use? "
+        "Include the intended date and time in your calendar request."
+    )
+
+
+def _schedule(lines: list[str], schedule: str | None, *, calendar: bool) -> dict[str, str] | str:
     from hearth_nb.calendar_write import _default_tz, _parse_clock
+
+    followup = calendar and os.environ.get(SCHEDULE_FOLLOWUP_FLAG, "").strip().lower() in {"1", "true", "yes", "on"}
+    session_label_index = None
+    if followup:
+        labels = [index for index, line in enumerate(lines) if _SESSION_LABEL.match(line)]
+        if len(labels) > 1 and not schedule:
+            return _DATE_QUESTION
+        if len(labels) == 1:
+            lines = lines.copy()
+            session_label_index = labels[0]
+            lines[session_label_index] = _SESSION_LABEL.sub("", lines[session_label_index])
+            if not lines[session_label_index]:
+                lines.pop(session_label_index)
+                session_label_index = None
+            if not lines:
+                return _DATE_QUESTION
+
+    now = None
     dates = [(index, match) for index, line in enumerate(lines) for match in _DATE_CUE.finditer(line)]
     title = lines[0]
     location = next((m[1] for line in lines if (m := _VENUE.fullmatch(line))), "")
     if dates:
         index, date_match = dates[0]
         prefix = lines[index][:date_match.start()]
+        suffix = lines[index][date_match.end():]
+        tail_start = index + 1
+        if followup and not schedule and len(dates) == 1:
+            weekdays = []
+            weekday_before = _WEEKDAY_BEFORE_DATE.search(prefix)
+            if weekday_before:
+                prefix = prefix[:weekday_before.start()]
+            elif index and prefix.strip(" ,:–—-").lower() in {"", "date", "when"}:
+                weekday_before = _WEEKDAY_BEFORE_DATE.fullmatch(lines[index - 1])
+            if weekday_before:
+                weekdays.append(weekday_before["plain"] or weekday_before["parenthesized"])
+            if weekday_after := _WEEKDAY_AFTER_DATE.match(suffix):
+                weekdays.append(weekday_after["plain"] or weekday_after["parenthesized"])
+                suffix = suffix[weekday_after.end():]
+            if weekday_at_end := _WEEKDAY_AT_END.search(suffix):
+                time_text = suffix[:weekday_at_end.start()]
+                if weekday_at_end["parenthesized"] or _SCHEDULE_TIME.fullmatch(time_text):
+                    weekdays.append(weekday_at_end["plain"] or weekday_at_end["parenthesized"])
+                    suffix = time_text
+            if tail_start < len(lines) and (weekday_next_line := _WEEKDAY_AT_END.fullmatch(lines[tail_start])):
+                weekdays.append(weekday_next_line["plain"] or weekday_next_line["parenthesized"])
+                tail_start += 1
+            elif tail_start < len(lines) and _DATE_CUE.fullmatch(date_match[0] + suffix):
+                next_line = lines[tail_start]
+                if weekday_next := _WEEKDAY_AT_END.search(next_line):
+                    next_time = next_line[:weekday_next.start()]
+                    if weekday_next["parenthesized"] or _SCHEDULE_TIME.fullmatch(" " + next_time):
+                        weekdays.append(weekday_next["plain"] or weekday_next["parenthesized"])
+                        suffix = (" " + next_time.strip()) if next_time.strip() else suffix
+                        tail_start += 1
+                elif _SCHEDULE_TIME.fullmatch(" " + next_line):
+                    suffix = " " + next_line.strip()
+                    tail_start += 1
+                    if tail_start < len(lines) and (weekday_after_time := _WEEKDAY_AT_END.fullmatch(lines[tail_start])):
+                        weekdays.append(weekday_after_time["plain"] or weekday_after_time["parenthesized"])
+                        tail_start += 1
+            if weekdays:
+                now = datetime.now(_default_tz(default_user_timezone()))
+                for weekday in weekdays:
+                    if conflict := _weekday_conflict(weekday, date_match[0], now):
+                        return conflict
         heading = re.sub(rf"^{_DAY}[,.]?\s+", "", prefix, flags=re.I).strip(" ,:–—-")
         title = heading if heading and heading.lower() not in {"date", "when"} else (title if index else "")
     if "?" in title or not any(char.isalpha() for char in title):
@@ -97,18 +192,20 @@ def _schedule(lines: list[str], schedule: str | None) -> dict[str, str] | str:
     if not schedule:
         if len(dates) != 1:
             return _DATE_QUESTION
-        schedule = lines[index][date_match.start():]
-        tail = lines[index + 1:]
-        if tail and _DATE_CUE.fullmatch(schedule):
-            schedule += " " + tail[0]
-            tail = tail[1:]
-        if any(_EXTRA_TIME.search(line) for line in [*lines[:index], prefix, *tail]) or any(
-            _SESSION.search(line) for line in [*lines[1:index], *tail] if not _VENUE.match(line)
+        schedule = date_match[0] + suffix
+        if tail_start < len(lines) and _DATE_CUE.fullmatch(schedule):
+            schedule += " " + lines[tail_start]
+            tail_start += 1
+        if any(_EXTRA_TIME.search(line) for line in [*lines[:index], prefix, *lines[tail_start:]]) or any(
+            _SESSION.search(line) for line_index, line in enumerate(lines)
+            if (0 < line_index < index or line_index >= tail_start)
+            and line_index != session_label_index and not _VENUE.match(line)
         ):
             return _DATE_QUESTION
     if not (when := _WHEN.fullmatch(schedule.rstrip(".!?"))):
         return _DATE_QUESTION
-    now = datetime.now(_default_tz(default_user_timezone()))
+    if now is None:
+        now = datetime.now(_default_tz(default_user_timezone()))
     try:
         day = _day(when["date"], now)
     except ValueError:
@@ -231,7 +328,7 @@ async def _propose(gate: ApprovalGate, ctx: TurnContext, request: dict[str, str 
     lines = [line.strip() for line in ocr.splitlines() if line.strip()]
     if name := request.get("list_name"):
         return _propose_list(gate, ctx, name, lines, request["when"])
-    fields = _schedule(lines, request["when"])
+    fields = _schedule(lines, request["when"], calendar=bool(request.get("calendar")))
     if isinstance(fields, str):
         return fields
     propose_schedule = _propose_calendar if request.get("calendar") else _propose_reminder
