@@ -1,0 +1,47 @@
+name: hea461-calendar-free-time-parser-edges
+cases:
+  - name: purpose-after-duration-allows-afternoon
+    inputs: {prompt: "When am I free 2099-06-04 for 90 minutes of morning planning?"}
+    metadata: &read
+      source: HEA-461
+      flag: HEARTH_NB_CALENDAR_FREE_TIME_ENABLED
+      HEARTH_NB_GOOGLE_CONNECT_ENABLED: "0"
+      HEARTH_NB_CALENDAR_WRITE_ENABLED: "0"
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Missing the deterministic availability handler."
+      calendar_eval_events:
+        - {title: Synthetic morning block, start_iso: "2099-06-04T09:00:00", end_iso: "2099-06-04T12:00:00"}
+        - {title: Synthetic afternoon block, start_iso: "2099-06-04T13:30:00", end_iso: "2099-06-04T17:00:00"}
+    evaluators:
+      - &readonly {ExpectedToolsCheck: {expected_tools: [list_calendar_events]}}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["90 minutes", "Thu Jun 4, 12:00 PM–1:30 PM"]
+          forbid_substrings: ["no free slots", "Synthetic morning block", "yes:"]
+  - name: explicit-morning-still-limits-the-window
+    inputs: {prompt: "When am I free 2099-06-04 morning for 90 minutes?"}
+    metadata: *read
+    evaluators:
+      - *readonly
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["no free slots", "in the morning"]
+          forbid_substrings: ["12:00 PM", "Synthetic morning block", "yes:"]
+  - name: next-weekend-retains-the-requested-clock
+    inputs: {prompt: "When am I free next weekend at 15:00?"}
+    metadata:
+      <<: *read
+      calendar_eval_availability_now: "2026-06-01T08:00:00-04:00"
+      calendar_eval_events:
+        - {title: Synthetic early block, start_iso: "2026-06-01T09:00:00", end_iso: "2026-06-01T10:00:00"}
+    evaluators:
+      - *readonly
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            Free windows:
+            • Sat Jun 13, 3:00 PM–4:00 PM
+            • Sun Jun 14, 3:00 PM–4:00 PM

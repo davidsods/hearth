@@ -46,10 +46,10 @@ _REQUEST = re.compile(
     re.I,
 )
 _LENGTH = re.compile(_DURATION, re.I)
-_THIS_WEEKEND = re.compile(r"\bthis\s+weekend\b", re.I)
+_WEEKEND = re.compile(r"\b(this|next)\s+weekend\b", re.I)
 _DAY = re.compile(
     r"\b(?P<day_after_tomorrow>(?:the\s+)?day\s+after\s+tomorrow)\b|"
-    rf"{_THIS_WEEKEND.pattern}|"
+    rf"{_WEEKEND.pattern}|"
     r"\b(?:today|tomorrow|tonight|(?:next\s+|this\s+)?(?:" + "|".join(_WD) + r"))\b|"
     + "|".join(p.pattern for p in (
         _RE_NEXT_WEEK, _RE_THIS_WEEK, _RE_NEXT_MONTH, _RE_NAMED_MONTH_DAY, _RE_SLASH_DATE, _RE_THE_ORDINAL,
@@ -59,16 +59,24 @@ _DAY = re.compile(
 )
 _PARTS = {"morning": (0, 12), "afternoon": (12, 17), "evening": (17, 21), "night": (21, 24)}
 _PART = re.compile(r"\b(" + "|".join(_PARTS) + r")\b", re.I)
+_POLITE = r"(?:please|if\s+(?:possible|you\s+(?:can|could)))"
+_OF_THE_PART = re.compile(
+    rf"the\s+{_PART.pattern}(?=\s*(?:[,.!?]|$)|\s+(?:(?:on|at|{_POLITE})\b|{_DAY.pattern}))",
+    re.I,
+)
 _EXPLICIT_PART = re.compile(rf"\b(?:in|during)\s+the\s+{_PART.pattern}", re.I)
 _CLOCK_24 = re.compile(r"(?<![\w:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w:])")
 _EXPLICIT_TIMING = re.compile(rf"{_EXPLICIT_PART.pattern}|{_RE_CLOCK_AT.pattern}|\bat\s+{_CLOCK_24.pattern}", re.I)
+_WEEKEND_TIMING_END = re.compile(
+    rf"(?:\s+{_PART.pattern})?(?=\s*(?:[,.!?]|$)|\s+(?:{_POLITE}\b|{_EXPLICIT_TIMING.pattern}))", re.I,
+)
 # A part of day starts the timing phrase when it is explicit, leads into a date, or ends the request.
 _TIMING = re.compile(
-    rf"(?:{_PART.pattern}(?:\s*,\s*|\s+)(?:(?:on|of)\s+)?)?(?:{_DAY.pattern})"
+    rf"(?:\bon\s+)?(?:{_PART.pattern}(?:\s*,\s*|\s+)(?:(?:on|of)\s+)?)?(?:{_DAY.pattern})"
     rf"|{_EXPLICIT_TIMING.pattern}|{_PART.pattern}(?=(?:[\s,]+(?:please|if possible))?[\s,.!?]*$)", re.I,
 )
 _WEEKDAY = re.compile(r"\b(?:" + "|".join(_WD) + r")\b", re.I)
-_FOR = re.compile(r"\s+for\s+", re.I)
+_PURPOSE_START = re.compile(rf"\s+for\s+|{_DURATION}(?P<of>\s+of\s+)", re.I)
 _HOURS = r"(?P<{side}_hour>\d{{1,2}})(?::(?P<{side}_minute>[0-5]\d))?\s*(?P<{side}_period>am|pm)?"
 _WORKING_HOURS = re.compile(
     rf"(?:from\s+)?{_HOURS.format(side='start')}\s*(?:[-–—]|to)\s*{_HOURS.format(side='end')}", re.I
@@ -96,8 +104,9 @@ class AvailabilityRequest:
         return part[1].lower() if part else None
 
     @property
-    def is_this_weekend(self) -> bool:
-        return _THIS_WEEKEND.search(self.when) is not None
+    def weekend(self) -> str | None:
+        match = _WEEKEND.search(self.when)
+        return f"{match[1].lower()} weekend" if match else None
 
 
 def _duration_number(amount: str) -> Fraction:
@@ -114,12 +123,21 @@ def availability_request(text: str) -> AvailabilityRequest | None:
     if re.match(r"\s+of\b", rest, re.I):
         return None
     purpose = ""
-    for for_purpose in _FOR.finditer(rest):
-        tail = rest[for_purpose.end():]
-        if _LENGTH.match(tail):
+    for marker in _PURPOSE_START.finditer(rest):
+        tail = rest[marker.end():]
+        if not marker["of"] and _LENGTH.match(tail):
             continue
-        prefix = rest[:for_purpose.start()]
+        if marker["of"] and _OF_THE_PART.match(tail):
+            continue
+        # Keep the duration when "of" introduces its purpose.
+        prefix = rest[:marker.start("of" if marker["of"] else 0)]
         timing = (_EXPLICIT_TIMING if _DAY.search(prefix) else _TIMING).search(tail)
+        while (
+            timing and (weekend := _WEEKEND.fullmatch(timing[0])) and weekend[1].lower() == "next"
+            and not _WEEKEND_TIMING_END.match(tail, timing.end())
+        ):
+            # Bare "next weekend" can modify a purpose, as in "next weekend planning".
+            timing = _TIMING.search(tail, timing.end())
         purpose = tail[:timing.start()] if timing else tail
         rest = prefix + (" " + tail[timing.start():] if timing else "")
         break
@@ -175,11 +193,13 @@ def availability_windows(
 ) -> list[Slot]:
     tz = now.tzinfo
     day_match = _DAY.search(request.when)
-    weekend = request.is_this_weekend
+    weekend = request.weekend
     week = _RE_NEXT_WEEK.search(request.when) or _RE_THIS_WEEK.search(request.when)
     day_text = day_match[0] if day_match else "today"
     if weekend:
         day = now.date() + timedelta(days=5 - now.weekday())
+        if weekend == "next weekend":
+            day += timedelta(days=7)
         last = day + timedelta(days=1)
     elif day_match and day_match["day_after_tomorrow"]:
         day = last = now.date() + timedelta(days=2)

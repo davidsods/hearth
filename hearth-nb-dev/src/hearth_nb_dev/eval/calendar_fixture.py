@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import datetime, time as dt_time, timedelta
 from typing import Any
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from hearth_nb.calendar_read import (
@@ -15,6 +16,7 @@ from hearth_nb.calendar_read import (
 )
 
 _restore_calendar_approval_reset: Callable[[], None] | None = None
+_restore_availability_clock: Callable[[], None] | None = None
 
 
 def _parse_event(item: Mapping[str, Any], *, tz: ZoneInfo) -> CalendarEvent:
@@ -47,6 +49,7 @@ def _parse_event(item: Mapping[str, Any], *, tz: ZoneInfo) -> CalendarEvent:
 
 def apply_calendar_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     """Install a fake EventKit backend when metadata requests calendar eval events."""
+    global _restore_availability_clock
     if not meta:
         return False
     wrote = _apply_calendar_write_fixture(meta)
@@ -59,6 +62,19 @@ def apply_calendar_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     events = [_parse_event(item, tz=tz) for item in raw_events if isinstance(item, dict)]
     raw_perm = str(meta.get("calendar_eval_permission") or "granted")
     permission = raw_perm if raw_perm in {"granted", "denied", "unavailable"} else "granted"  # type: ignore[assignment]
+    if reference_iso := meta.get("calendar_eval_availability_now"):
+        from hearth_nb.turn.handlers import calendar_early
+
+        reference = datetime.fromisoformat(str(reference_iso))
+
+        class _Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return reference.astimezone(tz)
+
+        clock = patch.object(calendar_early, "datetime", _Clock)
+        clock.start()
+        _restore_availability_clock = clock.stop
     set_calendar_backend_for_tests(FakeCalendarBackend(events, permission=permission))
     return True
 
@@ -111,11 +127,14 @@ def _install_calendar_eval_approval_reset() -> None:
 
 
 def clear_calendar_eval_fixture() -> None:
-    global _restore_calendar_approval_reset
+    global _restore_calendar_approval_reset, _restore_availability_clock
     from hearth_nb.calendar_write import reset_calendar_write_backend_for_tests
 
     reset_calendar_backend_for_tests()
     reset_calendar_write_backend_for_tests()
+    if _restore_availability_clock is not None:
+        _restore_availability_clock()
+        _restore_availability_clock = None
     if _restore_calendar_approval_reset is not None:
         _restore_calendar_approval_reset()
         _restore_calendar_approval_reset = None
