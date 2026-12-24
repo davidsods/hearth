@@ -4,10 +4,72 @@ from __future__ import annotations
 
 import re
 
+# Only verified order drafts use this bounded list of top-level mailboxes.
+_ORDER_MAILBOXES_JXA = r"""
+function orderMailboxes(Mail) {
+  var accounts = Mail.accounts();
+  if (!Array.isArray(accounts) || accounts.length >= 500) throw new Error('incomplete mailbox search');
+  var mailboxes = [];
+  for (var root of accounts.concat([Mail])) {
+    var boxes = root.mailboxes();
+    if (!Array.isArray(boxes) || mailboxes.length + boxes.length >= 500) {
+      throw new Error('incomplete mailbox search');
+    }
+    mailboxes = mailboxes.concat(boxes);
+  }
+  return mailboxes;
+}
+"""
+
+FIND_ORDER_RECEIPTS_JXA = _ORDER_MAILBOXES_JXA + r"""
+function run(argv) {
+  var input = JSON.parse(argv[0]);
+  var Mail = Application('Mail');
+  var messages = [];
+  for (var mailbox of orderMailboxes(Mail)) {
+    // A nested mailbox may hold another receipt. This search cannot inspect it.
+    var children = mailbox.mailboxes();
+    var count = mailbox.messages.length;
+    if (!Array.isArray(children) || children.length || !Number.isSafeInteger(count) ||
+        count < 0 || messages.length + count >= input.limit) {
+      return JSON.stringify({error: 'incomplete receipt search'});
+    }
+    // An original can name the order only in its body, under any subject.
+    var batch = mailbox.messages();
+    if (!Array.isArray(batch) || batch.length !== count) {
+      return JSON.stringify({error: 'incomplete receipt search'});
+    }
+    messages = messages.concat(batch);
+  }
+  var rows = [];
+  for (var msg of messages) {
+    var id = msg.id();
+    var wasRead = msg.readStatus();
+    if (!Number.isSafeInteger(id) || typeof wasRead !== 'boolean') {
+      return JSON.stringify({error: 'incomplete receipt search'});
+    }
+    var body;
+    try {
+      body = msg.content();
+    } finally {
+      if (wasRead === false && msg.readStatus() === true) {
+        msg.readStatus = false;
+      }
+    }
+    if (typeof body !== 'string' || !body.trim() || body.length > input.body_limit) {
+      return JSON.stringify({error: 'incomplete receipt body'});
+    }
+    rows.push({message_id: String(id), sender: msg.sender(), subject: msg.subject(), body: body});
+  }
+  return JSON.stringify({messages: rows});
+}
+"""
+
 # draft_id null: build a reply to message_id. Otherwise: edit that same outgoing draft.
 # Arguments arrive as argv[0] JSON; never interpolate user text here.
 SAVE_DRAFT_JXA = r"""
 function findMessage(Mail, targetId) {
+  var verifiedReply = Boolean(arguments[2]);
   // Hard caps: a whose-by-id filter is one indexed Apple Event per mailbox, so the
   // mailbox cap only guards against pathological mailbox counts. The per-message
   // fallback runs only where the filter itself fails.
@@ -59,6 +121,13 @@ function findMessage(Mail, targetId) {
 
   var inbox;
   var original;
+  if (verifiedReply) {
+    for (var mailbox of orderMailboxes(Mail)) {
+      var found = lookup(mailbox);
+      if (found) return found;
+    }
+    return null;
+  }
   try {
     inbox = Mail.inbox();
     original = lookup(inbox);
@@ -114,12 +183,30 @@ function findMessage(Mail, targetId) {
   }
   return null;
 }
+function orderMailboxes(Mail) {
+  var accounts = Mail.accounts();
+  if (!Array.isArray(accounts) || accounts.length >= 500) throw new Error('incomplete mailbox search');
+  var mailboxes = [];
+  for (var root of accounts.concat([Mail])) {
+    var boxes = root.mailboxes();
+    if (!Array.isArray(boxes) || mailboxes.length + boxes.length >= 500) {
+      throw new Error('incomplete mailbox search');
+    }
+    mailboxes = mailboxes.concat(boxes);
+  }
+  return mailboxes;
+}
+
 function squash(text) {
   return String(text).replace(/\s+/g, ' ').trim();
 }
 function run(argv) {
   var input = JSON.parse(argv[0]);
   var Mail = Application('Mail');
+  var expected = input.expected_reply;
+  if (expected && input.draft_id !== null) {
+    return JSON.stringify({ error: 'recipient_mismatch' });
+  }
   var draft = null;
   if (input.draft_id !== null) {
     var open = Mail.outgoingMessages();
@@ -141,15 +228,35 @@ function run(argv) {
       });
     }
   } else {
-    var original = findMessage(Mail, String(input.message_id));
+    var original = findMessage(Mail, String(input.message_id), Boolean(expected));
     if (!original) {
+      return JSON.stringify({ error: 'message_not_found' });
+    }
+    if (expected && (original.sender() !== expected.sender || original.subject() !== expected.subject)) {
       return JSON.stringify({ error: 'message_not_found' });
     }
     draft = Mail.reply(original, { openingWindow: false, replyToAll: false });
   }
-  draft.content = input.body;
-  if (squash(draft.content()).indexOf(squash(input.body)) === -1) {
-    return JSON.stringify({ error: 'content_not_set' });
+  var verified = false;
+  try {
+    if (expected) {
+      var to = draft.toRecipients();
+      if (to.length !== 1 || String(to[0].address()).toLowerCase() !== expected.recipient ||
+          draft.ccRecipients().length !== 0 || draft.bccRecipients().length !== 0) {
+        return JSON.stringify({ error: 'recipient_mismatch' });
+      }
+    }
+    draft.content = input.body;
+    var actual = squash(draft.content());
+    var requested = squash(input.body);
+    if (expected ? actual !== requested : actual.indexOf(requested) === -1) {
+      return JSON.stringify({ error: 'content_not_set' });
+    }
+    verified = true;
+  } finally {
+    if (expected && !verified) {
+      Mail.delete(draft);
+    }
   }
   draft.save();
   return JSON.stringify({ draft_id: String(draft.id()) });
