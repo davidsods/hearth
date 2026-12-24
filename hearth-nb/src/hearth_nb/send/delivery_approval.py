@@ -48,14 +48,18 @@ _MINT_SCOPE: contextvars.ContextVar[SendDeliveryMintScope | None] = contextvars.
 )
 
 
-def payload_hash_for_request(req: SendRequest) -> str:
-    raw = f"{req.channel}\0{req.recipient.lower()}\0{req.text}\0{req.subject or ''}"
+def payload_hash_for_request(req: SendRequest, *, contact_draft: bool = False) -> str:
+    recipient = req.recipient if contact_draft else req.recipient.lower()
+    raw = f"{req.channel}\0{recipient}\0{req.text}\0{req.subject or ''}"
+    if contact_draft:
+        # Old contact draft approvals must be previewed again under the exact-address binding.
+        raw = "contact-draft\0" + raw
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def payload_hash_for_tool_args(tool_args: dict[str, Any]) -> str:
     req = _parse_tool_args(tool_args)
-    return payload_hash_for_request(req)
+    return payload_hash_for_request(req, contact_draft=bool(tool_args.get("contact_draft_name")))
 
 
 def _tokens_db_path() -> Path:
@@ -188,11 +192,13 @@ def _persisted_approval_allows_delivery(approval_id: str, payload_hash: str) -> 
     return expected == payload_hash
 
 
-def consume_send_delivery_token(token: str | None, req: SendRequest) -> bool:
+def consume_send_delivery_token(
+    token: str | None, req: SendRequest, *, contact_draft: bool = False,
+) -> bool:
     """Single-use: token must match a claimed approval and the request hash."""
     if not token or not str(token).strip():
         return False
-    digest = payload_hash_for_request(req)
+    digest = payload_hash_for_request(req, contact_draft=contact_draft)
     with _LOCK:
         conn = _connection()
         row = conn.execute(

@@ -394,7 +394,7 @@ def _enter_send_delivery_mint_for_tool(
         if stored:
             raise ValueError("approved send payload does not match the pending draft") from None
         return None
-    if stored and stored != digest:
+    if (stored or args.get("contact_draft_name")) and stored != digest:
         raise ValueError("approved send payload does not match the pending draft")
     aid = str(approval_id or payload.get("action_id") or chat_id).strip()
     if not _record_send_delivery_claim(approval_id=aid, chat_id=str(chat_id), payload_hash=digest):
@@ -1193,9 +1193,17 @@ class ApprovalGate:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
         elif action_type == PHOTO_LIST_ADD_ACTION:
             ttl_seconds = 300
+        contact_approval_id = None
+        if action_type == "send_outbound_message" and tool_args.get("contact_draft_name"):
+            contact_approval_id = secrets.token_urlsafe(24)
+            prompt = _approval_prompt_text(
+                impact, description, replaced_summary=replaced, approval_id=contact_approval_id
+            )
+            extra["confirm_prompt"] = prompt
         approval_id = store.insert_pending(
             tool=action_type,
             args=tool_args,
+            approval_id=contact_approval_id,
             description=description,
             impact=impact.value,
             chat_id=str(chat_id),
@@ -1288,12 +1296,16 @@ class ApprovalGate:
         args["summary"] = row.description
         args["action_id"] = row.id
         mint_payload = {**row.args, **row.extra, "action_id": row.id}
-        mint_token = _enter_send_delivery_mint_for_tool(
-            row.tool,
-            mint_payload,
-            chat_id=row.chat_id,
-            approval_id=row.id,
-        )
+        try:
+            mint_token = _enter_send_delivery_mint_for_tool(
+                row.tool, mint_payload, chat_id=row.chat_id, approval_id=row.id
+            )
+        except ValueError:
+            if row.tool != "send_outbound_message" or not row.args.get("contact_draft_name"):
+                raise
+            outcome = "The approved draft changed. I did not send anything."
+            self._store.mark_executed(row.id, outcome)  # type: ignore[union-attr]
+            return outcome
         try:
             outcome = executor(args)
         except Exception:
@@ -1407,6 +1419,11 @@ class ApprovalGate:
         if kind == "expired":
             return _EXPIRED_MESSAGE
         if kind == "send_unavailable":
+            if row is not None and row.args.get("contact_draft_name"):
+                from hearth_nb.tools.outbound_send import format_tool_args_for_approval
+
+                draft = format_tool_args_for_approval(row.args)
+                return f"Sending is unavailable. You can copy this draft:\n{draft}"
             return "I can't complete this send right now. I did not send anything."
         if kind == "forged":
             return _FORGED_MESSAGE
@@ -1421,6 +1438,15 @@ class ApprovalGate:
         if kind != "ok" or row is None:
             raise RuntimeError("No pending approval to execute")
         return self._run_executor(row)
+
+    def cancel_contact_draft(self, chat_id: str, approval_id: str, user_id: str) -> bool:
+        store = self._approval_store_for("send_outbound_message")
+        row = store.get_by_id(approval_id) if store is not None else None
+        if row is None or row.tool != "send_outbound_message" or not row.args.get("contact_draft_name"):
+            return False
+        assert store is not None
+        kind, _ = store.claim_for_deny(approval_id, chat_id=chat_id, user_id=user_id, expire_pending=False)
+        return kind == "ok"
 
     def clear(self, chat_id: str) -> None:
         if self._organize_store is not None:
@@ -1566,6 +1592,20 @@ class ApprovalGate:
             return self.execute_approved(
                 chat_id, user_id=user_id, expected_approval_id=pending.action_id
             )
+        if (
+            pending is not None
+            and pending.action_type == "send_outbound_message"
+            and pending.payload.get("contact_draft_name")
+        ):
+            from hearth_nb.send.contact_draft import contains_contact_draft_request
+            from hearth_nb.send_turn import MSG_SEND_EDIT_DENIED, in_media_caption_turn
+
+            if not in_media_caption_turn() and contains_contact_draft_request(text):
+                if not user_id or not acting_user_may_change_pending_send(pending, user_id):
+                    return MSG_SEND_EDIT_DENIED
+                if self.cancel_contact_draft(chat_id, pending.action_id, user_id):
+                    return None  # Continue to the draft handler after invalidating the old approval.
+                return _APPROVAL_CHANGED_MESSAGE
         if pending is not None and _side_store_binding(pending.action_type):
             store = self._approval_store_for(pending.action_type)
             if store is None:
@@ -1791,6 +1831,9 @@ class ApprovalGate:
 
                 return format_gate_approval_prompt(pending)
         parsed = parse_bound_confirmation(text)
+        contact_draft = pending.action_type == "send_outbound_message" and pending.payload.get("contact_draft_name")
+        if contact_draft and (parsed is None or parsed == (True, None)):
+            return _shortcut_confirm_reply(pending)
         if parsed is None:
             return (
                 f"I still need an explicit yes or no before I ({pending.impact.value}): "

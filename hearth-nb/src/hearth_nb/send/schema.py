@@ -6,9 +6,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-SendChannel = Literal["email", "telegram_contact"]
+SendChannel = Literal["email", "telegram_contact", "imessage"]
 
-_VALID_CHANNELS = frozenset({"email", "telegram_contact"})
+_VALID_CHANNELS = frozenset({"email", "telegram_contact", "imessage"})
 
 
 @dataclass(frozen=True)
