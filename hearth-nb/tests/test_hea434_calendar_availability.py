@@ -178,6 +178,97 @@ def test_question_purpose_is_distinct_from_requested_morning(calendar):
     assert "•" not in reply
 
 
+@pytest.mark.parametrize(("prompt", "part", "purpose", "expected"), [
+    ("When am I free Thursday for 90 minutes of morning planning?", None, "morning planning",
+     "Thu Jun 4, 12:00 PM–1:30 PM"),
+    ("When am I free Thursday morning for 90 minutes?", "morning", "", "no free slots"),
+    ("When am I free Thursday for 90 minutes of the morning?", "morning", "", "no free slots"),
+    ("When am I free for 90 minutes of morning planning Thursday afternoon?", "afternoon",
+     "morning planning", "Thu Jun 4, 12:00 PM–1:30 PM"),
+])
+def test_hea461_duration_purpose_is_distinct_from_timing(calendar, prompt, part, purpose, expected):
+    set_calendar_backend_for_tests(FakeCalendarBackend([
+        _event(_at(4, 9), _at(4, 12)),
+        _event(_at(4, 13, 30), _at(4, 17)),
+    ]))
+    request = availability_request(prompt)
+    assert request.minutes == 90
+    assert request.part_of_day == part
+    assert request.purpose == purpose
+    reply = _chat(calendar, prompt)
+    assert expected in reply
+    assert reply.count("•") == (0 if part == "morning" else 1)
+
+
+@pytest.mark.parametrize(("part", "start", "end"), [
+    ("afternoon", 12, 17),
+    ("evening", 17, 20),
+])
+def test_hea461_duration_of_the_part_limits_the_window(calendar, part, start, end):
+    request = availability_request(f"When am I free Thursday for 90 minutes of the {part}?")
+    assert request.minutes == 90
+    assert request.purpose == ""
+    assert availability_windows(request, working_hours("09:00–20:00"), REFERENCE) == [
+        (_at(4, start), _at(4, end)),
+    ]
+
+
+@pytest.mark.parametrize(("suffix", "day"), [("", "Mon Jun 1"), (" on Thursday", "Thu Jun 4")])
+def test_hea461_next_weekend_in_purpose_keeps_requested_day(calendar, suffix, day):
+    prompt = f"Find 45 minutes for next weekend planning{suffix}"
+    request = availability_request(prompt)
+    assert request.purpose == "next weekend planning"
+    assert request.weekend is None
+    reply = _chat(calendar, prompt)
+    assert f"{day}, 9:00 AM–5:00 PM" in reply
+    assert reply.count("•") == 1
+
+
+@pytest.mark.parametrize(("when", "part", "days", "start", "end"), [
+    ("Thursday", "morning", (4,), 9, 12),
+    ("Thursday", "afternoon", (4,), 12, 17),
+    ("Thursday", "evening", (4,), 17, 20),
+    ("this weekend", "morning", (6, 7), 9, 12),
+])
+def test_hea461_polite_qualifier_keeps_booked_window(calendar, when, part, days, start, end):
+    document_memory_store(calendar.data_dir).set_preference("working hours", "09:00–20:00")
+    set_calendar_backend_for_tests(FakeCalendarBackend([
+        _event(_at(day, start), _at(day, end)) for day in days
+    ]))
+    prompt = f"When am I free {when} for 90 minutes of the {part} if you can?"
+    request = availability_request(prompt)
+    assert request.purpose == ""
+    assert request.part_of_day == part
+    assert availability_windows(request, working_hours("09:00–20:00"), REFERENCE) == [
+        (_at(day, start), _at(day, end)) for day in days
+    ]
+    reply = _chat(calendar, prompt)
+    assert f"no free slots that fit in the {part}" in reply
+    assert "•" not in reply
+
+
+@pytest.mark.parametrize("sunday_busy", [False, True])
+def test_hea461_next_weekend_clock_is_read_only(calendar, monkeypatch, sunday_busy):
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+    events = [_event(_at(13, 15), _at(13, 16))]
+    if sunday_busy:
+        events.append(_event(_at(14, 15), _at(14, 16)))
+    set_calendar_backend_for_tests(FakeCalendarBackend(events))
+    gate = ApprovalGate(PendingApprovalStore(calendar.data_dir / "hearth.db"))
+    writes = FakeCalendarWriteBackend()
+    set_calendar_write_backend_for_tests(writes)
+    try:
+        reply = _chat(calendar, "When am I free next weekend at 15:00?", gate=gate)
+        if sunday_busy:
+            assert "no free slots that fit next weekend at 15:00" in reply
+        else:
+            assert "Sun Jun 14, 3:00 PM–4:00 PM" in reply
+        assert reply.count("•") == (0 if sunday_busy else 1)
+        assert gate.get_pending(CHAT) is None and not writes.events
+    finally:
+        set_calendar_write_backend_for_tests(None)
+
+
 def test_this_weekend_only_checks_saturday_and_sunday(calendar):
     reply = _chat(calendar, "When am I free this weekend?")
     assert "Sat Jun 6, 9:00 AM–5:00 PM" in reply
