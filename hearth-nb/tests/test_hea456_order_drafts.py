@@ -186,6 +186,37 @@ def test_hea471_wrapped_forwarded_faq_with_trailing_sample_disclaimer(mail):
     assert [message_id for message_id, _ in mail.drafts.values()] == [_RECEIPT.message_id]
 
 
+@pytest.mark.parametrize("disclaimer", [
+    "The fields above are sample\n    values.",
+    "The fields above are for\n    illustration\n    only.",
+    "> Check your account.\nThe fields above are sample\nvalues for illustration\nonly.",
+])
+@pytest.mark.parametrize("prompt", [_PROMPT, _REFUND])
+def test_hea490_refuses_forwarded_faq_with_line_wrapped_disclaimer(mail, disclaimer, prompt):
+    mail.messages = (replace(
+        _OTHER, subject=f"Fwd: {_RECEIPT.subject}",
+        body="Begin forwarded message:\n" + _FORWARDED_HEADERS + _PURCHASE + "\n" + disclaimer,
+    ),)
+    _assert_refused(mail, prompt)
+
+
+@pytest.mark.parametrize("disclaimer", [
+    "Frequently asked\nquestions",
+    "The receipt\nlooks like this.",
+    "The confirmation\nwould\nlook like this.",
+    "The confirmation would look\nlike this.",
+    "> The fields above are sample\n> values.",
+    "  > The fields above are for\n> > illustration\n>> only.",
+])
+@pytest.mark.parametrize("prompt", [_PROMPT, _REFUND])
+def test_hea490_refuses_forwarded_faq_with_wrapped_disclaimer_and_currency(mail, disclaimer, prompt):
+    mail.messages = (replace(
+        _OTHER, subject=f"Fwd: {_RECEIPT.subject}",
+        body=f"Begin forwarded message:\n{_FORWARDED_HEADERS}{_PURCHASE} (USD)\n{disclaimer}",
+    ),)
+    _assert_refused(mail, prompt)
+
+
 @pytest.mark.parametrize("second_subject", ["Your receipt", "Payment confirmation", "Order confirmation #FERN-238"])
 def test_hea471_implicit_refund_asks_which_order_without_guessing(mail, second_subject):
     mail.messages += (replace(
@@ -240,6 +271,20 @@ def test_hea471_older_receipt_with_currency_suffix_and_quoted_history_blocks_dra
     for prompt in (_PROMPT, _REFUND):
         assert _chat(prompt) == order_drafts._UNCONFIRMED
         assert not mail.drafts
+
+
+@pytest.mark.parametrize(("prompt", "order_id", "expected"), [
+    (_PROMPT, "FERN-237", order_drafts._UNCONFIRMED),
+    (_REFUND, "FERN-237", order_drafts._UNCONFIRMED),
+    (_REFUND, "FERN-238", "I found several possible orders in Mail. Which order should I use? No draft was saved."),
+])
+def test_hea490_parenthesized_currency_before_quoted_history_blocks_draft(mail, prompt, order_id, expected):
+    mail.messages += (replace(
+        _OTHER, subject=f"Order confirmation #{order_id}", date="2000-01-01T12:00:00+00:00",
+        body=f"Order number: {order_id}\nOrder total: $58.00 (USD)\n\nOn Tuesday, someone wrote:\n> Thanks!",
+    ),)
+    assert _chat(prompt) == expected
+    assert not mail.drafts
 
 
 def test_hea471_implicit_refund_without_receipts_saves_nothing(mail):
