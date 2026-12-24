@@ -160,6 +160,15 @@ def notes_write_request(text: str) -> dict[str, str] | str | None:
     return {**request, "note_id": title} if by_id else request
 
 
+_UNDO_SIDE_MAX = 900
+
+
+def _shorten(value: str) -> str:
+    if len(value) <= _UNDO_SIDE_MAX:
+        return value
+    return f"{value[:_UNDO_SIDE_MAX]}… [{len(value) - _UNDO_SIDE_MAX} more characters; all of it is restored]"
+
+
 def notes_write_summary(plan: dict[str, Any]) -> str:
     operation = "Create" if plan["operation"] == "create" else "Append to"
     fields = [("Folder", plan["folder"]), ("Title", plan["title"]), ("Text", plan.get("body", ""))]
@@ -168,6 +177,9 @@ def notes_write_summary(plan: dict[str, Any]) -> str:
     if plan.get("organize"):
         operation = "Undo change to" if plan.get("undo_id") else plan["operation"].capitalize()
         fields = fields[:3] + [("Before", plan["before"]), ("After", plan["after"])]
+    if plan.get("organize") and plan.get("undo_id"):
+        # HEA-478: an undo restores a state the user already saw, so a long before/after is shown shortened.
+        fields = [(label, _shorten(value) if label in ("Before", "After") else value) for label, value in fields]
     lines = (f"{label} = {json.dumps(value, ensure_ascii=False).translate(_BIDI_ESCAPES)}" for label, value in fields)
     summary = "\n".join([f"{operation} an Apple note", *lines]).replace("’", r"\u2019").replace("‘", r"\u2018")
     if (sanitize_assistant_reply(summary) != summary
