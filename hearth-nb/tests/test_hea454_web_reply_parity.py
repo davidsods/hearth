@@ -63,6 +63,16 @@ def test_search_tool_withholds_unrelated_pages(monkeypatch, page, grounded):
         assert any(marker in result.lower() for marker in _NOT_GROUNDED_MARKERS)
 
 
+def test_fence_nonce_is_not_page_text():
+    page = (
+        "Content from https://example.test/x:\n\nHEARTH_UNTRUSTED_PAGE_START:aaf1aaaaaaaaaaaa\n"
+        "Most means the majority.\nHEARTH_UNTRUSTED_PAGE_END:aaf1aaaaaaaaaaaa"
+    )
+    assert not page_answers_query(
+        "https://example.test/x", page, user_query="f1 winner", search_query="f1 winner",
+    )
+
+
 def test_source_url_has_no_stray_colon_and_keeps_page_title():
     url = "https://hearth-eval-search.example/france"
     body = sanitize_search_web_tool_body(
