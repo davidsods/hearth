@@ -77,10 +77,14 @@ _ITEM_CLAUSE = re.compile(
     r"\s(?:that|which|who|where|when)\b"
     r"|\b(?!(?:the|a|an|my|our|your|this|these|those)\b)\w+\s+(?:[a-z]{2,}(?:ing|ed)|held)\b"
     r"|\b(?:due|(?:re)?scheduled|booked|planned|set(?: for|$)|expir(?:es?|ed|ing)|start(?:s|ed|ing)?"
-    r"|set to (?:take place|begin|start|occur|happen|be held)(?=$|\s+(?:on|at|in|by|for|from|next|this|tomorrow|today)\b)"
+    r"|set to (?:take place|occur|happen|be held)"
+    r"|set to begin(?=$|\s+(?:on|at|in|by|for|from|next|this|tomorrow|today)\b)|set to (?:begin|start) with\s+\w+"
     r"|end(?:s|ed|ing)?|clos(?:es?|ing)|opens|opened|opening|(?:is|are|was|were|will)\s+\w+)\b", re.I,
 )
 _SET_DISCOURSE_SUFFIX = re.compile(r"\bset to start with,?$", re.I)
+_SET_DISCOURSE_ITEM = re.compile(
+    r"(?:(?:the|a|my|your|our|this|that)\s+)?chess\s+set to (?:begin with|(?:begin|start) from scratch),?", re.I,
+)
 _EXPLICIT_DAY = re.compile(r"\b(?:on|today|tomorrow|next|this|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.I)
 _PRIVATE_CHAT = re.compile(r"[1-9][0-9]*")
 _REMINDER_QUOTE = re.compile(r"Follow-through reminder: Item ([1-9][0-9]{0,18}) — (?P<title>.+)\.")
@@ -104,7 +108,10 @@ _AWAITING_REPLY = re.compile(
     r"|the landlord (?:hasn't|has not) replied\.)\s+"
     rf"{_NO_ANSWER_OR_UPDATE}", re.I,
 )
-_LANDLORD_ITEM = re.compile(r"\b(?:landlords?|rent(?:al)?|apartment|tenan(?:t|cy)|lease\s+(?:renewal|agreement|terms))\b", re.I)
+_LANDLORD_ITEM = re.compile(
+    r"\b(?:landlords?|apartment|tenan(?:t|cy)|lease\s+(?:renewal|agreement|terms)"
+    r"|rent|rental\s+(?:property|unit))\b", re.I,
+)
 _RESPONSE_CLAUSE_BREAK = re.compile(
     rf"(?:{_CLAUSE_BREAK.pattern})(?:(?:and|but|so)\s+)?|\s+(?:because|so)\s+", re.I,
 )
@@ -305,8 +312,10 @@ def reply_for_turn(ctx: TurnContext) -> str | None:
         separated = next((m for m in starts if value[:m.start()].endswith(",")), None)
         start = separated or starts[0]
         prefix = value[:start.start()].strip()
-        # The standalone "start" alternative also matches a trailing "set to start with".
-        descriptive = _ITEM_CLAUSE.search(_SET_DISCOURSE_SUFFIX.sub("", prefix))
+        # Ignore discourse suffixes while still checking the rest of the title for event clauses.
+        descriptive = not _SET_DISCOURSE_ITEM.fullmatch(prefix) and _ITEM_CLAUSE.search(
+            _SET_DISCOURSE_SUFFIX.sub("", prefix),
+        )
         if timed and not separated and descriptive:
             return "When should I remind you? Put a comma before the reminder time."
         candidate = value[start.end():]

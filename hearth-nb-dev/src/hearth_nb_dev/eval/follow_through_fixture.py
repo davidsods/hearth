@@ -59,11 +59,12 @@ async def run_follow_through_fixture(data_dir: Path, prompt: str, fixture: dict)
             reply = await app.chat(prompt, **opts, source_message_id="2", reply_target_text=reply_target)
             if setup:
                 with follow_through._store(data_dir) as conn:
-                    row, = conn.execute(
+                    rows = conn.execute(
                         "SELECT response, closed FROM follow_through_responses "
                         "JOIN follow_through_items ON follow_through_items.id=follow_through_responses.item_id"
                     ).fetchall()
-                    assert tuple(row) == (prompt, 0)
+                    expected = [(prompt, 0)] if fixture.get("expect_response", True) else []
+                    assert [tuple(row) for row in rows] == expected
             elif (delay := fixture.get("delay_seconds")) is not None:
                 await verify_delivery(delay)
             assert scheduler.cron.list_jobs() == []

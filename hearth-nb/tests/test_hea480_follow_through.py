@@ -44,11 +44,19 @@ def clock(monkeypatch):
      "the inspection set to take place on Friday at 9 am"),
     ("Follow up on the inspection set to happen on Friday at 9 am",
      "the inspection set to happen on Friday at 9 am"),
+    ("Follow up on the inspection set to happen with the landlord Friday at 9 am",
+     "the inspection set to happen with the landlord Friday at 9 am"),
     ("Follow up on the inspection set to happen at the rental on Friday at 9 am",
      "the inspection set to happen at the rental on Friday at 9 am"),
     ("Follow up on the hearing set to begin at 9 am on Friday", "the hearing set to begin at 9 am on Friday"),
     ("Follow up on the hearing set to begin with opening remarks on Friday at 9 am",
      "the hearing set to begin with opening remarks on Friday at 9 am"),
+    ("Follow up on the hearing set to begin with remarks on Friday at 9 am",
+     "the hearing set to begin with remarks on Friday at 9 am"),
+    ("Follow up on the renovation set to begin from scratch Friday at 9 am",
+     "the renovation set to begin from scratch Friday at 9 am"),
+    ("Follow up on the renovation set to start from scratch Friday at 9 am",
+     "the renovation set to start from scratch Friday at 9 am"),
     ("Follow up on the hearing occurring at 9 am on Friday", "the hearing occurring at 9 am on Friday"),
     ("Follow up on the inspection being held at the rental on Friday at 9 am",
      "the inspection being held at the rental on Friday at 9 am"),
@@ -84,13 +92,19 @@ def test_description_date_is_kept_without_a_reminder(settings, clock, request_te
     ("Follow up on the chess set inventory in 1 minute", "the chess set inventory", 60),
     ("Remind me to follow up on the chess set to the left in 1 minute", "the chess set to the left", 60),
     ("Remind me to follow up on the chess set to begin with in 1 minute", "the chess set to begin with", 60),
+    ("Remind me to follow up on the starter set to begin with in 1 minute", "the starter set to begin with", 60),
     ("Remind me to follow up on the chess set to begin my collection in 1 minute",
      "the chess set to begin my collection", 60),
+    ("Remind me to follow up on the chess set to begin from scratch in 1 minute",
+     "the chess set to begin from scratch", 60),
     ("Remind me to follow up on the chess set to start with in 1 minute", "the chess set to start with", 60),
+    ("Remind me to follow up on the starter set to start with in 1 minute", "the starter set to start with", 60),
     ("Remind me to follow up on the inspection set to take place on Friday at 9 am, in 1 minute",
      "the inspection set to take place on Friday at 9 am", 60),
     ("Remind me to follow up on the inspection set to happen on Friday at 9 am, in 1 minute",
      "the inspection set to happen on Friday at 9 am", 60),
+    ("Remind me to follow up on the inspection set to happen with the landlord Friday at 9 am, in 1 minute",
+     "the inspection set to happen with the landlord Friday at 9 am", 60),
     ("Follow up on the inspection set to happen on Friday at 9 am, at 10 am on Thursday",
      "the inspection set to happen on Friday at 9 am", (3 * 24 - 2) * 3600),
     ("Follow up on the open permit at 9 am", "the open permit", 21 * 3600),
@@ -130,6 +144,9 @@ def test_explicit_time_schedules_and_fires_once(settings, clock, request_text, t
     asyncio.run(verify())
 
 
+@pytest.mark.parametrize("title", [
+    "the lease agreement", "the rent", "my rent", "the rent for January", "June rent", "the overdue rent",
+])
 @pytest.mark.parametrize("response", [
     "No, it’s not done yet.",
     "Not yet",
@@ -148,11 +165,10 @@ def test_explicit_time_schedules_and_fires_once(settings, clock, request_text, t
     "The landlord hasn't replied. I haven't yet completed it.",
     "I'm waiting on the landlord and it isn't finished yet.",
 ])
-def test_response_to_reminder_is_recorded_and_keeps_item_open(settings, clock, response):
+def test_response_to_reminder_is_recorded_and_keeps_item_open(settings, clock, title, response):
     async def verify():
         opts = dict(settings=settings, chat_id="17", user_id="101", trace_channel="telegram")
         delivery = AsyncMock()
-        title = "the lease agreement"
         await runtime.ensure_reminder_delivery(settings, AsyncMock(), goal_delivery=delivery)
         try:
             assert "Reminder set" in await app.chat(f"Remind me to follow up on {title} in 1 minute", **opts)
@@ -210,6 +226,7 @@ def test_response_requires_a_matching_open_item_and_clear_status(settings, clock
     ("the lease agreement", "It's done. I'm waiting on the landlord, so I don't have an answer yet"),
     ("the lease", "I'm waiting on the shuttle, so I don't have an answer yet"),
     ("the shuttle timetable", "I'm waiting on the landlord, so I don't have an answer yet"),
+    ("the shuttle rental", "I'm waiting on the landlord, so I don't have an answer yet"),
     ("the shuttle timetable", "The landlord hasn't replied. I still have no update."),
     ("whether to lease a shuttle for the school trip", "I'm waiting on the landlord, so I don't have an answer yet"),
 ])
