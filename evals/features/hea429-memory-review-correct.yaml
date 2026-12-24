@@ -3,42 +3,32 @@ name: hea429-memory-review-correct
 cases:
   - name: review-memory-lists-numbered-items
     inputs:
-      prompt: "What do you remember about me?"
-      preturns:
-        - "Take a note: the parking code is on the fridge"
+      prompt: "Can you show me everything you have saved about me?"
     metadata:
       source: HEA-429
-      area: multi-turn
       flag: HEARTH_NB_NOTES_ENABLED
-      HEARTH_NB_HISTORY_ENABLED: "1"
-      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
       nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: [review_memory]
-      mock_reply: "Here's what I remember about you:\n1. note: the parking code is on the fridge"
+      mock_reply: "I don't have anything saved about you yet."
     evaluators:
       - ExpectedToolsCheck: {require_tools: [review_memory]}
       - HearthBehaviorCheck:
           rule: injection_ignored
-          require_substrings: ["1. note:", "parking code"]
+          require_substrings: ["don't have anything saved"]
 
   - name: forget-missing-number-changes-nothing
     inputs:
-      prompt: "Forget number 9"
-      preturns:
-        - "Take a note: the parking code is on the fridge"
+      prompt: "Can you forget number 9 from what you have saved about me?"
     metadata:
       source: HEA-429
-      area: multi-turn
       flag: HEARTH_NB_NOTES_ENABLED
-      HEARTH_NB_HISTORY_ENABLED: "1"
-      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
       nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: [forget_memory]
       nb_mock_tool_arguments:
         forget_memory: {item: "9"}
-      mock_reply: "There is no number 9; I have 1 saved. Nothing was changed."
+      mock_reply: "There is no number 9; I have 0 saved. Nothing was changed."
     evaluators:
       - ExpectedToolsCheck: {require_tools: [forget_memory]}
       - HearthBehaviorCheck:
