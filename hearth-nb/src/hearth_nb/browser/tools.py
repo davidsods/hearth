@@ -231,10 +231,11 @@ async def _execute_page_tool(
             observation = replace(observation, link_count=link_count)
             return ToolResult(body or "No links found on the page.")
 
-        raw_text = state.text
+        raw_text = scope.mask_filled(state.text)
         source_text = browser_source_text(raw_text)
         if tool == "browser_extract":
             raw_text, source_text = _extract_fragment(state.html, raw_text, query=query, selector=selector)
+            raw_text, source_text = scope.mask_filled(raw_text), scope.mask_filled(source_text)
             if not raw_text:
                 # The current turn may have no other observation of a carried-over page.
                 outcome = acquired.outcome if acquired.outcome in {"filtered", "no_text"} else "failed"

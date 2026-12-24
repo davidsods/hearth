@@ -276,6 +276,21 @@ def _page_reference(normalized_url: str) -> str:
     return blake2s(normalized_url.encode(), key=_PAGE_REFERENCE_KEY, digest_size=6).hexdigest()
 
 
+MASKED_VALUE = "\u2022\u2022\u2022\u2022"
+
+
+def mask_values(text: str, values: Iterable[str]) -> str:
+    """Hide form values (HEA-339). Short ones only inside quotes, so prose stays readable."""
+    for value in sorted({v.strip() for v in values if v.strip()}, key=len, reverse=True):
+        escaped = re.escape(value)
+        if len(value) >= 4:
+            pattern = rf"(?<!\w){escaped}(?!\w)"
+        else:
+            pattern = rf"(?<=[\"'\u201c\u2018]){escaped}(?=[\"'\u201d\u2019])"
+        text = re.sub(pattern, MASKED_VALUE, text, flags=re.IGNORECASE)
+    return text
+
+
 class BrowserHostScope:
     def __init__(
         self, *, user_turn_text: str, page_observations: list[PageObservation] | None = None
@@ -366,6 +381,15 @@ class BrowserHostScope:
 
     def edit_target_named(self, kind: str) -> bool:
         return any(action == kind for _, action, _, _ in self._local_actions)
+
+    def mask_filled(self, text: str) -> str:
+        """Mask values already typed into the page, for what the model reads back."""
+        return mask_values(text, (value or "" for (_, kind, _, value), done in self.edits.items()
+                                  if done and kind == "fill"))
+
+    def mask_reply(self, text: str) -> str:
+        """Mask typed and requested fill values in the reply the user sees and traces keep."""
+        return mask_values(self.mask_filled(text), self._fill_values)
 
     def note_local_action(self, key: _EditKey) -> None:
         self.edits[key] = True

@@ -192,6 +192,8 @@ class HearthIntegrityHook(AgentHook):
             finalized = audit_model_reply(
                 self._state.user_text, finalized, tool_results=self._state.tool_results
             )
+            if scope is not None:
+                finalized = scope.mask_reply(finalized)
             handoff = _secret_request_handoff(finalized)
             if handoff:
                 finalized = handoff
