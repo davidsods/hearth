@@ -799,8 +799,10 @@ async def chat(
 
     settings, config = bootstrap_hearth_nb(settings)
     from hearth_nb.approvals import _TELEGRAM_REPLY_IDS, bind_approval_user_id
+    from hearth_nb.turn.handlers.meeting_prep import begin_direct_meeting_turn
 
     bind_approval_user_id(str(user_id or ""))
+    meeting_choice_turn = begin_direct_meeting_turn(settings.data_dir, trace_channel, chat_id)
     if (
         model_user_text is None
         and inbound_document_view is None
@@ -884,6 +886,8 @@ async def chat(
         await reset_prepare_turn_installations(ctx)
         raise
     ctx.provider = provider
+    if meeting_choice_turn is not None:
+        ctx.handler_notes["meeting_choice_turn"] = meeting_choice_turn
     ctx.response_message_id = response_message_id
     ctx.reply_target_message_id = reply_target_message_id
     reply = await run_chat_handler_pipeline(ctx)
@@ -894,4 +898,6 @@ async def chat(
         trace_channel=trace_channel,
         user_id=user_id,
     )
+    if meeting_choice_turn is not None:
+        meeting_choice_turn[0].complete(reply)
     return reply

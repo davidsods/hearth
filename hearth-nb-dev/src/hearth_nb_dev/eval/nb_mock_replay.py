@@ -238,6 +238,10 @@ def install_nb_engine_gap_overrides() -> None:
     _orig_gap = support.nb_engine_gap_reason
 
     def _nb_multiturn_setup_allowed(meta: dict, parsed: HearthEvalInputs, label: str) -> bool:
+        if label == "pre_turns" and meta.get("flag") == "HEARTH_NB_MEETING_CHOICE_DELIVERY_ENABLED":
+            return bool(parsed.pre_turns) and not (
+                parsed.seed_messages or parsed.peer_seed_messages or parsed.restart_before_prompt
+            )
         if label == "seed_messages" and meta.get("nb_history_seed") and parsed.seed_messages:
             return True
         if label == "pre_turns" and meta.get("shortcuts_eval_fixture") and parsed.pre_turns:

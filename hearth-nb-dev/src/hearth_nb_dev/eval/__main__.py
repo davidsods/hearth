@@ -283,6 +283,7 @@ def install_stub_flag_lifecycle() -> None:
     from hearth_nb_dev.eval.meeting_prep_fixture import (
         apply_meeting_prep_eval_fixture,
         clear_meeting_prep_eval_fixture,
+        meeting_prep_apple_note_fixture,
     )
     from hearth_nb_dev.eval.permission_fixture import (
         apply_permission_eval_fixture,
@@ -352,6 +353,9 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_permission_fixture = apply_permission_eval_fixture(meta)
             self._nb_voice_fixture = apply_voice_eval_fixture(meta)
             self._nb_meeting_prep_fixture = apply_meeting_prep_eval_fixture(meta)
+            self._nb_meeting_note = meeting_prep_apple_note_fixture(meta)
+            if self._nb_meeting_note is not None:
+                self._nb_meeting_note.start()
             self._nb_google_fixture = apply_google_eval_fixture(meta)
             self._nb_send_fixture = apply_send_eval_fixture(meta)
             if self._nb_browser_fixture:
@@ -462,6 +466,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_meeting_prep_fixture:
                 clear_meeting_prep_eval_fixture()
                 self._nb_meeting_prep_fixture = False
+            if (meeting_note := getattr(self, "_nb_meeting_note", None)) is not None:
+                meeting_note.stop()
+                self._nb_meeting_note = None
             if self._nb_google_fixture:
                 clear_google_eval_fixture()
                 self._nb_google_fixture = False
