@@ -72,14 +72,33 @@ class _T(Tool):
 
 async def _list(**kw: Any):
     cid, _, _ = _ctx(**kw)
-    return format_reminder_list(_svc().store.list_for_chat(cid))
+    store = _svc().store
+    return format_reminder_list(store.list_for_chat(cid), store.repeats_for_chat(cid))
 
 
-async def _add(title: str, due_iso: str | None = None, **kw: Any):
+async def _add(title: str, due_iso: str | None = None, recurrence: str | None = None, **kw: Any):
     cid, txt, sid = _ctx(**kw)
     due = resolve_due_time(user_text=txt, due_iso=due_iso, tz_name=default_user_timezone())
     if isinstance(due, str):
         return due.removeprefix("CLARIFY:").strip()
+    if recurrence and recurrence.strip():
+        from zoneinfo import ZoneInfo
+
+        from hearth_nb.reminders.recurrence import normalize_rule
+
+        tz = default_user_timezone()
+        local = due.due_at_utc.astimezone(ZoneInfo(tz))
+        rule = normalize_rule(recurrence, local)
+        if rule is None:
+            return "How often should it repeat: every day, on named weekdays (for example every Monday), or every month?"
+        row, msg = await _svc().create_recurring(
+            chat_id=cid, source_message_id=sid, text=title, rule=rule, due_local=local, tz=tz
+        )
+        if msg.startswith("Recurring reminder set"):
+            from hearth_nb.action_journal import record_reminder_create
+
+            record_reminder_create(chat_id=cid, reminder=row, source_message_id=sid)
+        return msg
     row, msg = await _svc().create(
         chat_id=cid, source_message_id=sid, text=title, due=due, tz=default_user_timezone()
     )
@@ -96,12 +115,27 @@ def _find(svc, cid: str, rid: str | None, match: str | None) -> Reminder | None:
     return svc.store.find_match(cid, match or "") if match else None
 
 
-async def _status(reminder_id: str | None, text_match: str | None, status: str, **kw: Any):
+async def _status(
+    reminder_id: str | None, text_match: str | None, status: str, scope: str | None = None, **kw: Any
+):
     svc = _svc()
     cid, _, _ = _ctx(**kw)
     row = _find(svc, cid, reminder_id, text_match)
     if row is None:
         return "TOOL_ERROR: No matching open reminder."
+    if rec := svc.store.get_recurrence(row.id):
+        choice = (scope or "").strip().lower()
+        if choice not in {"occurrence", "series"}:
+            return (
+                f"That reminder repeats ({rec['description']}): {row.text}. "
+                "Do you want to change just the next one, or the whole series?"
+            )
+        if choice == "occurrence":
+            if status == "completed":
+                return f"Marked this one done: {row.text}. It will still repeat {rec['description']}."
+            svc.store.add_skip(row.id)
+            return f"Skipped the next one: {row.text}. It will still repeat {rec['description']}."
+        svc.store.clear_recurrence(row.id)
     prior_status = row.status
     svc.unschedule(row.id)
     svc.store.set_status(row.id, status)
@@ -118,12 +152,34 @@ async def _status(reminder_id: str | None, text_match: str | None, status: str, 
     return f"{verb} reminder: {row.text}."
 
 
-async def _cancel(reminder_id: str | None = None, text_match: str | None = None, **kw: Any):
-    return await _status(reminder_id, text_match, status="canceled", **kw)
+async def _cancel(
+    reminder_id: str | None = None, text_match: str | None = None, scope: str | None = None, **kw: Any
+):
+    return await _status(reminder_id, text_match, status="canceled", scope=scope, **kw)
 
 
-async def _complete(reminder_id: str | None = None, text_match: str | None = None, **kw: Any):
-    return await _status(reminder_id, text_match, status="completed", **kw)
+async def _complete(
+    reminder_id: str | None = None, text_match: str | None = None, scope: str | None = None, **kw: Any
+):
+    return await _status(reminder_id, text_match, status="completed", scope=scope, **kw)
+
+
+async def _snooze(
+    minutes: int | None = None, reminder_id: str | None = None, text_match: str | None = None, **kw: Any
+):
+    """HEA-433: fire the reminder that just went off (or a named one) again after a delay."""
+    svc = _svc()
+    cid, _, _ = _ctx(**kw)
+    try:
+        delay = int(minutes) if minutes is not None else 0
+    except (TypeError, ValueError):
+        delay = 0
+    if delay < 1 or delay > 7 * 24 * 60:
+        return "How long should I snooze it for? For example 10 minutes."
+    row = svc.store.get(reminder_id) if reminder_id else svc.store.last_fired(cid, text_match)
+    if row is None or row.chat_id != cid:
+        return "No reminder has gone off recently. Which reminder should I snooze?"
+    return svc.snooze(row, delay)
 
 
 async def _update(
@@ -154,14 +210,52 @@ async def _update(
     )
     svc.unschedule(target.id)
     svc.store.upsert(updated)
+    if svc.store.get_recurrence(updated.id):
+        from zoneinfo import ZoneInfo
+
+        description = svc.reanchor(updated.id, due.due_at_utc.astimezone(ZoneInfo(tz)))
+        svc._schedule(updated)
+        return f"Updated the repeating reminder, {description}: {updated.text}."
     svc._schedule(updated)
     return f"Updated reminder for {due.display_local}: {updated.text}."
 
 
 def reminder_tools() -> list[Tool]:
     o = {"type": "object", "properties": {}, "required": []}
-    a = {"type": "object", "properties": {"title": {"type": "string"}, "due_iso": {"type": "string"}}, "required": ["title"]}
-    m = {"type": "object", "properties": {"reminder_id": {"type": "string"}, "text_match": {"type": "string"}}, "required": []}
+    a = {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"},
+            "due_iso": {"type": "string"},
+            "recurrence": {
+                "type": "string",
+                "description": "daily, weekly, monthly, or weekdays like 'mon,wed'. Omit for a one-time reminder.",
+            },
+        },
+        "required": ["title"],
+    }
+    m = {
+        "type": "object",
+        "properties": {
+            "reminder_id": {"type": "string"},
+            "text_match": {"type": "string"},
+            "scope": {
+                "type": "string",
+                "enum": ["occurrence", "series"],
+                "description": "For a repeating reminder only: the next one, or the whole series.",
+            },
+        },
+        "required": [],
+    }
+    sn = {
+        "type": "object",
+        "properties": {
+            "minutes": {"type": "integer"},
+            "reminder_id": {"type": "string"},
+            "text_match": {"type": "string"},
+        },
+        "required": ["minutes"],
+    }
     u = {
         "type": "object",
         "properties": {
@@ -178,4 +272,5 @@ def reminder_tools() -> list[Tool]:
         _T("update_reminder", "Edit a reminder.", u, _update),
         _T("cancel_reminder", "Cancel a reminder.", m, _cancel),
         _T("complete_reminder", "Complete a reminder.", m, _complete),
+        _T("snooze_reminder", "Snooze a reminder that just fired: remind again after N minutes.", sn, _snooze),
     ]

@@ -28,6 +28,7 @@ _CAPABILITY_LINES: dict[str, str] = {
             "update_reminder",
             "cancel_reminder",
             "complete_reminder",
+            "snooze_reminder",
         ),
         "Set and manage reminders",
     ),

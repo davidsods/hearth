@@ -124,10 +124,15 @@ def resolve_due_time(
     return "CLARIFY: What date and time should I set for this reminder?"
 
 
-def format_reminder_list(items: list[Reminder]) -> str:
+def format_reminder_list(items: list[Reminder], repeats: dict[str, str] | None = None) -> str:
     if not items:
         return "No open reminders."
-    return f"{len(items)} reminder(s):\n" + "\n".join(f"- {r.text} (id={r.id[:8]})" for r in items)
+    known = repeats or {}
+    lines = [
+        f"- {r.text} (id={r.id[:8]})" + (f" [repeats {known[r.id]}]" if r.id in known else "")
+        for r in items
+    ]
+    return f"{len(items)} reminder(s):\n" + "\n".join(lines)
 
 
 class SQLiteReminderStore:
@@ -209,6 +214,69 @@ class SQLiteReminderStore:
     def new_id(self) -> str:
         return str(uuid.uuid4())
 
+    # HEA-433: recurring series live in reminder_recurrence (one row per series).
+    def set_recurrence(self, rid: str, rule: str, cron_expr: str, tz: str, description: str) -> None:
+        with self._lock:
+            self._c.execute(
+                "INSERT INTO reminder_recurrence (reminder_id,rule,cron_expr,tz,description) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(reminder_id) DO UPDATE SET rule=excluded.rule, cron_expr=excluded.cron_expr, "
+                "tz=excluded.tz, description=excluded.description",
+                (rid, rule, cron_expr, tz, description),
+            )
+            self._c.commit()
+
+    def get_recurrence(self, rid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._c.execute("SELECT * FROM reminder_recurrence WHERE reminder_id=?", (rid,)).fetchone()
+        return dict(row) if row else None
+
+    def repeats_for_chat(self, chat_id: str) -> dict[str, str]:
+        with self._lock:
+            rows = self._c.execute(
+                "SELECT q.reminder_id, q.description FROM reminder_recurrence q "
+                "JOIN reminders r ON r.id=q.reminder_id WHERE r.chat_id=? AND r.status='pending'",
+                (str(chat_id),),
+            ).fetchall()
+        return {row[0]: row[1] for row in rows}
+
+    def clear_recurrence(self, rid: str) -> None:
+        with self._lock:
+            self._c.execute("DELETE FROM reminder_recurrence WHERE reminder_id=?", (rid,))
+            self._c.commit()
+
+    def add_skip(self, rid: str) -> None:
+        with self._lock:
+            self._c.execute("UPDATE reminder_recurrence SET skip_next=skip_next+1 WHERE reminder_id=?", (rid,))
+            self._c.commit()
+
+    def stamp_occurrence(self, rid: str, when_iso: str) -> bool:
+        """Record an occurrence. True means the user skipped this one, so nothing is delivered."""
+        with self._lock:
+            row = self._c.execute(
+                "SELECT skip_next FROM reminder_recurrence WHERE reminder_id=?", (rid,)
+            ).fetchone()
+            skipped = bool(row and row[0] > 0)
+            self._c.execute(
+                "UPDATE reminder_recurrence SET skip_next=MAX(skip_next-?,0), last_fired_at=? WHERE reminder_id=?",
+                (1 if skipped else 0, None if skipped else when_iso, rid),
+            )
+            self._c.commit()
+        return skipped
+
+    def last_fired(self, chat_id: str, needle: str | None = None) -> Reminder | None:
+        """Most recent reminder that fired: a finished one-off or a series that has fired."""
+        sql = (
+            "SELECT r.* FROM reminders r LEFT JOIN reminder_recurrence q ON q.reminder_id=r.id "
+            "WHERE r.chat_id=? AND (r.status='fired' OR (r.status='pending' AND q.last_fired_at IS NOT NULL))"
+        )
+        args: list[str] = [str(chat_id)]
+        if needle and needle.strip():
+            sql += " AND r.text LIKE ?"
+            args.append(f"%{needle.strip()}%")
+        sql += " ORDER BY COALESCE(q.last_fired_at, r.due_at_utc) DESC LIMIT 1"
+        with self._lock:
+            return self._one(self._c.execute(sql, args).fetchone())
+
 
 class ReminderService:
     def __init__(
@@ -262,6 +330,21 @@ class ReminderService:
     def _schedule(self, r: Reminder) -> None:
         due_ms = int(datetime.fromisoformat(r.due_at_utc).astimezone(timezone.utc).timestamp() * 1000)
         now = self._now_ms()
+        if (rec := self.store.get_recurrence(r.id)) is not None:
+            self._cron.register_system_job(
+                CronJob(
+                    id=f"hearth-rem-{r.id}",
+                    name=f"reminder:{r.text[:32]}",
+                    schedule=CronSchedule(kind="cron", expr=rec["cron_expr"], tz=rec["tz"]),
+                    payload=CronPayload(
+                        kind="system_event", message=f"Reminder: {r.text}", origin_chat_id=r.chat_id
+                    ),
+                    created_at_ms=now,
+                    updated_at_ms=now,
+                    delete_after_run=False,
+                )
+            )
+            return
         self._cron.register_system_job(
             CronJob(
                 id=f"hearth-rem-{r.id}",
@@ -277,16 +360,31 @@ class ReminderService:
 
     def unschedule(self, rid: str) -> None:
         self._cron.enable_job(f"hearth-rem-{rid}", False)
+        self._cron.enable_job(f"hearth-snooze-{rid}", False)
 
     async def _on_job(self, job: CronJob) -> None:
         if job.id == important_dates.JOB_ID:
             if important_dates.enabled() and self._deliver:
                 await important_dates.deliver_due(get_hearth_db(self._data_dir), self._now_ms(), self._deliver)
             return
+        if self._schedule_reminders and job.id.startswith("hearth-snooze-"):
+            row = self.store.get(job.id.removeprefix("hearth-snooze-"))
+            if row is None or row.status in ("canceled", "completed"):
+                raise CronJobSkippedError("done")
+            if self._deliver:
+                await self._deliver(row.chat_id, job.payload.message or row.text)
+            return
         if not self._schedule_reminders or not job.id.startswith("hearth-rem-"):
             raise CronJobSkippedError("skip")
         rid = job.id.removeprefix("hearth-rem-")
         row = self.store.get(rid)
+        if row is not None and row.status == "pending" and self.store.get_recurrence(rid) is not None:
+            fired_iso = datetime.fromtimestamp(self._now_ms() / 1000, timezone.utc).isoformat()
+            if self.store.stamp_occurrence(rid, fired_iso):
+                raise CronJobSkippedError("skipped occurrence")
+            if self._deliver:
+                await self._deliver(row.chat_id, job.payload.message or row.text)
+            return
         if row is None or row.status != "pending" or not self.store.mark_fired(rid):
             raise CronJobSkippedError("done")
         if self._deliver:
@@ -311,6 +409,79 @@ class ReminderService:
         stored = self.store.upsert(row)
         self._schedule(stored)
         return stored, f"Reminder set for {due.display_local}: {stored.text}."
+
+    async def create_recurring(
+        self, *, chat_id: str, source_message_id: str, text: str, rule: str, due_local: datetime, tz: str
+    ) -> tuple[Reminder, str]:
+        from hearth_nb.reminders import recurrence
+
+        if prev := self.store.get_by_source_message(source_message_id):
+            return prev, f"Reminder already set: {prev.text}."
+        expr = recurrence.cron_expression(rule, due_local)
+        description = recurrence.describe(rule, due_local)
+        first = recurrence.next_after(expr, tz, datetime.fromtimestamp(self._now_ms() / 1000, timezone.utc))
+        row = Reminder(
+            id=self.store.new_id(),
+            source_message_id=source_message_id,
+            chat_id=str(chat_id),
+            text=text.strip(),
+            due_at_utc=first.isoformat(),
+            tz=tz,
+            status="pending",
+            created_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        )
+        stored = self.store.upsert(row)
+        self.store.set_recurrence(stored.id, rule, expr, tz, description)
+        self._schedule(stored)
+        when = first.astimezone(ZoneInfo(tz)).strftime("%a %b %d at %I:%M %p")
+        return stored, f"Recurring reminder set, {description}: {stored.text}. Next one: {when}."
+
+    def reanchor(self, rid: str, due_local: datetime) -> str | None:
+        """A series changed time of day: same rule, new clock time. Returns the new description."""
+        from hearth_nb.reminders import recurrence
+
+        rec = self.store.get_recurrence(rid)
+        if rec is None:
+            return None
+        expr = recurrence.cron_expression(rec["rule"], due_local)
+        description = recurrence.describe(rec["rule"], due_local)
+        self.store.set_recurrence(rid, rec["rule"], expr, rec["tz"], description)
+        return description
+
+    def snooze(self, row: Reminder, minutes: int) -> str:
+        """Fire a reminder that just went off again after ``minutes``."""
+        now_ms = self._now_ms()
+        due = datetime.fromtimestamp(now_ms / 1000, timezone.utc) + timedelta(minutes=minutes)
+        local = due.astimezone(ZoneInfo(row.tz or "UTC")).strftime("%I:%M %p").lstrip("0")
+        if self.store.get_recurrence(row.id) is not None:
+            self._cron.register_system_job(
+                CronJob(
+                    id=f"hearth-snooze-{row.id}",
+                    name=f"snooze:{row.text[:32]}",
+                    schedule=CronSchedule(kind="at", at_ms=int(due.timestamp() * 1000)),
+                    payload=CronPayload(
+                        kind="system_event", message=f"Reminder: {row.text}", origin_chat_id=row.chat_id
+                    ),
+                    state=CronJobState(next_run_at_ms=int(due.timestamp() * 1000)),
+                    created_at_ms=now_ms,
+                    updated_at_ms=now_ms,
+                    delete_after_run=True,
+                )
+            )
+        else:
+            updated = Reminder(
+                id=row.id,
+                source_message_id=row.source_message_id,
+                chat_id=row.chat_id,
+                text=row.text,
+                due_at_utc=due.isoformat(),
+                tz=row.tz,
+                status="pending",
+                created_at=row.created_at,
+            )
+            self.store.upsert(updated)
+            self._schedule(updated)
+        return f"Snoozed: {row.text}. I'll remind you again at {local}."
 
 
 async def stop_reminder_cron() -> None:

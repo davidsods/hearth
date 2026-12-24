@@ -33,6 +33,7 @@ _STATUS_BY_TOOL: dict[str, str] = {
     "update_reminder": "Working on a reminder...",
     "cancel_reminder": "Working on a reminder...",
     "complete_reminder": "Working on a reminder...",
+    "snooze_reminder": "Working on a reminder...",
     "propose_skill": "Working on a skill...",
     "list_skills": "Working on a skill...",
     "invoke_skill": "Running a skill...",

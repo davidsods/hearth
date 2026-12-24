@@ -1,0 +1,35 @@
+# HEA-433: snooze a fired reminder, recurring reminders, cancel occurrence vs series.
+name: hea433-reminders-change-recurring
+cases:
+  - name: recurring-add-states-the-repeat
+    inputs: {prompt: "Remind me every Monday at 9am to join standup"}
+    metadata:
+      source: HEA-433
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_mock_full_turn: true
+      mock_call_tools: [add_reminder]
+      nb_mock_tool_arguments:
+        add_reminder: {title: "join standup", due_iso: "2035-01-08T09:00:00Z", recurrence: "weekly:mon"}
+      mock_reply: "Done."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Recurring reminder set", "every Monday at 9:00 AM"]
+
+  - name: snooze-with-nothing-fired-asks-which
+    inputs: {prompt: "Snooze that for 10 minutes"}
+    metadata:
+      source: HEA-433
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_mock_full_turn: true
+      mock_call_tools: [snooze_reminder]
+      nb_mock_tool_arguments:
+        snooze_reminder: {minutes: 10}
+      mock_reply: "Done."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [snooze_reminder]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["No reminder has gone off recently", "Which reminder"]
+          forbid_substrings: ["Snoozed:"]
