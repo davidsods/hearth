@@ -54,10 +54,11 @@ class ListAddHandler:
 
     def match(self, ctx: TurnContext) -> bool:
         from hearth_nb.lists.runtime import nb_lists_enabled
+        from hearth_nb.photos.save import photo_save_request
 
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
-        if not nb_lists_enabled():
+        if not nb_lists_enabled() or photo_save_request(ctx.user_text):
             return False
         return parse_request(ctx.user_text) is not None or parse_simple_list_add(ctx.user_text) is not None
 

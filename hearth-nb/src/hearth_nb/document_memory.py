@@ -312,6 +312,8 @@ class HearthDbStore:
         *,
         telegram_message_id: str,
         image_block: str,
+        ordered: bool = False,
+        replace_block: str | None = None,
     ) -> None:
         cleaned = (image_block or "").strip()
         msg_id = (telegram_message_id or "").strip()
@@ -332,8 +334,12 @@ class HearthDbStore:
                     telegram_message_id = excluded.telegram_message_id,
                     image_block = excluded.image_block,
                     updated_at = excluded.updated_at
+                WHERE NOT ? OR CAST(excluded.telegram_message_id AS INTEGER) >
+                    CAST(thread_photos.telegram_message_id AS INTEGER)
+                    OR (excluded.telegram_message_id = thread_photos.telegram_message_id
+                        AND thread_photos.image_block = ?)
                 """,
-                (str(chat_id), msg_id, cleaned, updated),
+                (str(chat_id), msg_id, cleaned, updated, ordered, replace_block),
             )
             self._conn.commit()
 

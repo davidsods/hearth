@@ -112,16 +112,21 @@ class SQLiteNamedListsStore:
             )
         return reply
 
-    def add_items(self, *, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
+    def add_items(self, *, chat_id: str, list_name: str, items: list[str],
+                  due_date: str | None = None, due_at: str | None = None) -> tuple[int, str]:
         with self._lock, self._c:
             self._c.execute("BEGIN IMMEDIATE")
-            return self._insert_items(chat_id, list_name, items)
+            return self._insert_items(chat_id, list_name, items, due_date=due_date, due_at=due_at)
 
-    def _insert_items(self, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
+    def _insert_items(self, chat_id: str, list_name: str, items: list[str], *,
+                      due_date: str | None = None, due_at: str | None = None) -> tuple[int, str]:
         key = _list_key(list_name)
         label = list_name.strip() or key
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         added = 0
+        deadline = (due_date, due_at) if due_date or due_at else ()
+        columns = "chat_id,list_key,list_label,item_text,created_at" + (",due_date,due_at" if deadline else "")
+        placeholders = ",".join("?" for _ in range(5 + len(deadline)))
         with self._lock:
             for raw in items:
                 text = raw.strip()
@@ -135,9 +140,8 @@ class SQLiteNamedListsStore:
                 if row:
                     continue
                 self._c.execute(
-                    "INSERT INTO list_items (chat_id,list_key,list_label,item_text,created_at) "
-                    "VALUES (?,?,?,?,?)",
-                    (str(chat_id), key, label, text, now),
+                    f"INSERT INTO list_items ({columns}) VALUES ({placeholders})",
+                    (str(chat_id), key, label, text, now, *deadline),
                 )
                 added += 1
         return added, label

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Sequence
 
-from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS
+from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, PHOTO_LIST_ADD_ACTION
 
 if TYPE_CHECKING:
     from hearth_nb.action_verify import ToolResultRecord
@@ -81,6 +81,10 @@ def render_shortcut_input_for_confirm(value: Any) -> str | None:
 
 def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> str:
     """Build approval summary from tool call args only — never model ``summary`` text."""
+    if tool_name == PHOTO_LIST_ADD_ACTION:
+        items = "\n".join(f"• {item!r}" for item in kwargs["items"])
+        due = f" (due {kwargs['due_label']})" if kwargs.get("due_label") else ""
+        return f"Add these items to your {kwargs['list_name']} list{due}:\n{items}"
     if tool_name == APPLE_NOTES_WRITE_ACTION:
         from hearth_nb.tools.apple_notes_write import notes_write_summary
 

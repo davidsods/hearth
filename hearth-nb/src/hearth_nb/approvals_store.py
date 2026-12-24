@@ -22,7 +22,8 @@ from hearth_nb.store.migrate import apply_migrations
 _LEGACY_TABLE = "pending_approvals"
 CALENDAR_APPROVAL_TOOLS = frozenset({"create_event", "update_event"})
 APPLE_NOTES_WRITE_ACTION = "write_apple_note"
-PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_message", APPLE_NOTES_WRITE_ACTION}
+PHOTO_LIST_ADD_ACTION = "add_photo_list_items"
+PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_message", APPLE_NOTES_WRITE_ACTION, PHOTO_LIST_ADD_ACTION}
 BROWSER_APPROVAL_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
 _NO_LEGACY_COPY_TOOLS = PERSISTED_ONLY_APPROVAL_TOOLS | BROWSER_APPROVAL_TOOLS
 BROWSER_APPROVAL_TTL = 300
@@ -231,7 +232,7 @@ def approval_deadline_elapsed(row: ApprovalRow) -> bool:
             deadline,
             _parse_iso(row.created_at) + timedelta(seconds=SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS),
         )
-    return now > deadline or (now == deadline and row.tool in CALENDAR_APPROVAL_TOOLS)
+    return now >= deadline if row.tool in CALENDAR_APPROVAL_TOOLS | {PHOTO_LIST_ADD_ACTION} else now > deadline
 
 
 def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
@@ -305,8 +306,9 @@ class ApprovalsStore:
         """Invalidate persisted-only approvals before saving a legacy request."""
         with self._lock, self._conn:
             self._supersede_browser(chat_id)
+            placeholders = ",".join("?" for _ in PERSISTED_ONLY_APPROVAL_TOOLS)
             self._conn.execute(
-                "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN (?,?,?,?)",
+                f"UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN ({placeholders})",
                 (
                     ApprovalStatus.DENIED.value,
                     str(chat_id),

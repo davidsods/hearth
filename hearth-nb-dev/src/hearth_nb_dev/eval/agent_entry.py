@@ -233,6 +233,16 @@ async def run_nb_full_agent_turn(
                 research_pages=fixture["pages"] if fixture is not None else None,
             )
             gate = approval_gate_for(nb_settings)
+            if isinstance(photo_text := meta.get("photo_save_eval_ocr"), str):
+                from hearth_nb.document_memory import document_memory_store
+                from hearth_nb.photos.prompt import render_image_text_message
+                from hearth_nb.photos.save import photo_save_key
+
+                document_memory_store(nb_settings.data_dir).upsert_thread_photo(
+                    photo_save_key(chat_id, chat_id),
+                    telegram_message_id="1",
+                    image_block=render_image_text_message(excerpt=photo_text, telegram_message_id="1"),
+                )
             _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
             if legacy_list_undo := meta.get("legacy_list_undo_fixture"):
                 from hearth_nb.action_journal import journal_store

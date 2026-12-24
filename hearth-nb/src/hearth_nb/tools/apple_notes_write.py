@@ -248,7 +248,10 @@ def register_notes_write_executor(gate: ApprovalGate) -> None:
     gate.register_executor(APPLE_NOTES_WRITE_ACTION, execute)
 
 
-async def request_notes_write(request: dict[str, str] | str, *, gate: ApprovalGate, chat_id: str, user_id: str | None) -> str:
+async def request_notes_write(
+    request: dict[str, str] | str, *, gate: ApprovalGate, chat_id: str, user_id: str | None,
+    photo_save: bool = False,
+) -> str:
     if not user_id or scheduled_run_active() or in_media_caption_turn():
         return "Request Apple Notes changes in a text message from a verified sender."
     if isinstance(request, str):
@@ -289,4 +292,4 @@ async def request_notes_write(request: dict[str, str] | str, *, gate: ApprovalGa
 def _request_approval(plan: dict[str, Any], summary: str, gate: ApprovalGate, chat_id: str, user_id: str) -> str:
     register_notes_write_executor(gate)
     return gate.request(chat_id, action_type=APPLE_NOTES_WRITE_ACTION, impact=ImpactTag.OUTBOUND,
-                        summary=summary, payload=plan, user_id=user_id)
+                        summary=summary, payload=plan, user_id=user_id, photo_save=photo_save)
