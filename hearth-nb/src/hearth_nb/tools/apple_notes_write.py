@@ -2,7 +2,7 @@
 import json
 import re
 from html import escape
-from threading import Lock
+from pathlib import Path
 from typing import Any
 
 from nanobot.channels.telegram.runtime import TELEGRAM_MAX_MESSAGE_LEN, TelegramChannel
@@ -16,7 +16,9 @@ from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.secret_redaction import redact_credentials
 from hearth_nb.send_turn import in_media_caption_turn
 from hearth_nb.tools import apple_notes as notes
+from hearth_nb.action_journal import undo_enabled
 from hearth_nb.tools import apple_notes_edit as edit
+from hearth_nb.undo_writes import record_apple_notes_write, write_undo_lock
 
 FLAG = "HEARTH_NB_APPLE_NOTES_WRITE_ENABLED"
 _CREATE = re.compile(r"\s*(?:please +)?create +(?:an? +)?(?:new +)?apple note\b", re.I)
@@ -30,7 +32,6 @@ _UNSAFE_NOTE = "I can only append to unlocked, unshared Apple Notes with simple 
 _SHARED_FOLDER = "I can't write to a shared Apple Notes folder or one inside it."
 _BIDI_CONTROLS = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 _BIDI_ESCAPES = {codepoint: f"\\u{codepoint:04x}" for codepoint in map(ord, _BIDI_CONTROLS)}
-_LOCK = Lock()
 PREVIEW_UNAVAILABLE = "I couldn't show the full Apple Notes plan safely. Use shorter text without secrets or hidden markup."
 
 _SCRIPT = notes._TRASH_LOOKUP + r"""function run(argv) {
@@ -72,7 +73,7 @@ _SCRIPT = notes._TRASH_LOOKUP + r"""function run(argv) {
         return ObjC.unwrap(digest.base64EncodedStringWithOptions(0));
     }
 """ + edit.SCRIPT + """
-    if (args.apply) {
+    if (args.apply || args.undo) {
         const folder = app.folders.byId(args.folder_id);
         const changed = JSON.stringify({changed: true});
         if (!folder.exists() || folder.id() !== args.folder_id || !usable(folder)) return changed;
@@ -91,17 +92,27 @@ _SCRIPT = notes._TRASH_LOOKUP + r"""function run(argv) {
             const current = target(folder);
             if (current.shared) return JSON.stringify({shared: true});
             const modified = note.modificationDate();
-            if (bodyHash(body) !== args.body_hash || modified.getTime() !== args.modified ||
+            if (bodyHash(body) !== args.body_hash || (!args.undo && modified.getTime() !== args.modified) ||
                 current.folder !== args.folder) return changed;
             // Keep the predicate in the set event so concurrent edits invalidate it.
             const matching = folder.notes.whose({id: args.note_id, name: args.title, body,
                 modificationDate: modified, passwordProtected: false, shared: false},
                 {considering: ["case", "diacriticals", "white space", "hyphens", "punctuation"]});
             try {
-                matching[0].body = body + args.html;
+                matching[0].body = args.undo ? args.previous_body : body + args.html;
             } catch (error) {
                 if (error.errorNumber !== -1728) throw error;
                 return changed;
+            }
+            if (args.undo) return JSON.stringify({written: note.body() === args.previous_body});
+            if (args.capture_undo) {
+                try {
+                    const desired = body + args.html;
+                    if (note.body() === desired) {
+                        return JSON.stringify({written: true, inverse: {previous_body: body,
+                            body_hash: bodyHash(desired)}});
+                    }
+                } catch (_) {} // A failed read-back only disables the inverse.
             }
         }
         return JSON.stringify({written: true});
@@ -194,7 +205,8 @@ def _fixture(args: dict[str, Any]) -> dict[str, Any]:
     if args.get("organize"):
         return edit.fixture(args, rows)
     folder = args["folder"]
-    if args.get("apply"):
+    undo = args.get("undo")
+    if args.get("apply") or undo:
         if args["operation"] == "create":
             created = {"id": args["action_id"], "title": args["title"], "folder": folder, "body": args["body"]}
             notes.set_apple_notes_fixture_for_tests((*rows, created))
@@ -202,8 +214,13 @@ def _fixture(args: dict[str, Any]) -> dict[str, Any]:
             row = next((row for row in rows if row["id"] == args["note_id"]), None)
             if not row or row["title"] != args["title"] or row["folder"] != folder:
                 return {"changed": True}
-            row["body"] += "\n" + args["body"]
+            previous = row["body"]
+            if undo and previous != args["expected_body"]:
+                return {"changed": True}
+            row["body"] = args["previous_body"] if undo else previous + "\n" + args["body"]
             row["snippet"] = row["body"][:180]
+            if args.get("capture_undo"):
+                return {"written": True, "inverse": {"previous_body": previous, "expected_body": row["body"]}}
         return {"written": True}
     if args["operation"] == "create":
         folders = {"Notes", *(row["folder"] for row in rows)}
@@ -217,7 +234,24 @@ def _fixture(args: dict[str, Any]) -> dict[str, Any]:
     ]}
 
 
-def register_notes_write_executor(gate: ApprovalGate) -> None:
+def undo_notes_append(inverse: dict[str, Any]) -> bool | None:
+    if not flag_env_value(FLAG) or scheduled_run_active():
+        return False
+    try:
+        with write_undo_lock:
+            result = _bridge({**inverse, "operation": "append", "undo": True})
+            written = result.get("written")
+            return None if written is False else written is True
+    except notes.NotesError:
+        return None
+
+
+def register_notes_write_executor(gate: ApprovalGate, *, data_dir: Path | None = None) -> None:
+    if data_dir is None:
+        data_dir = getattr(gate, "_notes_write_data_dir", None)
+    else:
+        gate._notes_write_data_dir = data_dir
+
     def execute(plan: dict[str, Any]) -> str:
         if not flag_env_value(FLAG) or scheduled_run_active() or (plan.get("organize") and not edit.enabled()):
             return "Apple Notes writes are unavailable in this turn."
@@ -227,16 +261,30 @@ def register_notes_write_executor(gate: ApprovalGate) -> None:
                 store = gate._approval_store_for(APPLE_NOTES_WRITE_ACTION)
                 if store is None:
                     return "I couldn't access the Apple Notes approval record."
-                with _LOCK:
+                with write_undo_lock:
                     return edit.apply(plan, _bridge, store, _checked_summary)
             text = plan["body"]
             if plan["operation"] == "create":
                 text = plan["title"] + ("\n" + text if text else "")
             html = '<div style="white-space:pre-wrap">' + escape(text).replace("\n", "<br>") + "</div>"
-            with _LOCK:
-                result = _bridge({**plan, "apply": True, "html": html})
-            if result.get("written") is True:
-                return "Created the Apple note." if plan["operation"] == "create" else "Appended to the Apple note."
+            capture_undo = undo_enabled()
+            with write_undo_lock:
+                result = _bridge({**plan, "apply": True, "html": html, "capture_undo": capture_undo})
+                if result.get("written") is True:
+                    if capture_undo and data_dir is not None:
+                        inverse = result.get("inverse")
+                        if inverse and redact_credentials(inverse["previous_body"]) == inverse["previous_body"]:
+                            inverse = {**{key: plan[key] for key in ("title", "folder", "folder_id", "note_id")}, **inverse}
+                        else:
+                            inverse = None
+                        record_apple_notes_write(
+                            str(plan.get("_hearth_chat_id") or ""),
+                            {"title": plan["title"], "operation": plan["operation"]},
+                            inverse,
+                            str(plan.get("action_id") or ""),
+                            data_dir=data_dir,
+                        )
+                    return "Created the Apple note." if plan["operation"] == "create" else "Appended to the Apple note."
             for status, message in (("changed", "The Apple Notes target changed. Request a new approval."),
                                     ("shared", _SHARED_FOLDER), ("unsafe", _UNSAFE_NOTE)):
                 if result.get(status):
@@ -249,7 +297,7 @@ def register_notes_write_executor(gate: ApprovalGate) -> None:
 
 
 async def request_notes_write(
-    request: dict[str, str] | str, *, gate: ApprovalGate, chat_id: str, user_id: str | None, photo_save: bool = False,
+    request: dict[str, str] | str, *, gate: ApprovalGate, chat_id: str, user_id: str | None, data_dir: Path | None = None, photo_save: bool = False,
 ) -> str:
     if not user_id or scheduled_run_active() or in_media_caption_turn():
         return "Request Apple Notes changes in a text message from a verified sender."
@@ -262,7 +310,7 @@ async def request_notes_write(
             plan = await to_thread_with_context(
                 edit.plan, request, _bridge, gate._approval_store_for(APPLE_NOTES_WRITE_ACTION), str(chat_id), user_id,
             )
-            return _request_approval(plan, _checked_summary(plan), gate, chat_id, user_id, photo_save=photo_save)
+            return _request_approval(plan, _checked_summary(plan), gate, chat_id, user_id, data_dir=data_dir, photo_save=photo_save)
         rows = (await to_thread_with_context(_bridge, {key: value for key, value in request.items() if key != "body"}))["rows"]
         if not rows:
             return "I couldn't find that Apple Notes folder or note."
@@ -285,10 +333,10 @@ async def request_notes_write(
         return sanitize_assistant_reply(redact_credentials(str(exc)))
     except (KeyError, TypeError, ValueError):
         return notes.UNAVAILABLE
-    return _request_approval(plan, summary, gate, chat_id, user_id, photo_save=photo_save)
+    return _request_approval(plan, summary, gate, chat_id, user_id, data_dir=data_dir, photo_save=photo_save)
 
 
-def _request_approval(plan: dict[str, Any], summary: str, gate: ApprovalGate, chat_id: str, user_id: str, *, photo_save: bool = False) -> str:
-    register_notes_write_executor(gate)
+def _request_approval(plan: dict[str, Any], summary: str, gate: ApprovalGate, chat_id: str, user_id: str, *, data_dir: Path | None = None, photo_save: bool = False) -> str:
+    register_notes_write_executor(gate, data_dir=data_dir)
     return gate.request(chat_id, action_type=APPLE_NOTES_WRITE_ACTION, impact=ImpactTag.OUTBOUND,
                         summary=summary, payload=plan, user_id=user_id, photo_save=photo_save)

@@ -571,6 +571,25 @@ def apply_inverse(row: JournalRow, *, data_dir: Path | None = None) -> bool:
     return False
 
 
+def undo_selected_action(
+    store: ActionJournalStore, row: JournalRow | None, *, data_dir: Path | None = None
+) -> str:
+    """Apply the legacy inverse for the journal selection made by the caller."""
+    if row is None:
+        return _MSG_NOTHING
+    if not row.undoable:
+        store.mark_undone(row.id)
+        return _MSG_UNSEND
+
+    forward = json.loads(row.forward_json)
+    ok = apply_inverse(row, data_dir=data_dir)
+    if not ok and row.action_type in {"list_remove", "list_clear"}:
+        return _MSG_LIST_CONFLICT
+    if not ok or not store.mark_undone(row.id):
+        return _MSG_FAILED
+    return _describe_undo(row, forward)
+
+
 def undo_newest_action(
     *,
     chat_id: str,
@@ -587,26 +606,10 @@ def undo_newest_action(
         if cached is not None:
             return cached
 
-    filters = dict(include_organize=file_organize_undo_enabled(), include_other=undo_enabled())
-    head = store.newest_open(chat_id, **filters)
-    if head is None:
-        reply = _MSG_NOTHING
-    elif not head.undoable:
-        store.mark_undone(head.id)
-        reply = _MSG_UNSEND
-    else:
-        row = store.newest_open(chat_id, undoable_only=True, **filters)
-        if row is None:
-            reply = _MSG_NOTHING
-        else:
-            fwd = json.loads(row.forward_json)
-            ok = apply_inverse(row, data_dir=data_dir)
-            if not ok and row.action_type in {"list_remove", "list_clear"}:
-                reply = _MSG_LIST_CONFLICT
-            elif not ok or not store.mark_undone(row.id):
-                reply = _MSG_FAILED
-            else:
-                reply = _describe_undo(row, fwd)
+    row = store.newest_open(
+        chat_id, include_organize=file_organize_undo_enabled(), include_other=undo_enabled()
+    )
+    reply = undo_selected_action(store, row, data_dir=data_dir)
 
     if source_message_id:
         store.save_undo_turn(

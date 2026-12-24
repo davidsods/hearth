@@ -118,7 +118,9 @@ async def prepare_turn_context(
                 )
             bound_reply = blocked_reply
             if write_request is not None:
-                bound_reply = await request_notes_write(write_request, gate=approval_gate, chat_id=chat_id, user_id=user_id)
+                bound_reply = await request_notes_write(
+                    write_request, gate=approval_gate, chat_id=chat_id, user_id=user_id, data_dir=settings.data_dir,
+                )
             elif can_decide:
                 bound_reply = approval_gate.handle_user_reply(
                     chat_id,

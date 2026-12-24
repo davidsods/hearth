@@ -192,7 +192,8 @@ _NOTEBOOK_BASE_STATEMENTS: tuple[str, ...] = (
         status TEXT NOT NULL DEFAULT 'active'
             CHECK (status IN ('active', 'deleted')),
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0
     )
     """,
     """
@@ -311,6 +312,12 @@ def init_notebook_schema(conn: sqlite3.Connection) -> None:
     from hearth_nb.store.sql_batch import execute_sql_statements
 
     execute_sql_statements(conn, _NOTEBOOK_BASE_STATEMENTS)
+    if not any(col[1] == "revision" for col in conn.execute("PRAGMA table_info(notes)")):
+        try:
+            conn.execute("ALTER TABLE notes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError as exc:
+            if str(exc) != "duplicate column name: revision":
+                raise
     has_thread = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_messages' LIMIT 1"
     ).fetchone()
@@ -406,6 +413,8 @@ def save_note(
     Codes: ``created``, ``already``, ``empty``, ``refused``, ``failed``.
     A retry does not insert a second row. A failed write leaves no new row.
     """
+    from hearth_nb.undo_writes import record_note
+
     cleaned = normalize_body(body)
     if not cleaned:
         return None, "empty"
@@ -418,7 +427,7 @@ def save_note(
     def _write() -> tuple[Note, str]:
         if note_write_failure_armed():
             raise sqlite3.OperationalError("eval_note_write_blocked")
-        with store._lock:  # noqa: SLF001
+        with store._lock, store._conn:  # noqa: SLF001
             conn = store._conn  # noqa: SLF001
             existing = conn.execute(
                 """
@@ -440,11 +449,12 @@ def save_note(
                 """,
                 (_stored_note_body(body, cleaned), cleaned, source_message_id, source_chat_id, now, now),
             )
-            conn.commit()
             row = conn.execute(
                 "SELECT * FROM notes WHERE id = ?",
                 (int(cur.lastrowid),),
             ).fetchone()
+            if row is not None:
+                record_note(conn, "note_save", row, chat_id=source_chat_id)
         if row is None:
             raise sqlite3.OperationalError("note_insert_missing")
         return _note_from_row(row), "created"
@@ -511,6 +521,9 @@ def update_note_body(
     note_id: int,
     body: str,
 ) -> tuple[Note | None, str]:
+    from hearth_nb.undo_writes import note_write_chat, record_note
+
+    chat_id = note_write_chat()
     cleaned = normalize_body(body)
     if not cleaned:
         return None, "empty"
@@ -522,23 +535,27 @@ def update_note_body(
         if note_write_failure_armed():
             raise sqlite3.OperationalError("eval_note_write_blocked")
         now = _utc_now()
-        with store._lock:  # noqa: SLF001
+        with store._lock, store._conn:  # noqa: SLF001
             conn = store._conn  # noqa: SLF001
+            if chat_id:
+                conn.execute("BEGIN IMMEDIATE")
+            prior = _note_snapshot(conn, note_id) if chat_id else None
             cur = conn.execute(
                 """
                 UPDATE notes
-                SET body = ?, body_norm = ?, updated_at = ?
+                SET body = ?, body_norm = ?, updated_at = ?, revision = revision + 1
                 WHERE id = ? AND status = 'active'
                 """,
                 (_stored_note_body(body, cleaned), cleaned, now, note_id),
             )
             if cur.rowcount != 1:
                 raise sqlite3.OperationalError("note_update_missing")
-            conn.commit()
             row = conn.execute(
                 "SELECT * FROM notes WHERE id = ?",
                 (note_id,),
             ).fetchone()
+            if prior is not None and row is not None:
+                record_note(conn, "note_edit", row, before=prior, chat_id=chat_id)
         if row is None:
             raise sqlite3.OperationalError("note_update_missing")
         return _note_from_row(row)
@@ -551,20 +568,32 @@ def update_note_body(
     return note, "updated"
 
 
+def _note_snapshot(conn: sqlite3.Connection, note_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
+
+
 def soft_delete_note(store: NotebookBackend, note_id: int) -> str:
     """Soft-delete one note. Safe to call again (``missing`` if already gone)."""
 
+    from hearth_nb.undo_writes import note_write_chat, record_note
+
+    chat_id = note_write_chat()
+
     def _write() -> str:
         now = _utc_now()
-        with store._lock:  # noqa: SLF001
-            cur = store._conn.execute(  # noqa: SLF001
+        with store._lock, store._conn as conn:  # noqa: SLF001
+            if chat_id:
+                conn.execute("BEGIN IMMEDIATE")
+            prior = _note_snapshot(conn, note_id) if chat_id else None
+            cur = conn.execute(
                 """
-                UPDATE notes SET status = 'deleted', updated_at = ?
+                UPDATE notes SET status = 'deleted', updated_at = ?, revision = revision + 1
                 WHERE id = ? AND status = 'active'
                 """,
                 (now, note_id),
             )
-            store._conn.commit()  # noqa: SLF001
+            if cur.rowcount == 1 and prior is not None:
+                record_note(conn, "note_delete", _note_snapshot(conn, note_id), before=prior, chat_id=chat_id)
         return "deleted" if cur.rowcount == 1 else "missing"
 
     code, err = _run_write("note_delete", _write)
