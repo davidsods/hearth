@@ -154,7 +154,7 @@ class ApprovalGatedTool(Tool):
                 "_hearth_shortcut_approved",
                 "_hearth_send_delivery_token",
             }
-            if self._inner.name in _SCHEDULED_TOOL_NAMES:
+            if self._inner.name in _SCHEDULED_TOOL_NAMES | {"create_event", "update_event"}:
                 keep_hearth.add("_hearth_chat_id")  # server-injected; binds the job to its chat
             if self._inner.name == _ORGANIZE_TOOL_NAME:
                 keep_hearth |= {

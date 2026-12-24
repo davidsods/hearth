@@ -109,6 +109,12 @@ class CalendarWriteBackend(Protocol):
         self, event_id: str, request: CalendarWriteRequest
     ) -> CalendarWriteOutcome: ...
 
+    def get_event(self, event_id: str) -> dict | None: ...
+
+    def delete_event(self, event_id: str) -> bool: ...
+
+    def calendar_title(self, calendar_id: str) -> str | None: ...
+
 
 def nb_calendar_write_enabled() -> bool:
     return flag_env_value(HEARTH_NB_CALENDAR_WRITE_ENABLED)
@@ -766,9 +772,41 @@ class FakeCalendarWriteBackend:
         self.empty_event_id = empty_event_id
         self.update_call_count = 0
         self._seq = 0
+        self._calendar_ids = {title: f"cal:{title}" for title in calendar_titles}
 
     def list_calendar_titles(self) -> tuple[str, ...]:
         return self._calendar_titles
+
+    def rename_calendar(self, old: str, new: str) -> None:
+        self._calendar_ids[new] = self._calendar_ids.pop(old)
+        self._calendar_titles = tuple(new if t == old else t for t in self._calendar_titles)
+        self.event_calendars = {k: new if v == old else v for k, v in self.event_calendars.items()}
+
+    def calendar_title(self, calendar_id: str) -> str | None:
+        return next((t for t, i in self._calendar_ids.items() if i == calendar_id), None)
+
+    def get_event(self, event_id: str) -> dict | None:
+        if self.permission != "granted":
+            raise PermissionError("calendar")
+        event = self.events.get(event_id)
+        if event is None:
+            return None
+        calendar = self.event_calendars.get(event_id, "")
+        return {
+            "title": event.title,
+            "start": event.start_local.timestamp(),
+            "end": event.end_local.timestamp(),
+            "location": event.location or "",
+            "notes": event.notes or "",
+            "calendar": calendar,
+            "calendar_id": self._calendar_ids.get(calendar, ""),
+        }
+
+    def delete_event(self, event_id: str) -> bool:
+        if self.fail_writes or self.permission != "granted":
+            return False
+        self.event_calendars.pop(event_id, None)
+        return self.events.pop(event_id, None) is not None
 
     def default_calendar_title(self) -> str | None:
         if self.permission != "granted":
@@ -832,6 +870,52 @@ class FakeCalendarWriteBackend:
 
 
 class EventKitCalendarWriteBackend:
+    def _authorized_store(self) -> object:
+        import EventKit  # type: ignore[import-not-found]
+
+        store = EventKit.EKEventStore.alloc().init()
+        if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) not in {3, 4}:
+            raise PermissionError("calendar")
+        return store
+
+    def calendar_title(self, calendar_id: str) -> str | None:
+        store = self._authorized_store()
+        for item in store.calendarsForEntityType_(0) or []:  # type: ignore[attr-defined]
+            if str(item.calendarIdentifier() or "") == calendar_id:
+                return str(item.title() or "").strip() or None
+        return None
+
+    def get_event(self, event_id: str) -> dict | None:
+        event = self._authorized_store().eventWithIdentifier_(event_id)  # type: ignore[attr-defined]
+        if event is None:
+            return None
+        place = event.structuredLocation()
+        return {
+            "title": str(event.title() or ""),
+            "start": float(event.startDate().timeIntervalSince1970()),
+            "end": float(event.endDate().timeIntervalSince1970()),
+            "location": str(event.location() or ""),
+            "notes": str(event.notes() or ""),
+            "calendar": str(event.calendar().title() or ""),
+            "calendar_id": str(event.calendar().calendarIdentifier() or ""),
+            "geo": bool(place is not None and place.geoLocation() is not None),
+            "all_day": bool(event.isAllDay()),
+            "url": str(event.URL() or ""),
+            "alarms": len(event.alarms() or []),
+            "attendees": len(event.attendees() or []),
+            "recurring": bool(event.hasRecurrenceRules()),
+        }
+
+    def delete_event(self, event_id: str) -> bool:
+        store = self._authorized_store()
+        event = store.eventWithIdentifier_(event_id)  # type: ignore[attr-defined]
+        if event is None:
+            return False
+        ok, err = store.removeEvent_span_error_(event, 0, None)  # type: ignore[attr-defined]
+        if not ok:
+            logger.info("EventKit delete failed: %s", err)
+        return bool(ok)
+
     def default_calendar_title(self) -> str | None:
         if sys.platform != "darwin":
             return None
@@ -960,6 +1044,8 @@ class EventKitCalendarWriteBackend:
             event.setEndDate_(NSDate.dateWithTimeIntervalSince1970_(request.end.timestamp()))
             if request.location is not None:
                 event.setLocation_(request.location or "")
+                if not request.location:
+                    event.setStructuredLocation_(None)  # no stale map text
             if request.notes is not None:
                 event.setNotes_(request.notes or "")
             if request.calendar:
@@ -1013,6 +1099,7 @@ def execute_create_event(
     request: CalendarWriteRequest,
     *,
     approval_id: str = "",
+    chat_id: str = "",
 ) -> str:
     if not nb_calendar_write_enabled():
         return "Calendar write is disabled (HEARTH_NB_CALENDAR_WRITE_ENABLED=false)."
@@ -1054,6 +1141,10 @@ def execute_create_event(
                 outcome_message=outcome.message,
                 action="create_event",
             )
+        from hearth_nb.calendar_undo import record_write
+
+        record_write(chat_id, "calendar_create", event_id=outcome.event_id,
+                     title=request.title or "Event", approval_id=aid)
     elif aid:
         abandon_calendar_write(aid)
     return outcome.message
@@ -1064,6 +1155,7 @@ def execute_update_event(
     request: CalendarWriteRequest,
     *,
     approval_id: str = "",
+    chat_id: str = "",
 ) -> str:
     if not nb_calendar_write_enabled():
         return "Calendar write is disabled (HEARTH_NB_CALENDAR_WRITE_ENABLED=false)."
@@ -1085,6 +1177,9 @@ def execute_update_event(
             return "That event doesn't match the approved calendar change."
         if state == CalendarWriteIdempotency.IN_FLIGHT:
             return "That calendar change is already in progress."
+    from hearth_nb.calendar_undo import record_write, snapshot
+
+    before = snapshot(eid) if chat_id else None
     outcome = _backend().update_event(eid, request)
     if outcome.ok:
         merged = _merged_request_after_update(stored, request)
@@ -1106,6 +1201,8 @@ def execute_update_event(
                 outcome_message=outcome.message,
                 action="update_event",
             )
+        record_write(chat_id, "calendar_update", event_id=actual_id, old_event_id=eid,
+                     title=merged.title or "Event", before=before, approval_id=aid)
     elif aid:
         abandon_calendar_write(aid)
     return outcome.message
