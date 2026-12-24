@@ -189,7 +189,8 @@ def _adopt_embedded_content_blocks(text: str) -> str:
         if part.lower().startswith("content from "):
             first = part.split("\n", 1)[0]
             url_match = re.match(r"^content from\s+(\S+)", first, re.IGNORECASE)
-            page_url = url_match.group(1) if url_match else ""
+            # HEA-454: ``Content from <url>:`` ends in a colon that is not part of the URL.
+            page_url = url_match.group(1).rstrip(":") if url_match else ""
             out.append(adopt_research_page_for_tool(page_url, part))
         else:
             out.append("\n".join(_scrub_text(ln) if ln.strip() else ln for ln in part.splitlines()))
