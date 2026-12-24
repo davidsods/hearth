@@ -406,9 +406,18 @@ class ApprovalsStore:
             extra_body["plan_hash"] = _plan_hash(private_plan)
         with self._lock, self._conn:
             self._supersede_browser(chat_id)
+            # Keep contact drafts from other senders in this chat pending.
+            replacement_filter = ""
+            replacement_args: tuple[str, ...] = ()
+            if tool == "send_outbound_message":
+                replacement_filter = (
+                    " AND (user_id=? OR tool<>'send_outbound_message'"
+                    " OR json_extract(args_json, '$.contact_draft_name') IS NULL)"
+                )
+                replacement_args = (str(user_id),)
             self._conn.execute(
-                "UPDATE approvals SET status=? WHERE chat_id=? AND status=?",
-                (ApprovalStatus.DENIED.value, str(chat_id), ApprovalStatus.PENDING.value),
+                "UPDATE approvals SET status=? WHERE chat_id=? AND status=?" + replacement_filter,
+                (ApprovalStatus.DENIED.value, str(chat_id), ApprovalStatus.PENDING.value, *replacement_args),
             )
             created = _iso(now)
             self._conn.execute(
@@ -491,7 +500,7 @@ class ApprovalsStore:
         with self._lock:
             raw = self._conn.execute(
                 "SELECT * FROM approvals WHERE chat_id=? AND status=? AND id=coalesce(?,id) "
-                "ORDER BY created_at DESC LIMIT 1",
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (str(chat_id), ApprovalStatus.PENDING.value, approval_id),
             ).fetchone()
             row = _row_from_sql(raw) if raw else None

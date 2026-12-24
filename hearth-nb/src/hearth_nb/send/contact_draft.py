@@ -20,9 +20,19 @@ if TYPE_CHECKING:
 
 FLAG = "HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED"
 ACTION = "send_outbound_message"
+_QUOTED_LOCAL_PART = re.compile(r'"(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\[\x20-\x7e])+"')
+_QUOTED_STRING = r'"(?:[^"\\]|\\.)*"'
+_DRAFT_STYLE = r"that|saying|about"
+# A malformed address can contain a colon before its @. An unclosed quote also
+# needs to stop at a draft keyword so an @ in the body stays part of the body.
+_QUOTED_ADDRESS_PREFIX = (
+    rf'(?:my\s+)?[^"\s@:]*(?>{_QUOTED_STRING}(?:{_QUOTED_STRING}|[^\s@"])*|"(?:(?!\s(?:{_DRAFT_STYLE})\s)[^"@])*)@'
+)
 _CONTACT_MESSAGE = re.compile(
-    r"(?:please\s+)?(?:draft\s+(?:an?\s+)?)?(?P<verb>text|email)\s+(?:to\s+)?(?P<name>.+?)"
-    r"(?:\s+(?P<style>that|saying|about)\s+|:\s*)(?P<body>.+)", re.I | re.S,
+    r"(?:please\s+)?(?:draft\s+(?:an?\s+)?)?(?P<verb>text|email)\s+(?:to\s+)?"
+    # Keep the address prefix and balanced quotes intact when matching the delimiter.
+    rf"(?P<name>(?>{_QUOTED_ADDRESS_PREFIX}|{_QUOTED_STRING}|.)(?:(?>{_QUOTED_STRING}|.))*?)"
+    rf"(?:\s+(?P<style>{_DRAFT_STYLE})\s+|:\s*)(?P<body>.+)", re.I | re.S,
 )
 _GROUP = re.compile(r"[,;&]|\band\b|\b(?:everyone|group chat)\b", re.I)
 _PHONE = re.compile(r"\+?[0-9 ().-]+", re.ASCII)
@@ -91,14 +101,17 @@ async def draft_contact_message(ctx: TurnContext) -> str | None:
         return None
     from hearth_nb.tools.outbound_send import _ADDRESS
 
-    query = " ".join(match["name"].split())
+    recipient_text = match["name"]
     channel = "imessage" if match["verb"].lower() == "text" else "email"
+    query = " ".join(recipient_text.split())
     if channel == "email" and _ADDRESS.fullmatch(query):
         return None
-    if query.casefold().startswith("my "):
-        query = query[3:]
-    if _GROUP.search(query):
-        return "I can draft a message to one person at a time. Who should receive it?"
+    quoted_address = channel == "email" and '"' in recipient_text and "@" in recipient_text
+    if not quoted_address:
+        if query.casefold().startswith("my "):
+            query = query[3:]
+        if _GROUP.search(query):
+            return "I can draft a message to one person at a time. Who should receive it?"
     field = "phone" if channel == "imessage" else "email"
     body = match["body"].strip()
     if not safe_draft_text(body):
@@ -108,10 +121,23 @@ async def draft_contact_message(ctx: TurnContext) -> str | None:
         topic = " ".join(body.split()).rstrip(".") or body
         if channel == "email":
             subject = topic[:1].upper() + topic[1:]
-        if not body.endswith(("?", "!")):
+        if "?" not in body and "!" not in body:
             body = f"I wanted to reach out about {topic}. Could we discuss it when you have a chance?"
         if not safe_draft_text(body) or (subject and not safe_draft_text(subject)):
             return "Please remove any credentials or control characters from the draft."
+    if quoted_address:
+        local_part, _, domain = recipient_text.rpartition("@")
+        if (
+            not _QUOTED_LOCAL_PART.fullmatch(local_part)
+            or not _ADDRESS.fullmatch(f"user@{domain}")
+            or not safe_draft_text(recipient_text)
+        ):
+            return f"That email address is unusable. You can copy this draft:\n{body}"
+        try:
+            req = parse_send_request(recipient=recipient_text, channel=channel, text=body, subject=subject)
+        except SendValidationError as exc:
+            return exc.user_message
+        return await request_contact_send(req, "Typed address", ctx.approval_gate, ctx.chat_id, ctx.user_id or "")
     if not nb_contacts_enabled():
         return f"Contacts lookup is disabled. You can copy this draft:\n{body}"
     result = await to_thread_with_context(find_contacts, query)

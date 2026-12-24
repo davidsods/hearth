@@ -655,7 +655,23 @@ class ApprovalGate:
         return self.get_pending(chat_id) is not None
 
     def get_pending(self, chat_id: str) -> PendingAction | None:
-        return self._get_pending(chat_id, approval_id=None)
+        return self._pending_for_user(chat_id, _APPROVAL_USER_ID.get())
+
+    def _pending_for_user(self, chat_id: str, user_id: str | None) -> PendingAction | None:
+        pending = self._get_pending(chat_id, approval_id=None)
+        if (
+            user_id is not None
+            and pending is not None
+            and pending.action_type == "send_outbound_message"
+            and pending.user_id != user_id
+        ):
+            store = self._approval_store_for(pending.action_type)
+            row = store.get_latest_pending(chat_id, user_id) if store is not None and user_id else None
+            if row and row.tool == "send_outbound_message" and row.args.get("contact_draft_name"):
+                return self._pending_from_row(row)
+            if pending.payload.get("contact_draft_name"):
+                return None
+        return pending
 
     def get_pending_by_id(self, chat_id: str, approval_id: str) -> PendingAction | None:
         """Look up the named approval while it is still pending in this chat."""
@@ -789,6 +805,7 @@ class ApprovalGate:
             return _FORGED_MESSAGE
         pending = self._pending_from_row(row)
         send = pending.action_type == "send_outbound_message"
+        contact_draft = send and pending.payload.get("contact_draft_name")
         # Send buttons use the receipts for all delivered closing chunks.
         if (telegram_forwarded and (approved or send)) or (
             send and (
@@ -796,7 +813,7 @@ class ApprovalGate:
                 or message_id not in pending.payload.get("send_confirm_message_ids", ())
             )
         ):
-            current = self.get_pending(chat_id)
+            current = self._pending_for_user(chat_id, uid) if contact_draft else self.get_pending(chat_id)
             return _shortcut_confirm_reply(current) if current is not None else _FORGED_MESSAGE
         if not send:
             stored_mid = str(pending.payload.get("confirm_message_id") or "").strip()
@@ -835,7 +852,7 @@ class ApprovalGate:
                 return _FORGED_MESSAGE
             outcome = self._handle_direct_bound_id(
                 str(chat_id),
-                self.get_pending(chat_id),
+                self._pending_for_user(chat_id, uid) if contact_draft else self.get_pending(chat_id),
                 approved=True,
                 approval_id=str(approval_id),
                 user_id=uid,
@@ -1147,7 +1164,12 @@ class ApprovalGate:
             "_hearth_approval_user_id": uid,
             **({"photo_save": True} if photo_save else {}),
         }
-        existing = self.get_pending(chat_id)
+        contact_draft = action_type == "send_outbound_message" and tool_args.get("contact_draft_name")
+        existing = (
+            self._pending_for_user(chat_id, uid)
+            if action_type == "send_outbound_message"
+            else self.get_pending(chat_id)
+        )
         if uses_bound_approval_id(action_type) and existing is not None:
             if action_type == "run_shortcut" and existing.action_type == "run_shortcut":
                 extra["supersedes_action_id"] = existing.action_id or "previous"
@@ -1194,7 +1216,7 @@ class ApprovalGate:
         elif action_type == PHOTO_LIST_ADD_ACTION:
             ttl_seconds = 300
         contact_approval_id = None
-        if action_type == "send_outbound_message" and tool_args.get("contact_draft_name"):
+        if contact_draft:
             contact_approval_id = secrets.token_urlsafe(24)
             prompt = _approval_prompt_text(
                 impact, description, replaced_summary=replaced, approval_id=contact_approval_id
@@ -1485,7 +1507,8 @@ class ApprovalGate:
         telegram_message_ids: tuple[int | None, int | None] | None = None,
         telegram_callback: bool = False,
     ) -> str | Awaitable[str] | None:
-        pending = self.get_pending(chat_id)
+        actor = str(user_id) if user_id is not None else _APPROVAL_USER_ID.get()
+        pending = self._pending_for_user(chat_id, actor)
         message_id, reply_to = telegram_message_ids or (None, None)
         browser_id = self.browser_reply_id(chat_id, text, pending, reply_to)
         if telegram_callback and not browser_id and _TELEGRAM_CALLBACK_PROOF.get() is not None:
