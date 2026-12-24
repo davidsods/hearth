@@ -262,7 +262,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
         if (not facts or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision)
-                or page_barrier(facts["page"], facts["html"])):
+                or page_barrier(facts["page"], facts["html"], visible_text_from_html(facts["html"]))):
             return False
         self._scope = None  # A local edit does not authorize any network request.
         completed = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts}) is True
@@ -296,10 +296,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
         from hearth_nb.egress_proxy_client import browser_action_proxy
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
-        # A link's label and GET method cannot establish that activating it is read-only.
         if (not facts or kind == "submit" or facts["tag"] == "a"
                 or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision)
-                or page_barrier(facts["page"], facts["html"])):
+                or page_barrier(facts["page"], facts["html"], visible_text_from_html(facts["html"]))):
             return False
         destination = facts["form"][0] if facts["form"] else facts["href"] or facts["page"]
         host, parsed = _page_host(destination), urlparse(destination)
@@ -512,9 +511,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                     ):
                         break
                     return page_fetch_failed_tool_message(url)
-                if response.status in {401, 407}:
+                if scope.actions_enabled and response.status in {401, 407}:
                     return scope.stop(current, SIGN_IN)
-                if response.status in {403, 429}:
+                if scope.actions_enabled and response.status in {403, 429}:
                     text = await self._page.inner_text("body")
                     if step := page_barrier(current, await self._page.content(), text):
                         return scope.stop(current, step)
@@ -524,7 +523,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 target = self._pending_redirects.get(response.request)
                 if target is None:
                     break
-                if step := navigation_barrier(target):
+                if scope.actions_enabled and (step := navigation_barrier(target)):
                     return scope.stop(target, step)
                 if hop == MAX_REDIRECT_HOPS or not scope.allow_redirect_hop(current, target, tool=tool):
                     return page_fetch_failed_tool_message(url)

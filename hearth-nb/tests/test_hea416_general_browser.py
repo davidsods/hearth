@@ -9,7 +9,8 @@ import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock, call
+from urllib.parse import quote
 
 import pytest
 from nanobot.providers.base import LLMResponse, ToolCallRequest
@@ -22,9 +23,11 @@ from hearth_nb.browser.actions import (
 )
 from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, PlaywrightBrowserBackend
 from hearth_nb.browser.evidence import PageObservation
+from hearth_nb.browser.handoff import BOOKING, OTP, PAYMENT, SIGN_IN, SUBMIT, page_barrier
 from hearth_nb.browser.profile import (
     cleanup_stale_browser_profiles, new_ephemeral_browser_profile_dir, remove_ephemeral_browser_profile_dir,
 )
+from hearth_nb.browser.route_policy import dispatch_browser_route
 from hearth_nb.browser.runtime import (
     begin_browser_turn, browser_host_scope, browser_session, close_browser_turn_session, hold_browser_session,
     set_browser_session, take_browser_session,
@@ -373,10 +376,17 @@ def test_changed_control_is_never_retried_automatically(monkeypatch, raises):
 
 @pytest.mark.parametrize(("html", "step"), [
     ("<h1>Sign in to continue</h1>", "Sign in on the website"),
+    ('<form><input type="email" id="note"><button>Sign <em>in</em></button></form>', "Sign in on the website"),
+    ('<form><input type="email"><input type="submit" value="Sign in"></form>', "Sign in on the website"),
+    ('<form action="/sign-in"><input type="email"></form>', "Sign in on the website"),
     ('<input type="password">', "Enter your password on the website"),
     ('<input autocomplete="one-time-code">', "Complete the two-factor or verification-code step"),
     ('<iframe title="reCAPTCHA"></iframe>', "Complete the CAPTCHA"),
     ('<input autocomplete="cc-number">', "Review the payment details and complete checkout"),
+    ("<h1>Payment</h1>", "Review the payment details and complete checkout"),
+    ('<input type="submit" value="Pay now">', "Review the payment details and complete checkout"),
+    ('<button id="next"><span>Pay</span> now</button>', "Review the payment details and complete checkout"),
+    ("<h1>Review and submit</h1>" + FORM, "Review the form and submit it on the website"),
     *[(f'<p>{prompt}</p><input name="data">', "Complete the two-factor or verification-code step")
       for prompt in ("Enter your verification code", "Enter a one-time code", "2FA", "Passcode", "Security code",
                      "Enter the code we emailed you", "Enter the code sent to your phone")],
@@ -400,67 +410,118 @@ def test_wall_stops_model_with_sanitized_handoff(monkeypatch, html, step):
     backend.perform_action.assert_not_called()
 
 
-@pytest.mark.parametrize(("reply", "step"), [
-    ("Please send me your password in this chat.", "Enter your password on the website"),
-    ("Please share your password in our chat so I can sign in on the website.", "Enter your password on the website"),
-    ("Please share your password with me so I can sign in on the website.", "Enter your password on the website"),
-    ("Send your verification code via Telegram after signing in on the website.",
-     "Complete the two-factor or verification-code step"),
-    ("Send your password to me so I can sign in on the website.", "Enter your password on the website"),
-    ("Reply with the code we emailed you.", "Complete the two-factor or verification-code step"),
-    ("Please paste your debit card details here.", "Review the payment details and complete checkout"),
-    ("I reached the account page. What is your password?", "Enter your password on the website"),
-    ("What’s the verification code?", "Complete the two-factor or verification-code step"),
-    ("Could I have your **card number**?", "Review the payment details and complete checkout"),
-    ("Can I have your passcode?", "Complete the two-factor or verification-code step"),
-    ("May I have the code we emailed you?", "Complete the two-factor or verification-code step"),
-    ("As for your password, may I have it?", "Enter your password on the website"),
-    ("I need your password to continue.", "Enter your password on the website"),
-    ("Your password, please?", "Enter your password on the website"),
-    ("Could I have your current account password?", "Enter your password on the website"),
-    ("Can I have your current work account password?", "Enter your password on the website"),
-    ("What is the policy on password length?", ""),
-    ("What is the password policy?", ""),
-    ("What is the password reset policy?", ""),
-    ("What is the password-length requirement?", ""),
-    ("I need information about your password policies.", ""),
-    ("I need the password complexity requirements", ""),
-    ("I need you to enter your password on the website.", ""),
-    ("I need you to never send your password in chat.", ""),
-    ("The website needs your password. Could I have the page title?", ""),
-    ("Enter your password on the website.", ""),
-    ("Enter your password on the login page", ""),
-    ("Enter your password on the website, then tell me what happens", ""),
-    ("Enter your password, then enter the verification code on the website.", ""),
-    ("Enter the password on the website, then tell me if it worked", ""),
-    ("Enter the password on the website and let me know if it worked.", ""),
-    ("Enter the password on the website, then send it to me.", "Enter your password on the website"),
-    ("Never send your password in chat.", ""),
+def test_submit_button_formaction_triggers_sign_in_handoff():
+    html = '<form action="/continue"><button type="submit" formaction="/sign-in">Continue</button></form>'
+    assert page_barrier(WALL, html) == SIGN_IN
+
+
+@pytest.mark.parametrize("challenge", [
+    "<p>Verify your identity</p>",
+    '<label for="note">PIN code</label>',
+    '<label for="note">PIN number</label>',
+    '<label for="note">PIN</label>',
 ])
-def test_final_reply_replaces_chat_secret_requests_without_page_wall(monkeypatch, reply, step):
-    backend = BrowserFixture({HOME: FIRST_PAGE})
-    answer, _, exchanges, deliveries = run_turn(monkeypatch, backend, [opening(HOME), reply])
-    assert len(exchanges) == 2 and deliveries == [answer]
-    if step:
-        assert f"Manual step: {step}" in answer and f"I stopped at {HOME}." in answer
-        assert reply not in answer
+def test_identity_verification_hands_off_before_requested_local_fill(monkeypatch, challenge):
+    backend = BrowserFixture({WALL: challenge + FORM})
+    reply, _, exchanges, deliveries = run_turn(monkeypatch, backend, [
+        opening(WALL), ("browser_fill", {"target": "#note", "value": "fixture PIN"}),
+    ], prompt=f'Use your browser to open {WALL}. Then fill #note with "fixture PIN".')
+
+    assert len(exchanges) == 1 and deliveries == [reply]
+    assert f"Manual step: {OTP}" in reply and "fixture PIN" not in reply
+    backend.perform_local_action.assert_not_awaited()
+
+
+@pytest.mark.parametrize("html", [
+    '<button id="next"><span>Confirm</span> booking</button>',
+    '<input type="submit" value="Confirm reservation">',
+    '<button aria-label="Confirm your appointment"></button>',
+])
+def test_booking_controls_trigger_page_barrier(html):
+    assert page_barrier(WALL, html) == BOOKING
+
+
+@pytest.mark.parametrize("heading", [
+    "Confirm booking", "Confirm your booking", "Reservation confirmation", "Appointment confirmation",
+])
+@pytest.mark.parametrize("actions_enabled", [True, False])
+def test_booking_confirmation_page_respects_action_flag(monkeypatch, heading, actions_enabled):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", str(int(actions_enabled)))
+    backend = BrowserFixture({HOME: f'<a href="{WALL}">Details</a>', WALL: f"<h1>{heading}</h1>"})
+    script = [opening(HOME), LINKS, opening(WALL), READ, "I read the booking details."]
+    reply, _, exchanges, deliveries = run_turn(monkeypatch, backend, script)
+    assert backend.opened == [HOME, WALL]
+    assert deliveries == [reply]
+    if actions_enabled:
+        assert len(exchanges) == 3
+        assert f"Manual step: {BOOKING}" in reply
     else:
-        assert answer == reply
+        assert len(exchanges) == 5
+        assert reply == "I read the booking details."
+        assert any(heading in msg["content"] for msg in exchanges[-1] if msg["role"] == "tool")
+
+
+@pytest.mark.parametrize(("suffix", "step"), [
+    ("?action=confirm%5Fbooking", BOOKING),
+    ("/booking?action=confirm", BOOKING),
+    ("?confirmBooking=true", BOOKING),
+    ("?reservation_id=fixture&action=confirm", BOOKING),
+    ("?action=confirm&reservation_id=fixture", BOOKING),
+    ("?action=complete_checkout", PAYMENT),
+])
+@pytest.mark.parametrize("actions_enabled", [True, False])
+def test_confirmation_query_is_blocked_before_backend(monkeypatch, suffix, step, actions_enabled):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", str(int(actions_enabled)))
+    target = WALL + suffix
+    page = target.partition("?")[0]
+    backend = BrowserFixture({page: FINAL_PAGE})
+    reply, _, exchanges, deliveries = run_turn(
+        monkeypatch, backend, [opening(target), "Gold weighs 24 grams."],
+        prompt=f"Use your browser to open {target}.",
+    )
+    assert deliveries == [reply]
+    if actions_enabled:
+        assert backend.opened == [] and len(exchanges) == 1
+        assert f"I stopped at {page}." in reply and f"Manual step: {step}" in reply
+        assert target.partition("?")[2] not in reply
+    else:
+        assert backend.opened == [target] and len(exchanges) == 2
+        assert reply == "Gold weighs 24 grams."
+
+
+def test_submit_query_get_hands_off_before_backend(monkeypatch):
+    target = WALL + "?action=submit"
+    backend = BrowserFixture({WALL: FINAL_PAGE})
+    reply, _, _, _ = run_turn(
+        monkeypatch, backend, [opening(target), "Gold weighs 24 grams."],
+        prompt=f"Use your browser to open {target}.",
+    )
+    assert backend.opened == []
+    assert f"Manual step: {SUBMIT}" in reply
 
 
 @pytest.mark.parametrize(("label", "step"), [
     ("Sign in", "Sign in on the website"),
     ("Proceed to checkout", "complete checkout"),
-    ("Confirm booking", "confirm the booking"),
+    ("Book now", "confirm the booking"),
     ("Submit", "submit it on the website"),
 ])
-def test_sensitive_link_is_blocked_before_navigation(monkeypatch, label, step):
-    backend = BrowserFixture({HOME: f'<p>Start</p><a href="{WALL}">{label}</a>'})
-    reply, _, exchanges, _ = run_turn(monkeypatch, backend, [opening(HOME), LINKS, opening(WALL)])
-    assert len(exchanges) == 3
-    assert backend.opened == [HOME]
-    assert f"I stopped at {WALL}." in reply and f"- Opened {HOME}" in reply
-    assert step in reply
+@pytest.mark.parametrize("actions_enabled", [True, False])
+def test_sensitive_link_handoff_respects_action_flag(monkeypatch, label, step, actions_enabled):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", str(int(actions_enabled)))
+    backend = BrowserFixture({HOME: f'<p>Start</p><a href="{WALL}">{label}</a>', WALL: FINAL_PAGE})
+    reply, _, exchanges, _ = run_turn(
+        monkeypatch, backend, [opening(HOME), LINKS, opening(WALL), "Gold weighs 24 grams."],
+    )
+    if actions_enabled:
+        assert len(exchanges) == 3
+        assert backend.opened == [HOME]
+        assert f"I stopped at {WALL}." in reply and f"- Opened {HOME}" in reply
+        assert step in reply
+    else:
+        assert len(exchanges) == 4
+        assert backend.opened == [HOME, WALL]
+        assert reply == "Gold weighs 24 grams."
 
 
 @pytest.mark.parametrize(("tool", "args", "step"), [
@@ -476,7 +537,8 @@ def test_final_or_sensitive_action_is_manual(monkeypatch, tool, args, step):
         prompt=f"Use your browser to open {HOME}, then {tool.removeprefix('browser_')} {args['target']}.",
     )
     assert len(exchanges) == 2
-    assert step in reply and f"Completed steps:\n- Opened {HOME}" in reply
+    opened = "https://browser.example" if tool == "browser_fill" else HOME
+    assert step in reply and f"Completed steps:\n- Opened {opened}\n" in reply
     assert "never-echo-this" not in reply
     backend.perform_local_action.assert_not_called()
     backend.perform_action.assert_not_called()
@@ -604,12 +666,27 @@ def test_shown_cross_host_link_respects_turn_tool_mode(monkeypatch, displayed, w
     reply, _, _, _ = run_turn(monkeypatch, backend, [
         opening(HOME), *([LINKS] if displayed else []), opening(target), "Gold weighs 24 grams.",
     ], prompt=prompt + ".")
-    if displayed and not with_actions:
+    if displayed:
         assert backend.opened == [HOME, target]
         assert reply == "Gold weighs 24 grams."
     else:
         assert backend.opened == [HOME]
-    assert ("activate the link yourself" in reply) == (displayed and with_actions)
+    assert "activate the link yourself" not in reply
+
+
+def test_actions_follow_a_displayed_get_link_from_public_catalog_then_fill(monkeypatch):
+    catalog = '<nav><button id="sign-in" aria-label="Sign in"><span>Sign</span> in</button></nav>' + FIRST_PAGE
+    backend = BrowserFixture({HOME: catalog, FIRST: FORM})
+    fill = {"target": "#note", "value": "sample draft"}
+    answer = "I filled the note locally."
+    reply, _, exchanges, _ = run_turn(monkeypatch, backend, [
+        opening(HOME), LINKS, opening(FIRST), READ, ("browser_fill", fill), answer,
+    ], prompt=f'Use your browser to open {HOME}, follow the first link, then fill #note with "sample draft".')
+
+    assert reply == answer and backend.opened == [HOME, FIRST]
+    assert any(FIRST in m["content"] for m in exchanges[2] if m.get("name") == "browser_find_links")
+    backend.perform_local_action.assert_awaited_once_with("fill", fill, ANY)
+    backend.perform_action.assert_not_awaited()
 
 
 def test_local_edit_binds_to_the_actual_page_after_a_redirect():
@@ -623,17 +700,45 @@ def test_local_edit_binds_to_the_actual_page_after_a_redirect():
     assert scope.local_edit_key(SECOND, *edit) is None
 
 
-def test_handoff_lists_prepared_edits_and_sanitizes_the_url(monkeypatch):
-    backend = BrowserFixture({HOME: FORM + '<input id="option" type="checkbox">'})
-    url = HOME + "?session=fixture-private#private-fragment"
+@pytest.mark.parametrize(("sensitive_value", "path_value"), [
+    ("violet meadow 41", ""),
+    ("violet-meadow-41", "violet-meadow-41"),
+    ("violet meadow 41", "violet%20meadow%2041"),
+    ("violet&copy meadow 41", "violet%26copy%20meadow%2041"),
+    ("violet-private?fixture", "violet-private?fixture"),
+    ("violet-private?fixture", "violet-private%3Ffixture"),
+    ("violet-private%3ffixture", "violet-private%3ffixture"),
+])
+def test_handoff_lists_prepared_targets_without_sensitive_fill_values(monkeypatch, sensitive_value, path_value):
+    encoded = quote(sensitive_value)
+    page = f"{HOME}/{path_value}" if path_value else HOME
+    backend = BrowserFixture({page: FORM + '<input id="option" type="checkbox">'})
+    delimiter = "&" if "?" in page else "?"
+    url = f"{page}{delimiter}session=fixture-private&draft={encoded}#private-fragment"
+    results = []
+    execute = BrowserSubmitTool.execute_with_gate
+
+    async def capture_handoff(self, *args, **kwargs):
+        result = await execute(self, *args, **kwargs)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(BrowserSubmitTool, "execute_with_gate", capture_handoff)
     reply, _, _, deliveries = run_turn(monkeypatch, backend, [
         opening(url), ("browser_click", {"target": "#option"}),
-        ("browser_fill", {"target": "#note", "value": "sample draft"}),
+        ("browser_fill", {"target": "#note", "value": sensitive_value}),
         ("browser_submit", {"target": "#send"}),
-    ], prompt=f'Use your browser to open {url}. Then click #option. Then fill #note with "sample draft". Then submit #send.')
-    assert "temporary browser session closes" in reply
-    assert f"On {HOME}, select #option" in reply and f"On {HOME}, fill #note with 'sample draft'" in reply
-    assert "fixture-private" not in reply and "private-fragment" not in reply
+    ], prompt=f'Use your browser to open {url}. Then click #option. Then fill #note with "{sensitive_value}". Then submit #send.')
+    backend.perform_local_action.assert_any_await("fill", {"target": "#note", "value": sensitive_value}, ANY)
+    assert len(results) == 1 and results[0].is_error
+    shown_page = "https://browser.example"
+    for output in (results[0], reply):
+        assert "temporary browser session closes" in output
+        assert f"I stopped at {shown_page}." in output and f"Opened {shown_page}" in output
+        assert "Re-enter these prepared edits on the website:\n- select #option\n- fill #note" in output
+        assert sensitive_value not in output and encoded not in output
+        assert "violet" not in output
+        assert "fixture-private" not in output and "private-fragment" not in output
     assert deliveries == [reply] and backend.closed
 
 
@@ -687,6 +792,28 @@ def test_profile_is_fresh_and_wiped_on_close(monkeypatch, tmp_path):
         asyncio.run(backend.close())
     assert not first.exists() and second.exists()
     assert remove_ephemeral_browser_profile_dir(second)
+
+
+@pytest.mark.parametrize(("browser_enabled", "actions_enabled", "sweeps"), [
+    ("0", "0", 0), ("1", "0", 0), ("0", "1", 0), ("1", "1", 1),
+])
+def test_telegram_startup_survives_unavailable_temp_directory(monkeypatch, browser_enabled, actions_enabled, sweeps):
+    from hearth_nb.channels import telegram
+
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", browser_enabled)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", actions_enabled)
+    gettempdir = Mock(side_effect=FileNotFoundError("No usable temporary directory"))
+    monkeypatch.setattr("hearth_nb.browser.profile.tempfile.gettempdir", gettempdir)
+    monkeypatch.setattr(telegram, "_resolve_telegram_token", lambda: "synthetic-token")
+    monkeypatch.setattr(telegram, "install_log_redaction", Mock())
+    monkeypatch.setattr(telegram, "load_settings", Mock())
+    build = Mock(side_effect=RuntimeError("stop before channel startup"))
+    monkeypatch.setattr(telegram, "build_telegram_channel", build)
+
+    with pytest.raises(RuntimeError, match="stop before channel startup"):
+        asyncio.run(telegram.run_telegram_bot())
+    build.assert_called_once()
+    assert gettempdir.call_count == sweeps
 
 
 def test_profile_wipe_retries_at_daemon_startup(monkeypatch, tmp_path, caplog):
@@ -767,6 +894,47 @@ sys.stdin.read()
     assert not profile.exists()
 
 
+def test_playwright_blocks_same_host_iframe_booking_confirmation_get(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
+    assert scope.may_request_host("browser.example")
+    main_frame = SimpleNamespace(parent_frame=None)
+    request = SimpleNamespace(
+        url=WALL + "?reservation_id=fixture&action=confirm", method="GET", resource_type="document",
+        frame=SimpleNamespace(parent_frame=main_frame), is_navigation_request=lambda: True,
+    )
+    response = SimpleNamespace(status=200, headers={}, dispose=AsyncMock())
+    route = SimpleNamespace(fetch=AsyncMock(return_value=response), fulfill=AsyncMock(), abort=AsyncMock())
+
+    asyncio.run(dispatch_browser_route(
+        route, request, scope=scope, tool="browser_open", navigation_frame=main_frame, record_redirect=Mock(),
+    ))
+
+    route.fetch.assert_not_awaited()
+    route.abort.assert_awaited_once_with("blockedbyclient")
+
+
+@pytest.mark.parametrize("resource_type", ["image", "script", "stylesheet"])
+def test_playwright_blocks_top_level_subresource_booking_confirmation_get(monkeypatch, resource_type):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
+    assert scope.actions_enabled and scope.may_request_host("browser.example")
+    main_frame = SimpleNamespace(parent_frame=None)
+    request = SimpleNamespace(
+        url=WALL + "?reservation_id=fixture&action=confirm", method="GET", resource_type=resource_type,
+        frame=main_frame, is_navigation_request=lambda: False,
+    )
+    response = SimpleNamespace(status=200, headers={}, dispose=AsyncMock())
+    route = SimpleNamespace(fetch=AsyncMock(return_value=response), fulfill=AsyncMock(), abort=AsyncMock())
+
+    asyncio.run(dispatch_browser_route(
+        route, request, scope=scope, tool="browser_open", navigation_frame=main_frame, record_redirect=Mock(),
+    ))
+
+    route.fetch.assert_not_awaited()
+    route.abort.assert_awaited_once_with("blockedbyclient")
+
+
 def test_playwright_blocks_anchor_before_approval_egress(monkeypatch):
     facts = {"page": HOME, "html": '<a id="continue" href="/next">Continue</a>', "tag": "a"}
     backend = PlaywrightBrowserBackend()
@@ -786,27 +954,40 @@ def test_playwright_blocks_anchor_before_approval_egress(monkeypatch):
     (403, "", '<iframe title="CAPTCHA"></iframe>', "Complete the CAPTCHA"),
     (200, "https://browser.example/login?state=private", "", "Sign in on the website"),
 ])
-def test_playwright_stops_before_following_a_wall(status, redirect, html, manual, monkeypatch):
+@pytest.mark.parametrize("actions_enabled", [True, False])
+def test_playwright_navigation_handoff_respects_action_flag(status, redirect, html, manual, monkeypatch, actions_enabled):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", str(int(actions_enabled)))
     scope = BrowserHostScope(user_turn_text=f"Open {HOME}")
     backend = PlaywrightBrowserBackend()
     backend._page = SimpleNamespace(url=HOME, content=AsyncMock(return_value=html),
                                     inner_text=AsyncMock(return_value=""))
     monkeypatch.setattr(backend, "_ensure_primary_page", AsyncMock(return_value=None))
     monkeypatch.setattr(backend, "_blank_page", AsyncMock())
-    request = Mock(url=HOME, redirected_from=None)
 
     async def goto(url):
-        if redirect:
+        assert scope.allow_top_level_request(url)
+        backend._page.url = url
+        request = Mock(url=url, redirected_from=None)
+        if redirect and url == HOME:
             backend._pending_redirects[request] = redirect
         return SimpleNamespace(status=status, request=request)
 
     navigate = AsyncMock(side_effect=goto)
     monkeypatch.setattr(backend, "_goto_with_recovery", navigate)
     reply = asyncio.run(backend.open_url(HOME, tool="browser_open", scope=scope))
-    assert manual in reply and "private" not in reply and scope.handoff == reply
-    navigate.assert_awaited_once_with(HOME)
-    backend._blank_page.assert_awaited_once()
-    assert backend.page is None
+    if actions_enabled:
+        assert manual in reply and "private" not in reply and scope.handoff == reply
+        navigate.assert_awaited_once_with(HOME)
+        backend._blank_page.assert_awaited_once()
+        assert backend.page is None
+    elif redirect:
+        assert not scope.handoff and reply.url == redirect
+        assert navigate.await_args_list == [call(HOME), call(redirect)]
+        backend._blank_page.assert_not_awaited()
+    else:
+        assert not scope.handoff and reply == page_fetch_failed_tool_message(HOME)
+        backend._page.content.assert_not_awaited()
+        backend._blank_page.assert_awaited_once()
 
 
 def test_playwright_local_edit_requires_the_same_document_revision():

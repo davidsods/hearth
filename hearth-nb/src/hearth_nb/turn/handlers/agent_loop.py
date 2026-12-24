@@ -13,7 +13,6 @@ from nanobot.agent.runner import AgentRunResult, AgentRunSpec, AgentRunner
 from nanobot.providers.base import LLMResponse
 from nanobot.utils.llm_runtime import LLMRuntime
 
-from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
 from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.evidence import TOOL_RESULTS_DIR, safe_tool_result_filename
 from hearth_nb.browser.runtime import browser_host_scope
@@ -41,9 +40,6 @@ class HearthAgentRunner(AgentRunner):
     async def run(self, spec: AgentRunSpec) -> AgentRunResult:
         scope = browser_host_scope()
         if scope is not None:
-            scope.action_tools_offered = scope.actions_enabled and not BROWSER_APPROVAL_TOOLS.isdisjoint(
-                spec.tools.tool_names
-            )
             scope.tool_result_bucket = (
                 spec.workspace / TOOL_RESULTS_DIR / safe_tool_result_filename(spec.session_key or "default")
                 if spec.workspace is not None else None

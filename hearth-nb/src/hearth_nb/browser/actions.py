@@ -167,14 +167,14 @@ async def execute_claimed_action(store, approval_id: str, key: tuple[str, str], 
     try:
         with suppress(Exception):  # Browser exceptions may contain private values.
             kind, args = plan["kind"], plan["args"]
-            if kind == "submit" or plan.get("link"):
+            if nb_browser_actions_enabled() and (kind == "submit" or plan.get("link")):
                 return (message := manual_handoff(plan["snapshot"]["url"], SUBMIT if kind == "submit" else ACTION_LINK))
             live = await session.action_snapshot(args["target"]) if session and nb_browser_actions_enabled() else None
             page = getattr(session, "page", None)
             if live and asdict(live) == plan["snapshot"] and nb_browser_actions_enabled() and (element := live.find(args["target"])):
                 step = (page_barrier(page.url, page.html, page.text) if page else "") or _action_barrier(kind, element)
                 if step:
-                    return (message := manual_handoff(live.url, step))
+                    return (message := manual_handoff(live.url, step, origin_only=kind == "fill"))
                 message = "TOOL_ERROR: Browser action completion could not be verified."
                 if (outcome := await session.perform_action(kind, args, live)) is False:
                     message = BROWSER_NOT_EXECUTED
@@ -253,7 +253,8 @@ class _BrowserActionTool(Tool):
         if nb_browser_actions_enabled() and gate is not None:
             step = page_barrier(page_state.url, page_state.html, page_state.text) if page_state else ""
             if step := step or _action_barrier(self.kind, element):
-                return ToolResult.error(scope.stop(url, step) if scope else manual_handoff(url, step))
+                handoff = scope.stop if scope else manual_handoff
+                return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
         attrs = dict(element.attrs) if element else {}
         if scope and scope.actions_enabled and scope.edit_target_named(self.kind):
             key = scope.local_edit_key(url, self.kind, target, args.get("value"))

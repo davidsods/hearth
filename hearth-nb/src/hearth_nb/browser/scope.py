@@ -10,12 +10,10 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import idna
 
-from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import PageObservation
-from hearth_nb.browser.handoff import manual_handoff
+from hearth_nb.browser.handoff import handoff_url, manual_handoff
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
-from hearth_nb.secret_redaction import redact_credentials
 
 _USER_HOST = re.compile(
     r"(?P<url>https?://[^\s<>\"']+)|(?<![\w.。．｡-])(?P<host>(?:[\w-]+[.。．｡])+[\w-]+)",
@@ -278,7 +276,6 @@ class BrowserHostScope:
         from hearth_nb.flags import nb_browser_actions_enabled
 
         self.actions_enabled = nb_browser_actions_enabled()
-        self.action_tools_offered = False
         intent_text = user_turn_text
         if self.actions_enabled:
             intent_text = _LOCAL_ACTION.sub(r"\g<lead>browser_\g<kind>", intent_text)
@@ -354,18 +351,19 @@ class BrowserHostScope:
         if self.failed_open_url is None:
             self.failure = ""
 
-    def progress(self) -> str:
-        opened = dict.fromkeys(safe_browser_url(obs.final_url) for obs in self.page_acquisitions
+    def progress(self, *, origin_only: bool = False) -> str:
+        opened = dict.fromkeys(handoff_url(obs.final_url, origin_only=origin_only) for obs in self.page_acquisitions
                                if obs.final_url and obs.tool == "browser_open")
         steps = [*(f"Opened {url}" for url in opened), *self.completed_actions]
         return "Completed steps:\n" + ("\n".join(f"- {step}" for step in steps) or "- None yet")
 
-    def stop(self, url: str, manual_step: str) -> str:
+    def stop(self, url: str, manual_step: str, *, origin_only: bool = False) -> str:
         if not self.handoff:
-            prepared = "\n".join(f"- On {safe_browser_url(page)}, " + (
-                f"fill {target} with {redact_credentials(value or '')!r}" if kind == "fill" else f"select {target}"
-            ) for (page, kind, target, value), done in self.edits.items() if done)
-            self.handoff = manual_handoff(url, manual_step, self.progress(), prepared)
+            origin_only = origin_only or any(kind == "fill" for _, kind, _, _ in self._local_actions)
+            prepared = "\n".join(f"- {'fill' if kind == 'fill' else 'select'} {target}"
+                                 for (_, kind, target, _), done in self.edits.items() if done)
+            self.handoff = manual_handoff(url, manual_step, self.progress(origin_only=origin_only), prepared,
+                                          origin_only=origin_only)
         return self.handoff
 
     def incomplete_reply(self) -> str:

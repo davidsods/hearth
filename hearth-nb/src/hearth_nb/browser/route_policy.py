@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from hearth_nb.browser.egress_log import log_browser_request_host
+from hearth_nb.browser.handoff import navigation_barrier
 from hearth_nb.browser.scope import (
     MAX_REDIRECT_HOPS,
     READ_ONLY_NAVIGATION_REFUSAL,
@@ -137,6 +138,8 @@ async def dispatch_browser_route(
     try:
         for hop in range(MAX_REDIRECT_HOPS + 1):
             if not scope_active():
+                return await route.abort("blockedbyclient")
+            if scope.actions_enabled and navigation_barrier(current) and not main_frame:
                 return await route.abort("blockedbyclient")
             log_browser_request_host(tool, host)
             response = await route.fetch(**fetch_options)

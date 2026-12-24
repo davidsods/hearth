@@ -33,7 +33,7 @@ from hearth_nb.browser.evidence import (
     visible_char_count,
 )
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
-from hearth_nb.browser.handoff import ACTION_LINK, PageControls, navigation_barrier, page_barrier
+from hearth_nb.browser.handoff import PageControls, navigation_barrier, page_barrier
 from hearth_nb.browser.runtime import (
     browser_host_scope,
     browser_session,
@@ -197,12 +197,9 @@ async def _execute_page_tool(
         if recovering:
             # Recover the exact approved URL without showing its private query to the model.
             url = previous
-        if url and scope.may_open_url(url)[0]:
+        if scope.actions_enabled and url and scope.may_open_url(url)[0]:
             labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
-            step = navigation_barrier(url, labels)
-            if not step and tool == "browser_open" and scope.action_tools_offered and scope.is_followed_link(url):
-                step = ACTION_LINK
-            if step:
+            if step := navigation_barrier(url, labels):
                 return ToolResult.error(scope.stop(url, step))
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
             state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
@@ -226,9 +223,8 @@ async def _execute_page_tool(
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)
-        if step := page_barrier(state.url, state.html, state.text):
+        if scope.actions_enabled and (step := page_barrier(state.url, state.html, state.text)):
             return ToolResult.error(scope.stop(state.url, step))
-
         if tool == "browser_find_links":
             if state.links is None:
                 return ToolResult("Links unavailable on this page")
