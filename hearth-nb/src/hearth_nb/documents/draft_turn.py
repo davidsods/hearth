@@ -14,12 +14,19 @@ from types import SimpleNamespace
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from nanobot.bus.events import OutboundMessage
+
+from hearth_nb.document_memory import prune_draft_uploads
 from hearth_nb.documents.draft import (
     DocumentArgs,
+    SourceDocumentArgs,
     draft_document,
     might_be_document_request,
     prompt_fits_context,
+    source_drafting_enabled,
 )
+from hearth_nb.documents.draft_source import named_source_request, resolve_named_source
+from hearth_nb.documents.limits import COULD_NOT_READ
 from hearth_nb.documents.render import PdfTextEncodingError, create_document
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.documents.send_file import send_file
@@ -73,19 +80,21 @@ def _same(reply: str) -> tuple[str, str]:
 async def deliver_draft(settings, channel, message, user_id: str, integrity) -> str | None:
     """Reply text ("" when nothing more to send), or None to continue as normal chat."""
     # Until the model says this is a document request, a failure must not swallow the chat.
-    turn = SimpleNamespace(identified=False)
+    turn = SimpleNamespace(identified=False, source_backed=False)
     try:
+        prune_draft_uploads()
         meta = message.metadata or {}
         chat = str(message.chat_id)
         scope = _key(str(settings.data_dir), chat, user_id, meta.get("message_thread_id"))
         text = redact_credentials(message.content)
         source = redact_credentials(meta.get("reply_target_text") or "")
         message_id = meta.get("message_id")
+        thread_id = meta.get("message_thread_id")
         request_id = uuid4().hex if message_id is None else _key(scope, message_id)
         root = Path.home() / "Hearth" / "Documents"
         async with _LOCKS.setdefault((root, scope), asyncio.Lock()):
             outcome = await _deliver(settings, channel, chat, scope, request_id, root,
-                                     text, source, integrity, meta.get("message_thread_id"), turn)
+                                     text, source, integrity, thread_id, turn)
     except Exception as exc:
         # Model and transport errors can include private text or credentials.
         logger.warning("document draft failed identified=%s reason=%s",
@@ -98,6 +107,10 @@ async def deliver_draft(settings, channel, message, user_id: str, integrity) -> 
     reply, note = outcome
     if note:
         _record_turn(settings, chat, text, note)
+    if reply and turn.source_backed and thread_id is not None:
+        await channel.send(OutboundMessage(channel="telegram", chat_id=chat, content=reply,
+                                           metadata={"message_thread_id": thread_id, "message_id": message_id}))
+        return ""
     return reply
 
 
@@ -142,24 +155,40 @@ async def _deliver(settings, channel, chat, scope, request_id, root,
         ).fetchone()
         if previous:
             sent, payload, family, version = previous
-            if sent:
+            if sent or json.loads(payload)["format"] == "text":
                 return "", None
             path = _draft_path(root, DocumentArgs.model_validate_json(payload), family, version)
             return (_FAILED_DELIVERY if path.is_file() else _MISSING_DRAFT), None
-        latest = db.execute(
-            "SELECT payload, version, family, request_id FROM drafts "
-            "WHERE scope = ? ORDER BY rowid DESC LIMIT 1", (scope,)
-        ).fetchone()
+        latest_sql = ("SELECT payload, version, family, request_id FROM drafts WHERE scope = ? "
+                      "AND (? OR json_extract(payload, '$.format') != 'text') ORDER BY rowid DESC LIMIT 1")
+        visible = (scope, source_drafting_enabled())
+        latest = db.execute(latest_sql, visible).fetchone()
+        last_document = json.loads(latest[0]) if latest else None
         request = {
             "request": sanitize_document_text(text),
             "quoted_source": sanitize_document_text(source),
-            "last_document": json.loads(latest[0]) if latest else None,
+            "last_document": last_document,
         }
-        if not might_be_document_request(text, has_last_document=bool(latest)):
+        named = named_source_request(text)
+        turn.source_backed = bool(named or (last_document and last_document["format"] == "text"))
+        if not named and not might_be_document_request(text, has_last_document=bool(latest)):
             return None
+        if named:
+            turn.identified = True
+            source_result = await resolve_named_source(settings, chat, named, root)
+            if source_result.reply:
+                return _same(redact_credentials(source_result.reply))
+            reference = sanitize_document_text(redact_credentials(source_result.text))
+            if not reference:
+                return _same(COULD_NOT_READ)
+            request.update(quoted_source=reference, last_document=None, named_source_format=named.format)
         fits = prompt_fits_context(settings, request)
+        if named and not fits:
+            return _same(_TOO_LONG)
         # Oversized input is classified from an excerpt; that answer's document is never saved.
         decision = await draft_document(settings, request if fits else _excerpt(settings, request))
+        if named and decision.action != "create":
+            return _same(_FAILED_DRAFT)
         if decision.action == "none":
             return None
         turn.identified = True
@@ -177,41 +206,47 @@ async def _deliver(settings, channel, chat, scope, request_id, root,
             return _same(_FAILED_DRAFT)
         args = decision.document
         version, family = 1, request_id
-        if decision.action in {"revise", "append"}:
-            prior = DocumentArgs.model_validate_json(latest[0])
+        if named:
+            args = args.model_copy(update={"format": named.format})
+        elif decision.action in {"revise", "append"}:
+            prior = SourceDocumentArgs.model_validate_json(latest[0])
             content = args.content_markdown
             if decision.action == "append":
                 content = prior.content_markdown + "\n\n" + content
-            args = DocumentArgs(title=prior.title, format=prior.format, content_markdown=content)
+            args = SourceDocumentArgs(title=prior.title, format=prior.format, content_markdown=content)
             version, family = latest[1] + 1, latest[2]
-        args = DocumentArgs.model_validate({
+        args = SourceDocumentArgs.model_validate({
             key: redact_credentials(value) for key, value in args.model_dump().items()
         })
+        if args.format == "text" and not named and decision.action == "create":
+            return _same(_FAILED_DRAFT)
         pdf_fallback = False
         try:
-            rendered = create_document(**args.model_dump())
+            rendered = None if args.format == "text" else create_document(**args.model_dump())
         except PdfTextEncodingError:
             args = args.model_copy(update={"format": "md"})
             rendered = create_document(**args.model_dump())
             pdf_fallback = True
-        path = _draft_path(root, args, family, version)
+        path = _draft_path(root, args, family, version) if rendered is not None else None
         with db:
             # Serialize the version check, file write and claim across processes.
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM drafts WHERE request_id = ?", (request_id,)).fetchone():
                 return "", None
-            current = db.execute(
-                "SELECT request_id FROM drafts WHERE scope = ? ORDER BY rowid DESC LIMIT 1", (scope,)
-            ).fetchone()
-            if (current[0] if current else None) != (latest[3] if latest else None):
+            current = db.execute(latest_sql, visible).fetchone()
+            if (current and current[3]) != (latest and latest[3]):
                 return _same("The last document changed while I was drafting. Please try again.")
-            path.parent.mkdir(mode=0o700, exist_ok=True)
-            _save(path, rendered)
+            if path is not None:
+                path.parent.mkdir(mode=0o700, exist_ok=True)
+                _save(path, rendered)
             # Claim before upload. An interrupted upload may already have landed.
             db.execute(
                 "INSERT INTO drafts (request_id, scope, payload, version, family) VALUES (?, ?, ?, ?, ?)",
                 (request_id, scope, args.model_dump_json(), version, family),
             )
+        if path is None:
+            integrity.finalized = True
+            return args.content_markdown, f"I drafted the text in chat (v{version})."
         caption = f"Created {path.name}."
         if pdf_fallback:
             caption = f"{caption} {_PDF_FALLBACK}"

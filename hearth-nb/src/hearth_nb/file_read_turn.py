@@ -204,7 +204,7 @@ def _walk_candidates(roots: list[Path], wanted: set[str], exact_basenames: set[s
     return found
 
 
-def _locate(name: str, explicit: bool) -> tuple[Path, list[Path]] | str | None:
+def _locate(name: str, explicit: bool, *, drafting: bool = False) -> tuple[Path, list[Path]] | list[Path] | str | None:
     """The matching file with its allowed roots, a reply, or None to leave the turn alone."""
     if not get_settings().file_search_roots.strip():
         return NO_FOLDERS if explicit else None
@@ -216,10 +216,14 @@ def _locate(name: str, explicit: bool) -> tuple[Path, list[Path]] | str | None:
         matches = [path] if path.is_file() else []
     else:
         matches = _find(name, roots)
+        if drafting:
+            matches = [path for path in matches if path.name.casefold() == name.casefold()]
     if len(matches) == 1:
         return matches[0], roots
     if matches:
         listed = "\n".join(f"- {path}" for path in matches[:5])
+        if drafting:
+            return matches[:5]
         return f"I found more than one match. Say \"open\" and the full path of one:\n{listed}"
     return f"I couldn't find a file called {name} in the folders you allowed." if explicit else None
 

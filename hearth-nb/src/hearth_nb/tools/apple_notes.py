@@ -95,6 +95,14 @@ function run(argv) {
                 locked++;
                 continue;
             }
+            if (args.title_only) {
+                if (title.toLowerCase().replace(/\\s+/g, " ").trim() === query &&
+                    (!args.folder || folder.toLowerCase() === args.folder.toLowerCase())) {
+                    rows.push({id: id, title: title, folder: folder,
+                        modified_date: note.modificationDate().toISOString()});
+                }
+                continue;
+            }
             const body = note.plaintext().replace(/\\s+/g, " ").trim();
             const index = body.toLowerCase().indexOf(query);
             if (index === -1 && !title.toLowerCase().includes(query)) continue;
@@ -157,8 +165,12 @@ def _fixture_search(arguments: dict[str, Any]) -> dict[str, Any]:
     for row in _TEST_NOTES_ROWS or ():
         title = str(row.get("title") or "")
         body = str(row.get("body") or "")
+        folder = str(row.get("folder") or "Notes")
         hay = f"{title}\n{body}".lower()
-        if query and query not in hay:
+        if arguments.get("title_only"):
+            if " ".join(title.lower().split()) != query or (arguments["folder"] or folder).lower() != folder.lower():
+                continue
+        elif query and query not in hay:
             continue
         stored_body = str(row.get("body") or body)
         snippet = str(row.get("snippet") or stored_body[:180])
@@ -166,7 +178,7 @@ def _fixture_search(arguments: dict[str, Any]) -> dict[str, Any]:
             {
                 "id": str(row.get("id") or f"note-{len(hits) + 1}"),
                 "title": title,
-                "folder": str(row.get("folder") or "Notes"),
+                "folder": folder,
                 "modified_date": str(row.get("modified_date") or "2026-12-08T12:00:00+00:00"),
                 "snippet": snippet,
             }
@@ -200,10 +212,14 @@ def read_apple_note_text(note_id: str) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
-def scan_apple_notes(query: str, *, limit: int = 10) -> dict[str, Any]:
+def scan_apple_notes(
+    query: str, *, limit: int = 10, title_only: bool = False, folder: str = "",
+) -> dict[str, Any]:
     if not apple_notes_enabled():
         return {"rows": [], "error": "Apple Notes access is disabled."}
     args = {"query": query.strip(), "limit": int(limit)}
+    if title_only:
+        args.update(query=" ".join(query.lower().split()), title_only=True, folder=folder)
     if _TEST_NOTES_ROWS is not None:
         try:
             return _fixture_search(args)
