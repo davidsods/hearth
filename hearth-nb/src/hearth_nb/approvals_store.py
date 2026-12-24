@@ -485,12 +485,12 @@ class ApprovalsStore:
             ).fetchone()
         return _row_from_sql(raw) if raw else None
 
-    def get_pending_for_chat(self, chat_id: str) -> ApprovalRow | None:
+    def get_pending_for_chat(self, chat_id: str, *, approval_id: str | None = None) -> ApprovalRow | None:
         with self._lock:
             raw = self._conn.execute(
-                "SELECT * FROM approvals WHERE chat_id=? AND status=? "
+                "SELECT * FROM approvals WHERE chat_id=? AND status=? AND id=coalesce(?,id) "
                 "ORDER BY created_at DESC LIMIT 1",
-                (str(chat_id), ApprovalStatus.PENDING.value),
+                (str(chat_id), ApprovalStatus.PENDING.value, approval_id),
             ).fetchone()
             row = _row_from_sql(raw) if raw else None
             if row is not None and row.tool == APPLE_NOTES_WRITE_ACTION:
@@ -534,8 +534,8 @@ class ApprovalsStore:
         with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE approvals SET extra_json=json_set(extra_json, '$.confirm_message_id', ?) "
-                "WHERE id=?",
-                (message_id, approval_id),
+                "WHERE id=? AND status=?",
+                (message_id, approval_id, ApprovalStatus.PENDING.value),
             )
 
     @staticmethod
@@ -580,7 +580,7 @@ class ApprovalsStore:
                 return False
             browser = raw["tool"] in BROWSER_APPROVAL_TOOLS
             if (
-                (not browser and raw["status"] != ApprovalStatus.PENDING.value)
+                raw["status"] != ApprovalStatus.PENDING.value
                 or str(raw["chat_id"]) != str(chat_id)
                 or str(raw["user_id"]) != str(user_id)
             ):
@@ -606,13 +606,12 @@ class ApprovalsStore:
             elif not self.record_confirm_delivery(extra, delivered_at, message_ids):
                 return False
             cur = self._conn.execute(
-                "UPDATE approvals SET extra_json=? WHERE id=? AND (status=? OR ?) "
+                "UPDATE approvals SET extra_json=? WHERE id=? AND status=? "
                 "AND chat_id=? AND user_id=?",
                 (
                     json.dumps(extra, sort_keys=True),
                     str(approval_id),
                     ApprovalStatus.PENDING.value,
-                    browser,
                     str(chat_id),
                     str(user_id),
                 ),

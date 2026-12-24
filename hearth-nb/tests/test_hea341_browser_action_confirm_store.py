@@ -466,7 +466,8 @@ def test_reply_during_replaced_browser_delivery_matches_only_the_recorded_prompt
         await telegram_turn(channel, settings, "Fill the example in the browser", message_id=1)
         old, current = observed["browser"], observed["calendar"]
         assert old.action_id in send.await_args.kwargs["text"]
-        assert gate._organize_store.browser_confirmation_id(CHAT, 10) == (old.action_id if late_receipt else None)
+        assert gate._organize_store.browser_confirmation_id(CHAT, 10) is None
+        assert not gate._approval_row_by_id(old.action_id).extra.get("confirm_delivered_at")
         await telegram_turn(channel, settings, "yes", reply_to_message_id=reply_to)
         assert status(gate, old) == "denied"
         if reply_to == 10:

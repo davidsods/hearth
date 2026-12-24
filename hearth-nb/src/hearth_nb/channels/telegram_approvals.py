@@ -6,6 +6,7 @@ from pathlib import Path
 
 from hearth_nb.approvals import (
     ApprovalGate,
+    PendingAction,
     PendingApprovalStore,
     persisted_approvals_enabled,
     uses_bound_approval_id,
@@ -86,7 +87,10 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
 
 
 def approval_reply_buttons(gate: ApprovalGate, chat_id: str) -> list[list[str]]:
-    pending = gate.get_pending(str(chat_id))
+    return approval_buttons_for_pending(gate.get_pending(str(chat_id)))
+
+
+def approval_buttons_for_pending(pending: PendingAction | None) -> list[list[str]]:
     if pending is None:
         return []
     if uses_bound_approval_id(pending.action_type) and pending.action_id:

@@ -179,7 +179,10 @@ def mark_confirm_delivered_after_send(
     if sent_text or buttons:
         from hearth_nb.channels.telegram_confirm import callback_proves_confirm_delivery
 
-        proves = outbound_reply_shows_pending_confirm(gate, chat_id, sent_text) or (
+        pending = gate.get_pending_by_id(str(chat_id), approval_id)
+        if pending is None:
+            return
+        proves = _reply_shows_confirm(pending, sent_text) or (
             callback_proves_confirm_delivery(buttons, str(approval_id))
         )
         if not proves:
@@ -194,9 +197,12 @@ def mark_confirm_delivered_after_send(
 
 def outbound_reply_shows_pending_confirm(gate: Any, chat_id: str, reply: str) -> bool:
     """True only when outbound text contains this row's stored confirm prompt."""
+    return _reply_shows_confirm(gate.get_pending(str(chat_id)), reply)
+
+
+def _reply_shows_confirm(pending: Any, reply: str) -> bool:
     from hearth_nb.approvals import requires_confirm_delivery
 
-    pending = gate.get_pending(str(chat_id))
     if pending is None or not requires_confirm_delivery(pending.action_type):
         return False
     body = reply or ""

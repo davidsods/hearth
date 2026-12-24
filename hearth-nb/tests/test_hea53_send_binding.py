@@ -13,6 +13,7 @@ from hearth_nb.app import HearthSettings, chat
 from hearth_nb.approvals import (
     PERSISTED_APPROVALS_FLAG,
     ApprovalGate,
+    ApprovalReshow,
     ImpactTag,
     PendingApprovalStore,
     bind_approval_user_id,
@@ -76,7 +77,7 @@ def send_setup(request, monkeypatch, tmp_path: Path):
 
 @pytest.fixture
 def telegram_turn(send_setup, monkeypatch):
-    settings, _, _ = send_setup
+    settings, gate, _ = send_setup
     token = "123456789:fake-token"
     channel = telegram.HearthTelegramChannel(
         telegram.TelegramConfig(token=token, inline_keyboards=True, rich_messages=False),
@@ -100,7 +101,16 @@ def telegram_turn(send_setup, monkeypatch):
         bot=SimpleNamespace(send_message=send_message, get_file=AsyncMock(return_value=voice_file))
     )
     channel._app_ready.set()
-    monkeypatch.setattr(telegram, "chat", AsyncMock(return_value=""))
+    def mock_chat_reply(text, **_kwargs):
+        reply = mock_chat.return_value
+        if text == "show draft":
+            pending = gate.get_pending(CHAT_ID)
+            if pending is not None and pending.action_type == "send_outbound_message":
+                return ApprovalReshow(reply or pending.payload["confirm_prompt"], pending.action_id)
+        return reply
+
+    mock_chat = AsyncMock(return_value="", side_effect=mock_chat_reply)
+    monkeypatch.setattr(telegram, "chat", mock_chat)
     monkeypatch.setattr(telegram, "ensure_reminder_delivery", AsyncMock())
     transcribe_file = AsyncMock()
     monkeypatch.setattr(
@@ -684,7 +694,7 @@ def test_send_button_requires_bound_closing_chunk(send_setup, telegram_turn, mon
 
 
 @pytest.mark.parametrize("send_setup", ["persisted"], indirect=True)
-def test_reply_to_prompt_reshown_after_stale_callback_sends(send_setup, telegram_turn, monkeypatch):
+def test_stale_callback_requires_a_separate_confirmation_of_the_current_draft(send_setup, telegram_turn, monkeypatch):
     _, _, draft = send_setup
     turn, sent = telegram_turn
     monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
@@ -695,17 +705,20 @@ def test_reply_to_prompt_reshown_after_stale_callback_sends(send_setup, telegram
         old_prompt = sent[-1]
         current = await draft("replacement draft")
         await turn(101, "show draft")
+        current_prompt = sent[-1]
         await turn(111, reply_to=old_prompt, callback=f"yes:{old.action_id}")
         assert not recording_backend().attempts
-        assert current.payload["confirm_prompt"] in sent[-1].text
-        await turn(121, reply_to=sent[-1])
+        assert sent[-1].text.startswith("That approval changed.")
+        assert sent[-1].reply_markup is None
+        assert current.payload["confirm_prompt"] in current_prompt.text
+        await turn(121, reply_to=current_prompt)
         assert len(recording_backend().attempts) == 1
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("send_setup", ["persisted"], indirect=True)
-def test_stale_callback_reshow_does_not_bind_replacement(send_setup, telegram_turn, monkeypatch):
+def test_stale_callback_does_not_deliver_a_draft_replaced_while_answering(send_setup, telegram_turn, monkeypatch):
     _, gate, draft = send_setup
     turn, sent = telegram_turn
     monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
@@ -730,7 +743,8 @@ def test_stale_callback_reshow_does_not_bind_replacement(send_setup, telegram_tu
         assert replacement.action_id != current.action_id
         assert replacement.payload["confirm_prompt"] == current.payload["confirm_prompt"]
         assert len(sent) == 2
-        assert current.payload["confirm_prompt"] in sent[-1].text
+        assert sent[-1].text.startswith("That approval changed.")
+        assert sent[-1].reply_markup is None
         assert not replacement.payload.get("send_confirm_message_ids")
         assert not replacement.confirm_shown
         await turn(111, reply_to=sent[-1])

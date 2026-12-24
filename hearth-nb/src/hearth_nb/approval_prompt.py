@@ -9,7 +9,7 @@ from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL
 
 if TYPE_CHECKING:
     from hearth_nb.action_verify import ToolResultRecord
-    from hearth_nb.approvals import ApprovalGate, PendingAction
+    from hearth_nb.approvals import PendingAction
 
 _PAYLOAD_META_KEYS = frozenset({
     "impact",
@@ -283,23 +283,19 @@ def telegram_outbound_is_literal_approval_confirm(text: str) -> bool:
     )
 
 
-def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str, pending: "PendingAction | None") -> str:
+def deliver_pending_gate_confirm(reply: str, pending: "PendingAction | None") -> str:
     """Telegram safety net: pending confirm from gate args, not model wording."""
-    from hearth_nb.shortcut_reply import deliver_pending_shortcut_confirm
-
     if pending is None:
         return reply
-    if pending.action_type == "run_shortcut":
-        return deliver_pending_shortcut_confirm(gate, chat_id, reply)
     stored = str(pending.payload.get("confirm_prompt") or "").strip()
     if pending.action_type in BROWSER_APPROVAL_TOOLS:
         return stored
-    prompt = stored or format_gate_approval_prompt(pending)
+    shortcut = pending.action_type == "run_shortcut"
+    prompt = stored if shortcut else stored or format_gate_approval_prompt(pending)
     text = reply or ""
     if prompt and prompt not in text:
         body = text.strip()
-        if not body or _reply_is_confirmation_only(body):
+        if not body or (not shortcut and _reply_is_confirmation_only(body)):
             return prompt
-        if prompt not in body:
-            return f"{prompt}\n\n{body}" if body else prompt
+        return f"{prompt}\n\n{body}"
     return text

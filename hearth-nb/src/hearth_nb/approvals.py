@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import inspect
 import json
@@ -10,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -53,6 +55,21 @@ _TELEGRAM_VOICE_REPLY = contextvars.ContextVar("hearth_nb_telegram_voice_reply",
 _TELEGRAM_CALLBACK_PROOF: contextvars.ContextVar[tuple[str, str, int, str] | None] = (
     contextvars.ContextVar("hearth_nb_telegram_callback_proof", default=None)
 )
+
+_APPROVAL_REQUESTS: contextvars.ContextVar[tuple[ApprovalGate, str, list[str]] | None] = (
+    contextvars.ContextVar("hearth_nb_approval_requests", default=None)
+)
+
+
+@contextlib.contextmanager
+def capture_approval_requests(gate: ApprovalGate, chat_id: str) -> Iterator[list[str]]:
+    """Collect IDs written by this turn, including calls through copied worker contexts."""
+    ids: list[str] = []
+    token = _APPROVAL_REQUESTS.set((gate, chat_id, ids))
+    try:
+        yield ids
+    finally:
+        _APPROVAL_REQUESTS.reset(token)
 
 
 async def resolve_approval_reply(reply):
@@ -312,10 +329,12 @@ def _approval_prompt_text(
 
 def _shortcut_confirm_reply(pending: "PendingAction") -> str:
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
-    if pending.action_type in BROWSER_APPROVAL_TOOLS:
-        return prompt or _FORGED_MESSAGE
+    if pending.action_type in BROWSER_APPROVAL_TOOLS and not prompt:
+        return _FORGED_MESSAGE
     reply = prompt or format_gate_approval_prompt(pending)
-    return SendApprovalReshow(reply, pending.action_id) if pending.action_type == "send_outbound_message" else reply
+    if pending.action_type == "send_outbound_message":
+        return SendApprovalReshow(reply, pending.action_id)
+    return ApprovalReshow(reply, pending.action_id) if pending.action_id else reply
 
 
 def _stale_approval_reply(pending: "PendingAction") -> str:
@@ -323,20 +342,26 @@ def _stale_approval_reply(pending: "PendingAction") -> str:
     if "no longer valid" not in prompt or "not run" not in prompt:
         lead = "The previous approval is no longer valid. I did not run it."
         prompt = f"{lead}\n\n{prompt}" if prompt else lead
-    return SendApprovalReshow(prompt, pending.action_id) if pending.action_type == "send_outbound_message" else prompt
+    if pending.action_type == "send_outbound_message":
+        return SendApprovalReshow(prompt, pending.action_id)
+    return ApprovalReshow(prompt, pending.action_id) if pending.action_id else prompt
 
 
 class _BrowserCallbackRefusal(str):
     """A browser callback response that leaves the confirmation keyboard intact."""
 
 
-class SendApprovalReshow(str):
-    """Reply carrying the ID of the send prompt it contains."""
+class ApprovalReshow(str):
+    """Reply carrying the ID of the approval prompt it contains."""
 
-    def __new__(cls, text: str, approval_id: str) -> SendApprovalReshow:
+    def __new__(cls, text: str, approval_id: str) -> ApprovalReshow:
         reply = super().__new__(cls, text)
         reply.approval_id = approval_id
         return reply
+
+
+class SendApprovalReshow(ApprovalReshow):
+    """Reshow of an outbound-send approval."""
 
 
 def _tool_args_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -468,11 +493,14 @@ class _LegacyPendingApprovalStore:
                  ApprovalStatus.PENDING.value),
             )
 
-    def get_pending_approval(self, chat_id: str) -> tuple[str, dict[str, Any]] | None:
+    def get_pending_approval(
+        self, chat_id: str, *, approval_id: str | None = None
+    ) -> tuple[str, dict[str, Any]] | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT action_type,payload_json FROM pending_approvals WHERE chat_id=?",
-                (str(chat_id),),
+                "SELECT action_type,payload_json FROM pending_approvals WHERE chat_id=? "
+                "AND (? IS NULL OR json_extract(payload_json, '$.action_id')=?)",
+                (str(chat_id), approval_id, approval_id),
             ).fetchone()
         if not row:
             return None
@@ -626,26 +654,35 @@ class ApprovalGate:
         return self.get_pending(chat_id) is not None
 
     def get_pending(self, chat_id: str) -> PendingAction | None:
+        return self._get_pending(chat_id, approval_id=None)
+
+    def get_pending_by_id(self, chat_id: str, approval_id: str) -> PendingAction | None:
+        """Look up the named approval while it is still pending in this chat."""
+        return self._get_pending(chat_id, approval_id=approval_id) if approval_id else None
+
+    def _get_pending(self, chat_id: str, *, approval_id: str | None) -> PendingAction | None:
         if self._organize_store is not None:
-            row = self._organize_store.get_pending_for_chat(str(chat_id))
+            row = self._organize_store.get_pending_for_chat(str(chat_id), approval_id=approval_id)
             if row is not None and row.status == ApprovalStatus.PENDING.value:
                 if _side_store_binding(row.tool):
                     return self._pending_from_row(row)
         if not self._persisted:
-            return self._legacy_get_pending(chat_id)
+            return self._legacy_get_pending(chat_id, approval_id=approval_id)
         if self._store is None:
             return None
-        row = self._store.get_pending_for_chat(str(chat_id))
+        row = self._store.get_pending_for_chat(str(chat_id), approval_id=approval_id)
         if row is None or row.status != ApprovalStatus.PENDING.value:
             return None
         if row.tool in BROWSER_APPROVAL_TOOLS and not nb_browser_actions_enabled():
             return None
         return self._pending_from_row(row)
 
-    def _legacy_get_pending(self, chat_id: str) -> PendingAction | None:
+    def _legacy_get_pending(
+        self, chat_id: str, *, approval_id: str | None = None
+    ) -> PendingAction | None:
         if self._memory is None:
             return None
-        raw = self._memory.get_pending_approval(chat_id)
+        raw = self._memory.get_pending_approval(chat_id, approval_id=approval_id)
         if raw is None:
             return None
         action_type, payload = raw
@@ -874,6 +911,11 @@ class ApprovalGate:
         normalized = " ".join(prompt.casefold().split())
         return "" if any(value in normalized for value in _BROWSER_PLANS.get(approval_id, {}).get("values", {}).get(chat_id, ())) else prompt
 
+    def _record_approval_request(self, chat_id: str, approval_id: str) -> None:
+        capture = _APPROVAL_REQUESTS.get()
+        if capture is not None and capture[0] is self and capture[1] == str(chat_id):
+            capture[2].append(approval_id)
+
     def request(
         self,
         chat_id: str,
@@ -900,6 +942,7 @@ class ApprovalGate:
                 chat_id=chat_id, user_id=user_id, private_plan=private_plan,
                 extra={"request_message_id": (_TELEGRAM_REPLY_IDS.get() or (None, None))[0]},
             )
+            self._record_approval_request(chat_id, approval_id)
             return self._browser_prompt(chat_id, impact, summary, payload or {}, approval_id)
         if _organize_binding(action_type):
             store = self._approval_store_for(action_type)
@@ -1066,6 +1109,8 @@ class ApprovalGate:
         else:
             with self._organize_store.supersede_persisted_on_legacy_save(chat_id):
                 self._memory.save_pending_approval(chat_id, action_type, body)
+        if approval_id := body.get("action_id"):
+            self._record_approval_request(chat_id, approval_id)
         return prompt
 
     def _persisted_request(
@@ -1146,6 +1191,7 @@ class ApprovalGate:
             extra=extra,
             ttl_seconds=ttl_seconds,
         )
+        self._record_approval_request(chat_id, approval_id)
         if action_type == "update_event":
             from hearth_nb.calendar_write import reserve_calendar_update_approval
 
