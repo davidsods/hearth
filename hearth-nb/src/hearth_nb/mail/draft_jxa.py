@@ -67,8 +67,9 @@ function run(argv) {
 
 # draft_id null: build a reply to message_id. Otherwise: edit that same outgoing draft.
 # Arguments arrive as argv[0] JSON; never interpolate user text here.
-SAVE_DRAFT_JXA = _ORDER_MAILBOXES_JXA + r"""
-function findMessage(Mail, targetId, verifiedReply) {
+SAVE_DRAFT_JXA = r"""
+function findMessage(Mail, targetId) {
+  var verifiedReply = Boolean(arguments[2]);
   // Hard caps: a whose-by-id filter is one indexed Apple Event per mailbox, so the
   // mailbox cap only guards against pathological mailbox counts. The per-message
   // fallback runs only where the filter itself fails.
@@ -122,8 +123,8 @@ function findMessage(Mail, targetId, verifiedReply) {
   var original;
   if (verifiedReply) {
     for (var mailbox of orderMailboxes(Mail)) {
-      original = lookup(mailbox);
-      if (original) return original;
+      var found = lookup(mailbox);
+      if (found) return found;
     }
     return null;
   }
@@ -182,6 +183,20 @@ function findMessage(Mail, targetId, verifiedReply) {
   }
   return null;
 }
+function orderMailboxes(Mail) {
+  var accounts = Mail.accounts();
+  if (!Array.isArray(accounts) || accounts.length >= 500) throw new Error('incomplete mailbox search');
+  var mailboxes = [];
+  for (var root of accounts.concat([Mail])) {
+    var boxes = root.mailboxes();
+    if (!Array.isArray(boxes) || mailboxes.length + boxes.length >= 500) {
+      throw new Error('incomplete mailbox search');
+    }
+    mailboxes = mailboxes.concat(boxes);
+  }
+  return mailboxes;
+}
+
 function squash(text) {
   return String(text).replace(/\s+/g, ' ').trim();
 }
