@@ -172,8 +172,12 @@ def _search(name: str, subject: str) -> MailListResult:
     return MailListResult(rows, "granted")
 
 
-def _save(message_id: str, draft_id: str | None, body: str) -> dict[str, Any]:
-    payload = {"message_id": message_id, "draft_id": draft_id, "body": body}
+def _save(
+    message_id: str, draft_id: str | None, body: str, *, expected_reply: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"message_id": message_id, "draft_id": draft_id, "body": body}
+    if expected_reply is not None:
+        payload["expected_reply"] = expected_reply
     backend = _backend()
     if isinstance(backend, OsascriptMailBackend):
         result = _run_jxa(SAVE_DRAFT_JXA, payload)
@@ -277,7 +281,23 @@ def _failure(error: str) -> str:
         )
     if error == "message_not_found":
         return "I couldn't find that message in Mail any more, so no draft was saved."
+    if error == "recipient_mismatch":
+        return "I couldn't verify Mail's reply recipient matched the receipt sender. No draft was saved."
     return _UNAVAILABLE
+
+
+def save_verified_reply(row: MailMessageRow, recipient: str, body: str) -> str:
+    """Create a checked reply for review in Mail without registering it for outbound approval."""
+    with _LOCK:
+        result = _save(
+            row.message_id, None, body,
+            expected_reply={"sender": row.sender, "subject": row.subject, "recipient": recipient},
+        )
+    if error := result.get("error"):
+        return _failure(error)
+    if not result.get("draft_id"):
+        return _failure("unavailable")
+    return "Saved a draft in Mail. It has not been sent. Review it in Mail Drafts."
 
 
 def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str) -> str:

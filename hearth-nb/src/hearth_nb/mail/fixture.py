@@ -17,6 +17,7 @@ from hearth_nb.mail.runtime import (
     _row_with_snippet,
     _truncate_body,
     fixture_reply_headers,
+    fixture_reply_matches,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -306,8 +307,11 @@ class FixtureMailBackend:
         draft = _read_outbox(self._outbox_path)["drafts"].get(draft_id)
         return draft if isinstance(draft, dict) else {}
 
+    def order_draft_candidates(self, *, limit: int) -> tuple[MailMessageRow, ...]:
+        return self._messages()[:limit]
+
     def save_draft(
-        self, *, message_id: str, draft_id: str | None, body: str
+        self, *, message_id: str, draft_id: str | None, body: str, expected_reply: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         row = next((r for r in self._messages() if r.message_id == message_id), None)
         if row is None:
@@ -317,8 +321,11 @@ class FixtureMailBackend:
         if draft_id is not None and draft_id not in drafts:
             return {"error": "draft_gone"}
         if draft_id is None:
+            headers = fixture_reply_headers(row)
+            if expected_reply is not None and not fixture_reply_matches(row, headers, expected_reply):
+                return {"error": "recipient_mismatch"}
             draft_id = uuid4().hex
-            drafts[draft_id] = {"message_id": message_id, **fixture_reply_headers(row)}
+            drafts[draft_id] = {"message_id": message_id, **headers}
         drafts[draft_id]["body"] = body
         _write_outbox(self._outbox_path, outbox)
         return {"draft_id": draft_id}

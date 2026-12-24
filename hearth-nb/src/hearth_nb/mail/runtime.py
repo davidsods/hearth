@@ -241,6 +241,15 @@ def fixture_reply_headers(row: MailMessageRow) -> dict[str, Any]:
     return {"subject": subject, "to": [parseaddr(row.sender)[1]], "cc": [], "bcc": []}
 
 
+def fixture_reply_matches(row: MailMessageRow, headers: dict[str, Any], expected: dict[str, str]) -> bool:
+    return (
+        row.sender == expected["sender"]
+        and row.subject == expected["subject"]
+        and [address.lower() for address in headers["to"]] == [expected["recipient"]]
+        and not headers["cc"] and not headers["bcc"]
+    )
+
+
 @dataclass
 class FakeMailBackend:
     messages: tuple[MailMessageRow, ...] = ()
@@ -254,15 +263,27 @@ class FakeMailBackend:
             return {**self.draft_headers.get(draft_id, {}), "body": self.drafts[draft_id][1]}
         return {}
 
-    def save_draft(self, *, message_id: str, draft_id: str | None, body: str) -> dict[str, Any]:
+    def order_draft_candidates(self, *, limit: int) -> tuple[MailMessageRow, ...] | None:
+        if self.permission != "granted":
+            return None
+        return self.messages[:limit]
+
+    def save_draft(
+        self, *, message_id: str, draft_id: str | None, body: str, expected_reply: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         if self.permission != "granted":
             return {"error": self.permission}
         if draft_id is not None and draft_id not in self.drafts:
             return {"error": "draft_gone"}
         new_id = draft_id or f"draft-{time.monotonic_ns()}"
         if draft_id is None:
-            row = next(r for r in self.messages if r.message_id == message_id)
-            self.draft_headers[new_id] = fixture_reply_headers(row)
+            row = next((r for r in self.messages if r.message_id == message_id), None)
+            if row is None:
+                return {"error": "message_not_found"}
+            headers = fixture_reply_headers(row)
+            if expected_reply is not None and not fixture_reply_matches(row, headers, expected_reply):
+                return {"error": "recipient_mismatch"}
+            self.draft_headers[new_id] = headers
         self.drafts[new_id] = (message_id, body)
         return {"draft_id": new_id}
 

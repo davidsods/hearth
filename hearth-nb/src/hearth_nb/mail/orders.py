@@ -56,9 +56,13 @@ class OrderRequest(NamedTuple):
     prefer_return_status: bool = False
 
 
-def order_request(text: str) -> OrderRequest | None:
+def _normalize_request(text: str) -> str:
     normalized = " ".join(text.replace("’", "'").split()).rstrip(".!?")
-    normalized = re.sub(r"^(?:please[, ]+)?(?:(?:can|could|would) you (?:please )?)?", "", normalized, flags=re.I)
+    return re.sub(r"^(?:please[, ]+)?(?:(?:can|could|would) you (?:please )?)?", "", normalized, flags=re.I)
+
+
+def order_request(text: str) -> OrderRequest | None:
+    normalized = _normalize_request(text)
     match = _LOOKUP.fullmatch(normalized)
     request = None
     if match:
