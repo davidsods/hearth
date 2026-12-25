@@ -38,15 +38,18 @@ class Home:
                                         ollama_base_url="http://127.0.0.1:9/v1", ollama_model="m")
         self.now, self.sent, self.asked, self.useful, self.promised, self.fail, self.idle, self.done = 0.0, [], [], None, [], False, True, 0
         self.lane = SimpleNamespace(clock=lambda: self.now, power=lambda: None, eligible=lambda: self.idle, recurring_job=None)
-        self.others = 0
+        self.others, self.other_kind = 0, "other"
         monkeypatch.setattr(nudges, "clock", lambda: self.now)
 
         async def model(settings, *, model_cls, system, user, **kw):
             self.asked.append(user)
             if self.fail:
                 return None
-            if "promises" in model_cls.model_fields:
-                return model_cls.model_validate({"promises": [{"note": n, "who_owes_it": "note_writer", "done_in_note": self.done} for n in self.promised]})
+            if "notes" in model_cls.model_fields:
+                kinds = {n: "writer_promised" for n in self.promised} | ({self.done: "already_happened"} if self.done else {})
+                return model_cls.model_validate({"notes": [
+                    {"note": n, "kind": kinds.get(n, self.other_kind), "done_in_note": self.done if n in self.promised else 0}
+                    for n in range(1, len(user.splitlines()) + 1)]})
             numbers = self.useful
             return model_cls.model_validate({"numbers": numbers if numbers is not None else list(range(1, len(user.splitlines()) + 1))})
 
@@ -222,6 +225,17 @@ def test_recent_and_covered_promises_are_left_out(home):
     assert not home.ideas()
     home.done = 0
     home.look("2030-01-20T10:00")
+    assert len(home.ideas()) == 1
+
+
+def test_only_the_users_own_promises_count(home):
+    home.note("I promised Dana the holiday photos")
+    home.note("Sam will bring the tent")
+    home.other_kind = "someone_else_will"
+    home.look()
+    assert not home.ideas()
+    home.promised, home.other_kind = [2], "other"
+    home.look()
     assert len(home.ideas()) == 1
 
 

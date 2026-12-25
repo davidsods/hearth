@@ -48,16 +48,18 @@ class _Chosen(BaseModel):
     numbers: list[int] = Field(max_length=_MAX_NOTES)
 
 
-class _Promise(BaseModel):
+class _Note(BaseModel):
     model_config = ConfigDict(extra="forbid")
     note: int
-    who_owes_it: Literal["note_writer", "someone_else"]
+    kind: Literal["writer_promised", "someone_else_will", "already_happened", "other"]
     done_in_note: int
 
 
-class _Promises(BaseModel):
+class _Notes(BaseModel):
+    """Every note gets a label, which qwen4 does more reliably than picking some out."""
+
     model_config = ConfigDict(extra="forbid")
-    promises: list[_Promise] = Field(max_length=_MAX_NOTES)
+    notes: list[_Note] = Field(max_length=_MAX_NOTES)
 
 
 @dataclass(frozen=True)
@@ -237,12 +239,13 @@ async def _from_notes(settings: Any, now: datetime) -> list[_Idea]:
     if not notes:
         return []
     answer = await _ask(
-        settings, _Promises, "Each line is a note a person saved. List the notes where that person says they will do something for someone else, or owe them something. "
-        "Leave out facts, preferences and wishes. who_owes_it is someone_else when another person will do it, such as 'Ana will drive'. For each one, done_in_note is the number of another note that says "
-        "it has happened, such as 'Sam got the keys' for 'I'll bring Sam the keys', or 0 when no note does. Return an empty list if there are none.",
+        settings, _Notes, "Each line is a note a person saved. Label every note, in order. kind is writer_promised when the writer said they will do, give or send something "
+        "for another person, or owes them something, such as 'I told Ana I'd drive' or 'I owe Ben a letter'. It is someone_else_will when another person will do it, such as 'Ana will drive'. "
+        "It is already_happened when it says something was done, such as 'Drove Ana home'. It is other for facts, preferences, wishes and the writer's own errands. "
+        "done_in_note is 0, unless kind is writer_promised and a different note says that same thing was done: then it is that note's number.",
         [text for text, _ in notes])
-    picked = dict.fromkeys(p.note for p in answer.promises
-                           if p.who_owes_it == "note_writer" and 1 <= p.note <= len(notes) and (p.done_in_note == p.note or not 1 <= p.done_in_note <= len(notes)))
+    happened = {n.note for n in answer.notes if n.kind == "already_happened"}
+    picked = dict.fromkeys(n.note for n in answer.notes if n.kind == "writer_promised" and 1 <= n.note <= len(notes) and n.done_in_note not in happened)
     tomorrow = (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
     return [_Idea("commitment", f"commitment:{text}".casefold(), f"You noted “{text.rstrip('.')}” a while ago, and I haven't seen that it's done.",
                   now + timedelta(days=7), about=text, remind=tomorrow)
