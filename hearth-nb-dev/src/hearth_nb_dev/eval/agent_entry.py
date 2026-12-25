@@ -364,9 +364,12 @@ async def run_nb_full_agent_turn(
                     nb_settings, chat_id, prompt, nb_document, approval_gate=gate
                 )
             with _eval_preferences(nb_settings.data_dir, meta.get("nb_eval_preferences", {})):
+                if scheduled_tasks_fixture:
+                    seed_jobs, replay_scheduled_tasks = scheduled_tasks_fixture
+                    original_jobs = seed_jobs(nb_settings, chat_id)
                 reply = await asyncio.wait_for(turn_call, timeout=case_timeout_sec)
                 if scheduled_tasks_fixture:
-                    initial_pending = await scheduled_tasks_fixture(nb_settings, gate, chat_id, reply)
+                    initial_pending = await replay_scheduled_tasks(nb_settings, gate, chat_id, reply, original_jobs)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"

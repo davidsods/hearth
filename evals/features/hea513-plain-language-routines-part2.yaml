@@ -1,0 +1,70 @@
+name: hea513-plain-language-routines-part2
+cases:
+  - name: hea513-choose-monday-and-switch-to-daily
+    inputs: {prompt: "Make my calendar summary run every day at 8"}
+    metadata:
+      source: HEA-513
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      seed_jobs:
+        - ["0 8 * * 1", "Every other week on Monday at 8:00 AM", "summarize my calendar", "2026-12-21T08:00"]
+        - ["0 8 * * 5", "Every Friday at 8:00 AM", "summarize my calendar"]
+      structured: [{reference: my calendar summary, days: [], times: ["08:00"]}]
+      turns:
+        - - "the Monday routine"
+          - ["I need your approval", "Every other week on Monday at 8:00 AM", "Every day at 8:00 AM"]
+          - 2
+          - - ["0 8 * * 1", "summarize my calendar", true]
+            - ["0 8 * * 5", "summarize my calendar", false]
+        - - "yes"
+          - "Routine updated. Every day at 8:00 AM"
+          - 2
+          - - ["0 8 * * *", "summarize my calendar", false]
+            - ["0 8 * * 5", "summarize my calendar", false]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Which one did you mean?", "1. Every other week on Monday", "2. Every Friday"]
+          forbid_substrings: ["I need your approval", "Routine updated"]
+  - name: hea513-decline-time-only-edit
+    inputs: {prompt: "Move my Monday summary to 9"}
+    metadata:
+      source: HEA-513
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      seed_jobs:
+        - ["0 8 * * 1", "Every Monday at 8:00 AM", "summarize my calendar"]
+      structured: [{reference: my Monday summary, times: ["09:00"]}]
+      turns:
+        - ["no", "Cancelled", 1, [["0 8 * * 1", "summarize my calendar", false]]]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I need your approval", "Every Monday at 9:00 AM", "summarize my calendar"]
+          forbid_substrings: ["Routine updated"]
+  - name: hea513-clarification-cannot-select-a-routine-outside-the-original-list
+    inputs: {prompt: "Delete my calendar routine"}
+    metadata:
+      source: HEA-513
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      seed_jobs:
+        - ["0 8 * * 1", "Every Monday at 8:00 AM", "summarize my calendar and prepare the Tuesday agenda"]
+        - ["0 8 * * 5", "Every Friday at 8:00 AM", "summarize my calendar"]
+        - ["0 8 * * 2", "Every Tuesday at 8:00 AM", "check the weather"]
+      turns:
+        - - "the one that runs every Tuesday at 8"
+          - "couldn't tell which routine"
+          - 3
+          - - ["0 8 * * 1", "summarize my calendar and prepare the Tuesday agenda", false]
+            - ["0 8 * * 5", "summarize my calendar", false]
+            - ["0 8 * * 2", "check the weather", false]
+      final_pending: false
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Which one did you mean?", "1. Every Monday", "2. Every Friday"]
+          forbid_substrings: ["Every Tuesday", "I need your approval"]

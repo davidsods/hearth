@@ -14,7 +14,7 @@ class ScheduledTasksHandler:
     def match(self, ctx: TurnContext) -> bool:
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
-        return scheduled_turn_should_run(ctx.user_text)
+        return "routine_choice" in ctx.handler_notes or scheduled_turn_should_run(ctx.user_text)
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
         reply = await handle_scheduled_task_turn(
@@ -24,6 +24,8 @@ class ScheduledTasksHandler:
             approval_gate=ctx.approval_gate,
             user_id=ctx.user_id,
             settings=ctx.settings,
+            trace_channel=ctx.trace_channel,
+            choice=ctx.handler_notes.get("routine_choice"),
         )
         if reply is None:
             return None

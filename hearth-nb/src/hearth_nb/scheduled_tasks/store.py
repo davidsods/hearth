@@ -87,11 +87,12 @@ class SQLiteScheduledJobStore:
             ).fetchall()
         return [self._job(r) for r in rows]
 
-    def remove(self, job_id: str, chat_id: str) -> bool:
+    def remove(self, job_id: str, chat_id: str, *, version: int | None = None) -> bool:
         """Remove only a job owned by ``chat_id``; True when a row was deleted."""
         with self._lock:
             cur = self._c.execute(
-                "DELETE FROM scheduled_jobs WHERE id=? AND chat_id=?", (job_id, str(chat_id))
+                "DELETE FROM scheduled_jobs WHERE id=? AND chat_id=? AND updated_ms=COALESCE(?, updated_ms)",
+                (job_id, str(chat_id), version),
             )
             self._c.commit()
         return cur.rowcount == 1
@@ -101,6 +102,15 @@ class SQLiteScheduledJobStore:
             return self._c.execute(
                 "UPDATE scheduled_jobs SET paused_until_ms=?, updated_ms=? WHERE id=? AND chat_id=? AND updated_ms=?",
                 (job.paused_until_ms, max(now_ms, job.updated_ms + 1), job.id, job.chat_id, job.updated_ms),
+            ).rowcount == 1
+
+    def edit(self, job: ScheduledJob, *, now_ms: int) -> bool:
+        with self._lock, self._c:
+            return self._c.execute(
+                "UPDATE scheduled_jobs SET cron_expr=?, schedule_text=?, request_text=?, anchor_ms=?, updated_ms=?, read_only=1"
+                " WHERE id=? AND chat_id=? AND updated_ms=?",
+                (job.cron_expr, job.schedule_text, job.request_text, job.anchor_ms,
+                 max(now_ms, job.updated_ms + 1), job.id, job.chat_id, job.updated_ms),
             ).rowcount == 1
 
     def claim_slot(self, job_id: str, slot_ms: int, *, version: int | None = None) -> bool:
