@@ -56,7 +56,7 @@ _HEALTH_CUE = re.compile(
     r"|\b\w*(?:cillin|mycin|cycline|olol|pril|sartan|statin|prazole|tidine|azepam|oxetine|dipine|formin|semide|lukast|"
     r"parin|asone|onide|zepam|barbital|profen|setron|gliptin|glutide|afil|dronate|navir|tegravir|conazole|phylline|"
     r"terol|tropium|thiazide|zolam|triptan|thyroxine|codone|morphone)\b"
-    r"|\b(?:i|we)(?:'m|’m| am| are)?\s+(?:also\s+|usually\s+|normally\s+)?(?:tak(?:e|es|ing)|took)\s+"
+    r"|\b(?:i|we)(?:(?:'ve|’ve| have)\s+been\s+taking|(?:'m|’m| am| are)\s+on|(?:'m|’m| am| are)?\s+(?:also\s+|usually\s+|normally\s+)?(?:tak(?:e|es|ing)|took))\s+"
     r"(?!notes?\b|breaks?\b|showers?\b|baths?\b|naps?\b|walks?\b|care\b|turns?\b|photos?\b|pictures?\b|"
     r"the\s+(?:bus|train|subway|tram|ferry|car|bike|stairs|elevator|dog)\b|my\s+(?:dog|time|bike|car|kids?|children|lunch|break)\b)", re.I,
 )
@@ -275,7 +275,8 @@ async def stage_offer(
     from hearth_nb.preference_reply import preference_save_request_clauses
     from hearth_nb.research_ollama import ollama_json_chat
 
-    contrast = re.split(r",\s+not\s+(?!(?:only|just|when|if|on|in|during|while|unless|before|after)\b)", text, maxsplit=1, flags=re.I)
+    replacement = re.fullmatch(r"(.+?),\s+not\s+(?!(?:only|just)\b)[\w'-]+[.!]?", text, re.I)
+    contrast = [replacement[1], text] if replacement else [text]
     correction = len(contrast) == 2
     if (
         (not caption and not _is_chat_text(text)) or len(text) > 1600 or _sensitive(text) or _SKIP.search(text)

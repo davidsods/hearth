@@ -647,8 +647,12 @@ class HearthTelegramChannel(TelegramChannel):
         return None
 
     async def _offer_caption_fact(self, origin: ReminderTurnContext) -> None:
+        memory = hearth_db_store(self._settings.data_dir)
+        # A caption must not replace a live delivered offer.
+        if telegram_offer_waiting(memory, origin.chat_id):
+            return
         if fact := await stage_offer(
-            self._settings, hearth_db_store(self._settings.data_dir), origin.user_turn_text,
+            self._settings, memory, origin.user_turn_text,
             telegram_chat_id=origin.chat_id, caption=True,
         ):
             await self._send_memory_offer(origin, fact)

@@ -402,3 +402,45 @@ def test_caption_or_forwarded_answers_cannot_resolve_a_delivered_offer(fixture, 
         assert fixture.saved() == ({"diet": "vegetarian"} if answer == "yes" else {})
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("attachment", ["photo", "file"])
+def test_owner_caption_does_not_replace_a_delivered_offer(fixture, attachment):
+    async def run():
+        await fixture.say(DIET)
+        offer = fixture.offer_id()
+        fixture.candidates[SCHOOL] = SCHOOL_FACT
+        assert OFFER not in await fixture.say(SCHOOL, caption=attachment)
+        assert memory_learn.telegram_offer_waiting(fixture.memory, "42")
+        assert "Saved your preference" in await fixture.say("yes", target=offer)
+        assert fixture.saved() == {"diet": "vegetarian"}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("qualified", [
+    "I drink coffee, not at night", "I bike to work, not every day", "I eat fish, not for breakfast",
+])
+def test_prepositional_not_clause_is_not_staged_as_an_unqualified_fact(fixture, qualified):
+    async def run():
+        head = qualified.split(", not ")[0]
+        fact = {"key": "habit", "value": head.split(" ", 1)[1]}
+        fixture.candidates[head] = fact
+        fixture.candidates[qualified] = fact
+        assert OFFER not in await fixture.say(qualified)
+        assert fixture.classifier_inputs[-1]["message"] == qualified
+        assert not fixture.saved()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("intake", ["I'm on Adderall", "I've been taking Adderall"])
+@pytest.mark.parametrize("caption", [None, "photo"], ids=["text", "caption"])
+def test_other_medication_intake_phrasings_are_screened(fixture, intake, caption):
+    async def run():
+        fixture.candidates[intake] = {"key": "daily_routine", "value": "Adderall", "health_or_medication": False}
+        assert OFFER not in await fixture.say(intake, caption=caption)
+        assert not memory_learn.telegram_offer_waiting(fixture.memory, "42")
+        assert not fixture.saved()
+
+    asyncio.run(run())
