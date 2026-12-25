@@ -294,6 +294,10 @@ def run_ticket_datasets(paths: list[Path]) -> int:
             mode = "mock"
         if eval_run_failed(out, code):
             print(f"{LOG_PREFIX}: FAIL {mode} run for {rel}", file=sys.stderr)
+            # The per-case results sit above the log noise that fills the tail.
+            results = [ln for ln in out.splitlines() if re.match(r"(PASS|FAIL|FLAKY|GAP)\t|\d+/\d+ passed", ln)]
+            if results:
+                print("\n".join(results), file=sys.stderr)
             print(out[-4000:], file=sys.stderr)
             rc = 1
         else:
