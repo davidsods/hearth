@@ -14,6 +14,7 @@ from hearth_nb.browser.backend import (
     PROFILE_BUSY,
     PROFILE_DEBUG_DISABLED,
     PROFILE_UNAVAILABLE,
+    READ_FAILURES,
     BrowserPageState,
     PlaywrightBrowserBackend,
     ensure_browser_page,
@@ -229,6 +230,9 @@ async def _execute_page_tool(
             if scope.actions_enabled and url is None and previous and session.page is None:
                 scope.unavailable_pages.add(navigation_url(previous))
                 return ToolResult.error(f"TOOL_ERROR: {PAGE_UNAVAILABLE} Use browser_read to recover the last page.")
+            # Only pass fixed backend failures through. Other errors can contain private text.
+            if state in READ_FAILURES:
+                return ToolResult(state)
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)

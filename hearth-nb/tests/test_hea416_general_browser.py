@@ -1237,7 +1237,11 @@ def test_playwright_navigation_handoff_respects_action_flag(status, redirect, ht
         assert navigate.await_args_list == [call(HOME), call(redirect)]
         backend._blank_page.assert_not_awaited()
     else:
-        assert not scope.handoff and reply == page_fetch_failed_tool_message(HOME)
+        assert not scope.handoff
+        if status == 403:
+            assert reply.startswith("TOOL_ERROR: Could not fetch the page. Access denied (HTTP 403).")
+        else:
+            assert reply == page_fetch_failed_tool_message(HOME)
         backend._page.content.assert_not_awaited()
         backend._blank_page.assert_awaited_once()
 

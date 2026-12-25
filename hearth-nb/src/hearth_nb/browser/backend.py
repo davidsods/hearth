@@ -70,6 +70,29 @@ class BrowserPageState:
     title: str | None = None
 
 
+def _read_failure(reason: str) -> str:
+    return f"TOOL_ERROR: Could not fetch the page. {reason} Tell the user why. Do not invent content or claim completion."
+
+
+_HTTP_FAILURES = {
+    403: _read_failure("Access denied (HTTP 403). Stop here."),
+    404: _read_failure("Page not found (HTTP 404). Check the address."),
+    500: _read_failure("Server error (HTTP 500). Try again later."),
+}
+_LOAD_TIMEOUT = _read_failure("The page timed out. Try again later.")
+READ_FAILURES = frozenset((*_HTTP_FAILURES.values(), _LOAD_TIMEOUT))
+
+
+def _navigation_timeout(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    try:
+        from playwright.async_api import TimeoutError as PlaywrightTimeout
+    except ImportError:
+        return False
+    return isinstance(exc, PlaywrightTimeout)
+
+
 def _redirect_chain_urls(response: Any) -> list[str]:
     request = response.request if response is not None else None
     if request is None:
@@ -589,7 +612,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 self._pending_redirects = {}
                 previous_page = self._page
                 previous_url = previous_page.url
-                response = await self._goto_with_recovery(current)
+                try:
+                    response = await self._goto_with_recovery(current)
+                except Exception as exc:
+                    if not scope.actions_enabled and not self.signed_in_profile and _navigation_timeout(exc):
+                        return _LOAD_TIMEOUT
+                    raise
                 if scope.handoff:
                     return scope.handoff
                 if response is None:
@@ -604,7 +632,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 if scope.actions_enabled and response.status in {403, 429}:
                     if step := page_barrier(current, await self._page.content(), await self._page.inner_text("body")):
                         return scope.stop(current, step)
-                if not scope.note_redirect_chain(_redirect_chain_urls(response)) or response.status >= 400:
+                if not scope.note_redirect_chain(_redirect_chain_urls(response)):
+                    return page_fetch_failed_tool_message(url)
+                if response.status >= 400:
+                    if not scope.actions_enabled and not self.signed_in_profile and response.status in _HTTP_FAILURES:
+                        return _HTTP_FAILURES[response.status]
                     return page_fetch_failed_tool_message(url)
                 # A retry may have replaced the request initially sent by goto.
                 target = self._pending_redirects.get(response.request)
