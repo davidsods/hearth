@@ -297,3 +297,39 @@ def test_wiring_wraps_proactive_sends_but_not_reminders(env, monkeypatch) -> Non
     env.sent.clear()
     asyncio.run(run())
     assert [b for _, b in env.sent] == ["watch alert", "Reminder: take pills"]
+
+
+def test_taught_routines_respect_quiet_hours(env, monkeypatch) -> None:
+    from hearth_nb.skills import routines
+
+    async def run_due(self, deliver):
+        await deliver(CHAT, "Taught routine result")
+
+    ticks = []
+
+    class Cron:
+        def __init__(self, _path, on_job):
+            ticks.append(on_job)
+
+        async def start(self):
+            return None
+
+        def register_system_job(self, _job):
+            return None
+
+    monkeypatch.setenv("HEARTH_NB_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_SKILLS_ENABLED", "1")
+    monkeypatch.setattr(routines, "_CRON", None)
+    monkeypatch.setattr(routines, "CronService", Cron)
+    monkeypatch.setattr(routines, "Routines", type("R", (), {"__init__": lambda self, _dir: None, "run_due": run_due}))
+    env.gate.store.save_window(CHAT, NIGHT)
+
+    async def run():
+        await routines.start_routine_cron(env.settings, env.deliver)
+        await ticks[0](None)
+
+    asyncio.run(run())
+    assert env.sent == []
+    env.clock[0] = at("2026-12-22T08:01")
+    asyncio.run(env.gate.tick())
+    assert "Taught routine result" in env.sent[0][1]

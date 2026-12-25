@@ -350,6 +350,10 @@ async def start_routine_cron(settings: Any, deliver: Callable[[str, str], Awaita
     if not routines_enabled() or _CRON is not None:
         return
     routines = Routines(settings.data_dir)
+    from hearth_nb.quiet_hours import active_gate
+
+    if quiet := active_gate():
+        deliver = quiet.wrap(deliver)
 
     async def _tick(_job: CronJob) -> None:
         await routines.run_due(deliver)
