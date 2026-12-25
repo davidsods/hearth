@@ -392,3 +392,30 @@ try {
         check=True,
     )
     assert json.loads(proc.stdout.strip()) == {"propagated": True}
+
+
+@pytest.mark.parametrize("case_name,required,absent", [
+    ("mail-summarize-inbox", ("Sam Chen", "slide 3", "Daily digest"), ()),
+    ("mail-search-sender", ("Sam Chen", "slide 3"), ("Daily digest",)),
+    ("mail-empty-inbox", ("No matching messages",), ("Sam Chen", "Daily digest")),
+    ("mail-permission-denied", ("Automation",), ("Sam Chen", "Daily digest", "No matching messages")),
+])
+def test_read_fixture_tool_results(monkeypatch, case_name, required, absent):
+    """Validate the underlying headers independently of the scripted summaries."""
+    import yaml
+
+    from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture
+
+    path = _NB_SRC.parents[1] / "evals/features/hea58-mail-read.yaml"
+    cases = yaml.safe_load(path.read_text(encoding="utf-8"))["cases"]
+    case = next(row for row in cases if row["name"] == case_name)
+    meta = case["metadata"]
+    monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
+    assert apply_mail_eval_fixture(meta)
+    set_reminder_turn_context(ReminderTurnContext(chat_id="synthetic", user_turn_text=case["inputs"]["prompt"]))
+    name, = meta["mock_call_tools"]
+    tool = {"mail_list_recent": MailListRecentTool, "mail_search": MailSearchTool}[name]()
+    args = meta.get("nb_mock_tool_arguments", {}).get(name, {})
+    result = str(asyncio.run(tool.execute(**args)))
+    assert all(value in result for value in required)
+    assert all(value not in result for value in absent)
