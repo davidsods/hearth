@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -65,6 +66,13 @@ def telegram_update(app, chat_id: int, text: str, *, callback: str | None = None
     return Update.de_json({"update_id": 1, **payload}, app.bot)
 
 
+def _check_mapping_log() -> None:
+    """A library may log ``"%(name)s", {...}``. It must still format, without the token (HEA-522)."""
+    record = logging.makeLogRecord({"msg": "parsed %(name)s in %(ms)d ms", "args": {"name": f"bot{TOKEN}", "ms": 5}})
+    telegram._SecretLogFilter((TOKEN,)).filter(record)
+    assert record.getMessage().endswith("in 5 ms") and TOKEN not in record.getMessage()
+
+
 async def run_pairing_fixture(directory: Path, fixture: dict, prompt: str) -> str:
     owner, stranger = fixture["owner_chat"], fixture["unknown_chat"]
     settings = HearthSettings(
@@ -103,13 +111,14 @@ async def run_pairing_fixture(directory: Path, fixture: dict, prompt: str) -> st
         assert legacy.is_allowed(str(stranger)) and not legacy.is_allowed(str(owner))
 
     with (
-        patch.dict(os.environ, {"HEARTH_NB_TELEGRAM_PAIRING": "1"}),
+        patch.dict(os.environ, {"HEARTH_NB_TELEGRAM_PAIRING": fixture.get("flag_value", "1")}),
         patch.object(telegram, "chat", assistant),
         patch.object(HTTPXRequest, "do_request", bot_api),
         patch.object(Updater, "start_polling", start_polling),
         patch.object(Updater, "stop", AsyncMock()),
     ):
         telegram.install_log_redaction(TOKEN)
+        _check_mapping_log()
         channel = telegram.build_telegram_channel(settings, TOKEN)
         try:
             await channel._start_app()

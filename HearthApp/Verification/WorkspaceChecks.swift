@@ -94,6 +94,8 @@ private struct Fixture: Decodable {
         } catch { }
         try link.approve(requestId: pending.requestId, now: now)
         precondition(link.state?.chatId == receipt.chatId)
+        let mode = try FileManager.default.attributesOfItem(atPath: paths.dataDirectory.appendingPathComponent("telegram-link.json").path)[.posixPermissions]
+        precondition(mode as? Int == 0o600)
         try link.disconnect()
         precondition(link.state == nil && !FileManager.default.fileExists(atPath: receiptURL.path))
 

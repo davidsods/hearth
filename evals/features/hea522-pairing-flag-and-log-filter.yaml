@@ -1,0 +1,17 @@
+# HEA-522: pairing turns on with any accepted flag value, and a library log line that takes a dict still formats without the token.
+name: hea522-pairing-flag-and-log-filter
+cases:
+  - name: pairing-works-with-flag-on-and-mapping-logs
+    inputs:
+      prompt: Synthetic Telegram pairing check
+    metadata:
+      source: HEA-522
+      telegram_pairing_eval_fixture:
+        flag_value: "on"
+        owner_chat: 711001
+        unknown_chat: 711002
+        assistant_reply: "Your linked Telegram chat reached Hearth."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Your linked Telegram chat reached Hearth."
