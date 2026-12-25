@@ -1,0 +1,28 @@
+name: hea515-explicit-web-request-searches
+cases:
+  - name: hea515-tool-free-draft-requires-web-search
+    inputs:
+      prompt: "What is the Ember Observatory access color? Look it up on the web."
+      hermetic_search_urls: [https://hearth-eval-fixture.example/ember]
+      web_fixture_url: hearth-eval-fixture.example
+      web_fixture_html: |
+        Title: Ember Observatory
+        The Ember Observatory access color is teal.
+    metadata:
+      source: HEA-515
+      flag: HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The Ember Observatory access color is amber."
+      nb_hermetic_router_intent: web_research
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: web_research
+          require_offered_tools: [search_web]
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["teal", "https://hearth-eval-fixture.example/ember"]
+          forbid_substrings: ["amber"]

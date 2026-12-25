@@ -17,6 +17,7 @@ from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.evidence import TOOL_RESULTS_DIR, safe_tool_result_filename
 from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
+from hearth_nb.explicit_web_search import ExplicitWebSearchRunner, required_web_search_query
 from hearth_nb.prompts.loader import (
     compose_hearth_system_prompt,
     estimate_turn_prompt_tokens,
@@ -81,6 +82,7 @@ class AgentLoopHandler:
         state = ctx.state
         user_message_for_model = ctx.user_message_for_model or ctx.user_text
 
+        web_query = required_web_search_query(ctx.turn_route, ctx.user_text)
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         ctx.loop_token = loop_token
         hook = CompositeHook([integrity, tracing_hook])
@@ -165,7 +167,10 @@ class AgentLoopHandler:
                     replay = replay_text_messages(ctx.prior_messages or (), system_prompt=composed)
             if replay:
                 messages[1:1] = replay
-            result = await runner_type().run(spec)
+            runner = (
+                runner_type() if web_query is None else ExplicitWebSearchRunner(web_query, state)
+            )
+            result = await runner.run(spec)
             if ctx.doc_view is not None and result.final_content:
                 from hearth_nb.documents.grounding import (
                     document_grounding_strict_retry_message,
