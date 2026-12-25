@@ -23,6 +23,7 @@ TZ = ZoneInfo("America/New_York")
 START = datetime(2026, 12, 21, 12, tzinfo=TZ)
 MAYA = "Let me know when Maya emails me"
 FLIGHT = "Tell me when a flight change arrives"
+MEETINGS = "Brief me 20 minutes before each meeting"
 NONE = {"kind": "none", "sender": "", "topic": "", "minutes": 0, "folder": ""}
 
 
@@ -163,10 +164,80 @@ def test_failed_send_is_retried_once_delivery_works(env) -> None:
     assert len(tick(env)) == 1
 
 
-def test_meetings_and_folders_are_refused_for_now(env) -> None:
-    for text, kind in (("tell me 10 minutes before each call", "meeting"), ("let me know when a file lands in Downloads", "folder")):
-        assert "only let you know about new mail" in ask(env, text, kind=kind, folder="Downloads" if kind == "folder" else "")
-    assert not env.gate.has_pending("42")
+def meeting(title: str, minutes: int, **fields) -> CalendarEvent:
+    start = START + timedelta(minutes=minutes)
+    return CalendarEvent(title, start, start + timedelta(minutes=30), **fields)
+
+
+def test_meeting_brief_once_twenty_minutes_before_with_agenda_and_link(env) -> None:
+    prompt = ask(env, MEETINGS, kind="meeting", minutes=20)
+    assert "Brief you 20 minutes before each meeting" in prompt
+    yes(env)
+    env.calendar._events = (
+        meeting("Budget review", 60, notes="Agree the spring budget", url="https://meet.example.com/abc", attendees=("Maya Lin",)),
+        meeting("Declined sync", 60, declined=True), meeting("Holiday", 60, all_day=True))
+    assert tick(env, 39) == []
+    (body,) = tick(env, 1)
+    assert body.startswith("In 20 minutes\nMeeting prep: 'Budget review'")
+    assert "Agree the spring budget" in body and "https://meet.example.com/abc" in body
+    assert tick(env, 1) == []
+    env.restart()
+    assert tick(env, 1) == []
+
+
+def test_meeting_default_and_topic(env) -> None:
+    assert "20 minutes before each meeting" in ask(env, "brief me before my meetings about hiring", kind="meeting", topic="hiring")
+    yes(env)
+    env.calendar._events = (meeting("Hiring sync", 10), meeting("Gym", 12))
+    env.answers += [fits(), fits(matches=False)]
+    assert len(tick(env, 1)) == 1
+    assert tick(env, 1) == []
+
+
+def test_folder_reports_each_new_or_changed_file_once(env) -> None:
+    (env.folder / "old.pdf").write_text("old")
+    prompt = ask(env, "Let me know when a new file lands in my Downloads folder", kind="folder", folder="Downloads")
+    assert f"new or changed files in {env.folder}" in prompt
+    yes(env)
+    (env.folder / "bill.pdf").write_text("half")
+    (env.folder / "movie.mp4.crdownload").write_text("x")
+    (env.folder / ".hidden").write_text("x")
+    assert tick(env, 1) == []  # may still be downloading
+    (env.folder / "bill.pdf").write_text("the whole bill")
+    assert tick(env, 1) == []
+    assert tick(env, 1) == ["New or changed in Downloads: bill.pdf"]
+    assert tick(env, 1) == []
+    env.restart()
+    assert tick(env, 1) == [] and tick(env, 1) == []
+    (env.folder / "bill.pdf").write_text("a corrected bill, longer")
+    assert tick(env, 1) == [] and tick(env, 1) == ["New or changed in Downloads: bill.pdf"]
+
+
+def test_folder_topic_is_judged_by_name(env) -> None:
+    ask(env, "tell me when a PDF lands in Downloads", kind="folder", folder="Downloads", topic="PDF")
+    yes(env)
+    for name in ("a.pdf", "b.txt"):
+        (env.folder / name).write_text("x")
+    tick(env, 1)
+    env.answers += [fits(matches=False), fits(matches=False)]
+    assert tick(env, 1) == [] and tick(env, 1) == [] and not env.answers
+
+
+@pytest.mark.parametrize("folder", ["/etc", "../outside", "~/.ssh", "missing", "", ".secret", "link"])
+def test_folders_outside_the_allowed_ones_are_refused(env, folder: str) -> None:
+    (env.root / ".secret").mkdir()
+    (env.root / "link").symlink_to("/etc")
+    reply = ask(env, f"let me know when a file lands in {folder}", kind="folder", folder=folder)
+    assert "I can't watch that folder" in reply and not env.gate.has_pending("42")
+
+
+def test_folder_removed_from_the_allowed_ones_stops_being_read(env, monkeypatch) -> None:
+    ask(env, "let me know when a file lands in Downloads", kind="folder", folder="Downloads")
+    yes(env)
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(env.data))
+    (env.folder / "a.pdf").write_text("x")
+    assert tick(env, 1) == [] and tick(env, 1) == []
+    assert "couldn't check" in list_items(Owner(env.data, "42", "42"))[0].last
 
 
 def test_listed_paused_and_deleted_in_the_one_place(env) -> None:
@@ -217,8 +288,8 @@ def test_unreadable_source_and_blocked_chat_send_nothing(env) -> None:
 
 
 @pytest.mark.parametrize("text", [
-    MAYA, FLIGHT, "let me know if a bill arrives", "please alert me whenever a new PDF lands in Downloads",
-    "can you ping me as soon as Sam replies", "tell me 10 minutes before each call"])
+    MAYA, FLIGHT, MEETINGS, "let me know if a bill arrives", "please alert me whenever a new PDF lands in Downloads",
+    "can you ping me as soon as Sam replies", "prep me 15 minutes before my meetings", "tell me 10 minutes before each call"])
 def test_trigger_phrases(env, text: str) -> None:
     assert trigger_turn_should_run(text)
 
@@ -234,5 +305,5 @@ def test_flag_off_is_inert(env, monkeypatch) -> None:
     monkeypatch.delenv("HEARTH_NB_EVENT_TRIGGERS_ENABLED")
     monkeypatch.setattr(triggers, "_SERVICE", None)
     assert not trigger_turn_should_run(MAYA)
-    triggers.ensure_triggers(env.settings, env.deliver)
+    triggers.ensure_triggers(env.settings, env.deliver, urgent=env.deliver)
     assert triggers._SERVICE is None
