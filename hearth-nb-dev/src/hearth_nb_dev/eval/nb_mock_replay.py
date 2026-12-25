@@ -162,6 +162,9 @@ def install_nb_mock_replay() -> None:
             from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
             metadata = injection_case_metadata() or {}
+            if "day_one_ideas_reply_ids" in metadata:
+                from hearth_nb import day_one_ideas
+                day_one_ideas._recent_first_connects.clear()
             if fixture := metadata.get("follow_through_eval_fixture"):
                 from hearth_nb_dev.eval.follow_through_fixture import run_follow_through_fixture
 
