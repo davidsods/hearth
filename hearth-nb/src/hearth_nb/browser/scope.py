@@ -46,10 +46,12 @@ _PROHIBITION = re.compile(
 _UNIT_BREAK = re.compile(r"[.!;…]+")
 _LOCAL_ACTION = re.compile(
     r'(?P<lead>^|[.!?]\s+|\b(?:and|then)\s+)(?:browser_)?(?P<kind>click|(?P<fill>fill)) (?P<target>#[A-Za-z][A-Za-z0-9_-]{0,63})'
-    r'(?(fill) with "(?P<value>[^"\n]*)")(?=\s*(?:[.,;]|$|(?:and|then)\b))',
+    r'(?(fill) with (?:"(?P<value>[^"\n]*)"|saved detail (?P<detail>[a-z][a-z0-9_]{0,63})))(?=\s*(?:[.,;]|$|(?:and|then)\b))',
     re.IGNORECASE,
 )
 _EditKey = tuple[str, str, str, str | None]
+_EditRequest = tuple[str | int, str, str, str | None]
+_SAVED_FILL_FIELDS = frozenset({"display_name", "home_city", "favorite_color"})
 
 _INTENT_PREFIX = re.compile(
     r"(?:(?:please|now|then|ok|okay|first|next|finally|go ahead and"
@@ -318,7 +320,9 @@ class BrowserHostScope:
         self._fill_values = tuple(value.casefold() for value in _FILL_VALUE.findall(user_turn_text))
         self._fill_requested = bool(_FILL_REQUEST.search(_INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
         # Integer origins refer to a position on the source page. Zero means any followed link.
-        self._local_actions: set[tuple[str | int, str, str, str | None]] = set()
+        self._local_actions: set[_EditRequest] = set()
+        self._saved_details: dict[_EditRequest, str] = {}
+        self._filled_details: list[str] = []
         if self.actions_enabled:
             local_context = _USER_HOST.sub("\0", user_turn_text).lower().translate(_APOSTROPHE_TRANSLATION)
             if not (_NON_PLAIN_TEXT.search(user_turn_text) or _PROHIBITION.search(local_context)):
@@ -333,7 +337,16 @@ class BrowserHostScope:
                         page = _LINK_POSITIONS.get(ordinal[1].lower(), 0) if ordinal else 0
                     elif user_turn_requests_link_follow(context):
                         page = 0
-                    self._local_actions.add((page, edit["kind"].lower(), edit["target"], edit["value"]))
+                    value = edit["value"]
+                    if detail := edit["detail"]:
+                        # Saved values require an explicit page and field in the user's turn.
+                        if not isinstance(page, str) or not page:
+                            continue
+                        value = f"saved:{detail.lower()}"
+                    request = (page, edit["kind"].lower(), edit["target"], value)
+                    if detail:
+                        self._saved_details[request] = detail.lower()
+                    self._local_actions.add(request)
                     start = edit.end()
         self.last_page = ""
         self.completed_actions: list[str] = []
@@ -361,6 +374,9 @@ class BrowserHostScope:
         self._page_url = url
         self._followed_positions = followed
         self._page_links = frozenset(hrefs)
+        self._clear_link_grants()
+
+    def _clear_link_grants(self) -> None:
         self._shown.clear()
         self._shown_order = ()
         self._pending_listings.clear()
@@ -375,6 +391,8 @@ class BrowserHostScope:
         for origin in (requested, "", *self._followed_positions):
             candidate = origin, kind, target, value
             if key not in self._local_actions and candidate in self._local_actions:
+                if candidate in self._saved_details:
+                    return None  # Local details stay bound to the exact user-named page.
                 self._local_actions.remove(candidate)
                 self._local_actions.add(key)
         return key if key in self._local_actions else None
@@ -382,10 +400,33 @@ class BrowserHostScope:
     def edit_target_named(self, kind: str) -> bool:
         return any(action == kind for _, action, _, _ in self._local_actions)
 
+    def resolve_local_fill(self, key: _EditKey, value: str) -> str | None:
+        """Resolve a user-named local detail after the page and control have been verified."""
+        if not (detail := self._saved_details.get(key)):
+            return value
+        if detail not in _SAVED_FILL_FIELDS:
+            return None
+
+        from hearth_nb.preference_turn import active_preference_memory
+        from hearth_nb.secret_redaction import redact_credentials
+
+        # Only the authorized store bound to this turn may supply a saved detail.
+        # Fail closed when preference memory is unavailable (opted out or flag-off).
+        memory = active_preference_memory()
+        if memory is None:
+            return None
+        fact = memory.get_preference(detail)
+        if not fact or redact_credentials(fact.value) != fact.value:
+            return None
+        self._filled_details.append(fact.value)
+        self._fill_values += (fact.value.casefold(),)
+        return fact.value
+
     def mask_filled(self, text: str) -> str:
         """Mask values already typed into the page, for what the model reads back."""
-        return mask_values(text, (value or "" for (_, kind, _, value), done in self.edits.items()
-                                  if done and kind == "fill"))
+        return mask_values(text, chain(self._filled_details, (
+            value or "" for (_, kind, _, value), done in self.edits.items() if done and kind == "fill"
+        )))
 
     def mask_reply(self, text: str) -> str:
         """Mask typed and requested fill values in the reply the user sees and traces keep."""
@@ -611,12 +652,19 @@ class BrowserHostScope:
         """Each goto must produce a single request. Redirects are followed by open_url."""
         return len(urls) == 1 and bool(urls[0])
 
-    def finish_open(self, *, success: bool) -> None:
+    def finish_open(self, *, success: bool, preserve_page: bool = False) -> None:
         self._nav_url = ""
         self._link_navigation = False
         if not success:
             self._document_url = ""
-            self.note_page("", ())
+            self._nav_host = None
+            if preserve_page:
+                # Drop cached page links so a later browser_read cannot re-register
+                # links from a refused navigation. Keep the page URL and local-edit binding.
+                self._page_links = frozenset()
+                self._clear_link_grants()
+            else:
+                self.note_page("", ())
 
     def may_request_host(self, host: str) -> bool:
         try:

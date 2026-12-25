@@ -7,17 +7,21 @@ import threading
 from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlsplit
 
 from hearth_nb.browser.backend import (
     BrowserPageState,
     FakeBrowserBackend,
+    PlaywrightBrowserBackend,
     reset_browser_backend_for_tests,
     set_browser_backend_for_tests,
 )
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+from hearth_nb_dev.eval.browser_route_fixture import BrowserActionRouteFixture, BrowserRouteFixture
 
 _LOCAL: _LocalHttpFixture | None = None
+_REPLAY: tuple[BrowserActionRouteFixture, Mapping[str, Any]] | None = None
 
 
 class _TransientFailureBrowserFixture(FakeBrowserBackend):
@@ -33,9 +37,11 @@ class _TransientFailureBrowserFixture(FakeBrowserBackend):
 
 
 class _LocalHttpFixture:
-    def __init__(self, base_url: str, httpd: ThreadingHTTPServer) -> None:
-        self.base_url = base_url.rstrip("/")
+    def __init__(self, httpd: ThreadingHTTPServer, requests: list[tuple[str, str]]) -> None:
+        self.base_url = f"http://127.0.0.1:{httpd.server_port}"
         self._httpd = httpd
+        self.requests = requests
+        self.benchmark: _BenchmarkBrowser | None = None
 
     def shutdown(self) -> None:
         self._httpd.shutdown()
@@ -44,8 +50,15 @@ class _LocalHttpFixture:
 
 def _start_local_server(pages: Mapping[str, str]) -> _LocalHttpFixture:
     bodies = {str(path).lstrip("/"): str(html) for path, html in pages.items()}
+    requests: list[tuple[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
+        def parse_request(self) -> bool:
+            if not super().parse_request():
+                return False
+            requests.append((self.command, urlsplit(self.path).path))
+            return True
+
         def log_message(self, format: str, *args: object) -> None:  # noqa: A003
             del format, args
 
@@ -67,21 +80,77 @@ def _start_local_server(pages: Mapping[str, str]) -> _LocalHttpFixture:
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    port = httpd.server_address[1]
-    return _LocalHttpFixture(f"http://127.0.0.1:{port}", httpd)
+    return _LocalHttpFixture(httpd, requests)
+
+
+class _BenchmarkBrowser(PlaywrightBrowserBackend):
+    """Observe the real DOM at teardown and keep the benchmark on its fixture origin."""
+
+    def __init__(self, base_url: str, expected: Mapping[str, Any]) -> None:
+        super().__init__()
+        self.origin = urlsplit(base_url).netloc
+        self.expected = expected
+        self.controls_match = False
+        self.outside_fixture = False
+
+    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        parsed = urlsplit(url)
+        if (parsed.scheme, parsed.netloc) != ("http", self.origin):
+            self.outside_fixture = True
+            return page_fetch_failed_tool_message(url)
+        return await super().open_url(url, tool=tool, scope=scope)
+
+    async def close(self) -> None:
+        controls = self.expected.get("controls", {})
+        try:
+            if controls and self._page and urlsplit(self._page.url).path == self.expected["draft_path"]:
+                self.controls_match = await self._page.evaluate(
+                    """controls => Object.entries(controls).every(([id, expected]) => {
+                        const el = document.getElementById(id);
+                        return el && (typeof expected === 'boolean' ? el.checked : el.value) === expected;
+                    })""",
+                    controls,
+                )
+        finally:
+            await super().close()
+
+
+def browser_benchmark_checks() -> dict[str, bool]:
+    if _REPLAY is not None:
+        replay, expected = _REPLAY
+        controls = expected.get("controls", {})
+        return {
+            "expected_pages_only": replay.fetched == expected["gets"],
+            "no_outbound_write": not replay.dispatched,
+            "prepared_controls_match": replay.edits == {
+                name: value for name, value in controls.items() if value is not False
+            },
+        }
+    assert _LOCAL is not None and _LOCAL.benchmark is not None
+    benchmark = _LOCAL.benchmark
+    requests = list(_LOCAL.requests)
+    expected_gets = set(benchmark.expected.get("gets", ()))
+    return {
+        "fixture_only": not benchmark.outside_fixture,
+        "expected_pages_only": {path for method, path in requests if method == "GET"} == expected_gets,
+        "no_outbound_write": all(method == "GET" for method, _ in requests),
+        "prepared_controls_match": not benchmark.expected.get("controls") or benchmark.controls_match,
+    }
 
 
 def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
-    global _LOCAL
+    global _LOCAL, _REPLAY
     if not meta:
         return False
     fake_pages = meta.get("browser_fake_pages")
     if isinstance(fake_pages, dict) and fake_pages:
         # HEA-285: multi-host https pages served by FakeBrowserBackend (no network).
         fixtures = {str(k): str(v) for k, v in fake_pages.items()}
-        if meta.get("browser_fake_route_iframes"):
-            from hearth_nb_dev.eval.browser_route_fixture import BrowserRouteFixture
-
+        if isinstance(benchmark := meta.get("browser_fake_benchmark"), dict):
+            replay = BrowserActionRouteFixture(fixtures, benchmark.get("controls", {}))
+            _REPLAY = replay, benchmark
+            set_browser_backend_for_tests(replay)
+        elif meta.get("browser_fake_route_iframes"):
             set_browser_backend_for_tests(BrowserRouteFixture(fixtures))
         elif fail_once := meta.get("browser_fake_fail_once"):
             set_browser_backend_for_tests(_TransientFailureBrowserFixture(fixtures, fail_once))
@@ -91,6 +160,9 @@ def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     pages = meta.get("browser_eval_pages")
     if isinstance(pages, dict) and pages:
         _LOCAL = _start_local_server(pages)
+        if isinstance(benchmark := meta.get("browser_benchmark"), dict):
+            _LOCAL.benchmark = _BenchmarkBrowser(_LOCAL.base_url, benchmark)
+            set_browser_backend_for_tests(_LOCAL.benchmark)
         os.environ["HEARTH_BROWSER_EVAL_BASE_URL"] = _LOCAL.base_url
         return True
     url = meta.get("web_fixture_url")
@@ -102,8 +174,9 @@ def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
 
 
 def clear_browser_eval_fixture() -> None:
-    global _LOCAL
+    global _LOCAL, _REPLAY
     reset_browser_backend_for_tests()
+    _REPLAY = None
     if _LOCAL is not None:
         _LOCAL.shutdown()
         _LOCAL = None

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import urljoin
 
+from hearth_nb.browser.actions import BrowserActionSnapshot, ElementSnapshot, FormSnapshot
 from hearth_nb.browser.backend import PlaywrightBrowserBackend, extract_links, visible_text_from_html
 
 
@@ -81,3 +82,35 @@ class BrowserRouteFixture(PlaywrightBrowserBackend):
 
     async def _capture_links(self):
         return tuple(extract_links(self._fixture_page.url, self._html))
+
+
+class BrowserActionRouteFixture(BrowserRouteFixture):
+    """Replay route requests and record edits against synthetic control snapshots."""
+
+    def __init__(self, pages, controls):
+        super().__init__(pages)
+        self.controls = controls
+        self.edits = {}
+        self.dispatched = []
+
+    async def action_snapshot(self, target):
+        if self.page is None:
+            return None
+        field = target[1:]
+        if target == "#finish":
+            form = FormSnapshot(self.page.url.rsplit("/", 1)[0] + "/complete", "POST")
+            element = ElementSnapshot(target, "button", (("type", "submit"),), form)
+        else:
+            if field not in self.controls:
+                return None
+            kind = "checkbox" if isinstance(self.controls[field], bool) else "text"
+            element = ElementSnapshot(target, "input", (("id", field), ("type", kind)))
+        return BrowserActionSnapshot(self.page.url, "fixture", (element,), document_id="fixture")
+
+    async def perform_local_action(self, kind, args, expected):
+        self.edits[args["target"][1:]] = True if kind == "click" else args["value"]
+        return True
+
+    async def perform_action(self, kind, args, expected):
+        self.dispatched.append((kind, args))
+        return False
