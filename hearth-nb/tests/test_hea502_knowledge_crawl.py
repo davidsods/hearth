@@ -446,3 +446,41 @@ def test_two_contacts_claiming_one_single_person_role_are_both_skipped(setup):
     assert [row[0] for row in store._conn.execute("SELECT name FROM people ORDER BY name")] == [
         "Dara Chestnut", "Fennel Grove",
     ]
+
+
+
+def test_explicit_user_save_promotes_crawled_contact(setup):
+    _, store = setup
+    crawl._checkpoint(store._conn, [])
+    crawl._checkpoint(store._conn, [relationship("new", "Avery Aspen", "sister")])
+    assert store._conn.execute("SELECT contacts_only FROM people WHERE name='Avery Aspen'").fetchone()[0] == 1
+
+    token = crawl.contacts_memory_access.set(True)
+    try:
+        person, status = upsert_person(store, name="Avery Aspen", relationship="colleague")
+        assert status == "updated"
+        assert person.relationship == "colleague"
+        assert "Avery Aspen: your colleague\n" in handle_memory_turn(
+            store, "owner", "What do you remember about me?"
+        )[0]
+        assert "(from Contacts)" not in handle_memory_turn(store, "owner", "What do you remember about me?")[0]
+    finally:
+        crawl.contacts_memory_access.reset(token)
+
+    assert store._conn.execute("SELECT contacts_only FROM people WHERE name='Avery Aspen'").fetchone()[0] == 0
+    assert get_person_by_name(store, "Avery Aspen").relationship == "colleague"
+    assert "Avery Aspen: your colleague" in handle_memory_turn(store, "group", "What do you remember about me?")[0]
+
+
+def test_confirmed_contact_detail_save_promotes_crawled_contact(setup):
+    _, store = setup
+    crawl._checkpoint(store._conn, [])
+    crawl._checkpoint(store._conn, [relationship("new", "Avery Aspen", "sister")])
+    token = crawl.contacts_memory_access.set(True)
+    try:
+        person, status = upsert_person(store, name="Avery Aspen", phone="555-0100")
+        assert status == "updated" and person.phone == "555-0100"
+    finally:
+        crawl.contacts_memory_access.reset(token)
+    assert store._conn.execute("SELECT contacts_only FROM people WHERE name='Avery Aspen'").fetchone()[0] == 0
+    assert get_person_by_name(store, "Avery Aspen").phone == "555-0100"

@@ -711,6 +711,7 @@ def upsert_person(
                         address = COALESCE(?, address),
                         source_message_id = COALESCE(?, source_message_id),
                         source_chat_id = COALESCE(?, source_chat_id),
+                        contacts_only = MIN(contacts_only, ?),
                         updated_at = ?
                     WHERE id = ?
                     """,
@@ -723,6 +724,7 @@ def upsert_person(
                         address,
                         source_message_id,
                         source_chat_id,
+                        int(target_id is not None),
                         now,
                         person_id,
                     ),
