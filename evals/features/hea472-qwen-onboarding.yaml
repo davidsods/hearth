@@ -1,0 +1,19 @@
+# HEA-472 ticket case. Default model depends on host RAM (Qwen 4 at 48 GiB+, Nanbeige otherwise),
+# so this hermetic smoke checks the recorded reply instead of pinning one model.
+# Swift InstallStateTests cover Qwen selection, preflight, and the pull allowlist.
+name: hea472-qwen-onboarding
+cases:
+  - name: default-provider-request-replies
+    inputs:
+      prompt: "What is the capital of France?"
+    metadata:
+      source: HEA-472
+      nb_use_default_model: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Paris."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Paris"]

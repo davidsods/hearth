@@ -47,8 +47,7 @@ struct HearthPaths {
     }
 
     func bundledDaemonRoot() -> URL? {
-        guard let resources = Bundle.main.resourceURL else { return nil }
-        let root = resources.appendingPathComponent("hearth-daemon", isDirectory: true)
+        let root = appBundleURL.appendingPathComponent("Contents/Resources/hearth-daemon", isDirectory: true)
         let manifest = root.appendingPathComponent("manifest.json")
         guard FileManager.default.fileExists(atPath: manifest.path) else { return nil }
         return root
@@ -59,8 +58,7 @@ struct HearthPaths {
             return bundled
         }
         // HearthApp/Hearth.xcodeproj lives in HearthApp/; repo root is parent of HearthApp.
-        let bundle = Bundle.main.bundleURL
-        let hearthAppDir = bundle.deletingLastPathComponent()
+        let hearthAppDir = appBundleURL.deletingLastPathComponent()
         let repo = hearthAppDir.deletingLastPathComponent()
         let daemonSrc = repo.appendingPathComponent("src/hearth_daemon")
         if FileManager.default.fileExists(atPath: daemonSrc.path) {

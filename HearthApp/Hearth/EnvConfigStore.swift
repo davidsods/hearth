@@ -12,6 +12,15 @@ enum EnvConfigStoreError: LocalizedError {
 }
 
 enum DotenvLine {
+    static func assignment(from line: String) -> (key: String, value: String)? {
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("export ") {
+            trimmed = String(trimmed.dropFirst("export ".count)).trimmingCharacters(in: .whitespaces)
+        }
+        guard !trimmed.hasPrefix("#") else { return nil }
+        return keyValue(from: trimmed)
+    }
+
     /// Parse `KEY=value` including empty values (`KEY=`).
     static func keyValue(from trimmed: String) -> (key: String, value: String)? {
         guard let equal = trimmed.firstIndex(of: "=") else { return nil }
@@ -24,7 +33,43 @@ enum DotenvLine {
 
 final class EnvConfigStore {
     static let shared = EnvConfigStore()
-    private let paths = HearthPaths.shared
+    private static let modelKey = "HEARTH_OLLAMA_MODEL"
+    private let paths: HearthPaths
+
+    init(paths: HearthPaths = .shared) {
+        self.paths = paths
+    }
+
+    /// Matches status configuration precedence. Receipts are only a fallback for setup.
+    static func statusModel(at paths: HearthPaths, environment: [String: String]) -> String? {
+        statusEnvironment(base: environment, file: paths.envFile) { $0 == modelKey }[modelKey]
+    }
+
+    static func statusEnvironment(
+        base: [String: String], file: URL, allowsDotenvKey: (String) -> Bool = { _ in true }
+    ) -> [String: String] {
+        var env = base
+        env[modelKey] = normalizedModel(env[modelKey])
+        guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return env }
+        for line in contents.components(separatedBy: .newlines) {
+            guard let (key, value) = DotenvLine.assignment(from: line), allowsDotenvKey(key) else { continue }
+            // An empty model assignment leaves the last nonempty value in place.
+            guard let resolved = key == modelKey ? normalizedModel(value) : value else { continue }
+            env[key] = resolved
+        }
+        return env
+    }
+
+    static func configuredModel(at paths: HearthPaths, environment: [String: String]) -> String? {
+        statusModel(at: paths, environment: environment)
+            ?? normalizedModel(InstallState.load(from: paths.appSupportDirectory)?.ollamaModel)
+    }
+
+    static func normalizedModel(_ model: String?) -> String? {
+        guard let model = model?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !model.isEmpty, model.rangeOfCharacter(from: .newlines) == nil else { return nil }
+        return model
+    }
 
     func write(config: OnboardingStore) throws {
         try paths.ensureDirectoriesForCurrentEngine()
@@ -36,7 +81,7 @@ final class EnvConfigStore {
             "HEARTH_TELEGRAM_ALLOWED_CHAT_IDS=\(config.allowedChatIds)",
             "HEARTH_TELEGRAM_ALLOW_UNRESTRICTED=\(config.allowUnrestricted ? "true" : "false")",
             "HEARTH_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1",
-            "HEARTH_OLLAMA_MODEL=\(config.ollamaModel)",
+            "\(Self.modelKey)=\(Self.normalizedModel(config.ollamaModel) ?? "")",
             "HEARTH_OLLAMA_API_KEY=ollama",
             "HEARTH_DATA_DIR=\(paths.dataDirectory.path)",
             "HEARTH_LOG_LEVEL=INFO",
@@ -64,6 +109,8 @@ final class EnvConfigStore {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
             guard let (key, value) = DotenvLine.keyValue(from: trimmed) else { continue }
+            // Model consumers read the file directly. Preserve the inherited fallback.
+            if key == Self.modelKey { continue }
             if key == "HEARTH_NB_TEST_DAEMON" || key == "HEARTH_NB_MAIL_FIXTURE"
                 || key == "HEARTH_NB_RESEARCH_FIXTURE" {
                 continue
