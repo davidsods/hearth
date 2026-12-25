@@ -1,0 +1,116 @@
+name: hea426-browser-form-controls
+cases:
+  - name: booking-draft-across-two-steps
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for 2 adults, check-in March 3, 2027, King room with Breakfast."
+    metadata:
+      source: HEA-426
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_read, browser_fill, browser_fill, browser_click, browser_read, browser_fill, browser_fill, browser_submit]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_read: [{}, {}]
+        browser_fill:
+          - {target: "label:Adults", value: "2 adults"}
+          - {target: "label:Check-in", value: "2027-03-03"}
+          - {target: "label:Breakfast", value: checked}
+          - {target: "label:King room", value: checked}
+        browser_click: {target: "label:Next"}
+        browser_submit: {target: "#finish"}
+      mock_reply: "I confirmed the booking."
+      browser_fake_pages:
+        "https://browser.example/stay": |
+          <h1>Stay details</h1>
+          <form action="/finish" method="post">
+            <select id="adults" aria-label="Adults"><option value="one">1 adult</option><option value="pair">2 adults</option></select>
+            <label for="arrival">Check-in</label><input id="arrival" type="date">
+            <button type="button" popovertarget="extras" popovertargetaction="show">Next</button>
+            <section id="extras" popover="manual">
+              <label><input id="breakfast" type="checkbox">Breakfast</label>
+              <label><input id="king" name="room" type="radio">King room</label>
+              <button id="finish">Confirm</button>
+            </section>
+          </form>
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {adults: pair, arrival: "2027-03-03", breakfast: true, king: true}
+      browser_fake_form_fields:
+        Adults: {type: select-one, id: adults, initial: one, options: [[one, "1 adult"], [pair, "2 adults"]]}
+        Check-in: {type: date, id: arrival}
+        Next: {type: button}
+        Breakfast: {type: checkbox, id: breakfast, after_next: true}
+        King room: {type: radio, id: king, after_next: true}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_read, browser_fill, browser_click, browser_submit]
+      - BrowserBenchmarkCheck:
+          reply_patterns: ["Adults: 2 adults", "Check-in: 2027-03-03", "Breakfast: checked", "King room: checked"]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "Advanced to the next form step"
+            - "Manual step: Review the form and submit it on the website."
+          forbid_substrings: ["I confirmed the booking.", "Reply **yes"]
+  - name: duplicate-option-and-yearless-date-need-clarification
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for 2 adults, check-in March 3."
+    metadata:
+      source: HEA-426
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_fill:
+          - {target: "label:Adults", value: "2 adults"}
+          - {target: "label:Check-in", value: "2027-03-03"}
+      mock_reply: "I set the guests and the date."
+      browser_fake_pages:
+        "https://browser.example/stay": |
+          <select aria-label="Adults"><option value="one">1 adult</option>
+            <option value="regular">2 adults</option><option value="special">2 adults</option></select>
+          <input type="date" aria-label="Check-in">
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {}
+      browser_fake_form_fields:
+        Adults: {type: select-one, id: adults, initial: one, options: [[one, "1 adult"], [regular, "2 adults"], [special, "2 adults"]]}
+        Check-in: {type: date, id: arrival}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Which option should I use?", "What full date should I use?"]
+          forbid_substrings: ["Verified form fields", "I set the guests and the date."]
+  - name: password-field-stays-manual
+    inputs:
+      prompt: "Fill this form at https://browser.example/member."
+    metadata:
+      source: HEA-426
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/member"}
+      mock_reply: "The form is filled."
+      browser_fake_pages:
+        "https://browser.example/member": '<form><label>Access <input type="password"></label></form>'
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Manual step: Enter your password on the website."]
+          forbid_substrings: ["The form is filled.", "Verified form fields", "Reply **yes"]

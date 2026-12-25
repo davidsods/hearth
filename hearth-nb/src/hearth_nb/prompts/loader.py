@@ -111,6 +111,8 @@ def format_browser_read_tools_block(offered_tool_names: list[str] | None) -> str
     if "research_web_page" in offered or "search_web" in offered:
         return None
     actions = offered.intersection({"browser_click", "browser_fill", "browser_submit"})
+    from hearth_nb.flags import nb_browser_form_controls_enabled
+
     mode = "Browser workflow" if actions else "Read-only browser mode"
     return (
         f"{mode}: use browser_open, browser_find_links, and browser_read "
@@ -121,6 +123,12 @@ def format_browser_read_tools_block(offered_tool_names: list[str] | None) -> str
         " Use exact shown URLs and read each page for comparisons."
         + (" Read controls and use the user's exact ID and value. Report only verified actions."
            " Stop at sign-in, verification, payment, booking confirmation, or final submission." if actions else "")
+        + (" For native form controls, use browser_fill with target label:<exact visible label>. "
+           "Use the visible option text for dropdowns, checked or unchecked for checkboxes, and checked "
+           "for a radio option named by its label. Send date values as given or as an unambiguous ISO date. "
+           "Use browser_click with label:Next or label:Continue to advance a verified local step. "
+           "Leave final submission to the user and report any clarification or verification failure."
+           if actions and nb_browser_form_controls_enabled() else "")
     )
 
 

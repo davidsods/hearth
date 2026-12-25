@@ -44,7 +44,7 @@ from hearth_nb.browser.route_policy import (
 from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
-from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_signed_in_profile_enabled
+from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled, nb_browser_signed_in_profile_enabled
 from hearth_nb.settings import playwright_debugging_enabled
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
@@ -261,7 +261,7 @@ _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
 
 
 # HEA-292: only rendered, visible elements; hidden textContent never reaches the model.
-_VISIBLE_DOM = r"""([kind, limit]) => {
+_VISIBLE_DOM = r"""([kind, limit, signedIn]) => {
     const excluded = 'head,script,style,template,noscript,[hidden],[aria-hidden="true"]';
     function hidden(el) {
         const style = getComputedStyle(el);
@@ -303,6 +303,26 @@ _VISIBLE_DOM = r"""([kind, limit]) => {
     for (const el of document.querySelectorAll('input,textarea,select,button')) {
         const fields = name => el.getAttribute(name) || '';
         const type = fields('type').toLowerCase();
+        if (kind === 'form') {
+            if (!shown(el) || el.matches(':disabled')) continue;
+            const label = fields('aria-label') || [...(el.labels || [])].filter(shown).map(visibleText).join(' ')
+                || (el.localName === 'button' ? visibleText(el) : '');
+            if (!label || label.length > 120) continue;
+            if (el.type === 'select-one' && signedIn) {
+                out.push(`Dropdown "${label}"`);
+            } else if (el.type === 'select-one') {
+                const options = [...el.options].filter(opt => !opt.matches(':disabled') &&
+                    !opt.closest('[hidden],[aria-hidden="true"]') && getComputedStyle(opt).visibility === 'visible' &&
+                    getComputedStyle(opt).display !== 'none');
+                out.push(`Dropdown "${label}" (options: ${options.slice(0, 10).map(opt => opt.label.slice(0, 80)).join(', ')})`);
+            } else if (['checkbox', 'radio', 'date'].includes(el.type)) {
+                out.push(`${el.type} "${label}"`);
+            } else if (el.localName === 'button' && ['next', 'continue'].includes(label.toLowerCase())) {
+                out.push(`Step button "${label}"`);
+            }
+            if (out.length === 8) break;
+            continue;
+        }
         if (type === 'hidden' || el.disabled || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) || !shown(el)) continue;
         const label = fields('aria-label') || fields('name') || el.id;
         let state = '';
@@ -355,6 +375,29 @@ _LIVE_CONTROL_STATES = r"""() => {
 
 
 class PlaywrightBrowserBackend(BrowserBackend):
+    async def perform_form_action(self, scope, kind, args) -> str:
+        from hearth_nb.browser.form_controls import perform_form_control
+
+        if (not nb_browser_form_controls_enabled() or not self._inert or not self.page
+                or self._primary_page_closed() or self.page.url != self._page.url):
+            return "TOOL_ERROR: No current form is available on the requested page."
+        html = await self._page.content()
+        text = await self._page.inner_text("body")
+        if step := page_barrier(self.page.url, html, text):
+            return scope.stop(self.page.url, step, origin_only=True)
+        if scope.handoff:
+            return scope.handoff
+        self._scope = None  # The form step and every edit stay in the inert document.
+        result = await perform_form_control(self._page, scope, kind, args)
+        if kind == "click" and not scope.handoff and not result.startswith("TOOL_ERROR:"):
+            text = await self.capture_visible_text("body") if self.signed_in_profile else await self._page.inner_text("body")
+            html = await self._page.content()
+            if step := page_barrier(self.page.url, html, text):
+                return scope.stop(self.page.url, step, origin_only=True)
+            self.page = replace(self.page, text=cap_browser_visible_text(text), html=html, links=await self._capture_links())
+            scope.note_page(self.page.url, (href for href, _ in self.page.links or ()))
+        return result
+
     async def perform_local_action(self, kind, args, expected) -> bool:
         if not self._inert or not self._action_doc or not nb_browser_actions_enabled():
             return False
@@ -734,10 +777,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def _visible_dom(self, kind: str) -> Any:
         """HEA-292: rendered link labels or control labels from the inert signed-in document."""
-        if not self._inert or not self.signed_in_profile:
+        if not self._inert or not (self.signed_in_profile or kind == "form" and nb_browser_form_controls_enabled()):
             return None
         try:
-            return await self._page.evaluate(_VISIBLE_DOM, [kind, _MAX_PAGE_LINKS])
+            return await self._page.evaluate(_VISIBLE_DOM, [kind, _MAX_PAGE_LINKS, self.signed_in_profile])
         except Exception:  # Browser errors can include private page data.
             return None
 
@@ -763,6 +806,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def capture_visible_controls(self) -> list[str]:
         controls = await self._visible_dom("controls")
+        return [str(item) for item in controls] if isinstance(controls, list) else []
+
+    async def capture_form_controls(self) -> list[str]:
+        controls = await self._visible_dom("form")
         return [str(item) for item in controls] if isinstance(controls, list) else []
 
     async def _capture_links(self) -> tuple[tuple[str, str], ...] | None:

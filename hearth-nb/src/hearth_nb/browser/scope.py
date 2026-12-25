@@ -19,6 +19,7 @@ from hearth_nb.browser.evidence import PageObservation
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, handoff_url, manual_handoff
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
+from hearth_nb.flags import nb_browser_form_controls_enabled
 
 PAGE_UNAVAILABLE = "The current browser page is no longer available."
 
@@ -62,6 +63,11 @@ _FILL_REQUEST = re.compile(
     rf"(?:^|[.!?,;\n]|\b(?:and|then)\b)\s*{_INTENT_PREFIX.pattern}(?:browser_)?fill\b", re.IGNORECASE
 )
 _FILL_VALUE = re.compile(r'\b(?:browser_)?fill[ \t]+[^"\n]*?\bwith[ \t]+"([^"\n]+)"', re.IGNORECASE)
+_FORM_FILL = re.compile(r"(?:\s+(?:in|out))?(?:\s+[\w-]+){0,5}\s+form\b", re.IGNORECASE)
+_FORM_ADVANCE_STOP = re.compile(
+    r"\b(?:(?:do not|don't|never) (?:advance|continue|click (?:next|continue))"
+    r"|(?:no|without|stop before) (?:advancing|continuing|(?:clicking )?(?:the )?(?:next|continue)))\b"
+)
 _ACTION_JOIN = re.compile(r" *, *(?:and )?(?:then )?| and (?:then )?| then ")
 _FOLLOW_VERB = r"(?:follow|open|click(?: on)?|tap(?: on)?|visit|go to|navigate to)"
 _LINK_QUANTIFIER = r"(?:any|all|each|every|some) (?:available )?"
@@ -176,6 +182,22 @@ def _mask_intent_address(match: re.Match[str]) -> str:
     address = match[0].rstrip(".!?,;:)]}…")
     # Keep punctuation for sentence detection and an opaque target for verbs.
     return "\0" + match[0][len(address):]
+
+
+def browser_form_request(text: str) -> bool:
+    if not nb_browser_form_controls_enabled():
+        return False
+    plain = _INTENT_ADDRESS.sub(_mask_intent_address, text)
+    return not _NON_PLAIN_TEXT.search(plain) and any(
+        _FORM_FILL.match(plain, match.end()) for match in _FILL_REQUEST.finditer(plain)
+    )
+
+
+def _without_form_exclusion(text: str, label: str) -> str:
+    """Ignore a whole exclusion for a named checkbox while retaining action stops."""
+    if not label or _FORM_ADVANCE_STOP.match(f"no {label}"):
+        return text
+    return re.sub(rf"\b(?:no|without) (?:the )?{re.escape(label)}(?=$|[.,;!?]| (?:and|but|then)\b)", "", text)
 
 
 def user_turn_requests_link_follow(text: str, *, actions_enabled: bool = False) -> bool:
@@ -319,6 +341,14 @@ class BrowserHostScope:
         # Detect fills for redaction before enforcing the stricter local action policy.
         self._fill_values = tuple(value.casefold() for value in _FILL_VALUE.findall(user_turn_text))
         self._fill_requested = bool(_FILL_REQUEST.search(_INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
+        self.form_source = _INTENT_ADDRESS.sub(" ", user_turn_text) if browser_form_request(user_turn_text) else ""
+        self._form_constraints = re.sub(
+            r"\b(?:do not|don't|never) (?:submit|confirm|book|pay)\b"
+            r"|\bstop before (?:clicking (?:the )?)?(?:submit(?:ting)?|confirm(?:ing)?|book(?:ing)?|pay(?:ing)?)\b",
+            "", " ".join(self.form_source.casefold().translate(_APOSTROPHE_TRANSLATION).split()),
+        ).strip()
+        self.form_values: dict[tuple[str, str], str] = {}
+        self.form_problems: dict[str, str] = {}
         # Integer origins refer to a position on the source page. Zero means any followed link.
         self._local_actions: set[_EditRequest] = set()
         self._saved_details: dict[_EditRequest, str] = {}
@@ -438,6 +468,35 @@ class BrowserHostScope:
         self.edits[key] = True
         self.completed_actions.append("Filled a field locally" if key[1] == "fill" else "Changed a selection locally")
 
+    def permits_form_edit(self, url: str, *, exclusion: str = "", advancing: bool = False) -> bool:
+        page = navigation_url(url)
+        constraints = self._form_constraints if advancing else _FORM_ADVANCE_STOP.sub("", self._form_constraints)
+        return bool(self.form_source and not _PROHIBITION.search(_without_form_exclusion(constraints, exclusion)) and page
+                    and page == navigation_url(self._page_url) and page in self._user_urls)
+
+    def form_problem(self, target: str, problem: str, *, uncertain: bool = False, field: str = "") -> str:
+        if uncertain:
+            self.form_values.pop((self._page_url, field or target), None)
+        self.form_problems[target] = problem
+        return f"TOOL_ERROR: {problem}"
+
+    def note_form_value(self, target: str, label: str, actual: str, *, field: str = "", exclusion: str = "") -> None:
+        self._form_constraints = _without_form_exclusion(self._form_constraints, exclusion)
+        self.form_problems.pop(target, None)
+        self.form_values[self._page_url, field or target] = f"- {label or 'Field'}: {actual or '[redacted]'}"
+
+    def form_summary(self) -> str:
+        if not (self.form_values or self.form_problems):
+            return ""
+        from hearth_nb.browser.form_controls import NEED_YEAR, mentions_yearless_date
+
+        fields = "\n".join(self.form_values.values())
+        edits = f"Verified form fields:\n{fields}\n\nNo form was submitted." if fields else ""
+        problems = "\n".join(dict.fromkeys(self.form_problems.values()))
+        if fields and NEED_YEAR not in problems and mentions_yearless_date(self.form_source):
+            problems = "\n".join(filter(None, (problems, NEED_YEAR)))
+        return "\n\n".join(part for part in (edits, problems) if part)
+
     def _failure_details(self, *, origin_only: bool = False) -> str:
         unresolved = self.unresolved_open_failures
         display_counts = Counter()
@@ -527,12 +586,14 @@ class BrowserHostScope:
 
     def incomplete_reply(self) -> str:
         if self.handoff:
-            return self.handoff
+            return "\n\n".join(filter(None, (self.handoff, self.form_summary())))
         origin_only = (self._fill_requested and not self._fill_values) or self._fill_value_in_reply_urls()
         failure = self._failure_details(origin_only=origin_only)
         if not failure and self.actions_enabled and len(self._local_actions) > sum(self.edits.values()):
             failure = "I did not complete all of the requested browser edits."
-        return f"{failure}\n\n{self.progress(origin_only=origin_only)}" if failure else ""
+        show_progress = failure or (self.form_source and self.completed_actions)
+        progress = self.progress(origin_only=origin_only) if show_progress else ""
+        return "\n\n".join(filter(None, (failure, progress, self.form_summary())))
 
     def note_link_listing(self, page_url: str, hrefs: Iterable[str], result: str) -> None:
         if page_url == self._page_url:
