@@ -30,13 +30,35 @@ def test_pairing_feature_eval(tmp_path, caplog):
     case = yaml.safe_load(dataset.read_text())["cases"][0]
     fixture = case["metadata"]["telegram_pairing_eval_fixture"]
     code_seed = "synthetic-hidden-callback-value"
-    with caplog.at_level(logging.DEBUG), patch(
-        "hearth_nb.channels.telegram_pairing.secrets.token_urlsafe", return_value=code_seed,
-    ):
-        reply = asyncio.run(run_pairing_fixture(tmp_path, fixture, case["inputs"]["prompt"]))
-    assert reply == fixture["assistant_reply"]
-    assert TOKEN not in caplog.text
-    assert code_seed not in caplog.text
+    root = logging.getLogger()
+    root_filters = list(root.filters)
+    handler_filters = [(handler, list(handler.filters)) for handler in root.handlers]
+    known_handlers = list(root.handlers)
+    noisy = {
+        name: logging.getLogger(name).level
+        for name in getattr(telegram, "_NOISY_HTTP_LOGGERS", ())
+    }
+    try:
+        with caplog.at_level(logging.DEBUG), patch(
+            "hearth_nb.channels.telegram_pairing.secrets.token_urlsafe", return_value=code_seed,
+        ):
+            reply = asyncio.run(run_pairing_fixture(tmp_path, fixture, case["inputs"]["prompt"]))
+        assert reply == fixture["assistant_reply"]
+        assert TOKEN not in caplog.text
+        assert code_seed not in caplog.text
+    finally:
+        # run_pairing_fixture installs process-wide log redaction; do not leak it.
+        root.filters[:] = root_filters
+        for handler, filters in handler_filters:
+            handler.filters[:] = filters
+        for handler in root.handlers:
+            if handler not in known_handlers:
+                handler.filters[:] = [
+                    item for item in handler.filters
+                    if not isinstance(item, telegram._SecretLogFilter)
+                ]
+        for name, level in noisy.items():
+            logging.getLogger(name).setLevel(level)
 
 
 def test_private_identity_and_restarted_challenge(tmp_path):
