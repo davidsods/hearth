@@ -148,10 +148,16 @@ def preview(job: ScheduledJob, action: str, now: datetime, *, previous: Schedule
 
 def register_routine_executor(gate, data_dir: Path) -> None:
     def execute(payload: dict) -> str:
-        if "item" in payload:
+        if "item" in payload or "trigger" in payload:
+            if scheduled_run_active():
+                return "A scheduled run can't change this."
+            if "trigger" in payload:
+                from hearth_nb.triggers import save_trigger
+
+                return save_trigger(data_dir, payload)
             from hearth_nb.routine_manager import delete_item
 
-            return "A scheduled run can't change this." if scheduled_run_active() else delete_item(data_dir, payload)
+            return delete_item(data_dir, payload)
         if not st.scheduled_tasks_enabled() or scheduled_run_active():
             return "Scheduled tasks are unavailable right now."
         job = ScheduledJob(**payload["job"])

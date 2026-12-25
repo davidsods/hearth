@@ -18,11 +18,14 @@ from hearth_nb.browser.evidence import TOOL_RESULTS_DIR, safe_tool_result_filena
 from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.explicit_web_search import ExplicitWebSearchRunner, required_web_search_query
+from hearth_nb.web_turn_hint import web_turn_hint
 from hearth_nb.prompts.loader import (
     compose_hearth_system_prompt,
     estimate_turn_prompt_tokens,
     log_turn_system_prompt,
 )
+from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+from hearth_nb.scheduled_tasks.read_first import ReadFirstRunner
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.tools.registry import offered_tool_names
 from hearth_nb.turn.completion import cleanup_agent_loop_turn
@@ -129,7 +132,9 @@ class AgentLoopHandler:
                 model_line = f"{model_line}\n\n{web_suffix}"
             messages.append({"role": "user", "content": model_line})
         else:
-            messages.append({"role": "user", "content": user_message_for_model})
+            hint = web_turn_hint(ctx.turn_route, ctx.user_text)
+            model_line = f"{user_message_for_model}\n\n{hint}" if hint else user_message_for_model
+            messages.append({"role": "user", "content": model_line})
         # Context budget uses estimate_turn_prompt_tokens (hearth_nb.prompts.loader). The
         # HEA-241 refactor briefly dropped that import from app.py while HearthOllamaProvider
         # still called it → NameError in nanobot → byte heuristic (~4459) vs ~1100 real tokens
@@ -170,6 +175,8 @@ class AgentLoopHandler:
             runner = (
                 runner_type() if web_query is None else ExplicitWebSearchRunner(web_query, state)
             )
+            if web_query is None and scheduled_run_active():
+                runner = ReadFirstRunner(ctx.user_text, state)
             result = await runner.run(spec)
             if ctx.doc_view is not None and result.final_content:
                 from hearth_nb.documents.grounding import (

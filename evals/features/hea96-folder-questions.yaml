@@ -1,0 +1,65 @@
+# Offline input to test_hea96_folder_questions.py. Fake vectors and scripted quotes.
+# This does not measure model accuracy, daemon restart or live indexing speed.
+name: hea96-folder-questions
+cases:
+  - file: orchard.txt
+    question: When does Orchard harvest begin?
+    quote: Orchard harvest starts in September.
+  - file: kiln.md
+    question: What temperature does Kiln use?
+    quote: Kiln fires clay at 980 degrees.
+  - file: lagoon.pdf
+    question: How deep is Lagoon pool?
+    quote: Lagoon pool is four feet deep.
+  - file: birch.docx
+    question: Who leads Birch choir?
+    quote: Birch choir is led by Mina.
+  - file: otter.txt
+    question: Where does Otter club meet?
+    quote: Otter club meets in room seven.
+  - file: atlas.md
+    question: How many maps are in Atlas?
+    quote: Atlas contains twelve maps.
+  - file: sunbeam.pdf
+    question: What is the Sunbeam fare?
+    quote: Sunbeam fare is eight dollars.
+  - file: moss.docx
+    question: How often should Moss be watered?
+    quote: Moss needs water weekly.
+  - file: frost.txt
+    question: What color is the Frost uniform?
+    quote: Frost uniforms are purple.
+  - file: dahlia.md
+    question: Which day is Dahlia pickup?
+    quote: Dahlia pickup is Thursday.
+  - file: canyon.pdf
+    question: How long is Canyon trail?
+    quote: Canyon trail is six miles long.
+  - file: pebble.docx
+    question: What is the Pebble return window?
+    quote: Pebble accepts returns within ten days.
+  - file: lantern.txt
+    question: What fuel does Lantern use?
+    quote: Lantern uses olive oil.
+  - file: summit.md
+    question: How many seats does Summit have?
+    quote: Summit has forty seats.
+  - file: fern.pdf
+    question: What is the Fern bag limit?
+    quote: Fern allows two bags per guest.
+  - file: comet.docx
+    question: Which platform serves Comet?
+    quote: Comet leaves from platform nine.
+  - file: violet.txt
+    question: What is the Violet dress code?
+    quote: Violet requires formal attire.
+  - file: anchor.md
+    question: When does Anchor close?
+    quote: Anchor closes at noon.
+  - file: nectar.pdf
+    question: What sweetener is in Nectar?
+    quote: Nectar contains maple syrup.
+  - file: harbor.docx
+    question: Which instrument does Harbor teach?
+    quote: Harbor offers cello lessons.
+unanswered: What is the Zephyr locker fee?

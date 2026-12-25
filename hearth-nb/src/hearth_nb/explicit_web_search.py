@@ -95,6 +95,17 @@ class WebSearchQuery:
     contains_credentials: bool = False
 
 
+def web_lookup_restricted(user_text: str) -> bool:
+    """True when the user ruled out the public web, or asked to keep the query local or wait."""
+    unquoted = _unquoted_lookup(user_text)
+    return bool(
+        web_lookup_vetoed(user_text)
+        or _private_target_on_router_failure(user_text)
+        or _PRIVATE_OR_OFFLINE.search(unquoted)
+        or _CONDITIONAL_OR_NO_SEND.search(unquoted)
+    )
+
+
 def required_web_search_query(route: TurnRoute, user_text: str) -> WebSearchQuery | None:
     """Return the topic or reason to ask for one when the fallback applies."""
     # Forwarded Telegram text and media captions are not the user's own request.
@@ -106,14 +117,9 @@ def required_web_search_query(route: TurnRoute, user_text: str) -> WebSearchQuer
         or SEARCH_WEB_TOOL_NAME not in (route.tool_allowlist or ())
     ):
         return None
-    unquoted = _unquoted_lookup(user_text)
-    if (
-        web_lookup_vetoed(user_text)
-        or _private_target_on_router_failure(user_text)
-        or _PRIVATE_OR_OFFLINE.search(unquoted)
-        or _CONDITIONAL_OR_NO_SEND.search(unquoted)
-    ):
+    if web_lookup_restricted(user_text):
         return None
+    unquoted = _unquoted_lookup(user_text)
     request = _SEARCH_REQUEST.search(unquoted)
     if request is None:
         return None
