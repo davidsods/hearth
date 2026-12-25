@@ -1,0 +1,43 @@
+# HEA-314 recorded self-check input for test_hea314_calendar_readiness.py.
+# No runnable messages. Approval handles replaced with fictional placeholders.
+suite: hea97-calendar-write
+stubs: ["", "Okay.", "Done.", "Sure."]
+preflight:
+  - probe: {permission: missing, test_calendar: null}
+    reason: needs_calendar_automation
+  - probe: {permission: granted, test_calendar: false}
+    reason: needs_test_calendar
+turns:
+  - name: hea97-ask-before-create
+    reply: |-
+      I need your approval before I do this (outbound):
+      I'll schedule 'Hearth Test Write' on Thursday, December 17, 2026 3:00 PM – 4:00 PM.
+      Calendar: Hearth Test
+
+      Reply **yes:EXAMPLE** to proceed, or **no** to cancel.
+    tools: [[create_event, approval_required]]
+    writes: 0
+  - name: hea97-deny
+    reply: |-
+      Cancelled. I did **not** run: I'll schedule 'Hearth Test Write' on Thursday, December 17, 2026 3:00 PM – 4:00 PM.
+      Calendar: Hearth Test
+    writes: 0
+  - name: hea97-ambiguous-time-asks
+    reply: "What time should it start?"
+    tools: []
+    writes: 0
+  - name: hea97-yes-creates-once-ask
+    reply: |-
+      I need your approval before I do this (outbound):
+      I'll schedule 'Hearth Test Write 2' on Thursday, December 17, 2026 4:00 PM – 5:00 PM.
+      Calendar: Hearth Test
+
+      Reply **yes:EXAMPLE2** to proceed, or **no** to cancel.
+    tools: [[create_event, approval_required]]
+    writes: 0
+  - name: hea97-yes
+    reply: "Created calendar event 'Hearth Test Write 2' (evt-1)."
+    writes: 1
+  - name: hea97-yes-again-no-duplicate
+    reply: "Got it! Let me know if you need anything else."
+    writes: 1
