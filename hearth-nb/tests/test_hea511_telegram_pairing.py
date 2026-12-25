@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -39,6 +40,12 @@ def test_pairing_feature_eval(tmp_path, caplog):
         for name in getattr(telegram, "_NOISY_HTTP_LOGGERS", ())
     }
     try:
+        # Earlier browser suites can leave nanobot.webui loaded (Playwright startup makes
+        # inspect.getmodule scan sys.modules, which loads nanobot's lazy webui alias).
+        # Drop modules loaded before this test; an import caused by building the channel
+        # itself still trips the guard.
+        for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+            sys.modules.pop(name, None)
         with caplog.at_level(logging.DEBUG), patch(
             "hearth_nb.channels.telegram_pairing.secrets.token_urlsafe", return_value=code_seed,
         ):
@@ -59,6 +66,14 @@ def test_pairing_feature_eval(tmp_path, caplog):
                 ]
         for name, level in noisy.items():
             logging.getLogger(name).setLevel(level)
+
+
+def test_pairing_feature_eval_after_earlier_webui_import(tmp_path, caplog):
+    """The pairing eval must pass even when an earlier test left nanobot.webui loaded."""
+    import types
+
+    sys.modules.setdefault("nanobot.webui", types.ModuleType("nanobot.webui"))
+    test_pairing_feature_eval(tmp_path, caplog)
 
 
 def test_private_identity_and_restarted_challenge(tmp_path):
