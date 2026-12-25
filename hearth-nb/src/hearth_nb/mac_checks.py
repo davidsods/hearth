@@ -9,6 +9,7 @@ Both sides share ``hearth.db``; the app shows ``mac-checks.json``, which holds e
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -98,6 +99,11 @@ def _scheduled(check: Check, now: datetime) -> Check:
     return replace(check, next_day=day.isoformat(), retry_at=0, note="")
 
 
+def run_id(chat: str, day: str) -> str:
+    """One day's look for one chat, from the calendar read to the notification. It says nothing about either."""
+    return hashlib.sha256(f"{chat}/{day}".encode()).hexdigest()[:12]
+
+
 def _next_line(check: Check, now: datetime) -> str:
     day = date.fromisoformat(check.next_day)
     when = {0: "today", 1: "tomorrow"}.get((day - now.date()).days, f"{day:%A, %B} {day.day}")
@@ -114,7 +120,9 @@ class CheckStore:
         self._db = get_hearth_db(data_dir)
         # Created on first use, so flag off leaves hearth.db untouched.
         for sql in ("mac_checks (chat TEXT PRIMARY KEY, body TEXT NOT NULL)",
-                    "mac_check_updates (chat TEXT NOT NULL, day TEXT NOT NULL, text TEXT NOT NULL, created_s REAL NOT NULL, PRIMARY KEY (chat, day))"):
+                    "mac_check_updates (chat TEXT NOT NULL, day TEXT NOT NULL, text TEXT NOT NULL, created_s REAL NOT NULL, PRIMARY KEY (chat, day))",
+                    "mac_check_runs (run TEXT NOT NULL, chat TEXT NOT NULL, at_s REAL NOT NULL, step TEXT NOT NULL, outcome TEXT NOT NULL)",
+                    "mac_check_beat (id INTEGER PRIMARY KEY CHECK (id=1), at_s REAL NOT NULL)"):
             self._write(f"CREATE TABLE IF NOT EXISTS {sql}")
 
     def _write(self, sql: str, args: tuple = ()) -> int:
@@ -138,20 +146,31 @@ class CheckStore:
     def remove(self, chat: str) -> None:
         self._write("DELETE FROM mac_checks WHERE chat=?", (chat,))
 
-    def finish(self, before: Check, after: Check, text: str, now_s: float) -> None:
-        """Store the result and the day's one update together, unless the user changed the check meanwhile."""
+    def beat(self, now_s: float) -> None:
+        self._write("INSERT OR REPLACE INTO mac_check_beat VALUES (1,?)", (now_s,))
+
+    def finish(self, before: Check, after: Check, text: str, now_s: float, steps: list[tuple[str, str]]) -> None:
+        """Store the result and the day's one update together, unless the user changed the check meanwhile.
+
+        ``steps`` are fixed words for the Debug panel (HEA-510), never what the calendar or the update said."""
         with self._db.lock, self._db.conn as conn:
             changed = conn.execute("UPDATE mac_checks SET body=? WHERE chat=? AND body=?",
                                    (json.dumps(asdict(after)), before.chat, json.dumps(asdict(before)))).rowcount
-            if changed and text:
-                conn.execute("INSERT OR IGNORE INTO mac_check_updates VALUES (?,?,?,?)", (before.chat, before.next_day, text, now_s))
+            if not changed:
+                steps = [step for step in steps if step[0] == "source"] + [("decision", "superseded")]
+            elif text:
+                added = conn.execute("INSERT OR IGNORE INTO mac_check_updates VALUES (?,?,?,?)", (before.chat, before.next_day, text, now_s)).rowcount
+                steps = [*steps, ("update", "stored" if added else "duplicate")]
+            conn.executemany("INSERT INTO mac_check_runs VALUES (?,?,?,?,?)",
+                             [(run_id(before.chat, before.next_day), before.chat, now_s, *step) for step in steps])
 
     def publish(self, now: datetime) -> None:
         """Write what the app shows. A reader sees the old file or the new one, never half of one."""
-        self._write("DELETE FROM mac_check_updates WHERE created_s<?", (now.timestamp() - _KEEP_UPDATES_S,))
+        for table, column in (("mac_check_updates", "created_s"), ("mac_check_runs", "at_s")):
+            self._write(f"DELETE FROM {table} WHERE {column}<?", (now.timestamp() - _KEEP_UPDATES_S,))
         checks = [{"chat": c.chat, "state": c.state, "summary": _rule(c), "note": c.note, "can_resume": c.state == "paused" or c.note == _CALENDAR_CHANGED,
                    "next": _next_line(c, now) if c.state == "on" else ""} for c in self.all()]
-        updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"]}
+        updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"], "run": run_id(row["chat"], row["day"])}
                    for row in self._rows("SELECT * FROM mac_check_updates ORDER BY created_s")]
         body = json.dumps({"checks": checks, "updates": updates})
         if self._path.exists() and self._path.read_text() == body:
@@ -261,51 +280,55 @@ def _apply(store: CheckStore, chat: str, check: Check | None, action: str, now: 
     raise ValueError("unknown check action")
 
 
-def _look(check: Check, now: datetime) -> tuple[str, str]:
-    """(update, problem). Both empty means nothing starts early: stay quiet."""
+def _look(check: Check, now: datetime) -> tuple[str, str, str]:
+    """(update, problem, how the read went). No update and no problem means nothing starts early: stay quiet."""
     if _chosen_calendar()[0] != check.calendar_id:
-        return "", _CALENDAR_CHANGED
+        return "", _CALENDAR_CHANGED, "calendar_changed"
     day = date.fromisoformat(check.next_day) + timedelta(days=1)
     start, end = (_slot(d, "00:00", now.tzinfo) for d in (day, day + timedelta(days=1)))
     result = calendar_read.list_events_for_query(
         calendar_read.CalendarQuery(start, end, "tomorrow", False), require_complete=True, include_google=False)
     if result.permission != "granted":
-        return "", f"I couldn't check your calendar: {redact_secrets(result.detail or 'Calendar is unavailable.')} I'll keep trying."
+        return "", f"I couldn't check your calendar: {redact_secrets(result.detail or 'Calendar is unavailable.')} I'll keep trying.", result.permission
     # An all-day event, free time or something already running at midnight is not a first meeting.
     meetings = [e for e in result.events if not e.all_day and e.busy and e.start_local >= start]
     first = min(meetings, key=lambda e: e.start_local, default=None)
     if first is None or first.start_local >= _slot(day, check.before, now.tzinfo):
-        return "", ""
+        return "", "", "read"
     title = " ".join((calendar_read._sanitize_calendar_field(first.title) or "").split())
     named = f", “{redact_secrets(title)[:120]}”," if title and "HEARTH_UNTRUSTED" not in title else ""
-    return f"Heads up: your first meeting tomorrow{named} starts at {_spoken(f'{first.start_local:%H:%M}')}.", ""
+    return f"Heads up: your first meeting tomorrow{named} starts at {_spoken(f'{first.start_local:%H:%M}')}.", "", "read"
 
 
 def tick(settings: Any) -> None:
     """Handle whatever is due. A day is finished once, so sleep, restarts and repeats cannot send it twice."""
     store = CheckStore(settings.data_dir)
     now = datetime.fromtimestamp(clock(), local_zone())
+    store.beat(now.timestamp())
     for check in store.all():
         if check.state != "on":
             continue
-        after, update = check, ""
+        after, update, steps = check, "", []
         if check.next_day < now.date().isoformat():
             day = date.fromisoformat(check.next_day)
             missed = check.note or f"I missed the check on {day:%A}, {day:%B} {day.day} because this Mac was asleep or Hearth wasn't running."
             # Today still counts, even when the Mac woke up after today's time.
             after = replace(check, done_day=check.next_day, next_day=now.date().isoformat(), retry_at=0, note=missed)
+            steps = [("decision", "missed")]
         elif check.next_day == now.date().isoformat() and now.timestamp() >= max(_slot(now.date(), check.at, now.tzinfo).timestamp(), check.retry_at):
             try:
-                update, problem = _look(check, now)
+                update, problem, source = _look(check, now)
             except Exception:
                 logger.exception("early-meeting check failed")
-                problem = "I couldn't check your calendar just now. I'll keep trying."
+                problem, source = "I couldn't check your calendar just now. I'll keep trying.", "failed"
+            steps = [("source", source)]
             if problem:
                 after = replace(check, note=problem, retry_at=now.timestamp() + _RETRY_S)
             else:
                 after = _scheduled(replace(check, done_day=check.next_day), now)
+                steps.append(("decision", "early" if update else "nothing_early"))
         if after != check:
-            store.finish(check, after, update, now.timestamp())
+            store.finish(check, after, update, now.timestamp(), steps)
     store.publish(now)
 
 
