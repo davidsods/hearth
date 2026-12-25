@@ -329,6 +329,9 @@ def test_badreply_writes_loadable_draft(tmp_path: Path, monkeypatch: pytest.Monk
     reply = telegram_badreply_reply(settings, ALLOWED, "")
     assert reply is not None
     assert "broken turn sample" in reply
+    assert not capture_dir.exists()
+    reply = telegram_badreply_reply(settings, ALLOWED, f"save {trace_id}")
+    assert reply is not None
     assert "Saved" in reply
     drafts = list(capture_dir.glob("*.yaml"))
     assert len(drafts) == 1

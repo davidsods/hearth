@@ -584,7 +584,7 @@ class HearthTelegramChannel(TelegramChannel):
     BOT_COMMANDS = [
         BotCommand("start", "Start Hearth"),
         BotCommand("help", "What Hearth can do"),
-        BotCommand("badreply", "Save last turn as eval draft (owner)"),
+        BotCommand("badreply", "Review last turn as an eval draft (owner)"),
         BotCommand("traces", "Recent turn traces (owner)"),
     ]
 
