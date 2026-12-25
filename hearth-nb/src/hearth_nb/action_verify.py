@@ -127,7 +127,7 @@ _REMINDER_UPDATE_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _CALENDAR_CLAIM = re.compile(
-    r"\b(?:added to your calendar|created (?:the|a calendar) event|"
+    r"\b(?:added to (?:your|Google) calendar|created (?:the|a calendar) event|"
     r"event is on your calendar|i scheduled|"
     r"(?:is|are|'s|has been|have been) (?:now )?(?:on|in|added to) your calendar|"
     r"(?:put|placed) (?:it |that |this )?(?:on|in) your calendar)\b",
@@ -693,7 +693,7 @@ def reply_claims_calendar_write(reply: str) -> bool:
             prefix.endswith(f"i {modal} {verb} {article}")
             for modal in ("can't", "cannot")
             for verb in ("confirm", "verify")
-            for article in ("the ", "that the ")
+            for article in ("the ", "that the ", "whether the ")
         ):
             continue
         return True
@@ -1691,6 +1691,9 @@ def verify_claimed_actions(
     # reply cannot serve as evidence for an affirmative booking claim.
     if calendar_claimed and not calendar_ok:
         msg, cause = calendar_failure_reply(tool_results)
+        # Keep the booking correction and avoid repeating unverified reminder details.
+        if msg == MSG_CALENDAR and reminder_claimed and reminder_set_ok:
+            msg = "I didn't add that to your calendar, but a reminder was created."
         corrections.append(("calendar", msg, cause))
 
     if _NOTE_REQUEST.search(user_text or ""):
