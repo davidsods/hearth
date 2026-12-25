@@ -41,7 +41,7 @@ def use_nudges_eval_fixture(metadata, work_dir):
         """Repeats share one data folder."""
         now[0] = datetime.fromisoformat(script["start"]).replace(tzinfo=ZONE).timestamp()
         store = nudges.NudgeStore(settings.data_dir)
-        for table in ("nudges", "nudge_seen", "nudges_off"):
+        for table in ("nudges", "nudge_mail", "nudge_seen", "nudges_off"):
             store.write(f"DELETE FROM {table}")
         with follow_through._store(settings.data_dir) as conn:
             conn.execute("DELETE FROM follow_through_items")

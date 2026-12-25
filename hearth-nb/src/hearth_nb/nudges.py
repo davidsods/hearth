@@ -36,6 +36,7 @@ _DAYTIME = range(9, 20)
 _PER_MESSAGE = 5
 _WAIT_S = 86_400
 _KEEP_S = 60 * 86_400
+PROMISE_STEP = "Want me to remind you again tomorrow at 9:00 AM?"
 _WHICH = r"(?:\s+(?:to\s+|for\s+|number\s+|#\s*)*(?P<n>[1-5]))?"
 _YES = re.compile(rf"(?:yes|yes please|yeah|yep|sure|ok|okay|please do|do it|go ahead|sounds good){_WHICH}", re.I)
 _NO = re.compile(rf"(?:no|no thanks|no thank you|nope|(?:ignore|dismiss|skip)(?:\s+(?:that|this|it)(?:\s+one)?)?){_WHICH}", re.I)
@@ -69,6 +70,7 @@ class NudgeStore:
         # Created on first use, so flag off leaves hearth.db untouched.
         for sql in ("nudges (chat_id TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, raise_s REAL NOT NULL, until_s REAL NOT NULL,"
                     " status TEXT NOT NULL DEFAULT 'open', snoozed INTEGER NOT NULL DEFAULT 0, waiting INTEGER NOT NULL DEFAULT 0, sent_s REAL NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, key))",
+                    "nudge_mail (id TEXT PRIMARY KEY, kind TEXT NOT NULL, day TEXT NOT NULL, name TEXT NOT NULL, read_s REAL NOT NULL)",
                     "nudge_seen (key TEXT PRIMARY KEY, first_s REAL NOT NULL)",
                     "nudges_off (chat_id TEXT PRIMARY KEY)"):
             self.write(f"CREATE TABLE IF NOT EXISTS {sql}")
@@ -80,6 +82,12 @@ class NudgeStore:
     def rows(self, sql: str, args: tuple = ()) -> list[dict]:
         with self._db.lock:
             return [dict(row) for row in self._db.conn.execute(sql, args).fetchall()]
+
+    def read_mail(self) -> dict[str, dict]:
+        return {row["id"]: row for row in self.rows("SELECT * FROM nudge_mail")}
+
+    def remember_mail(self, key: str, kind: str, day: str, name: str, now_s: float) -> None:
+        self.write("INSERT OR REPLACE INTO nudge_mail VALUES (?,?,?,?,?)", (key, kind, day, name, now_s))
 
     def first_seen(self, keys: set[str], now_s: float) -> dict[str, float]:
         for key in keys:
@@ -96,6 +104,7 @@ class NudgeStore:
             if row["kind"] in checked and row["key"] not in keys:
                 self.write("DELETE FROM nudges WHERE chat_id=? AND key=?", (chat, row["key"]))
         self.write("DELETE FROM nudges WHERE until_s<? AND raise_s<?", (now_s - _KEEP_S, now_s))
+        self.write("DELETE FROM nudge_mail WHERE read_s<?", (now_s - _KEEP_S,))
 
     def due(self, chat: str, now_s: float) -> list[dict]:
         if self.rows("SELECT 1 FROM nudges_off WHERE chat_id=?", (chat,)):
@@ -181,6 +190,20 @@ def for_briefing(data_dir: Path, chat: str) -> tuple[str, Callable[[], None]]:
         logger.warning("nudges left out of the briefing: %s", type(exc).__name__)
         return "", lambda: None
     return text, lambda: store.mark_sent(chat, items, clock()) if items else None
+
+
+def promise_step(chat: str) -> str:
+    """The question to add to a promise reminder, only where a yes to it can be answered."""
+    ready = enabled() and _SERVICE is not None and _SERVICE.chat == chat and nb_reminders_enabled()
+    return f"\n\n{PROMISE_STEP}" if ready else ""
+
+
+def after_follow_through(data_dir: Path, chat: str, title: str) -> None:
+    """A promise reminder went out with PROMISE_STEP, so a yes to it can be answered."""
+    store, now = NudgeStore(data_dir), clock()
+    store.write("INSERT OR REPLACE INTO nudges (chat_id, key, kind, data, raise_s, until_s) VALUES (?,?,'promise',?,?,?)",
+                (chat, f"promise-due:{now:.0f}", json.dumps({"name": title}), now, now + _WAIT_S))
+    store.mark_sent(chat, [{"key": f"promise-due:{now:.0f}"}], now)
 
 
 class NudgeService:
