@@ -49,6 +49,9 @@ struct MacWorkspace: View {
             store.load()
             if destination == nil, let chat = store.chats.last { destination = .chat(chat.id) }
         }
+        .onChange(of: store.target, initial: true) { _, target in
+            if let target { destination = .chat(target.chat) }
+        }
     }
 
     private var rail: some View {
@@ -129,20 +132,31 @@ struct MacWorkspace: View {
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(Array(chat.messages.enumerated()), id: \.offset) { _, message in
+                        if chat.messages.isEmpty, store.checksEnabled {
+                            Button(FirstLaunch.suggestion) { store.setDraft(FirstLaunch.suggestion, in: chat.id) }
+                                .disabled(chat.sending)
+                        }
+                        ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role == "user" ? "You" : "Hearth").font(.callout.weight(.semibold))
                                 Text(message.content).textSelection(.enabled)
                             }
                             .accessibilityElement(children: .combine)
+                            .id(message.update ?? "message-\(offset)")
                         }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
                     }
                     .padding(.vertical, 18)
                 }
                 .onChange(of: chat.messages.count, initial: true) { _, _ in reader.scrollTo("latest", anchor: .bottom) }
+                .onChange(of: store.target, initial: true) { _, target in
+                    guard let target, target.chat == chat.id else { return }
+                    reader.scrollTo(target.update, anchor: .center)
+                    store.opened()
+                }
             }
             .id(chat.id)
+            if let check = store.check(in: chat.id) { checkCard(check, in: chat) }
             if let error = chat.error { Text(error).font(.callout).padding(.bottom, 8) }
             if chat.readable {
                 HStack {
@@ -173,6 +187,50 @@ struct MacWorkspace: View {
         .frame(maxWidth: 680)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity)
+    }
+
+    private func checkCard(_ check: MacChecks.Check, in chat: WorkspaceChats.Chat) -> some View {
+        let status = switch check.state {
+        case .proposed: "Early-meeting check · Off until you turn it on"
+        case .on: check.note.isEmpty && store.checksRunning ? "Early-meeting check · On" : "Early-meeting check · Can’t check right now"
+        case .paused: "Early-meeting check · Paused"
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(status).font(.callout.weight(.semibold))
+            Text(check.summary).font(.callout)
+            if check.state == .proposed { Text(destinationLine).font(.callout) }
+            if check.state == .on, !store.checksRunning { Text(MacChecks.stopped).font(.callout) }
+            if !check.note.isEmpty { Text(check.note).font(.callout) }
+            if !check.next.isEmpty { Text("Next check: \(check.next)").font(.callout) }
+            HStack {
+                if check.state == .proposed {
+                    Button("Turn On") { act(.approve, chat.id) }.buttonStyle(.borderedProminent)
+                    Button("Leave It Off") { act(.decline, chat.id) }
+                }
+                if check.canResume { Button("Resume") { act(.resume, chat.id) } }
+                if check.state == .on { Button("Pause") { act(.pause, chat.id) } }
+                Button("Edit") {
+                    store.setDraft("Change the check to ", in: chat.id)
+                    composerFocused = true
+                }
+            }
+            .disabled(chat.sending)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(WorkspacePalette.cobalt.opacity(0.4)))
+        .padding(.bottom, 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("check-card")
+    }
+
+    private var destinationLine: String {
+        ConnectionScopes.load(in: store.support).notifications
+            ? "Updates appear in this chat, with a Mac notification." : "Updates appear in this chat. Mac notifications are off."
+    }
+
+    private func act(_ action: MacChecks.Action, _ id: URL) {
+        Task { await store.act(action, in: id) }
     }
 
     private func newChat() {
@@ -369,12 +427,13 @@ struct ConnectionScopes: Codable {
         if !selected { return "Disconnected" }
         return permission != .connected ? "Access unavailable" : present ? "Connected" : "Selection unavailable"
     }
-    @MainActor static func notify(in support: URL) async {
+    @MainActor static func notify(in support: URL, chat: String? = nil, update: String? = nil) async {
         guard MacWorkspace.enabled, !NSApplication.shared.isActive, load(in: support).notifications,
               await DaemonManager.shared.connectionScopeDatabase() != nil,
               await FirstLaunchMac.permission(.notifications, request: false) == .connected else { return }
         let content = UNMutableNotificationContent()
         content.title = "Hearth"; content.body = "There’s an update in your chat."
-        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        if let chat, let update { content.userInfo = ["chat": chat, "update": update] }
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: update ?? UUID().uuidString, content: content, trigger: nil))
     }
 }

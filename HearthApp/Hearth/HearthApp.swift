@@ -26,7 +26,7 @@ struct HearthApp: App {
         .defaultLaunchBehavior(.presented)
 
         Window("Hearth Workspace", id: MacWorkspace.windowID) {
-            if MacWorkspace.enabled { MacWorkspace(store: WorkspaceChats()) }
+            if MacWorkspace.enabled { MacWorkspace(store: HearthServices.chats) }
         }
         .defaultSize(width: 920, height: 640)
         .restorationBehavior(.disabled)

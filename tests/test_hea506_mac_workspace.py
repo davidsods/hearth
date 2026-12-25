@@ -131,6 +131,13 @@ def test_first_launch_completion_hands_off_to_workspace(workspace_host, workspac
 
 
 @requires_swift
+def test_early_meeting_check_lives_in_its_own_chat(workspace_host, tmp_path):
+    """HEA-509: card, approval, one update per chat, restart, notification target and failures."""
+    _, binary, guards = workspace_host
+    subprocess.run([str(binary), "early-meeting", str(tmp_path), str(guards), sys.executable], check=True, timeout=60)
+
+
+@requires_swift
 @pytest.mark.parametrize("enforce_egress", ["0", "1"], ids=["enforcement-off", "enforcement-on"])
 def test_workspace_index_clear_requires_verified_runtime(workspace_host, tmp_path, enforce_egress):
     _, binary, _ = workspace_host

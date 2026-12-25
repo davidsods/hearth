@@ -60,3 +60,26 @@ cases:
           - {at: "2030-01-10T09:00", state: ["on"], updates: *late, note: "I missed the check on Wednesday, January 9"}
     evaluators:
       - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}
+  # The Mac card's Pause and Resume buttons send these actions, with no message for the model to read.
+  - name: hea509-pause-and-resume-from-the-mac-card
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-509
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        structured:
+          - {operation: create, check_time: "", meeting_before: "09:00"}
+        steps:
+          - {at: "2030-01-07T10:00", action: {action: say, text: "Heads-up if I start before 9"}, state: [proposed]}
+          - {at: "2030-01-07T10:01", action: {action: approve}, reply: ["It's on."], state: ["on"]}
+          - {at: "2030-01-07T12:00", action: {action: pause}, reply: ["Paused."], state: [paused]}
+          - {at: "2030-01-07T19:01", meetings: {Standup: "2030-01-08T08:30"}, state: [paused]}
+          - {at: "2030-01-08T10:00", action: {action: resume}, reply: ["7:00 PM"], state: ["on"]}
+          - at: "2030-01-08T19:01"
+            meetings: {Standup: "2030-01-09T08:30"}
+            state: ["on"]
+            updates: ["Heads up: your first meeting tomorrow, “Standup”, starts at 8:30 AM."]
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

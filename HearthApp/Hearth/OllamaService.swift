@@ -42,6 +42,8 @@ enum OllamaService {
 struct FirstLocalChatMessage: Codable {
     let role: String
     let content: String
+    /// Set on a proactive update, so it is added to its chat once and a notification can open it.
+    var update: String?
 }
 enum FirstLocalChatHistory {
     private static let directory = HearthPaths.shared.appSupportDirectory
