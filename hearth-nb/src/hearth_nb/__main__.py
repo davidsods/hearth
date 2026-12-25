@@ -130,6 +130,11 @@ def main() -> None:
         maybe_install_egress_hooks()
         print(mac_checks.run_cli(sys.stdin.read()))
         raise SystemExit(0)
+    if command == "mac-debug":
+        from hearth_nb import mac_debug
+
+        print(mac_debug.run_cli())
+        raise SystemExit(0)
     if command in {"index-folder", "search-my-files", "forget-folder"}:
         from hearth_nb.flags import is_flag_enabled
 
