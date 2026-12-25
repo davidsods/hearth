@@ -41,6 +41,12 @@ class EditInterpretation(Interpretation):
     alternate_weeks: bool | None = None
 
 
+def _sent_schema(model: type[Interpretation]) -> dict:
+    """qwen4 leaves out fields that aren't required, so an edit came back without its new time (HEA-518)."""
+    schema = model.model_json_schema()
+    return {**schema, "required": list(schema["properties"])}
+
+
 async def interpret(settings, action: str, text: str, now: datetime) -> Interpretation | EditInterpretation | None:
     if not routine_text_safe(text):
         return None
@@ -64,7 +70,7 @@ async def interpret(settings, action: str, text: str, now: datetime) -> Interpre
         )
     async with httpx.AsyncClient(trust_env=False) as client:
         return await research_ollama.ollama_json_chat(
-            settings, client=client, timeout_seconds=15, schema=schema.model_json_schema(), model_cls=schema,
+            settings, client=client, timeout_seconds=15, schema=_sent_schema(schema), model_cls=schema,
             system=system,
             user=f"Local date: {now.date()}\nAction: {action}\nRequest: {text}",
         )

@@ -51,7 +51,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
 
     async def interpret(settings, *, system, user, model_cls, schema, **kwargs):
-        assert schema == model_cls.model_json_schema()
+        assert schema == {**model_cls.model_json_schema(), "required": list(model_cls.model_fields)}
         assert str(datetime.fromtimestamp(now[0], TZ).date()) in user
         return model_cls.model_validate(responses.pop(0))
 
@@ -95,6 +95,19 @@ def test_scheduled_tasks_interpreter_ignores_proxy_environment(env, monkeypatch)
 
     monkeypatch.setattr("hearth_nb.research_ollama.ollama_json_chat", check_client)
     asyncio.run(routines.interpret(settings, "create", "Show my calendar", datetime.now(TZ)))
+
+
+@pytest.mark.parametrize("action", ["create", "edit", "pause"])
+def test_every_field_is_required_in_the_schema_sent_to_the_model(env, monkeypatch, action):
+    """HEA-518: qwen4 leaves out optional fields, which dropped the new time from an edit."""
+    sent = []
+
+    async def record(settings, *, schema, **kwargs):
+        sent.append(schema)
+
+    monkeypatch.setattr("hearth_nb.research_ollama.ollama_json_chat", record)
+    asyncio.run(routines.interpret(env[0], action, "Move my Monday summary to 9", datetime.now(TZ)))
+    assert set(sent[0]["required"]) == set(sent[0]["properties"]) >= {"times", "days", "until"}
 
 
 @pytest.mark.parametrize("unsafe", [
