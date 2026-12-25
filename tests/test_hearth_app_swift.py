@@ -92,10 +92,13 @@ def test_status_bar_controller_observes_hearth_status():
     assert "$daemonRunning" not in bar
 
 
-def test_onboarding_finish_uses_working_state():
+def test_onboarding_finish_uses_daemon_health():
     onboarding = (ROOT / "HearthApp/Hearth/OnboardingView.swift").read_text(encoding="utf-8")
-    assert "hearthStatus.state == .working" in onboarding
-    assert "doctorSummary" not in onboarding
+    app_state = APP_STATE.read_text(encoding="utf-8")
+    status = (ROOT / "HearthApp/Hearth/HearthStatus.swift").read_text(encoding="utf-8")
+    assert "await appState.finishSetup(" in onboarding
+    assert "guard status.canFinishOnboarding(" in app_state
+    assert "state == .working || (enabled && deferred && onlyModelMissing)" in status
 
 
 def test_status_menu_view_shows_plain_state_labels():
@@ -157,7 +160,7 @@ def test_setup_wizard_menu_uses_open_setup_wizard_not_raw_notification():
 
 def test_primary_fix_setup_wizard_calls_open_setup_wizard():
     app_state = APP_STATE.read_text(encoding="utf-8")
-    fix_block = app_state.split("func applyPrimaryFix()")[1].split("func bootstrapAndStart")[0]
+    fix_block = app_state.split("func applyPrimaryFix()", 1)[1].split("\n    func ", 1)[0]
     assert 'case "setup_wizard"' in fix_block
     assert "openSetupWizard()" in fix_block
     assert "NotificationCenter.default.post(name: .hearthOpenOnboarding" not in fix_block

@@ -193,13 +193,12 @@ def _pythonpath_env(env: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def run_mock_eval(dataset: Path) -> tuple[int, str]:
+def run_fixture_eval(dataset: Path, *, nb: bool = False) -> tuple[int, str]:
     env = _pythonpath_env(os.environ.copy())
     cmd = [
         sys.executable,
         "-m",
-        "hearth_daemon.eval",
-        "--mock",
+        *(("hearth_nb.eval", "--engine", "nb") if nb else ("hearth_daemon.eval", "--mock")),
         "--dataset",
         str(dataset),
         "--repeat",
@@ -274,6 +273,10 @@ def run_ticket_datasets(paths: list[Path]) -> int:
     for path in paths:
         rel = path.relative_to(REPO)
         body = path.read_text(encoding="utf-8")
+        onboarding = path.name == "hea512-qwen4-onboarding-wizard-restart.yaml"
+        if onboarding and sys.platform != "darwin":
+            print(f"{LOG_PREFIX}: {rel} runs in the macOS nb-hermetic job")
+            continue
         if is_roundtrip_dataset(body):
             print(f"{LOG_PREFIX}: roundtrip case {rel} (Mac live; CI naming ok)")
             continue
@@ -283,11 +286,11 @@ def run_ticket_datasets(paths: list[Path]) -> int:
             continue
         if dataset_prefers_nb_engine(str(rel), body):
             print(f"{LOG_PREFIX}: nb hermetic eval {rel} (--repeat {EVAL_REPEAT} --seed {EVAL_SEED})")
-            code, out = run_nb_fake_ollama_eval(path)
+            code, out = run_fixture_eval(path, nb=True) if onboarding else run_nb_fake_ollama_eval(path)
             mode = "nb-hermetic"
         else:
             print(f"{LOG_PREFIX}: mock eval {rel} (--mock --repeat {EVAL_REPEAT} --seed {EVAL_SEED})")
-            code, out = run_mock_eval(path)
+            code, out = run_fixture_eval(path)
             mode = "mock"
         if eval_run_failed(out, code):
             print(f"{LOG_PREFIX}: FAIL {mode} run for {rel}", file=sys.stderr)
