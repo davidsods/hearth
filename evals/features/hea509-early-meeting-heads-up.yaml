@@ -1,0 +1,62 @@
+name: hea509-early-meeting-heads-up
+cases:
+  - name: hea509-review-approve-update-edit-and-pause
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-509
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        structured:
+          - {operation: create, check_time: "", meeting_before: "09:00"}
+          - {operation: change, check_time: "20:00", meeting_before: ""}
+          - {operation: pause, check_time: "", meeting_before: ""}
+        steps:
+          - at: "2030-01-07T10:00"
+            action: {action: say, text: "Give me a heads-up the night before if my first meeting starts before 9 AM."}
+            reply: ["Work · Test", "every day at 7:00 PM", "starts before 9:00 AM", "tell you here", "It's off until you turn it on"]
+            state: [proposed]
+          - {at: "2030-01-07T19:01", meetings: {Standup: "2030-01-08T08:30"}, state: [proposed]}
+          - {at: "2030-01-08T10:00", action: {action: approve}, reply: ["It's on. First check: today at 7:00 PM"], state: ["on"]}
+          - {at: "2030-01-08T19:01", meetings: {Standup: "2030-01-09T09:30"}, state: ["on"]}
+          - {at: "2030-01-09T19:01", state: ["on"]}
+          - at: "2030-01-10T19:01"
+            meetings: {Standup: "2030-01-11T08:30", Review: "2030-01-11T10:00"}
+            state: ["on"]
+            updates: &sent ["Heads up: your first meeting tomorrow, “Standup”, starts at 8:30 AM."]
+          - {at: "2030-01-10T21:00", meetings: {Standup: "2030-01-11T08:00"}, state: ["on"], updates: *sent}
+          - at: "2030-01-11T10:00"
+            action: {action: say, text: "Check at 8 PM instead"}
+            reply: ["Updated.", "every day at 8:00 PM", "starts before 9:00 AM", "Next check: today at 8:00 PM"]
+            state: ["on"]
+            updates: *sent
+          - {at: "2030-01-11T12:00", action: {action: say, text: "Pause it"}, reply: ["Paused."], state: [paused], updates: *sent}
+          - {at: "2030-01-11T20:01", meetings: {Standup: "2030-01-12T08:30"}, state: [paused], updates: *sent}
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}
+  - name: hea509-leave-it-off-and-say-when-it-cannot-check
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-509
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        structured:
+          - &ask {operation: create, check_time: "", meeting_before: "09:00"}
+          - *ask
+        steps:
+          - {at: "2030-01-07T10:00", action: {action: say, text: "Heads-up if I start before 9"}, state: [proposed]}
+          - {at: "2030-01-07T10:01", action: {action: decline}, reply: ["I left it off"], state: []}
+          - {at: "2030-01-07T19:01", meetings: {Standup: "2030-01-08T08:30"}, state: []}
+          - {at: "2030-01-08T10:00", action: {action: say, text: "Heads-up if I start before 9"}, state: [proposed]}
+          - {at: "2030-01-08T10:01", action: {action: say, text: "Turn it on"}, reply: ["It's on."], state: ["on"]}
+          - {at: "2030-01-08T19:01", permission: denied, state: ["on"], note: "I couldn't check your calendar"}
+          - at: "2030-01-08T19:10"
+            meetings: {Standup: "2030-01-09T08:30"}
+            state: ["on"]
+            updates: &late ["Heads up: your first meeting tomorrow, “Standup”, starts at 8:30 AM."]
+          - {at: "2030-01-10T09:00", state: ["on"], updates: *late, note: "I missed the check on Wednesday, January 9"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

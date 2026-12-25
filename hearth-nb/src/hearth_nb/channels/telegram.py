@@ -2198,6 +2198,9 @@ async def run_telegram_bot() -> None:
     from hearth_nb.skills.routines import start_routine_cron, stop_routine_cron
 
     await start_routine_cron(settings, _telegram_deliver)
+    from hearth_nb import mac_checks
+
+    mac_checks_task = asyncio.create_task(mac_checks.run_loop(settings)) if mac_checks.enabled() else None
     if channel.supports_streaming or channel.config.streaming:
         raise RuntimeError("telegram streaming must stay off until after finalize")
     gate = approval_gate_for(settings)
@@ -2227,6 +2230,8 @@ async def run_telegram_bot() -> None:
             from hearth_nb.backup_schedule import stop_backup_cron
 
             await stop_backup_cron()
+        if mac_checks_task is not None:
+            mac_checks_task.cancel()
         await stop_routine_cron()
         await stop_briefing_cron()
         await stop_reminder_cron()

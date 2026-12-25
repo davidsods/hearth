@@ -32,6 +32,7 @@ from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
 from hearth_nb_dev.eval.event_triggers_fixture import use_event_triggers_eval_fixture
 from hearth_nb_dev.eval.routine_manager_fixture import use_routine_manager_eval_fixture
+from hearth_nb_dev.eval.mac_checks_fixture import use_mac_checks_eval_fixture
 from hearth_nb_dev.eval.scheduled_tasks_fixture import use_scheduled_tasks_eval_fixture
 from hearth_nb_dev.eval.unattended_read_fixture import use_unattended_read_eval_fixture
 
@@ -246,6 +247,7 @@ async def run_nb_full_agent_turn(
             use_unattended_read_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as replay_unattended_reads,
             use_quiet_hours_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as replay_quiet_hours,
             use_routine_manager_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as routine_manager_fixture,
+            use_mac_checks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as mac_checks_replay,
             use_event_triggers_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as event_triggers_fixture,
         ):
             nb_settings = load_settings()
@@ -408,6 +410,8 @@ async def run_nb_full_agent_turn(
                     await replay_unattended_reads(nb_settings, gate, chat_id)
                 if replay_quiet_hours:
                     await replay_quiet_hours(nb_settings, gate, chat_id)
+                if mac_checks_replay:
+                    await mac_checks_replay(nb_settings)
                 if routine_manager_fixture:
                     await routine_manager_fixture[1](nb_settings, gate, chat_id)
                 if event_triggers_fixture:
