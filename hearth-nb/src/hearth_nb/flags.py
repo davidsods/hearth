@@ -226,6 +226,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     ),
     FlagSpec("HEARTH_NB_MEETING_CHOICE_DELIVERY_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-475"),
     FlagSpec("HEARTH_NB_MEMORY_BOOTSTRAP_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-498"),
+    FlagSpec("HEARTH_NB_KNOWLEDGE_CRAWL_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-502"),
     FlagSpec(
         "HEARTH_NB_GOOGLE_CONNECT_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,

@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Callable
 
+from hearth_nb.notebook.store import init_people_scope
 from hearth_nb.store.migrations.m0001_core_tables import upgrade as _migrate_1
 from hearth_nb.store.migrations.m0002_notebook import upgrade as _migrate_2
 from hearth_nb.store.migrations.m0003_persisted_approvals import upgrade as _migrate_3
@@ -40,6 +41,7 @@ _MIGRATIONS_BY_VERSION: dict[int, MigrationFn] = {
     10: _migrate_10,
     11: _migrate_11,
     12: _migrate_12,
+    13: init_people_scope,
 }
 
 CURRENT_SCHEMA_VERSION: int = max(_MIGRATIONS_BY_VERSION)

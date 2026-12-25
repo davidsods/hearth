@@ -6,6 +6,7 @@ import asyncio
 
 from hearth_nb.memory_learn import remember_offer
 from hearth_nb.memory import bootstrap
+from hearth_nb.memory.knowledge_crawl import contacts_memory_access
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 from hearth_nb.turn.completion import (
     complete_approval_pending_path,
@@ -222,6 +223,7 @@ async def run_chat_handler_pipeline(
             redact_send_history=approval_redact_send_history,
         )
     cancellation: asyncio.CancelledError | None = None
+    contacts_token = contacts_memory_access.set(bootstrap.private_owner_turn(ctx))
     try:
         bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
         if bootstrap.eligible(ctx) and (answer := await bootstrap.reply(ctx)) is not None:
@@ -241,4 +243,5 @@ async def run_chat_handler_pipeline(
         cancellation = exc
         raise
     finally:
+        contacts_memory_access.reset(contacts_token)
         await teardown_turn(ctx, cancellation=cancellation)

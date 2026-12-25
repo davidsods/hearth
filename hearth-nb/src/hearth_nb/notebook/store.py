@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from hearth_nb.documents.draft import source_drafting_enabled
+from hearth_nb.memory.knowledge_crawl import contacts_memory_access
 
 if TYPE_CHECKING:
     from hearth_nb.notebook.backend import NotebookBackend
@@ -312,6 +313,7 @@ def init_notebook_schema(conn: sqlite3.Connection) -> None:
     from hearth_nb.store.sql_batch import execute_sql_statements
 
     execute_sql_statements(conn, _NOTEBOOK_BASE_STATEMENTS)
+    init_people_scope(conn)
     if not any(col[1] == "revision" for col in conn.execute("PRAGMA table_info(notes)")):
         try:
             conn.execute("ALTER TABLE notes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
@@ -325,6 +327,24 @@ def init_notebook_schema(conn: sqlite3.Connection) -> None:
         return
     execute_sql_statements(conn, _THREAD_MESSAGES_FTS_STATEMENTS)
     _rebuild_thread_fts_if_needed(conn)
+
+
+def init_people_scope(conn: sqlite3.Connection) -> None:
+    if any(col[1] == "contacts_only" for col in conn.execute("PRAGMA table_info(people)")):
+        return
+    conn.execute("SAVEPOINT people_scope")
+    try:
+        conn.execute("ALTER TABLE people ADD COLUMN contacts_only INTEGER NOT NULL DEFAULT 0 CHECK (contacts_only IN (0, 1))")
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='knowledge_contacts_people'").fetchone():
+            conn.execute("UPDATE people SET contacts_only=1 WHERE id IN (SELECT person_id FROM knowledge_contacts_people)")
+            conn.execute("DROP TABLE knowledge_contacts_people")
+        conn.execute("DROP INDEX idx_people_active_name")
+        conn.execute("CREATE UNIQUE INDEX idx_people_active_name ON people (name_norm, contacts_only) WHERE status='active'")
+    except BaseException:
+        conn.execute("ROLLBACK TO people_scope")
+        raise
+    finally:
+        conn.execute("RELEASE people_scope")
 
 
 def _rebuild_thread_fts_if_needed(conn: sqlite3.Connection) -> None:
@@ -623,8 +643,9 @@ def upsert_person(
     address: str | None = None,
     source_message_id: int | None = None,
     source_chat_id: str | None = None,
+    target_id: int | None = None,
 ) -> tuple[Person | None, str]:
-    """Insert or update the active person with this name. Never duplicates."""
+    """Save by visible name, or update an exact record when given its ID."""
     cleaned = " ".join(name.strip().split())
     if not cleaned:
         return None, "empty"
@@ -638,18 +659,21 @@ def upsert_person(
         return None, "refused"
     name_norm = cleaned.casefold()
 
-    def _write() -> tuple[Person, str]:
+    def _write() -> tuple[Person | None, str]:
         now = _utc_now()
         with store._lock:  # noqa: SLF001
             conn = store._conn  # noqa: SLF001
             existing = conn.execute(
                 """
                 SELECT id FROM people
-                WHERE status = 'active' AND name_norm = ?
+                WHERE status = 'active' AND name_norm = ? AND contacts_only <= ? AND id = COALESCE(?, id)
+                ORDER BY contacts_only LIMIT 1
                 """,
-                (name_norm,),
+                (name_norm, contacts_memory_access.get(), target_id),
             ).fetchone()
             if existing is None:
+                if target_id is not None:
+                    return None, "failed"
                 cur = conn.execute(
                     """
                     INSERT INTO people (
@@ -730,9 +754,10 @@ def get_person_by_name(store: NotebookBackend, name: str) -> Person | None:
         row = store._conn.execute(  # noqa: SLF001
             """
             SELECT * FROM people
-            WHERE status = 'active' AND name_norm = ?
+            WHERE status = 'active' AND name_norm = ? AND contacts_only <= ?
+            ORDER BY contacts_only LIMIT 1
             """,
-            (name_norm,),
+            (name_norm, contacts_memory_access.get()),
         ).fetchone()
     return _person_from_row(row) if row is not None else None
 
@@ -740,7 +765,8 @@ def get_person_by_name(store: NotebookBackend, name: str) -> Person | None:
 def list_active_people(store: NotebookBackend) -> list[Person]:
     with store._lock:  # noqa: SLF001
         rows = store._conn.execute(  # noqa: SLF001
-            "SELECT * FROM people WHERE status = 'active' ORDER BY name_norm ASC, id ASC"
+            "SELECT * FROM people WHERE status = 'active' AND contacts_only <= ? ORDER BY name_norm, id",
+            (contacts_memory_access.get(),),
         ).fetchall()
     return [_person_from_row(row) for row in rows]
 
@@ -753,10 +779,10 @@ def get_people_by_relationship(store: NotebookBackend, relationship: str) -> lis
         rows = store._conn.execute(  # noqa: SLF001
             """
             SELECT * FROM people
-            WHERE status = 'active' AND LOWER(relationship) = ?
+            WHERE status = 'active' AND LOWER(relationship) = ? AND contacts_only <= ?
             ORDER BY name ASC
             """,
-            (rel,),
+            (rel, contacts_memory_access.get()),
         ).fetchall()
     return [_person_from_row(row) for row in rows]
 
@@ -767,9 +793,9 @@ def count_people_named(store: NotebookBackend, name: str) -> int:
         row = store._conn.execute(  # noqa: SLF001
             """
             SELECT COUNT(*) AS n FROM people
-            WHERE status = 'active' AND name_norm = ?
+            WHERE status = 'active' AND name_norm = ? AND contacts_only <= ?
             """,
-            (name_norm,),
+            (name_norm, contacts_memory_access.get()),
         ).fetchone()
     return int(row["n"]) if row is not None else 0
 
@@ -788,13 +814,13 @@ def rename_person(store: NotebookBackend, person_id: int, new_name: str) -> tupl
                 """
                 UPDATE people
                 SET name = ?, name_norm = ?, updated_at = ?
-                WHERE id = ? AND status = 'active'
+                WHERE id = ? AND status = 'active' AND contacts_only <= ?
                 """,
-                (cleaned, name_norm, now, person_id),
+                (cleaned, name_norm, now, person_id, contacts_memory_access.get()),
             )
+            conn.commit()
             if cur.rowcount != 1:
                 raise sqlite3.OperationalError("person_rename_missing")
-            conn.commit()
             row = conn.execute(
                 "SELECT * FROM people WHERE id = ?",
                 (person_id,),
@@ -818,9 +844,9 @@ def soft_delete_person(store: NotebookBackend, person_id: int) -> str:
             cur = store._conn.execute(  # noqa: SLF001
                 """
                 UPDATE people SET status = 'deleted', updated_at = ?
-                WHERE id = ? AND status = 'active'
+                WHERE id = ? AND status = 'active' AND contacts_only <= ?
                 """,
-                (now, person_id),
+                (now, person_id, contacts_memory_access.get()),
             )
             store._conn.commit()  # noqa: SLF001
         return "deleted" if cur.rowcount == 1 else "missing"

@@ -93,11 +93,17 @@ def _safe_item(text: str, ctx) -> bool:
     return (4 <= len(text) <= 140 and bool(re.fullmatch(r"[\w .,:'’&()\-–]+", text)) and _safe(text)
             and not reply_looks_like_system_prompt_leak(text, system_prompt=ctx.system_prompt))
 
+def private_owner_turn(ctx) -> bool:
+    if ctx.model_user_text is not None or scheduled_run_active() or not _is_chat_text(ctx.user_text):
+        return False
+    if ctx.trace_channel == "hearth-nb":
+        return True
+    owner = telegram_owner_chat_id(ctx.settings) if ctx.trace_channel == "telegram" else None
+    return owner is not None and owner > 0 and ctx.user_id == ctx.chat_id == str(owner)
+
 def eligible(ctx, *, scan: bool = False) -> bool:
-    return (flag_env_value(FLAG) and ctx.model_user_text is None and not scheduled_run_active()
-            and _is_chat_text(ctx.user_text) and (ctx.trace_channel == "hearth-nb" or (
-                ctx.trace_channel == "telegram" and ctx.user_id == ctx.chat_id == str(telegram_owner_chat_id(ctx.settings))
-                and (ctx.prefetch_eligible or (not scan and bool(ctx.reply_target_message_id))))))
+    return flag_env_value(FLAG) and private_owner_turn(ctx) and (
+        ctx.trace_channel == "hearth-nb" or ctx.prefetch_eligible or (not scan and bool(ctx.reply_target_message_id)))
 
 def _summary(review: Review) -> str:
     lines = ["Here’s what I found in your connected sources."]
@@ -196,7 +202,10 @@ async def _review(ctx, store, scope: tuple, prefix: str | None) -> str | None:
                 seen.add(key)
                 items.append((fact.category, text, source))
     if len(skipped) < len(sources):
+        from hearth_nb.memory.knowledge_crawl import protect_bootstrap_contacts
+
         with store._lock, store._conn:
+            protect_bootstrap_contacts(store._conn, sources.get("Contacts") or ())
             store._conn.execute("INSERT OR IGNORE INTO storage_meta VALUES (?, 'yes')", (_MARKER,))
     items.sort(key=lambda item: item[0])
     return _stage(ctx, scope, Review(items, skipped, monotonic() + 600, ctx.response_message_id, ctx.source_message_id), prefix)

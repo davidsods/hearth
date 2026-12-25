@@ -91,7 +91,7 @@ def conversation(monkeypatch, tmp_path, settings):
         "automation_mail": "granted", "automation_notes": "granted", "calendars": "granted", "contacts": "granted",
     }))
     relation = SimpleNamespace(label=lambda: "_$!<Sister>!$_", value=lambda: SimpleNamespace(name=lambda: "Ada Reed"))
-    contact = SimpleNamespace(relations=lambda: [relation])
+    contact = SimpleNamespace(contactRelations=lambda: [relation])
     store_class = SimpleNamespace(alloc=lambda: SimpleNamespace(init=lambda: SimpleNamespace(
         unifiedMeContactWithKeysToFetch_error_=lambda keys, _: (contact, None),
     )))

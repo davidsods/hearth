@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 from hearth_nb.notebook.store import (
     contains_secret,
-    get_person_by_name,
     list_active_notes,
     list_active_people,
     soft_delete_note,
@@ -34,14 +33,16 @@ NOT_FOUND = "Nothing matched that, so nothing was changed."
 @dataclass(frozen=True)
 class MemoryItem:
     kind: str  # preference | person | note
-    ref: str  # preference key, person name, or note id
+    ref: str  # preference key or row ID
     label: str
     value: str
+    source: str = ""
 
     def line(self) -> str:
         if contains_secret(f"{self.label} {self.value}"):
             return f"{self.label}: (hidden)"
-        return f"{self.label}: {self.value}" if self.value else self.label
+        text = f"{self.label}: {self.value}" if self.value else self.label
+        return f"{text} (from {self.source})" if self.source else text
 
 
 def _pref_rows(store: NotebookBackend) -> list[tuple[str, str]]:
@@ -87,8 +88,14 @@ def _one_line(body: str, limit: int = 160) -> str:
 
 
 def collect_items(store: NotebookBackend) -> list[MemoryItem]:
+    from hearth_nb.memory.knowledge_crawl import SOURCE, source_people
+
+    people = list_active_people(store)
+    with store._lock:
+        from_contacts = set(source_people(store._conn))
     items = [MemoryItem("preference", k, k.replace("_", " "), v) for k, v in _pref_rows(store)]
-    items += [MemoryItem("person", p.name, p.name, _person_value(p)) for p in list_active_people(store)]
+    items += [MemoryItem("person", str(p.id), p.name, _person_value(p), SOURCE if p.id in from_contacts else "")
+              for p in people]
     items += [MemoryItem("note", str(n.id), "note", _one_line(n.body)) for n in list_active_notes(store)]
     return items
 
@@ -137,8 +144,7 @@ def forget_item(store: NotebookBackend, item: MemoryItem) -> str:
         return f"Forgot: {item.line()}." if _delete_pref(store, item.ref) else NOT_FOUND
     backend = store
     if item.kind == "person":
-        person = get_person_by_name(backend, item.ref)
-        code = soft_delete_person(backend, person.id) if person else "missing"
+        code = soft_delete_person(backend, int(item.ref))
     else:
         code = soft_delete_note(backend, int(item.ref))
     return f"Forgot: {item.line()}." if code == "deleted" else "I couldn't forget that. Nothing was changed."
@@ -160,7 +166,7 @@ def correct_item(store: NotebookBackend, item: MemoryItem, new_value: str, field
         if note is None or code in {"empty", "refused", "missing"}:
             return "I couldn't change that note. Nothing was changed."
         return f"Updated. Was: {old}. Now: note: {value}."
-    person = get_person_by_name(backend, item.ref)
+    person = next((p for p in list_active_people(backend) if str(p.id) == item.ref), None)
     if person is None:
         return NOT_FOUND
     chosen = (field or "").strip().lower().replace(" ", "_")
@@ -172,7 +178,7 @@ def correct_item(store: NotebookBackend, item: MemoryItem, new_value: str, field
                 "or what they prefer? Nothing was changed."
             )
         chosen = filled[0]
-    saved, code = upsert_person(backend, name=person.name, **{chosen: value})
+    saved, code = upsert_person(backend, name=person.name, target_id=person.id, **{chosen: value})
     if saved is None or code in {"refused", "failed", "empty"}:
         return "I couldn't change that. Nothing was changed."
     return f"Updated. Was: {old}. Now: {saved.name}: {_person_value(saved)}."
@@ -195,6 +201,7 @@ _CHANGE_NAME = re.compile(
 _FORGET_NAME = re.compile(r"^\s*(?:please\s+)?forget\s+(?:my\s+)?(.+?)(?:\s+preference)?\s*\.?\s*$", re.IGNORECASE)
 _YES = re.compile(r"^\s*(yes|y|yeah|yep|sure|ok|okay)\s*[.!]?\s*$", re.IGNORECASE)
 _NO = re.compile(r"^\s*(no|n|nope|nah)\s*[.!]?\s*$", re.IGNORECASE)
+_RECENT = re.compile(r"\s*(?:please )?what (?:have you learned|did you learn) (?:lately|recently)[?.!]?\s*", re.I)
 _PENDING_TTL_S = 600.0
 # chat_id -> (expires_at, action, item, new_value). In memory only: a restart drops it, which is safe.
 _PENDING: dict[str, tuple[float, str, MemoryItem, str]] = {}
@@ -205,6 +212,20 @@ def reset_pending_for_tests() -> None:
 
 
 def try_memory_review(store: NotebookBackend, text: str) -> str | None:
+    if _RECENT.fullmatch(text):
+        from hearth_nb.flags import flag_env_value
+        from hearth_nb.memory.knowledge_crawl import FLAG, SOURCE, contacts_memory_access, source_people
+
+        if flag_env_value(FLAG):
+            if not contacts_memory_access.get():
+                return "I haven't learned anything new recently."
+            with store._lock:
+                recent = source_people(store._conn, recent=True)
+                people = {p.id: p for p in list_active_people(store) if p.id in recent}
+            lines = [f"- {p.name} is your {p.relationship} (from {SOURCE})." for person_id in recent
+                     if (p := people.get(person_id)) and p.relationship
+                     and not contains_secret(f"{p.name} {p.relationship}")]
+            return "Here's what I learned recently.\n" + "\n".join(lines) if lines else "I haven't learned anything new recently."
     if _REVIEW.match(text):
         return format_review(collect_items(store))
     return None
