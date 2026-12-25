@@ -27,6 +27,7 @@ from hearth_nb.turn.handlers.meeting_prep import MeetingPrepHandler
 from hearth_nb.turn.handlers.organize_files import OrganizeFilesHandler
 from hearth_nb.turn.handlers.orders import OrdersHandler
 from hearth_nb.turn.handlers.money_admin import MoneyAdminHandler
+from hearth_nb.turn.handlers.page_save import PageSaveHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
 from hearth_nb.turn.handlers.spending_totals import SpendingTotalsHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
@@ -66,6 +67,7 @@ _HANDLERS: tuple[Handler, ...] = (
     PackageTrackingHandler(),
     SpendingTotalsHandler(),
     MoneyAdminHandler(),
+    PageSaveHandler(),
     PhotoSaveHandler(),
     GoogleConnectHandler(),
     GoogleMailHandler(),
