@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from hearth_nb.memory_learn import remember_offer
+from hearth_nb.memory import bootstrap
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 from hearth_nb.turn.completion import (
     complete_approval_pending_path,
@@ -222,6 +223,9 @@ async def run_chat_handler_pipeline(
         )
     cancellation: asyncio.CancelledError | None = None
     try:
+        bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
+        if bootstrap.eligible(ctx) and (answer := await bootstrap.reply(ctx)) is not None:
+            return answer
         origin = get_reminder_turn_context()
         reply = await run_handler_pipeline(ctx)
         setup = ctx.pref_setup
@@ -230,6 +234,8 @@ async def run_chat_handler_pipeline(
                 setup.store, setup.offer, reply, channel=ctx.trace_channel,
                 turn=origin, message_id=ctx.response_message_id,
             )
+        if (bootstrap_allowed and type(reply) is str and not (ctx.approval_gate and ctx.approval_gate.has_pending(ctx.chat_id))):
+            return await bootstrap.reply(ctx, prefix=reply) or reply
         return reply
     except asyncio.CancelledError as exc:
         cancellation = exc

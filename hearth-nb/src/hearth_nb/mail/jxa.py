@@ -132,8 +132,10 @@ function run(argv) {
   var Mail = Application('Mail');
   var out = [];
   var seen = new Set();
-  for (var root of Mail.accounts().concat([Mail])) {
+  var scanned = 0;
+  scan: for (var root of Mail.accounts().concat([Mail])) {
     for (var mailbox of mailboxesInTree(root)) {
+      if (input.raw_source && cutoff && ++scanned > 100) break scan;
       var msgs;
       try {
         if (subjectNeedle && senderNeedle) {
@@ -155,6 +157,7 @@ function run(argv) {
         try { msgs = mailbox.messages(); } catch (e2) { if (e2 && (e2.errorNumber === -1743 || String(e2).indexOf('-1743') !== -1)) { throw e2; } continue; }
       }
       for (var m = 0; m < msgs.length && out.length < limit; m++) {
+        if (input.raw_source && cutoff && ++scanned > 100) break scan;
         var msg = msgs[m];
         var received = msg.dateReceived();
         if (cutoff && received < cutoff) {

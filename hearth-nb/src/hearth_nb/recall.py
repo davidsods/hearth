@@ -253,19 +253,20 @@ def _apple_notes(query: Query) -> SourceResult:
     return SourceResult(list(notes.values())[:limit], issue)
 
 
-def _mail() -> SourceResult:
+def _mail(*, limit: int = 100, since_hours: int = 0) -> SourceResult:
     backend = _mail_backend()
     live = isinstance(backend, OsascriptMailBackend)
-    limit = 100
-    result = (backend._invoke(SEARCH_MAIL_JXA, {"raw_source": True, "limit": limit}, tool="mail_recall")
-              if live else backend.list_recent(limit=limit, mailbox="INBOX", since_hours=0))
+    result = (backend._invoke(SEARCH_MAIL_JXA, dict(raw_source=True, limit=limit, since_hours=since_hours), tool="mail_recall")
+              if live else backend.list_recent(limit=limit, mailbox="INBOX", since_hours=since_hours))
     if result.permission != "granted":
         return SourceResult([], "permission missing" if result.permission == "denied" else "unavailable")
     rows: list[Evidence] = []
-    issue = "search limited to 100 messages" if len(result.messages) == limit else ""
+    issue = f"search limited to {limit} messages" if len(result.messages) == limit else ""
     for row in result.messages:
         body = row.body
-        if not live:
+        if not live and since_hours:
+            body = row.snippet if row.read else ""
+        elif not live:
             message = backend.read_message(message_id=row.message_id).messages
             body = message[0].body if message else ""
         elif body:

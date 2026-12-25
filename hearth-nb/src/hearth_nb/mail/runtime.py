@@ -388,7 +388,7 @@ class OsascriptMailBackend:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=self._TIMEOUT,
+                timeout=5 if payload.get("raw_source") and payload.get("since_hours") else self._TIMEOUT,
                 shell=False,
             )
         except subprocess.TimeoutExpired:

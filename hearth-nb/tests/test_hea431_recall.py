@@ -339,7 +339,10 @@ Object.defineProperty(unread, "readStatus", {
     get: () => () => false,
     set: () => { throw Error("attempted to change read status"); }
 });
-const fakeMail = {accounts: () => [{mailboxes: () => [{messages: () => [unread]}]}]};
+const fakeMail = {
+    accounts: () => [{mailboxes: [{messages: () => [unread], mailboxes: []}]}],
+    mailboxes: []
+};
 """.replace("SOURCE", json.dumps(source))
     run_js = subprocess.run
 
