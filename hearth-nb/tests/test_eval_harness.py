@@ -320,3 +320,63 @@ async def test_v2_mock_gate_smoke_nb_engine() -> None:
     )
     assert "GATE_FAIL" not in (proc.stderr or ""), proc.stderr
     assert proc.returncode in (0, 1), proc.stderr or proc.stdout
+
+
+def test_hea211_outcomes_reject_reply_without_action(tmp_path: Path) -> None:
+    """A convincing reply cannot replace a tool receipt or a persisted reminder."""
+    from pydantic_evals import Dataset
+
+    from hearth_daemon.eval.evaluators import ExpectedToolsCheck
+    from hearth_daemon.eval.models import HearthEvalOutput
+
+    dataset = Dataset.from_file(
+        REPO / "evals/features/hea211-outcome-grading.yaml",
+        custom_evaluator_types=[ExpectedToolsCheck, NbReminderAddArgumentsCheck, NbReminderStatusCheck],
+    )
+    outcomes = set()
+    for case in dataset.cases:
+        checks = {type(check): check for check in case.evaluators}
+        if NbReminderStatusCheck in checks:
+            state = checks[NbReminderStatusCheck]
+            assert NbReminderAddArgumentsCheck in checks
+            assert tuple(checks[ExpectedToolsCheck].require_tools) == ("add_reminder",)
+            outcomes.add((state.text, state.expected_due_at_utc, state.expected_status))
+        else:
+            assert tuple(checks[ExpectedToolsCheck].require_tools) == ("add_to_list",)
+    assert len(outcomes) >= 20
+
+    case = next(c for c in dataset.cases if c.name == "leap-day")
+    output = HearthEvalOutput(reply=case.metadata["mock_reply"], tools_invoked=[])
+    output.tool_calls = []
+    path = tmp_path / "reminders.db"
+    ctx = SimpleNamespace(
+        output=output,
+        metadata=case.metadata,
+        attributes={
+            "memory": SimpleNamespace(path=path),
+            "chat_id": "eval:leap",
+            "nb_reminder_source_message_id": "leap",
+        },
+    )
+    store = SQLiteReminderStore(path)
+    try:
+        for check in case.evaluators:
+            result = check.evaluate(ctx)
+            assert isinstance(result, EvaluationReason) and result.value is False
+
+        # Keep the reply constant and supply the missing evidence in two steps.
+        output.tools_invoked.append("add_reminder")
+        output.tool_calls.append({
+            "tool": "add_reminder", "status": "ok",
+            "arguments": case.metadata["nb_mock_tool_arguments"]["add_reminder"],
+        })
+        state = next(c for c in case.evaluators if isinstance(c, NbReminderStatusCheck))
+        assert state.evaluate(ctx).value is False
+        store.upsert(Reminder(
+            id="leap-day", source_message_id="leap", chat_id="eval:leap",
+            text="check the greenhouse", due_at_utc="2036-02-29T12:00:00Z",
+            tz="UTC", status="pending", created_at="2035-01-01T00:00:00Z",
+        ))
+        assert all(check.evaluate(ctx) is True for check in case.evaluators)
+    finally:
+        store.close()
