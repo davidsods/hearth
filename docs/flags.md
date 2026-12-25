@@ -31,6 +31,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED` | off | HEA-252 |  |
 | `HEARTH_NB_EGRESS_ENFORCE_ENABLED` | off | HEA-176 |  |
 | `HEARTH_NB_EVERYDAY_ENABLED` | off | HEA-144 |  |
+| `HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED` | off | HEA-515 |  |
 | `HEARTH_NB_FETCH_RELEVANCE_ENABLED` | off | HEA-178 |  |
 | `HEARTH_NB_FILE_READ` | off | HEA-52 |  |
 | `HEARTH_NB_FILE_SEARCH_ENABLED` | off | HEA-83 |  |
