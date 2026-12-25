@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 
 from typing import TYPE_CHECKING
 
-from hearth_nb.browser.scope import browser_form_request
 from hearth_nb.tool_prepare import ToolProfile
 
 if TYPE_CHECKING:
@@ -253,6 +252,7 @@ def user_message_wants_browser_read_turn_no_url(text: str) -> bool:
     stripped = (text or "").strip()
     if not stripped or _BROWSER_READ_NEGATION.search(stripped):
         return False
+    from hearth_nb.browser.scope import browser_form_request
     if _BROWSER_READ_TURN.search(stripped) or browser_form_request(stripped):
         return True
     cue = _BROWSER_USE_CUE.search(stripped)
