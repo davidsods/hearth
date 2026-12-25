@@ -12,7 +12,7 @@ import logging
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
@@ -20,6 +20,7 @@ from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 from hearth_nb import connection_scopes
 from hearth_nb.idle_scheduler import foreground
 from hearth_nb.quiet_hours import active_gate
+from hearth_nb.routine_manager import record_outcome
 from hearth_nb.scheduled_tasks.store import ScheduledJob, SQLiteScheduledJobStore
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import resolve_hearth_db_path
@@ -79,6 +80,9 @@ class ScheduledTaskService:
                 async with foreground(self._data_dir):
                     await self._fire(job)
 
+    def _record(self, job: ScheduledJob, outcome: Literal["update", "nothing", "failed"]) -> None:
+        record_outcome(self._data_dir, f"scheduled:{job.id}", outcome, self._clock())
+
     async def _fire(self, job: ScheduledJob) -> None:
         quiet = active_gate()
         reasons: list[str] = []
@@ -94,16 +98,19 @@ class ScheduledTaskService:
                 return
             body = redact_secrets(result.reply).strip()
             if quiet is not None and not result.held_approval and not await quiet.has_news(job.id, job.request_text, body):
+                self._record(job, "nothing")
                 return
             # An approval prompt is never held: it is marked as shown right after this send.
             send = quiet.deliver if quiet is not None and result.held_approval else self._deliver
             await send(job.chat_id, f"Scheduled ({job.schedule_text}):\n{body or '(nothing to report)'}")
+            self._record(job, "update" if body else "nothing")
             if quiet is not None:
                 quiet.remember_report(job.id, body)
             if result.held_approval and self._confirm_shown is not None:
                 self._confirm_shown(job.chat_id)
         except Exception as exc:  # noqa: BLE001 — one failed job must not stop the others
             logger.warning("scheduled task failed: %s", type(exc).__name__)
+            self._record(job, "failed")
             notice = f"I couldn't run your scheduled task ({job.schedule_text}). It will run again at its next time."
             try:
                 if quiet is not None and quiet.is_repeat(job.id, notice):
