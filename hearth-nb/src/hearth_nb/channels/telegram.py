@@ -38,6 +38,7 @@ from pathlib import Path
 import httpx
 from nanobot.bus.delivery import DeliveryRejectedError
 from nanobot.bus.events import InboundMessage, OutboundMessage
+from nanobot.bus.delivery import ChannelNotReadyError
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram import runtime as telegram_runtime
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
@@ -89,11 +90,20 @@ from hearth_nb.channels.telegram_commands import (
 )
 from hearth_nb.channels.telegram_pairing import CALLBACK_PREFIX, TelegramPairing, pairing_allows, private_user
 from hearth_nb.documents.classify import classify_document, fallback_filename, safe_display_name
+from hearth_nb.document_memory import hearth_db_store
 from hearth_nb.documents.draft import document_creation_enabled
 from hearth_nb.documents.files import make_download_dir, safe_file_key
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
+from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.eval_draft import telegram_badreply_reply
+from hearth_nb.memory_learn import (
+    LearnedFact, TelegramOfferDraft, guard_memory_reply, memory_learn_enabled, memory_offer_answer, record_telegram_offer,
+    resolve_telegram_offer, stage_offer, telegram_offer_draft, telegram_offer_waiting,
+)
+from hearth_nb.photos.telegram_photo import PhotoCaption
+from hearth_nb.preference_turn import complete_memory_offer
+from hearth_nb.reminders.runtime import ReminderTurnContext
 from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 from hearth_nb.test_bot_token import verify_test_bot_token
@@ -591,6 +601,63 @@ class HearthTelegramChannel(TelegramChannel):
 
     def __repr__(self) -> str:
         return "HearthTelegramChannel(token=<redacted>, streaming=False)"
+
+    async def _send_memory_offer(self, origin: ReminderTurnContext, fact: LearnedFact) -> None:
+        if not memory_learn_enabled() or approval_gate_for(self._settings).has_pending(origin.chat_id):
+            return
+        offer = fact.offer(telegram=True)
+        if guard_memory_reply(offer) != offer:
+            return
+        try:
+            app = await self._wait_for_app()
+            if app is None:
+                return
+            if not pairing_allows(self, origin.chat_id):
+                return
+            sent = await app.bot.send_message(chat_id=int(origin.chat_id), text=offer)
+            delivered_id = getattr(sent, "message_id", None)
+            if type(delivered_id) is int and delivered_id > int(origin.source_message_id or 0):
+                record_telegram_offer(hearth_db_store(self._settings.data_dir), origin, fact, delivered_id)
+                return
+        except BadRequest:
+            logger.warning("Telegram rejected the memory offer")
+            return
+        except NetworkError:
+            pass
+        except (ChannelNotReadyError, TelegramError, OSError):
+            logger.warning("Telegram memory offer delivery could not be confirmed")
+            return
+        try:
+            await self.send(OutboundMessage(
+                channel="telegram", chat_id=origin.chat_id, content="I couldn't confirm delivery of that memory offer.",
+            ))
+        except (ChannelNotReadyError, TelegramError, OSError):
+            logger.warning("Telegram memory offer delivery could not be confirmed")
+
+    def _memory_caption(self, message: object, chat_id: int, caption: str | PhotoCaption) -> ReminderTurnContext | None:
+        sender = getattr(message, "from_user", None)
+        message_id = getattr(message, "message_id", None)
+        if (
+            memory_learn_enabled() and type(message_id) is int and message_id > 0
+            and getattr(getattr(message, "chat", None), "type", None) == "private"
+            and getattr(sender, "id", None) == chat_id and getattr(sender, "is_bot", True) is False
+            and getattr(message, "sender_chat", None) is None and getattr(message, "via_bot", None) is None
+            and getattr(message, "message_thread_id", None) is None and not _is_forwarded_message(message)
+            and (text := sanitize_document_text(caption.text if isinstance(caption, PhotoCaption) else caption))
+        ):
+            return ReminderTurnContext(str(chat_id), text, source_message_id=str(message_id))
+        return None
+
+    async def _offer_caption_fact(self, origin: ReminderTurnContext) -> None:
+        memory = hearth_db_store(self._settings.data_dir)
+        # A caption must not replace a live delivered offer.
+        if telegram_offer_waiting(memory, origin.chat_id):
+            return
+        if fact := await stage_offer(
+            self._settings, memory, origin.user_turn_text,
+            telegram_chat_id=origin.chat_id, caption=True,
+        ):
+            await self._send_memory_offer(origin, fact)
 
     @property
     def _allowed(self) -> tuple[int, ...]:
@@ -1452,6 +1519,8 @@ class HearthTelegramChannel(TelegramChannel):
             photo_temp_cleanup,
         )
         caption = caption_from_message(message)
+        if memory_caption := getattr(self, "_memory_caption", lambda *_: None)(message, chat_id, caption):
+            caption = caption._replace(text="") if isinstance(caption, PhotoCaption) else ""
         raw_message_id = getattr(message, "message_id", None)
         telegram_message_id = (
             str(raw_message_id)
@@ -1499,6 +1568,8 @@ class HearthTelegramChannel(TelegramChannel):
                 await self.send(
                     OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
                 )
+                if memory_caption is not None:
+                    await self._offer_caption_fact(memory_caption)
         except Exception:
             logger.warning("Telegram photo download failed", exc_info=True)
             await self.send(
@@ -1524,6 +1595,8 @@ class HearthTelegramChannel(TelegramChannel):
         from hearth_nb.photos.pipeline import deliver_inbound_photo_turn
         from hearth_nb.photos.telegram_photo import caption_from_message, photo_temp_cleanup
         caption = caption_from_message(message)
+        if memory_caption := getattr(self, "_memory_caption", lambda *_: None)(message, chat_id, caption):
+            caption = caption._replace(text="") if isinstance(caption, PhotoCaption) else ""
         raw_message_id = getattr(message, "message_id", None)
         telegram_message_id = (
             str(raw_message_id)
@@ -1571,6 +1644,8 @@ class HearthTelegramChannel(TelegramChannel):
                 await self.send(
                     OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
                 )
+                if memory_caption is not None:
+                    await self._offer_caption_fact(memory_caption)
         except Exception:
             logger.warning("Telegram image document download failed", exc_info=True)
             await self.send(
@@ -1598,6 +1673,8 @@ class HearthTelegramChannel(TelegramChannel):
         ):
             await self._process_inbound_image_document(message, int(chat_id), document)
             return
+        if memory_caption := getattr(self, "_memory_caption", lambda *_: None)(message, chat_id, caption):
+            caption = ""
         filename = fallback_filename(file_name, mime_type)
         file_key = safe_file_key(
             getattr(document, "file_unique_id", None) or getattr(document, "file_id", "")
@@ -1649,6 +1726,8 @@ class HearthTelegramChannel(TelegramChannel):
         )
         try:
             await self._deliver_document_turn(str(chat_id), caption, inbound)
+            if memory_caption is not None:
+                await self._offer_caption_fact(memory_caption)
         finally:
             if tmp_dir is not None and tmp_dir.exists():
                 shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1798,6 +1877,28 @@ async def _deliver_turn_body(
     forwarded = meta.get("telegram_forwarded")
     forwarded_approval = forwarded and confirmation is not None
     message_ids = (meta.get("message_id"), meta.get("reply_to_message_id"))
+    memory_draft = None
+    message_id, reply_id = message_ids
+    if memory_learn_enabled() and approval_user_id == chat_id and type(message_id) is int and message_id > 0:
+        unthreaded = reply_id is None and telegram_prefetch_eligible(message)
+        if unthreaded or (type(reply_id) is int and reply_id > 0 and memory_reply_target(message) == reply_id):
+            memory = hearth_db_store(settings.data_dir)
+            if decision := resolve_telegram_offer(memory, chat_id, message.content, message_id=message_id, target_id=reply_id):
+                reply = complete_memory_offer(memory, decision)
+                reply = guard_memory_reply(reply) if decision[0] else reply
+                await channel.send(OutboundMessage(channel="telegram", chat_id=chat_id, content=reply))
+                remember_channel_turn(settings, chat_id, message.content, reply)
+                return
+            if (
+                unthreaded and not pending_before and memory_offer_answer(message.content) is not None
+                and telegram_offer_waiting(memory, chat_id)
+            ):
+                await channel.send(OutboundMessage(
+                    channel="telegram", chat_id=chat_id, content="Please reply directly to the memory offer with yes or no.",
+                ))
+                return
+            if unthreaded and not pending_before:
+                memory_draft = TelegramOfferDraft()
     browser_reply = getattr(gate, "browser_reply_id", lambda *_: None)(chat_id, message.content, pending_before, message_ids[1])
     unverified_thread = confirmation and message_ids[1] is not None and _TELEGRAM_REPLY_IDS.get() is None
     if approval_user_id and (
@@ -1941,6 +2042,7 @@ async def _deliver_turn_body(
     meta = dict(message.metadata or {})
     requested_approval_id = ""
     approval_scope = contextlib.ExitStack()
+    memory_token = telegram_offer_draft.set(memory_draft)
     try:
         from hearth_nb.integrity_hook import TurnIntegrityState
 
@@ -2002,6 +2104,7 @@ async def _deliver_turn_body(
         logger.exception("telegram turn failed")
         reply = "Sorry, I could not complete that turn."
     finally:
+        telegram_offer_draft.reset(memory_token)
         approval_scope.close()
         if progress_token is not None:
             reset_telegram_turn_progress(progress_token)
@@ -2026,6 +2129,14 @@ async def _deliver_turn_body(
         reply = deliver_pending_gate_confirm(reply or "", pending_for_confirm)
     if not reply:
         return
+    memory_offer = None
+    if memory_draft is not None and memory_draft.fact is not None:
+        offer_line = memory_draft.fact.offer()
+        guarded = memory_draft.guarded
+        if guarded is not None and reply == guarded.reply and reply.endswith("\n\n" + offer_line):
+            memory_offer = guarded
+        if offer_line in reply.splitlines():
+            reply = "\n".join(line for line in reply.splitlines() if line != offer_line).rstrip()
     send_confirm = isinstance(reply, SendApprovalReshow) or (
         pending_for_confirm is not None
         and pending_for_confirm.action_type in BROWSER_APPROVAL_TOOLS | {"send_outbound_message"}
@@ -2062,6 +2173,8 @@ async def _deliver_turn_body(
         return
     finally:
         _MEETING_CHOICE_IDS.reset(choice_ids_token)
+    if memory_offer is not None and pending_for_confirm is None:
+        await channel._send_memory_offer(memory_offer.origin, memory_offer.fact)
     if choice_turn is not None and choice_ids and min(choice_ids) > 0:
         choice_turn.delivered_message_ids = tuple(choice_ids)
     if (
