@@ -190,7 +190,7 @@ class QuietGate:
             _Urgent,
             "The user asked for no messages during quiet hours, with one exception in their own words. "
             "Set matches to true only if the message clearly falls under that exception. If the exception is only that it "
-            "is urgent, that means waiting until morning could cause harm, a loss or a missed deadline.",
+            "is urgent, that means waiting until morning could cause harm, a loss or a missed deadline, such as a security alert on an account.",
             f"Exception: unless {urgent}\n\nMessage:\n{body[:_JUDGE_CHARS]}")
         return verdict is not None and verdict.matches
 
@@ -212,7 +212,7 @@ class QuietGate:
         verdict = await self._judge(
             _News,
             "Sort a new scheduled report into one kind. failed: it says something could not be checked, read or done, for example "
-            "because access is off. nothing: the check worked and found nothing, such as no unread mail or no events. same: it "
+            "because access is off. nothing: the check worked and found nothing, such as no unread mail or no events today, whatever the last report said. same: it "
             "states only the same facts as the last report, in other words. new: anything else, such as a new or changed fact or "
             "an item not in the last report.",
             f"Request: {request}\n\nLast report:\n{last[:_JUDGE_CHARS] or '(none)'}\n\nNew report:\n{body[:_JUDGE_CHARS]}")
