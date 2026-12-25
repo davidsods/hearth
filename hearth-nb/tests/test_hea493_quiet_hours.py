@@ -180,14 +180,28 @@ def _routine(env, results: list, request: str = "summarize my unread mail"):
 def test_routine_is_silent_when_empty_unchanged_or_uneventful(env) -> None:
     _, day, _ = _routine(env, ["", "Maya wrote.", "maya  wrote.", "Nothing new.", "Leo wrote.", "Model down."])
     assert day(21) == 0
-    env.replies.append({"has_news": True})
+    env.replies.append({"kind": "new"})
     assert day(22) == 1
     assert day(23) == 0  # repeated
-    env.replies.extend([{"has_news": False}, {"has_news": True}, None])
+    env.replies.extend([{"kind": "nothing"}, {"kind": "new"}, None])
     assert day(24) == 0
     assert "Maya wrote." in env.asked[-1]["user"]  # compared with the last report actually sent
     assert day(25) == 1
     assert day(26) == 1  # no verdict: send
+
+
+def test_reworded_report_is_silent_but_a_failed_check_is_told(env) -> None:
+    _, day, _ = _routine(env, ["Maya wrote.", "Maya sent a note.", "I couldn't check your mail because access is off."])
+    env.replies.extend([{"kind": "new"}, {"kind": "same"}, {"kind": "failed"}])
+    assert (day(21), day(22), day(23)) == (1, 0, 1)
+
+
+def test_an_end_time_the_user_never_gave_is_asked_for(env) -> None:
+    window = {"operation": "set", "start": "22:00", "end": "00:00", "days": []}
+    env.replies.append(window)
+    assert "Quiet hours set" not in say(env, "Don't message me after 10 PM")
+    env.replies.append(window)
+    assert "10:00 PM to 12:00 AM" in say(env, "Don't message me between 10 PM and midnight")
 
 
 def test_always_send_by_request_or_by_setting(env) -> None:
@@ -203,7 +217,7 @@ def test_always_send_by_request_or_by_setting(env) -> None:
 def test_repeated_failure_is_reported_once_then_recovery_is_sent(env) -> None:
     _, day, _ = _routine(env, [RuntimeError("x"), RuntimeError("x"), "Maya wrote."])
     assert (day(21), day(22)) == (1, 0)
-    env.replies.append({"has_news": True})
+    env.replies.append({"kind": "new"})
     assert day(23) == 1
 
 

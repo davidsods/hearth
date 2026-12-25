@@ -70,7 +70,9 @@ class _QuietRequest(BaseModel):
 
 
 class _News(BaseModel):
-    has_news: bool
+    """A named kind, not a yes or no: qwen4 took "I couldn't check your mail" for no news."""
+
+    kind: Literal["failed", "nothing", "same", "new"]
 
 
 class _Urgent(BaseModel):
@@ -209,12 +211,12 @@ class QuietGate:
         last = self._last(job_id)
         verdict = await self._judge(
             _News,
-            "Decide whether a scheduled report is worth sending. Set has_news to false in two cases only. First, "
-            "the new report only says there is nothing, such as no unread mail or no events; this is never news, even "
-            "without a last report. Second, it states only the same facts as the last report in other words. "
-            "Anything else is news: a new or changed fact, an item not in the last report, or a failure to check.",
+            "Sort a new scheduled report into one kind. failed: it says something could not be checked, read or done, for example "
+            "because access is off. nothing: the check worked and found nothing, such as no unread mail or no events. same: it "
+            "states only the same facts as the last report, in other words. new: anything else, such as a new or changed fact or "
+            "an item not in the last report.",
             f"Request: {request}\n\nLast report:\n{last[:_JUDGE_CHARS] or '(none)'}\n\nNew report:\n{body[:_JUDGE_CHARS]}")
-        return verdict is None or verdict.has_news
+        return verdict is None or verdict.kind in {"failed", "new"}
 
     def remember_report(self, job_id: str, body: str) -> None:
         self.store.write("INSERT INTO quiet_reports (job_id, body) VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET body=excluded.body",
@@ -327,7 +329,8 @@ async def handle_quiet_turn(text: str, *, chat_id: str, settings: Any) -> str | 
         user=text)
     if value is not None and value.operation == "none" and not _NAMED.search(text):
         return None
-    if value is None or value.operation == "none" or not value.start or not value.end or value.start == value.end:
+    guessed_end = value is not None and value.end == "00:00" and "midnight" not in text.casefold() and "12" not in text
+    if value is None or value.operation == "none" or not value.start or not value.end or value.start == value.end or guessed_end:
         return _ASK
     days = sorted(set(value.days)) if len(set(value.days)) < 7 else []
     exception = urgent["what"].strip() if urgent else ""
