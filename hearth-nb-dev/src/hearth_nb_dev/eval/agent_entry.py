@@ -30,6 +30,7 @@ from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupport
 from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
+from hearth_nb_dev.eval.routine_manager_fixture import use_routine_manager_eval_fixture
 from hearth_nb_dev.eval.scheduled_tasks_fixture import use_scheduled_tasks_eval_fixture
 
 if TYPE_CHECKING:
@@ -241,6 +242,7 @@ async def run_nb_full_agent_turn(
             use_research_eval_fixture(research_fixture) as fixture,
             use_scheduled_tasks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as scheduled_tasks_fixture,
             use_quiet_hours_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as replay_quiet_hours,
+            use_routine_manager_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as routine_manager_fixture,
         ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
@@ -391,11 +393,15 @@ async def run_nb_full_agent_turn(
                 if scheduled_tasks_fixture:
                     seed_jobs, replay_scheduled_tasks = scheduled_tasks_fixture
                     original_jobs = seed_jobs(nb_settings, chat_id)
+                if routine_manager_fixture:
+                    await routine_manager_fixture[0](nb_settings, chat_id)
                 reply = await asyncio.wait_for(turn_call, timeout=case_timeout_sec)
                 if scheduled_tasks_fixture:
                     initial_pending = await replay_scheduled_tasks(nb_settings, gate, chat_id, reply, original_jobs)
                 if replay_quiet_hours:
                     await replay_quiet_hours(nb_settings, gate, chat_id)
+                if routine_manager_fixture:
+                    await routine_manager_fixture[1](nb_settings, gate, chat_id)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"

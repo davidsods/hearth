@@ -24,6 +24,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "capabilities_help",
         "permission_check",
         "greeting",
+        "routine_manager",
         "quiet_hours",
         "scheduled_tasks",
         "watch_early",
@@ -118,6 +119,9 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         greeting_handler = by_name["greeting"]
         early = await _run_matched_handler(ctx, greeting_handler)
         if early is not None:
+            return early
+
+        if (early := await _run_matched_handler(ctx, by_name["routine_manager"])) is not None:
             return early
 
         watch_handler = by_name["watch_early"]

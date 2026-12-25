@@ -27,6 +27,7 @@ from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.quiet_hours import active_gate
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
+from hearth_nb.routine_manager import record_outcome
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db
 from hearth_nb.watch.extract import diff_excerpt, has_phrase, looks_in_stock, main_text, read_number
@@ -40,6 +41,7 @@ MIN_INTERVAL_MIN = 15
 CREDENTIAL_URL_MESSAGE = "Remove the credential from the URL and send the page link again."
 _FAILURES_BEFORE_ALERT = 3
 _TICK_MS = 60_000
+PAUSED = 1e12  # a next check this far out never comes due
 _MAX_HTML_CHARS = 2_000_000
 _SAME = "chat_id=? AND url=? AND kind=? AND price=?"
 _ACTIVE: WatchService | None = None
@@ -151,6 +153,7 @@ class WatchService:
         deliver: Deliver | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        self._data_dir = Path(data_dir)
         self._db = get_hearth_db(data_dir)
         self._fetch = fetch
         self.deliver = deliver
@@ -310,6 +313,7 @@ class WatchService:
             " WHERE id=? AND next_check=? AND schedule=?",
             (content, was_met, failures, self._next_check(row["schedule"], row["interval_min"]), *slot),
         )
+        record_outcome(self._data_dir, f"watch:{row['id']}", "failed" if failures else "update" if alert else "nothing", self._clock())
 
     async def start(self) -> None:
         """Same nanobot cron as reminders: one tick; due times live in ``hearth.db``."""
