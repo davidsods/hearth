@@ -59,15 +59,14 @@ _GENERIC = frozenset({"about", "urgent", "important", "emergency", "something", 
                       "from", "have", "need", "needs", "with", "very", "truly", "actually", "matters"})
 
 
-class QuietWindow(BaseModel):
+class _QuietRequest(BaseModel):
+    """Every field is required: qwen4 leaves out fields that have a default."""
+
     model_config = ConfigDict(extra="forbid")
-    start: str = Field(default="", pattern=r"^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?$")
-    end: str = Field(default="", pattern=r"^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?$")
-    days: Annotated[list[Annotated[int, Field(ge=0, le=6)]], Field(max_length=7)] = Field(default_factory=list)
-
-
-class _QuietRequest(QuietWindow):
     operation: Literal["set", "none"]
+    start: str = Field(pattern=r"^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?$")
+    end: str = Field(pattern=r"^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?$")
+    days: Annotated[list[Annotated[int, Field(ge=0, le=6)]], Field(max_length=7)]
 
 
 class _News(BaseModel):
@@ -188,7 +187,8 @@ class QuietGate:
         verdict = await self._judge(
             _Urgent,
             "The user asked for no messages during quiet hours, with one exception in their own words. "
-            "Set matches to true only if the message clearly falls under that exception.",
+            "Set matches to true only if the message clearly falls under that exception. If the exception is only that it "
+            "is urgent, that means waiting until morning could cause harm, a loss or a missed deadline.",
             f"Exception: unless {urgent}\n\nMessage:\n{body[:_JUDGE_CHARS]}")
         return verdict is not None and verdict.matches
 
@@ -209,9 +209,10 @@ class QuietGate:
         last = self._last(job_id)
         verdict = await self._judge(
             _News,
-            "Decide whether a scheduled report is worth sending. Set has_news to false only when the new report says "
-            "there is nothing to report, or states only the same facts as the last report in other words. Any new, "
-            "changed or removed fact, any listed item not in the last report, and any failure to check is news.",
+            "Decide whether a scheduled report is worth sending. Set has_news to false in two cases only. First, "
+            "the new report only says there is nothing, such as no unread mail or no events; this is never news, even "
+            "without a last report. Second, it states only the same facts as the last report in other words. "
+            "Anything else is news: a new or changed fact, an item not in the last report, or a failure to check.",
             f"Request: {request}\n\nLast report:\n{last[:_JUDGE_CHARS] or '(none)'}\n\nNew report:\n{body[:_JUDGE_CHARS]}")
         return verdict is None or verdict.has_news
 

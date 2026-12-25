@@ -130,13 +130,13 @@ def test_weekend_window_adds_and_same_days_replace_keeping_exception(env) -> Non
     env.gate.store.save_window(CHAT, {**NIGHT, "urgent": "it's urgent"})
     env.replies.append({"operation": "set", "start": "00:00", "end": "09:00", "days": [6, 0]})
     assert "on weekends" in say(env, "No updates on weekends before 9")
-    env.replies.append({"operation": "set", "start": "23:00", "end": "07:00"})
+    env.replies.append({"operation": "set", "start": "23:00", "end": "07:00", "days": []})
     say(env, "Change my quiet hours to 11 PM to 7 AM")
     assert [(w["start"], w["urgent"]) for w in QuietStore(env.dir).windows(CHAT)] == [("00:00", ""), ("23:00", "it's urgent")]
 
 
 def test_missing_hours_or_model_failure_saves_nothing(env) -> None:
-    env.replies.extend([{"operation": "set", "start": "22:00", "end": ""}, None])
+    env.replies.extend([{"operation": "set", "start": "22:00", "end": "", "days": []}, None])
     assert "Nothing changed" in say(env, "Don't message me after 10 PM")
     assert "Nothing changed" in say(env, SET_NIGHT)
     assert QuietStore(env.dir).windows(CHAT) == []
@@ -333,3 +333,8 @@ def test_taught_routines_respect_quiet_hours(env, monkeypatch) -> None:
     env.clock[0] = at("2026-12-22T08:01")
     asyncio.run(env.gate.tick())
     assert "Taught routine result" in env.sent[0][1]
+
+
+def test_model_must_state_hours_and_days() -> None:
+    """qwen4 answered only {"operation": "set"} when the other fields were optional."""
+    assert set(qh._QuietRequest.model_json_schema()["required"]) == {"operation", "start", "end", "days"}
