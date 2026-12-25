@@ -188,6 +188,14 @@ def test_note_keeps_only_the_chosen_lines(local):
     assert (note["title"], note["body"]) == ("Sample Pear Soup", "Two pears\nSimmer for ten minutes.")
 
 
+def test_own_task_goes_to_the_normal_reminder_flow(local):
+    _read(_EVENT)
+    local.answers.append({"wants": "reminder", "title": "Take that parcel to the post office", "start_text": "5"})
+    ctx = SimpleNamespace(chat_id=_CHAT, user_id=_USER, user_text="remind me to take that parcel to the post office at 5", settings=local.settings,
+                          handler_notes={}, state=SimpleNamespace(tool_results=[]))
+    assert asyncio.run(page_save.handle_turn(ctx)) is None
+
+
 @pytest.mark.parametrize("text, want", [
     ("Sunday, May 5, 2030", "2030-05-05"), ("5th of May 2030", "2030-05-05"), ("2030-05-05", "2030-05-05"), ("05/25/2030", "2030-05-25"),
     ("Jan 3", "2031-01-03"), ("tomorrow", "2030-01-09"), ("5/6/2030", "ask"), ("Monday, May 5, 2030", "ask"), ("Feb 30, 2030", None), ("soon", None),

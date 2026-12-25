@@ -32,6 +32,7 @@ _PAGE_TOOLS = frozenset({"research_web_page", "browser_open", "browser_read"})
 _KEEP_S, _KEEP_TURNS, _MAX_PAGES, _MAX_ASKS = 1800, 4, 50, 2
 _SOURCE_CHARS = 9000
 _CUE = re.compile(r"\b(?:add|put|save|copy|create|make|set|store|keep)\b.*\b(?:calendar|reminders?|notes?)\b|\bremind\s+me\b", re.I)
+_OWN_TASK = re.compile(r"\bremind\s+me\s+to\b", re.I)
 _REFERS = re.compile(
     r"\b(?:this|that|it|these|those|the\s+(?:page|event|deadline|recipe|article|class|show|concert|appointment|booking|reservation|due\s+date))\b", re.I)
 _URL = re.compile(r"https?://\S+", re.I)
@@ -171,6 +172,8 @@ async def handle_turn(ctx: TurnContext) -> str | None:
     picked = await _pick(ctx.settings, said, lines)
     if picked is None or picked.wants == "other":
         return None
+    if picked.wants == "reminder" and _OWN_TASK.search(said[0]) and not picked.date_text.strip():
+        return None  # their own task without a date from the page: the normal reminder flow reads the time
     asked: tuple[str, ...] = ()
     try:
         reply = await _propose(ctx, picked, said, lines)
@@ -221,8 +224,9 @@ async def _propose(ctx: TurnContext, picked: _Picked, said: tuple[str, ...], lin
     ctx.approval_gate = gate = ctx.approval_gate or approval_gate_for(ctx.settings)
     title = " ".join(picked.title.split())[:200]
     known = set(re.findall(r"\w+", f"{user_words} {page}"))
-    if not title or not all(word in known for word in re.findall(r"\w+", _flat(title)) if len(word) > 3):
-        title = ""
+    words = [word for word in re.findall(r"\w+", _flat(title)) if len(word) > 3]
+    if sum(word not in known for word in words) * 2 > len(words):
+        title = ""  # mostly made up; a word like "booking" may be added
     if picked.wants == "note":
         return await _propose_note(ctx, gate, title, picked, lines)
     what = "event" if picked.wants == "calendar" else "deadline"
