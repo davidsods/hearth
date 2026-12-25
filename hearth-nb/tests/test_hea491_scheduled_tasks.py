@@ -51,7 +51,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
 
     async def interpret(settings, *, system, user, model_cls, schema, **kwargs):
-        assert schema == model_cls.model_json_schema()
+        assert schema == {**model_cls.model_json_schema(), "required": list(model_cls.model_fields)}
         assert str(datetime.fromtimestamp(now[0], TZ).date()) in user
         return model_cls.model_validate(responses.pop(0))
 
@@ -95,6 +95,28 @@ def test_scheduled_tasks_interpreter_ignores_proxy_environment(env, monkeypatch)
 
     monkeypatch.setattr("hearth_nb.research_ollama.ollama_json_chat", check_client)
     asyncio.run(routines.interpret(settings, "create", "Show my calendar", datetime.now(TZ)))
+
+
+@pytest.mark.parametrize("action", ["create", "edit", "pause"])
+def test_every_field_is_required_in_the_schema_sent_to_the_model(env, monkeypatch, action):
+    """HEA-518: qwen4 leaves out optional fields, which dropped days, times and tasks."""
+    sent = []
+
+    async def record(settings, *, schema, **kwargs):
+        sent.append(schema)
+
+    monkeypatch.setattr("hearth_nb.research_ollama.ollama_json_chat", record)
+    asyncio.run(routines.interpret(env[0], action, "Move my Monday summary to 9", datetime.now(TZ)))
+    assert set(sent[0]["required"]) == set(sent[0]["properties"]) >= {"times", "days", "until"}
+
+
+def test_an_edit_that_repeats_the_routine_name_keeps_its_task(env):
+    now = datetime(2026, 12, 21, 7, tzinfo=TZ)
+    text = "Change my mail check to Tuesdays"
+    parsed = routines.compile_schedule(routines.Interpretation(task="summarize my unread mail", days=[1], times=["08:00"]), TZ.key)
+    old = open_store(env[0].data_dir).add(CHAT, parsed, now_ms=int(now.timestamp() * 1000))
+    new = routines.edit_job(old, routines.EditInterpretation(reference="my mail check", task="mail check", days=[2]), text, now)
+    assert (new.request_text, new.cron_expr) == ("summarize my unread mail", "0 8 * * 2")
 
 
 @pytest.mark.parametrize("unsafe", [

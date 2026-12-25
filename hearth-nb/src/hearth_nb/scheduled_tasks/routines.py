@@ -41,6 +41,12 @@ class EditInterpretation(Interpretation):
     alternate_weeks: bool | None = None
 
 
+def _sent_schema(model: type[Interpretation]) -> dict:
+    """qwen4 leaves out fields that aren't required, so requests lost their days, times or task (HEA-518)."""
+    schema = model.model_json_schema()
+    return {**schema, "required": list(schema["properties"])}
+
+
 async def interpret(settings, action: str, text: str, now: datetime) -> Interpretation | EditInterpretation | None:
     if not routine_text_safe(text):
         return None
@@ -48,7 +54,10 @@ async def interpret(settings, action: str, text: str, now: datetime) -> Interpre
     system = (
         "Copy the user's task verbatim. Days are 0 Sunday to 6 Saturday, empty for daily. "
         "Use month_day for monthly, HH:MM for times, 08:00 for morning. 'Twice at 9 and 5' is 09:00 and 17:00. "
-        "Clarify missing or ambiguous days and times. Resolve pause dates to their next YYYY-MM-DD."
+        "alternate_weeks is true only for every other week. "
+        "clarify is null when the request says how often and at what time: 'every Monday at 8am', 'twice a day at 9 and 5' and "
+        "'on the 1st of every month at 9am' are all clear. Otherwise clarify names what is missing or ambiguous: day, time or task. "
+        "until is only for pausing, otherwise null. Resolve pause dates to their next YYYY-MM-DD."
     )
     if action == "edit":
         system = (
@@ -64,7 +73,7 @@ async def interpret(settings, action: str, text: str, now: datetime) -> Interpre
         )
     async with httpx.AsyncClient(trust_env=False) as client:
         return await research_ollama.ollama_json_chat(
-            settings, client=client, timeout_seconds=15, schema=schema.model_json_schema(), model_cls=schema,
+            settings, client=client, timeout_seconds=15, schema=_sent_schema(schema), model_cls=schema,
             system=system,
             user=f"Local date: {now.date()}\nAction: {action}\nRequest: {text}",
         )
@@ -85,7 +94,7 @@ def compile_schedule(value: Interpretation, tz: str) -> ParsedJob:
 
 def edit_job(old: ScheduledJob, value: EditInterpretation, text: str, now: datetime) -> ScheduledJob:
     task = old.request_text
-    if value.task.strip():
+    if value.task.strip() and value.task.strip().casefold() not in value.reference.casefold():  # its name is not a new task
         match = re.search(re.escape(value.task.strip()), text, re.I)
         if match is None:
             raise ValueError(QUESTIONS["task"])
