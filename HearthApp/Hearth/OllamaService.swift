@@ -6,7 +6,7 @@ enum OllamaService {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "GET"
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await { let c = URLSessionConfiguration.ephemeral; c.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]; let s = URLSession(configuration: c, delegate: LoopbackOnly(), delegateQueue: nil); defer { s.finishTasksAndInvalidate() }; return try await s.data(for: request) }()
             guard let http = response as? HTTPURLResponse else { return false }
             return (200 ..< 300).contains(http.statusCode)
         } catch {
@@ -37,5 +37,118 @@ enum OllamaService {
         } catch {
             return false
         }
+    }
+}
+struct FirstLocalChatMessage: Codable {
+    let role: String
+    let content: String
+}
+enum FirstLocalChatHistory {
+    private static let directory = HearthPaths.shared.appSupportDirectory
+    static func load(from directory: URL = directory) -> [FirstLocalChatMessage] {
+        // The version 2 preview may have saved user credentials.
+        unlink(directory.appendingPathComponent("local-chat-v2.json").path)
+        return (try? JSONDecoder().decode([FirstLocalChatMessage].self,
+            from: Data(contentsOf: directory.appendingPathComponent("local-chat-v3.json")))) ?? []
+    }
+    @MainActor static func save(
+        user: String, reply: FirstLocalChatMessage, to directory: URL = directory,
+        root: URL? = OllamaService.chatGuardRoot, python: URL = OllamaService.chatGuardPython
+    ) async throws -> [FirstLocalChatMessage] {
+        let safe = try await OllamaService.guardText(user, root: root, python: python)
+        let messages = load(from: directory) + [.init(role: "user", content: safe), safe == "[send request redacted]" ? .init(role: reply.role, content: "[send approval prompt redacted]") : reply]
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(messages).write(to: directory.appendingPathComponent("local-chat-v3.json"), options: .atomic)
+        return messages
+    }
+}
+extension OllamaService {
+    static let chatGuardRoot = Bundle.main.resourceURL?.appendingPathComponent("chat-guards")
+    static let chatGuardPython = HearthPaths.shared.bundledNbRoot()?.appendingPathComponent("python-arm64/bin/python3")
+        ?? URL(fileURLWithPath: "/usr/bin/python3")
+    struct UnverifiedRuntime: LocalizedError {
+        var errorDescription: String? { "Update Ollama, disable its cloud features, and restart Ollama." }
+    }
+    typealias LocalRequest = (String, [String: Any]?) async throws -> Data
+    static func cloudDisabled(_ request: LocalRequest = localRequest) async -> Bool {
+        struct Cloud: Decodable { let disabled: Bool }
+        struct Status: Decodable { let cloud: Cloud }
+        guard let data = try? await request("status", nil) else { return false }
+        return (try? JSONDecoder().decode(Status.self, from: data).cloud.disabled) == true
+    }
+    static func isLocalModelAvailable(_ model: String, request: LocalRequest = localRequest) async -> Bool {
+        guard let data = try? await request("show", ["model": model]),
+              let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return info["model_info"] is [String: Any] && ["remote_model", "remote_host"].allSatisfy {
+            info[$0] == nil || (info[$0] as? String) == ""
+        }
+    }
+    static func localReply(
+        model: String, messages: [FirstLocalChatMessage], request: LocalRequest = localRequest,
+        guardRoot: URL? = chatGuardRoot, python: URL = chatGuardPython
+    ) async throws -> FirstLocalChatMessage {
+        guard guardRoot != nil, await isLocalModelAvailable(model, request: request), await cloudDisabled(request) else {
+            throw UnverifiedRuntime()
+        }
+        let prompt = "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action."
+        let transcript = [["role": "system", "content": prompt]] + messages.suffix(30).map { ["role": $0.role, "content": $0.content] }
+        let data = try await request("chat", ["model": model, "stream": false, "messages": transcript])
+        struct Reply: Decodable { let message: FirstLocalChatMessage }
+        let reply = try JSONDecoder().decode(Reply.self, from: data).message
+        guard reply.role == "assistant" else { throw URLError(.cannotDecodeContentData) }
+        let safe = try await guardText(reply.content, prompt: prompt, root: guardRoot, python: python)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !safe.isEmpty else { throw URLError(.cannotDecodeContentData) }
+        return FirstLocalChatMessage(role: "assistant", content: safe)
+    }
+    fileprivate static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
+        guard let root else { throw URLError(.cannotDecodeContentData) }
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = python
+        process.arguments = ["-IB", "-c", """
+        import json, sys
+        sys.path.insert(0, sys.argv[1])
+        text, prompt = json.load(sys.stdin)
+        from hearth_nb.secret_redaction import redact_secrets
+        if prompt is not None:
+            from hearth_nb.reply_sanitize import sanitize_assistant_reply
+            from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
+            text = block_system_prompt_leak_reply(sanitize_assistant_reply(text), system_prompt=prompt)
+        safe = redact_secrets(text)
+        if prompt is None: [(sys.modules.__setitem__(n, type(sys)(n)), sys.modules[n].__dict__.update(a)) for n, a in (("hearth_nb.approvals", {"ApprovalGate": object, "ImpactTag": object}), ("hearth_nb.contacts.runtime", {"find_contacts": None, "format_contact_lookup_reply": None, "nb_contacts_enabled": lambda: False}), ("hearth_nb.send.delivery", {"recipient_allowed": lambda *a, **k: False}))]; from hearth_nb.send.privacy import SEND_TRACE_USER_MESSAGE, outbound_send_user_storage_redaction_enabled; safe = SEND_TRACE_USER_MESSAGE if outbound_send_user_storage_redaction_enabled(text) else safe
+        sys.stdout.buffer.write(safe.encode("utf-8"))
+        """, root.path]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode([text, prompt]))
+        try input.fileHandleForWriting.close()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, let safe = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
+        return safe
+    }
+    private static func localRequest(_ path: String, _ payload: [String: Any]?) async throws -> Data {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/\(path)")!,
+                                 timeoutInterval: path == "chat" ? 180 : 5)
+        if let payload {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]
+        let session = URLSession(configuration: config, delegate: LoopbackOnly(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return data
+    }
+    private final class LoopbackOnly: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+        ) { completionHandler(nil) }
     }
 }

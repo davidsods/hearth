@@ -31,6 +31,7 @@ Native **menu bar** supervisor for `hearth-daemon`: guided onboarding, LaunchAge
    - Click **Install & start** to bootstrap `~/Library/Application Support/Hearth/venv`, write `.env`, and load `com.hearth.daemon` LaunchAgent.
 
 4. Use the menu bar **flame** icon for status, start/stop, logs, and settings.
+   To preview local first launch on a fresh profile, pass `-hearth.firstLaunch.enabled YES` in the Xcode scheme. Hearth requires Ollama with cloud features disabled and stores redacted history in `~/Library/Application Support/Hearth/local-chat-v3.json`.
 
 ## What the app manages
 

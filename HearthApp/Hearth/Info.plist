@@ -26,10 +26,12 @@
 	<string>Copyright © David Sotir. All rights reserved.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Hearth reads and creates calendar events when you ask (on-device assistant).</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Hearth asks to access Apple Calendar so it can read events on your Mac.</string>
 	<key>NSRemindersUsageDescription</key>
 	<string>Hearth manages reminders you request locally.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Hearth needs to control Messages so it can send iMessage replies you approve.</string>
+	<string>Hearth uses Automation to read email in Apple Mail or send approved replies in Messages when you choose to connect them.</string>
 	<key>HearthDownloadBase</key>
 	<string>https://github.com/davidsods/hearth/releases/download</string>
 </dict>

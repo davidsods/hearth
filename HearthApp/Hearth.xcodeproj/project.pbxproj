@@ -43,6 +43,7 @@
 		E10000000000000000000076 /* HearthEngineStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000077 /* HearthEngineStoreTests.swift */; };
 		E10000000000000000000078 /* MapDirectionsContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000079 /* MapDirectionsContract.swift */; };
 		E1000000000000000000007A /* MapDirectionsContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000007B /* MapDirectionsContractTests.swift */; };
+		E10000000000000000000080 /* FirstLaunchFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000090 /* FirstLaunchFlow.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -86,6 +87,7 @@
 		E10000000000000000000077 /* HearthEngineStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthEngineStoreTests.swift; sourceTree = "<group>"; };
 		E10000000000000000000079 /* MapDirectionsContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MapDirectionsContract.swift; path = MapDirections/MapDirectionsContract.swift; sourceTree = SOURCE_ROOT; };
 		E1000000000000000000007B /* MapDirectionsContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapDirectionsContractTests.swift; sourceTree = "<group>"; };
+		E10000000000000000000090 /* FirstLaunchFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstLaunchFlow.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -111,6 +113,7 @@
 		E10000000000000000000031 /* Hearth */ = {
 			isa = PBXGroup;
 			children = (
+				E10000000000000000000090 /* FirstLaunchFlow.swift */,
 				E10000000000000000000011 /* HearthApp.swift */,
 				E10000000000000000000023 /* HearthAppDelegate.swift */,
 				E10000000000000000000029 /* HearthAppNavigation.swift */,
@@ -189,6 +192,7 @@
 				E10000000000000000000041 /* Sources */,
 				E10000000000000000000049 /* Frameworks */,
 				E10000000000000000000042 /* Resources */,
+				E10000000000000000000083 /* Copy chat guards */,
 			);
 			buildRules = (
 			);
@@ -273,6 +277,18 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		E10000000000000000000083 /* Copy chat guards */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+			inputPaths = ("$(SRCROOT)/../hearth-nb/src/hearth_nb/reply_sanitize.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/reply_prompt_guard.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/secret_redaction.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/prompts/loader.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/prompts/system_v1.md", "$(SRCROOT)/../hearth-nb/src/hearth_nb/web_content_sanitize.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/flags.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/egress_policy.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/egress_hosts.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/send/privacy.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/send/flags.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/send/contact_draft.py", "$(SRCROOT)/../hearth-nb/src/hearth_nb/send/schema.py");
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/chat-guards");
+			shellPath = /bin/sh;
+			shellScript = "set -eu\ndest=\"$SCRIPT_OUTPUT_FILE_0/hearth_nb\"\nmkdir -p \"$dest/prompts\" \"$dest/send\"\ncp \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_INPUT_FILE_2\" \"$SCRIPT_INPUT_FILE_5\" \"$SCRIPT_INPUT_FILE_6\" \"$SCRIPT_INPUT_FILE_7\" \"$SCRIPT_INPUT_FILE_8\" \"$dest/\"\ncp \"$SCRIPT_INPUT_FILE_3\" \"$SCRIPT_INPUT_FILE_4\" \"$dest/prompts/\"\ncp \"$SCRIPT_INPUT_FILE_9\" \"$SCRIPT_INPUT_FILE_10\" \"$SCRIPT_INPUT_FILE_11\" \"$SCRIPT_INPUT_FILE_12\" \"$dest/send/\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXFrameworksBuildPhase section */
 		E10000000000000000000047 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
@@ -288,6 +304,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E10000000000000000000080 /* FirstLaunchFlow.swift in Sources */,
 				E10000000000000000000001 /* HearthApp.swift in Sources */,
 				E10000000000000000000022 /* HearthAppDelegate.swift in Sources */,
 				E10000000000000000000028 /* HearthAppNavigation.swift in Sources */,
