@@ -113,6 +113,7 @@ class CalendarEvent:
     url: str | None = None
     all_day: bool = False
     busy: bool = True
+    declined: bool = False  # by the user
 
 
 def _sanitize_calendar_field(text: str | None) -> str | None:
@@ -146,6 +147,7 @@ def _sanitize_calendar_fields(event: CalendarEvent) -> CalendarEvent:
         url=_sanitize_calendar_field(event.url),
         all_day=event.all_day,
         busy=event.busy,
+        declined=event.declined,
     )
 
 
@@ -532,7 +534,10 @@ class EventKitCalendarBackend:
                 if organizer is not None:
                     org_name = str(organizer.name() or "").strip() or None
                 attendee_names: list[str] = []
+                declined = False
                 for person in ek.attendees() or []:
+                    if person.isCurrentUser() and int(person.participantStatus()) == 3:  # EKParticipantStatusDeclined
+                        declined = True
                     label = str(person.name() or "").strip()
                     if label:
                         attendee_names.append(label)
@@ -551,6 +556,7 @@ class EventKitCalendarBackend:
                         event_url,
                         bool(ek.isAllDay()),
                         busy=ek.availability() != EventKit.EKEventAvailabilityFree,
+                        declined=declined,
                     )
                 )
             return CalendarListResult(tuple(sorted(out, key=lambda e: e.start_local)), "granted")

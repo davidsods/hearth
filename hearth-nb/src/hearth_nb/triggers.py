@@ -1,4 +1,4 @@
-"""Tell the user when something happens. So far: new mail (HEA-492).
+"""Tell the user when something happens: new mail, an upcoming meeting or a new file (HEA-492).
 
 A trigger only ever sends its owner a message. The local model reads the request once, and later judges
 whether a new item fits the user's own words. Code saves only after a yes, decides what is new, and claims
@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import sqlite3
 import time
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Iterator, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from hearth_nb import research_ollama
 from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.routine_manager import record_outcome
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db
@@ -35,13 +39,19 @@ _TICK_S = 60
 _MAIL_EVERY_S = 300
 _MAIL_ROWS = 30
 _JUDGED_PER_CHECK = 10
+_MAX_FILES = 5000
 _JUDGE_CHARS = 4000
+_PARTIAL = (".crdownload", ".download", ".part", ".partial", ".tmp")
 _ONLY_TELLS = "I'll only tell you about it. I won't reply, move or change anything."
 
 _POLITE = r"^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?"
 _WHEN = re.compile(
     _POLITE + r"(?:let\s+me\s+know|tell\s+me|notify\s+me|alert\s+me|ping\s+me|message\s+me|warn\s+me|give\s+me\s+a\s+heads[ -]?up)\s+"
     r"(?:(?:right\s+)?(?:when(?:ever)?|if|as\s+soon\s+as|(?:every|each|any)\s*time)\b|\d+\s+min\w*\s+before\b|before\b|about\s+(?:any\s+)?new\b)", re.I)
+_BRIEF = re.compile(
+    _POLITE + r"(?:brief|prep|prepare|remind|update|message|ping)\s+me\b[^.!?\n]*\bbefore\s+"
+    r"(?:(?:each|every|any)\b|(?:all\s+(?:of\s+)?)?(?:my\s+)?(?:meetings|calls|appointments|events)\b)", re.I)
+
 
 class _Request(BaseModel):
     """Every field is required: qwen4 leaves out fields that have a default."""
@@ -74,7 +84,11 @@ class Trigger:
 
     def describe(self) -> str:
         about = f" about \"{self.topic}\"" if self.topic else ""
-        return f"Tell you about new mail{f' from {self.sender}' if self.sender else ''}{about}"
+        if self.kind == "mail":
+            return f"Tell you about new mail{f' from {self.sender}' if self.sender else ''}{about}"
+        if self.kind == "meeting":
+            return f"Brief you {self.minutes} minutes before each meeting{about}"
+        return f"Tell you about new or changed files in {_line(self.folder)}{about}"
 
 
 def triggers_enabled() -> bool:
@@ -123,6 +137,9 @@ class TriggerStore:
     def start_from_now(self, trigger: Trigger, now: float) -> None:
         """What is already there is not an event."""
         self.write("UPDATE event_triggers SET paused=0, since=? WHERE id=?", (now, trigger.id))
+        if trigger.kind == "folder":
+            for key in _files(trigger.folder):
+                self.claim(trigger.id, key)
 
     def add(self, chat_id: str, trigger: Trigger, now: float) -> bool:
         """False when the chat already has the same trigger."""
@@ -145,16 +162,49 @@ def _identity(trigger: Trigger) -> tuple:
     return trigger.kind, trigger.sender.casefold(), trigger.topic.casefold(), trigger.minutes, trigger.folder
 
 
-def _source_problem(kind: str) -> str | None:
-    from hearth_nb.mail.flags import nb_mail_read_enabled
+def _allowed_folder(raw: str) -> str | None:
+    """A visible folder inside the folders Hearth may already read, or None."""
+    from hearth_nb.tools.file_search import expand_search_roots, path_allowed_for_read
 
-    if kind != "mail":
-        return "I can only let you know about new mail so far, so I did not save anything."
-    return None if nb_mail_read_enabled() else "I can't read your mail yet, so I did not save anything."
+    roots, name = expand_search_roots(), raw.strip().strip("\"'")
+    if not name or ".." in Path(name).parts:
+        return None
+    candidates = [Path(name).expanduser()] if name.startswith(("/", "~")) else [root / name for root in roots]
+    library = Path.home() / "Library"
+    for candidate in candidates:
+        path = path_allowed_for_read(candidate, roots)
+        if path is None or not path.is_dir() or path == library or library in path.parents:
+            continue
+        if any(part.startswith(".") for part in path.parts):
+            continue
+        return str(path)
+    return None
+
+
+def _files(folder: str) -> Iterator[str]:
+    """One key per finished, visible file. It changes when the file does. Raises OSError when the folder can't be read."""
+    with os.scandir(folder) as entries:
+        for count, entry in enumerate(entries):
+            if count >= _MAX_FILES:
+                raise OSError("too many files")
+            if entry.name.startswith((".", "~$")) or entry.name.lower().endswith(_PARTIAL) or not entry.is_file(follow_symlinks=False):
+                continue
+            info = entry.stat(follow_symlinks=False)
+            yield f"{info.st_mtime_ns}:{info.st_size}:{entry.name}"
+
+
+def _source_problem(kind: str) -> str | None:
+    from hearth_nb.calendar_read import nb_calendar_read_enabled
+    from hearth_nb.mail.flags import nb_mail_read_enabled
+    from hearth_nb.tools.file_search import file_search_enabled
+
+    ready, what = {"mail": (nb_mail_read_enabled, "your mail"), "meeting": (nb_calendar_read_enabled, "your calendar"),
+                   "folder": (file_search_enabled, "your files")}[kind]
+    return None if ready() else f"I can't read {what} yet, so I did not save anything."
 
 
 def trigger_turn_should_run(text: str) -> bool:
-    return triggers_enabled() and _WHEN.match(text or "") is not None
+    return triggers_enabled() and any(p.match(text or "") for p in (_WHEN, _BRIEF))
 
 
 async def handle_trigger_turn(text: str, *, chat_id: str, user_id: str, settings: Any, gate: Any) -> str | None:
@@ -179,7 +229,19 @@ async def handle_trigger_turn(text: str, *, chat_id: str, user_id: str, settings
     sender, topic, folder = (" ".join(field.split()).strip(" .!?\"'") for field in (value.sender, value.topic, value.folder))
     if any(field.casefold() not in said for field in (sender, topic, folder)):
         return "I couldn't read that reliably. Please say it again with the name, topic or folder. Nothing was saved."
-    trigger = Trigger("mail", sender=sender, topic=topic)
+    if value.kind == "mail":
+        trigger = Trigger("mail", sender=sender, topic=topic)
+    elif value.kind == "meeting":
+        trigger = Trigger("meeting", topic=topic, minutes=min(value.minutes or 20, 240))
+    else:
+        path = _allowed_folder(folder)
+        if path is None:
+            return "I can't watch that folder. Name a visible folder inside the ones I'm allowed to read, like Downloads. Nothing was saved."
+        try:
+            sum(1 for _ in _files(path))
+        except OSError:
+            return "I couldn't read that folder, or it holds too many files. Nothing was saved."
+        trigger = Trigger("folder", topic=topic, folder=path)
     if redact_secrets(trigger.describe()) != trigger.describe():
         return "Please leave out passwords and codes. Nothing was saved."
     if gate is None or gate._organize_store is None:
@@ -197,52 +259,71 @@ async def handle_trigger_turn(text: str, *, chat_id: str, user_id: str, settings
 
 
 def save_trigger(data_dir: Path, payload: dict) -> str:
-    """Runs after the user's yes. Access is checked again, because it may have changed."""
+    """Runs after the user's yes. The folder is checked again, because permissions may have changed."""
     trigger, chat_id = Trigger(**payload["trigger"]), payload["_hearth_chat_id"]
-    if not triggers_enabled() or _source_problem(trigger.kind):
+    if not triggers_enabled() or _source_problem(trigger.kind) or (trigger.kind == "folder" and _allowed_folder(trigger.folder) != trigger.folder):
         return "I can't watch that any more, so nothing was saved."
     store = TriggerStore(data_dir)
     if len(store.list(chat_id)) >= MAX_PER_CHAT:
         return f"You already have {MAX_PER_CHAT} of these. Delete one first."
-    added = store.add(chat_id, trigger, clock())
-    return f"Done. I'll {trigger.describe().replace('Tell you', 'tell you')}." if added else "I'm already doing that."
+    try:
+        added = store.add(chat_id, trigger, clock())
+    except OSError:
+        return "I couldn't read that folder. Ask \"what are you watching for me?\" to check what is set up."
+    return f"Done. I'll {trigger.describe().replace('Tell you', 'tell you').replace('Brief you', 'brief you')}." if added else "I'm already doing that."
 
 
 class TriggerService:
-    """Checks mail every five minutes. One read serves every trigger."""
+    """Checks each source on its own pace: meetings and folders every minute, mail every five."""
 
-    def __init__(self, settings: Any, deliver: Deliver, *, chat_allowed: Callable[[str], bool] | None = None) -> None:
+    def __init__(self, settings: Any, deliver: Deliver, *, urgent: Deliver | None = None,
+                 chat_allowed: Callable[[str], bool] | None = None) -> None:
         self.store = TriggerStore(settings.data_dir)
         self._settings, self._deliver, self._chat_allowed = settings, deliver, chat_allowed
+        self._urgent = urgent or deliver  # a brief held past its meeting is useless, so quiet hours don't hold it
         self._mail_due = 0.0
+        self._settling: dict[int, set[str]] = {}
         self.task: asyncio.Task | None = None
 
     async def tick(self) -> None:
         now = clock()
-        if now < self._mail_due:
-            return
-        self._mail_due = now + _MAIL_EVERY_S
         active = [t for t in self.store.list() if not t.paused and not _source_problem(t.kind)
                   and (self._chat_allowed is None or self._chat_allowed(t.chat_id))]
-        rows = await self._read_mail() if active else None
-        for trigger in active:
-            try:
-                if rows is None:
-                    raise OSError("mail unavailable")
-                await self._mail(trigger, rows, now)
-            except Exception as exc:  # noqa: BLE001 — one failed trigger must not stop the others
-                logger.warning("event trigger check failed: %s", type(exc).__name__)
-                record_outcome(self._settings.data_dir, f"trigger:{trigger.id}", "failed", now)
+        checks: list[tuple[str, Callable[..., Awaitable[None]]]] = [("meeting", self._meetings), ("folder", self._folder)]
+        if now >= self._mail_due:
+            self._mail_due = now + _MAIL_EVERY_S
+            checks.append(("mail", self._mail))
+        for kind, check in checks:
+            wanted = [t for t in active if t.kind == kind]
+            source = await self._read(kind, wanted, now) if wanted else None
+            for trigger in wanted:
+                try:
+                    if source is None:
+                        raise OSError("source unavailable")
+                    await check(trigger, source, now)
+                except Exception as exc:  # noqa: BLE001 — one failed trigger must not stop the others
+                    logger.warning("event trigger check failed: %s", type(exc).__name__)
+                    record_outcome(self._settings.data_dir, f"trigger:{trigger.id}", "failed", now)
 
-    async def _read_mail(self) -> Any:
-        from hearth_nb.mail.runtime import list_recent_mail
-
+    async def _read(self, kind: str, wanted: list[Trigger], now: float) -> Any:
+        """One read of a source serves every trigger on it. None when it can't be read."""
+        if kind == "folder":
+            return ()
         try:
-            mail = await asyncio.to_thread(list_recent_mail, limit=_MAIL_ROWS)
+            if kind == "mail":
+                from hearth_nb.mail.runtime import list_recent_mail
+
+                mail = await asyncio.to_thread(list_recent_mail, limit=_MAIL_ROWS)
+                return mail.messages if mail.permission == "granted" else None
+            from hearth_nb.calendar_read import CalendarQuery, list_events_for_query
+
+            start = datetime.fromtimestamp(now, ZoneInfo(default_user_timezone()))
+            query = CalendarQuery(start, start + timedelta(minutes=max(t.minutes for t in wanted) + 1), "soon", False)
+            events = await asyncio.to_thread(list_events_for_query, query)
+            return events if events.permission == "granted" else None
         except Exception as exc:  # noqa: BLE001
             logger.warning("event source not read: %s", type(exc).__name__)
             return None
-        return mail.messages if mail.permission == "granted" else None
 
     async def _judge(self, trigger: Trigger, item: str) -> _Judged | None:
         verdict = await research_ollama.ollama_json_chat(
@@ -300,11 +381,59 @@ class TriggerService:
                 text += f"\n\nWant to answer? Say \"draft a reply to {name} saying ...\" and I'll save a draft for you to check."
             await self._send(trigger, [row.message_id], text, self._deliver, now)
 
+    async def _meetings(self, trigger: Trigger, result: Any, now: float) -> None:
+        from hearth_nb.meeting_prep import CalendarListResultView, _render_meeting_prep_brief
+
+        seen = self.store.seen(trigger.id)
+        record_outcome(self._settings.data_dir, f"trigger:{trigger.id}", "nothing", now, keep_update=True)
+        for event in result.events:
+            starts_in = event.start_local.timestamp() - now
+            key = f"{event.start_local.timestamp():.0f}:{event.title}"
+            if key in seen or event.all_day or event.declined or not 0 < starts_in <= trigger.minutes * 60:
+                continue
+            if trigger.topic:
+                verdict = await self._judge(trigger, f"Meeting: {_line(event.title)}\n{sanitize_document_text(event.notes or '')}")
+                if verdict is None:
+                    raise RuntimeError("no verdict")
+                if not verdict.matches:
+                    self.store.claim(trigger.id, key)
+                    continue
+            brief = await asyncio.to_thread(
+                _render_meeting_prep_brief, event, calendar=CalendarListResultView("granted", None), data_dir=self._settings.data_dir)
+            await self._send(trigger, [key], f"In {max(1, round(starts_in / 60))} minutes\n{redact_secrets(brief)}", self._urgent, now)
+
+    async def _folder(self, trigger: Trigger, _source: Any, now: float) -> None:
+        if _allowed_folder(trigger.folder) != trigger.folder:
+            raise OSError("folder unavailable")
+        current = set(await asyncio.to_thread(lambda: list(_files(trigger.folder))))
+        seen = self.store.seen(trigger.id)
+        for gone in seen - current:
+            self.store.release(trigger.id, gone)
+        fresh = current - seen
+        settled = sorted(fresh & self._settling.get(trigger.id, set()))  # unchanged since the last look, so fully written
+        self._settling[trigger.id] = fresh
+        record_outcome(self._settings.data_dir, f"trigger:{trigger.id}", "nothing", now, keep_update=True)
+        names = {key: _line(key.split(":", 2)[2]) or "(hidden name)" for key in settled}
+        if trigger.topic:
+            for key in settled[:_JUDGED_PER_CHECK]:
+                verdict = await self._judge(trigger, f"File name: {names[key]}")
+                if verdict is None:
+                    raise RuntimeError("no verdict")
+                if not verdict.matches:
+                    self.store.claim(trigger.id, key)
+                    del names[key]
+            names = {key: names[key] for key in settled[:_JUDGED_PER_CHECK] if key in names}
+        if names:
+            shown = sorted(names.values())
+            more = f" and {len(shown) - 10} more" if len(shown) > 10 else ""
+            await self._send(trigger, list(names), f"New or changed in {_line(Path(trigger.folder).name)}: {', '.join(shown[:10])}{more}",
+                             self._deliver, now)
+
 
 _SERVICE: TriggerService | None = None
 
 
-def ensure_triggers(settings: Any, deliver: Deliver) -> None:
+def ensure_triggers(settings: Any, deliver: Deliver, *, urgent: Deliver) -> None:
     """Start the checks. No-op when the flag is off; never raises."""
     global _SERVICE
     if not triggers_enabled() or _SERVICE is not None:
@@ -321,7 +450,7 @@ def ensure_triggers(settings: Any, deliver: Deliver) -> None:
     try:
         from hearth_nb.scheduled_tasks.service import chat_allowed_for
 
-        service = TriggerService(settings, deliver, chat_allowed=chat_allowed_for(settings))
+        service = TriggerService(settings, deliver, urgent=urgent, chat_allowed=chat_allowed_for(settings))
         service.task = asyncio.create_task(loop(service))
         _SERVICE = service
     except Exception as exc:  # noqa: BLE001 — never break reminders or the turn

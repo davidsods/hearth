@@ -572,7 +572,7 @@ async def ensure_reminder_delivery(
     start_package_watch(settings, proactive)
     from hearth_nb.triggers import ensure_triggers  # HEA-492; no-op when its flag is off
 
-    ensure_triggers(settings, proactive)
+    ensure_triggers(settings, proactive, urgent=deliver)
     svc = get_reminder_service(settings, for_delivery=True)
     if svc is None:
         return None

@@ -1,4 +1,4 @@
-"""HEA-492: "let me know when ..." for new mail."""
+"""HEA-492: "let me know when ..." for new mail, upcoming meetings and folders."""
 
 from __future__ import annotations
 
