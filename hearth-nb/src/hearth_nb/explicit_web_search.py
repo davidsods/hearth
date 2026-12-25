@@ -17,6 +17,7 @@ from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.intent_router import TurnIntent, _private_target_on_router_failure, _unquoted_lookup
 from hearth_nb.research_turn import _urls_from_search_body
 from hearth_nb.secret_redaction import redact_credentials
+from hearth_nb.send_turn import in_media_caption_turn
 from hearth_nb.tool_prepare import SEARCH_WEB_TOOL_NAME, WEB_INTENT_TOOLS
 from hearth_nb.turn_policy import TurnRoute, web_lookup_vetoed
 from hearth_nb.web_citations import split_displayed_page
@@ -64,7 +65,21 @@ _CONDITIONAL_OR_NO_SEND = re.compile(
     r"|\b(?:don'?t|do\s+not|never)\s+(?:send|share|submit|transmit|search)\s+"
     r"(?:(?:anything|this|that|it|(?:the|this|my|our)\s+(?:query|message|request|prompt|data))\s+)?externally\b"
     r"|\bwithout\s+(?:sending|sharing|searching)\s+"
-    r"(?:(?:anything|this|that|it|(?:the|this|my|our)\s+(?:query|message|request|prompt|data))\s+)?externally\b",
+    r"(?:(?:anything|this|that|it|(?:the|this|my|our)\s+(?:query|message|request|prompt|data))\s+)?externally\b"
+    # Close variants of the same local-only, approval, or no-send restrictions.
+    r"|\b(?:don'?t|do\s+not|never)\s+(?:send|share|submit|transmit)\s+"
+    r"(?:(?:anything|this|that|it|(?:the|this|my|our)\s+(?:query|message|request|prompt|data))\s+)?outside\b"
+    r"|\bwithout\s+(?:sending|sharing|submitting|transmitting)\s+"
+    r"(?:(?:anything|this|that|it|(?:the|this|my|our)\s+(?:query|message|request|prompt|data))\s+)?outside\b"
+    r"|\bkeep\s+(?:everything|anything|it|this|that|(?:the|this|my|our)\s+(?:query|search|request|prompt|message|data))\s+on\s+(?:this|the)\s+device\b"
+    r"|\bon\s+this\s+device\s+only\b"
+    r"|\bask\s+(?:me|us)\s+(?:first|before)\b"
+    r"|\bask\s+before\s+(?:you\s+)?(?:search|send|shar|go)"
+    r"|\bstay\s+local\b"
+    r"|\bkeep\s+everything\s+local\b"
+    r"|\blocal(?:ly)?\s+only\b"
+    r"|\b(?:don'?t|do\s+not|never)\s+go\s+online\b"
+    r"|\boffline\s+only\b",
     re.IGNORECASE,
 )
 
@@ -82,6 +97,9 @@ class WebSearchQuery:
 
 def required_web_search_query(route: TurnRoute, user_text: str) -> WebSearchQuery | None:
     """Return the topic or reason to ask for one when the fallback applies."""
+    # Forwarded Telegram text and media captions are not the user's own request.
+    if in_media_caption_turn():
+        return None
     if (
         not flag_env_value("HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED")
         or route.turn_intent != TurnIntent.WEB_RESEARCH

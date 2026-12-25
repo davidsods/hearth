@@ -9,6 +9,7 @@ from nanobot.providers.base import LLMResponse, ToolCallRequest
 from hearth_nb import app
 from hearth_nb.intent_router import TurnIntent, build_turn_route
 from hearth_nb.secret_redaction import register_exact_secret
+from hearth_nb.send_turn import media_caption_turn
 from hearth_nb.tools import web
 
 
@@ -112,6 +113,16 @@ def test_does_not_deliver_the_memory_answer_when_search_cannot_verify(chat_setup
     "Search the web for Ember Observatory, but do not send externally.",
     "Search the web for Ember Observatory and keep it local.",
     "Search the web for Ember Observatory, but don't search externally.",
+    "Search the web for Ember Observatory, but do not send anything outside.",
+    "Search the web for Ember Observatory, but don't send anything outside.",
+    "Search the web for Ember Observatory, but keep everything on this device.",
+    "Search the web for Ember Observatory and keep it on this device.",
+    "Search the web for Ember Observatory, but ask me first.",
+    "Search the web for Ember Observatory, but stay local.",
+    "Search the web for Ember Observatory, locally only.",
+    "Search the web for Ember Observatory, but do not go online.",
+    "Search the web for Ember Observatory, but don't go online.",
+    "Search the web for Ember Observatory, offline only.",
     "Search the web for the Ember Observatory. Look in my notes only.",
     "Look it up on the web in the internal wiki.",
     'What does "search the web for Ember Observatory" mean?',
@@ -191,4 +202,19 @@ def test_flag_defaults_off(chat_setup, monkeypatch):
     run, _, search, deliveries = chat_setup
     assert run(PROMPT) == DRAFT
     search.assert_not_called()
+    assert deliveries == [DRAFT]
+
+
+@pytest.mark.parametrize("prompt", [
+    "Search the web for the Ember Observatory access color.",
+    PROMPT,
+])
+def test_forwarded_text_or_media_caption_does_not_force_search(chat_setup, prompt):
+    run, provider, search, deliveries = chat_setup
+    route = build_turn_route(prompt, TurnIntent.WEB_RESEARCH)
+    with media_caption_turn():
+        reply = run(prompt, turn_route=route)
+    search.assert_not_called()
+    provider.assert_awaited_once()
+    assert reply == DRAFT
     assert deliveries == [DRAFT]
