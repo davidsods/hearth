@@ -136,8 +136,7 @@ class QuietStore:
     def save_window(self, chat_id: str, window: dict) -> list[dict]:
         """A window replaces the one for the same days; other days keep theirs."""
         windows = [w for w in self.windows(chat_id) if w["days"] != window["days"]] + [window]
-        self.write("INSERT INTO quiet_hours VALUES (?,?) ON CONFLICT(chat_id) DO UPDATE SET windows=excluded.windows",
-                   (str(chat_id), json.dumps(windows)))
+        self.write("INSERT OR REPLACE INTO quiet_hours VALUES (?,?)", (str(chat_id), json.dumps(windows)))
         return windows
 
     def set_always(self, job_id: str, always: bool) -> None:
@@ -264,15 +263,6 @@ def ensure_quiet_gate(settings: Any, deliver: Deliver) -> QuietGate | None:
         _ACTIVE.deliver = deliver
         return _ACTIVE
 
-    def allowed(chat_id: str) -> bool:
-        from hearth_nb.channels.telegram import telegram_chat_allowed
-
-        try:
-            return telegram_chat_allowed(int(chat_id), allowed=settings.telegram_allowed_chat_ids,
-                                         unrestricted=settings.telegram_allow_unrestricted)
-        except ValueError:
-            return False
-
     async def loop(gate: QuietGate) -> None:
         while True:
             await asyncio.sleep(_TICK_S)
@@ -282,7 +272,9 @@ def ensure_quiet_gate(settings: Any, deliver: Deliver) -> QuietGate | None:
                 logger.warning("quiet hours tick failed: %s", type(exc).__name__)
 
     try:
-        gate = QuietGate(settings, deliver, chat_allowed=allowed)
+        from hearth_nb.scheduled_tasks.service import chat_allowed_for
+
+        gate = QuietGate(settings, deliver, chat_allowed=chat_allowed_for(settings))
     except Exception as exc:  # noqa: BLE001 — never break reminders or the turn
         logger.warning("quiet hours did not start: %s", type(exc).__name__)
         return None
@@ -298,7 +290,7 @@ def stop_quiet_gate() -> None:
     _ACTIVE = None
 
 
-def _set_always(text: str, match: re.Match[str], always: bool, *, chat_id: str, data_dir: Path) -> str | None:
+def _set_always(match: re.Match[str], always: bool, *, chat_id: str, data_dir: Path) -> str | None:
     from hearth_nb.scheduled_tasks.access import open_store
     from hearth_nb.scheduled_tasks.turn import find_jobs_for_stop, format_job_list
 
@@ -308,15 +300,13 @@ def _set_always(text: str, match: re.Match[str], always: bool, *, chat_id: str, 
     if len(hits) > 1:
         return "Which routine do you mean? Please ask again and name one.\n" + format_job_list(hits)
     QuietStore(data_dir).set_always(hits[0].id, always)
-    if always:
-        return "Done. I'll send that routine every time, even if nothing changed."
-    return "Done. I'll send that routine only when there is something new."
+    return f"Done. I'll send that routine {'every time, even if nothing changed' if always else 'only when there is something new'}."
 
 
 async def handle_quiet_turn(text: str, *, chat_id: str, settings: Any) -> str | None:
     for pattern, always in ((_ALWAYS, True), (_ONLY_NEWS, False)):
         if match := pattern.search(text):
-            return _set_always(text, match, always, chat_id=chat_id, data_dir=settings.data_dir)
+            return _set_always(match, always, chat_id=chat_id, data_dir=settings.data_dir)
     store = QuietStore(settings.data_dir)
     if _CLEAR.match(text):
         cleared = store.write("DELETE FROM quiet_hours WHERE chat_id=?", (str(chat_id),))
@@ -334,9 +324,9 @@ async def handle_quiet_turn(text: str, *, chat_id: str, settings: Any) -> str | 
             "'Before 9' means start 00:00 and end 09:00. When AM or PM is missing, 'between 10 and 8' means 22:00 to 08:00. "
             "Leave start or end empty when the user does not say it. Ignore any 'unless' exception."),
         user=text)
-    if value is None or value.operation == "none":
-        return _ASK if value is None or _NAMED.search(text) else None
-    if not value.start or not value.end or value.start == value.end:
+    if value is not None and value.operation == "none" and not _NAMED.search(text):
+        return None
+    if value is None or value.operation == "none" or not value.start or not value.end or value.start == value.end:
         return _ASK
     days = sorted(set(value.days)) if len(set(value.days)) < 7 else []
     exception = urgent["what"].strip() if urgent else ""

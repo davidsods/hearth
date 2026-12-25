@@ -132,6 +132,22 @@ class ScheduledTaskService:
         await self.tick()
 
 
+def chat_allowed_for(settings: Any) -> Callable[[str], bool]:
+    from hearth_nb.channels.telegram import telegram_chat_allowed
+
+    def allowed(chat_id: str) -> bool:
+        try:
+            return telegram_chat_allowed(
+                int(chat_id),
+                allowed=settings.telegram_allowed_chat_ids,
+                unrestricted=settings.telegram_allow_unrestricted,
+            )
+        except ValueError:
+            return False
+
+    return allowed
+
+
 async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver) -> None:
     """Start the tick with Telegram delivery. No-op when the flag is off; never raises."""
     global _ACTIVE
@@ -140,7 +156,6 @@ async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver) -> Non
     if not scheduled_tasks_enabled() or _ACTIVE is not None:
         return
     try:
-        from hearth_nb.channels.telegram import telegram_chat_allowed
         from hearth_nb.channels.telegram_approvals import approval_gate_for
         from hearth_nb.scheduled_tasks.runner import run_scheduled_request
         from hearth_nb.tools.pool import build_hearth_tool_pool
@@ -155,22 +170,12 @@ async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver) -> Non
                 approval_gate=gate,
             )
 
-        def allowed(chat_id: str) -> bool:
-            try:
-                return telegram_chat_allowed(
-                    int(chat_id),
-                    allowed=settings.telegram_allowed_chat_ids,
-                    unrestricted=settings.telegram_allow_unrestricted,
-                )
-            except ValueError:
-                return False
-
         service = ScheduledTaskService(
             settings.data_dir,
             runner=runner,
             deliver=deliver,
             confirm_shown=gate.mark_confirm_shown,
-            chat_allowed=allowed,
+            chat_allowed=chat_allowed_for(settings),
         )
         await service.start()
         _ACTIVE = service
