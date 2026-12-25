@@ -72,6 +72,7 @@ def test_handler_order_pinned() -> None:
         "permission_check",
         "greeting",
         "starter_routines",
+        "routine_offers",
         "routine_manager",
         "quiet_hours",
         "scheduled_tasks",
@@ -141,6 +142,10 @@ async def _exercise_handler(
         monkeypatch.setenv("HEARTH_NB_STARTER_ROUTINES_ENABLED", "1")
         monkeypatch.setattr("hearth_nb.memory.bootstrap._is_chat_text", lambda text: True)
         ctx.user_text, ctx.trace_channel = "Suggest some routines", "hearth-nb"
+    if handler_name == "routine_offers":
+        monkeypatch.setenv("HEARTH_NB_ROUTINE_OFFERS_ENABLED", "1")
+        monkeypatch.setattr("hearth_nb.memory.bootstrap._is_chat_text", lambda text: True)
+        ctx.user_text, ctx.trace_channel = "Don't suggest routines", "hearth-nb"
     if handler_name == "routine_manager":
         monkeypatch.setenv("HEARTH_NB_ROUTINE_MANAGER_ENABLED", "1")
         ctx.user_text = "What are you watching for me?"

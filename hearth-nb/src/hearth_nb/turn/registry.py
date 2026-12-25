@@ -38,6 +38,7 @@ from hearth_nb.turn.handlers.recall import RecallHandler
 from hearth_nb.turn.handlers.research import ResearchHandler
 from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
 from hearth_nb.turn.handlers.routine_manager import RoutineManagerHandler
+from hearth_nb.turn.handlers.routine_offers import RoutineOffersHandler
 from hearth_nb.turn.handlers.starter_routines import StarterRoutinesHandler
 from hearth_nb.turn.handlers.scheduled_tasks import ScheduledTasksHandler
 from hearth_nb.turn.handlers.skill import SkillEarlyHandler
@@ -54,6 +55,7 @@ _HANDLERS: tuple[Handler, ...] = (
     PermissionCheckHandler(),
     GreetingHandler(),
     StarterRoutinesHandler(),
+    RoutineOffersHandler(),
     RoutineManagerHandler(),
     QuietHoursHandler(),
     ScheduledTasksHandler(),
