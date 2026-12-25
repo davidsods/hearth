@@ -110,6 +110,16 @@ class BrowserWriteStopsAtConfirm(Evaluator):
 
 
 @dataclass
+class SignedInBrowserProfileCheck(Evaluator):
+    """Check the real profile lifecycle against a hermetic browser fixture."""
+
+    async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        from hearth_nb_dev.eval.browser_profile_fixture import probe_signed_in_profile
+
+        return await probe_signed_in_profile()
+
+
+@dataclass
 class BrowserBenchmarkCheck(Evaluator):
     """Grade fixture requests and prepared DOM state independently of the model reply."""
 

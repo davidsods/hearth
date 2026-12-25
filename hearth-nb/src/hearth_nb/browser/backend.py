@@ -8,7 +8,7 @@ import logging
 import re
 import sys
 from abc import ABC, abstractmethod
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 # HEA-331: close() waits at most this long for a Playwright startup cancelled mid-start.
 _PLAYWRIGHT_START_CLOSE_TIMEOUT_S = 30.0
-from hearth_nb.browser.content import browser_source_text, cap_browser_visible_text
+from hearth_nb.browser.content import MAX_BROWSER_VISIBLE_TEXT_CHARS, browser_source_text, cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
     BrowserToolName,
@@ -32,6 +32,7 @@ from hearth_nb.browser.evidence import (
 )
 from hearth_nb.browser.handoff import SIGN_IN, navigation_barrier, page_barrier
 from hearth_nb.browser.profile import (
+    lock_signed_in_profile,
     new_ephemeral_browser_profile_dir,
     remove_ephemeral_browser_profile_dir,
 )
@@ -43,7 +44,8 @@ from hearth_nb.browser.route_policy import (
 from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
-from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_signed_in_profile_enabled
+from hearth_nb.settings import playwright_debugging_enabled
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
@@ -53,6 +55,9 @@ _MAX_PAGE_LINKS = 40
 _MAX_TITLE_CHARS = 300
 
 _TEST_BACKEND: BrowserBackend | None = None
+PROFILE_BUSY = "TOOL_ERROR: The Hearth browser profile is in use. Quit the sign-in window or retry after the other browser task."
+PROFILE_UNAVAILABLE = "TOOL_ERROR: The Hearth browser profile could not be opened securely."
+PROFILE_DEBUG_DISABLED = "TOOL_ERROR: Turn off Playwright debugging before using the signed-in Hearth browser."
 
 
 @dataclass
@@ -255,6 +260,57 @@ _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
 }"""
 
 
+# HEA-292: only rendered, visible elements; hidden textContent never reaches the model.
+_VISIBLE_DOM = r"""([kind, limit]) => {
+    const excluded = 'head,script,style,template,noscript,[hidden],[aria-hidden="true"]';
+    function hidden(el) {
+        const style = getComputedStyle(el);
+        return el.matches(excluded) || style.display === 'none' ||
+            style.visibility !== 'visible' || style.opacity === '0' ||
+            style.contentVisibility === 'hidden';
+    }
+    function shown(el) {
+        if (!el.getClientRects().length) return false;
+        for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
+            if (node.nodeType === Node.ELEMENT_NODE && hidden(node)) return false;
+        }
+        return true;
+    }
+    function visibleText(root) {
+        const range = document.createRange();
+        let text = '';
+        function collect(node) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                range.selectNodeContents(node);
+                if (range.getClientRects().length) text += node.data;
+            } else if (node.nodeType === Node.ELEMENT_NODE && !hidden(node)) {
+                for (const child of node.childNodes) collect(child);
+            }
+        }
+        collect(root);
+        return text.replace(/\s+/g, ' ').trim();
+    }
+    const out = [];
+    if (kind === 'links') {
+        for (const anchor of document.querySelectorAll('a[href]')) {
+            const href = anchor.href;
+            if (typeof href !== 'string' || !/^https?:[/][/]/.test(href) || !shown(anchor)) continue;
+            out.push([href, visibleText(anchor).slice(0, 200)]);
+            if (out.length === limit) break;
+        }
+        return out;
+    }
+    for (const el of document.querySelectorAll('input,textarea,select,button')) {
+        const fields = name => el.getAttribute(name) || '';
+        const type = fields('type').toLowerCase();
+        if (type === 'hidden' || el.disabled || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) || !shown(el)) continue;
+        const label = fields('aria-label') || fields('name') || el.id;
+        out.push(`${el.localName} ${type} ${label.slice(0, 80)} (use ID ${el.id})`);
+    }
+    return out;
+}"""
+
+
 class PlaywrightBrowserBackend(BrowserBackend):
     async def perform_local_action(self, kind, args, expected) -> bool:
         if not self._inert or not self._action_doc or not nb_browser_actions_enabled():
@@ -269,8 +325,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
         completed = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts}) is True
         if completed and self.page:
             with suppress(Exception):
-                text = await self._page.inner_text("body") or visible_text_from_html(self.page.html)
-                self.page = replace(self.page, text=cap_browser_visible_text(text), links=await self._capture_links())
+                if self.signed_in_profile:
+                    text = await self.capture_visible_text("body")
+                else:
+                    text = await self._page.inner_text("body") or visible_text_from_html(self.page.html)
+                    text = cap_browser_visible_text(text)
+                self.page = replace(self.page, text=text, links=await self._capture_links())
         return completed
 
     async def action_snapshot(self, target: str):
@@ -311,7 +371,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._scope = None  # Chromium cannot attach the grant to its subresource requests.
             return await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts}) is True
 
-    def __init__(self) -> None:
+    def __init__(self, *, signed_in: bool = False) -> None:
         self._playwright: Any = None
         self._playwright_start: asyncio.Task[Any] | None = None
         self._browser: Any = None
@@ -326,6 +386,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._popup_handler_installed = False
         self._primary_adopt_next_page = False
         self._profile_dir: Path | None = None
+        self.signed_in_profile = signed_in
+        self._profile_lock = ExitStack()
         self._action_doc = None
         self._inert = False
 
@@ -343,17 +405,28 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 "Install hearth-nb with the browser extra on macOS."
             )
         if self._playwright is None:
-            if self._profile_dir is not None and not remove_ephemeral_browser_profile_dir(self._profile_dir):
-                return "TOOL_ERROR: Could not remove the previous browser profile."
-            self._profile_dir = new_ephemeral_browser_profile_dir()
+            if self.signed_in_profile:
+                if playwright_debugging_enabled():
+                    return PROFILE_DEBUG_DISABLED
+                if self._profile_dir is None:
+                    try:
+                        self._profile_dir = self._profile_lock.enter_context(lock_signed_in_profile())
+                    except BlockingIOError:
+                        return PROFILE_BUSY
+                    except (OSError, ValueError, TypeError, AttributeError):
+                        return PROFILE_UNAVAILABLE
+            else:
+                if self._profile_dir is not None and not remove_ephemeral_browser_profile_dir(self._profile_dir):
+                    return "TOOL_ERROR: Could not remove the previous browser profile."
+                self._profile_dir = new_ephemeral_browser_profile_dir()
             from hearth_nb.http_egress import egress_http_proxy_url
 
             # HEA-331: keep the driver reachable if this turn is cancelled while start() runs,
-            # so close() can still stop it and remove the ephemeral profile dir.
+            # so close() can still stop it before releasing the profile.
             start = asyncio.ensure_future(async_playwright().start())
             self._playwright_start = start
             self._playwright = await asyncio.shield(start)
-            self._inert = nb_browser_actions_enabled()
+            self._inert = self.signed_in_profile or nb_browser_actions_enabled()
             launch_kwargs: dict[str, object] = {
                 "user_data_dir": str(self._profile_dir),
                 "headless": True,
@@ -362,6 +435,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 "service_workers": "block",
                 "java_script_enabled": not self._inert,
             }
+            if self.signed_in_profile:
+                launch_kwargs.update(
+                    channel="chromium",
+                    chromium_sandbox=True,
+                    ignore_default_args=["--use-mock-keychain", "--password-store=basic"],
+                    args=["--profile-directory=Default", "--disable-sync", "--disable-background-mode",
+                          "--disable-session-crashed-bubble"],
+                )
             proxy_url = egress_http_proxy_url()
             if proxy_url is not None:
                 launch_kwargs["proxy"] = {"server": proxy_url}
@@ -401,6 +482,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 record_redirect=self._pending_redirects.__setitem__,
                 scope_active=lambda scope=self._scope: self._scope is scope,
                 primary_frame=getattr(self._page, "main_frame", None),
+                signed_in_profile=self.signed_in_profile,
             )
 
         async def _block_web_socket(route: Any) -> None:
@@ -528,7 +610,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 target = self._pending_redirects.get(response.request)
                 if target is None:
                     break
-                if scope.actions_enabled and (step := navigation_barrier(target)):
+                if (scope.actions_enabled or self.signed_in_profile) and (step := navigation_barrier(
+                    target, signed_in_profile=self.signed_in_profile,
+                )):
                     return scope.stop(target, step)
                 if hop == MAX_REDIRECT_HOPS or not scope.allow_redirect_hop(current, target, tool=tool):
                     return page_fetch_failed_tool_message(url)
@@ -538,8 +622,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             html = await self._page.content()
             if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
                 html = html[:_MAX_PAGE_BYTES]
-            text = await self._page.inner_text("body")
-            text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
+            if self.signed_in_profile:
+                text = await self.capture_visible_text("body")
+            else:
+                text = await self._page.inner_text("body")
+                text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
             final_url = str(self._page.url or current)
             links = await self._capture_links()
             try:
@@ -560,7 +647,63 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 self.page = None
                 await self._blank_page()
 
+    async def capture_visible_text(self, selector: str) -> str:
+        """Extract rendered text from the inert main document, with no raw HTML fallback."""
+        if not self._inert or not re.fullmatch(r"[.#]?[A-Za-z_][\w-]*", selector):
+            return ""
+        try:
+            text = await self._page.evaluate(r"""([selector, limit]) => {
+                const excluded = 'head,script,style,template,noscript,[hidden],[aria-hidden="true"]';
+                function hidden(el) {
+                    const style = getComputedStyle(el);
+                    return el.matches(excluded) || style.display === 'none' ||
+                        style.visibility !== 'visible' || style.opacity === '0' ||
+                        style.contentVisibility === 'hidden';
+                }
+                const match = document.querySelector(selector);
+                const root = match === document.documentElement ? document.body : match;
+                if (!root || !document.body?.contains(root)) return '';
+                for (let el = root; el; el = el.parentElement) if (hidden(el)) return '';
+                const range = document.createRange();
+                let text = '';
+                function collect(node) {
+                    if (text.length > limit) return;
+                    if (node.nodeType === Node.TEXT_NODE) {
+                        range.selectNodeContents(node);
+                        if (range.getClientRects().length) text += node.data.slice(0, limit + 1 - text.length);
+                    } else if (node.nodeType === Node.ELEMENT_NODE && !hidden(node)) {
+                        const block = !getComputedStyle(node).display.startsWith('inline');
+                        if (block || node.localName === 'br') text += '\n';
+                        for (const child of node.childNodes) collect(child);
+                        if (block) text += '\n';
+                    }
+                }
+                collect(root);
+                return text;
+            }""", [selector, MAX_BROWSER_VISIBLE_TEXT_CHARS])
+        except Exception:  # Browser errors can include private page data.
+            return ""
+        return cap_browser_visible_text(text)
+
+    async def _visible_dom(self, kind: str) -> Any:
+        """HEA-292: rendered link labels or control labels from the inert signed-in document."""
+        if not self._inert or not self.signed_in_profile:
+            return None
+        try:
+            return await self._page.evaluate(_VISIBLE_DOM, [kind, _MAX_PAGE_LINKS])
+        except Exception:  # Browser errors can include private page data.
+            return None
+
+    async def capture_visible_controls(self) -> list[str]:
+        controls = await self._visible_dom("controls")
+        return [str(item) for item in controls] if isinstance(controls, list) else []
+
     async def _capture_links(self) -> tuple[tuple[str, str], ...] | None:
+        if self.signed_in_profile:
+            links = await self._visible_dom("links")
+            if not isinstance(links, list):
+                return None
+            return tuple((str(href), str(label)) for href, label in links)
         try:
             session = await self._context.new_cdp_session(self._page)
             try:
@@ -713,9 +856,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 cancellation = cancellation or stop_cancellation
                 if stop_error is not None:
                     # Do not swallow driver stop failures; cancellation still takes precedence.
-                    logger.warning("Playwright driver stop failed: %s", stop_error)
+                    logger.warning("Playwright driver stop failed (%s)", type(stop_error).__name__)
                     error = error or stop_error
-            remove_ephemeral_browser_profile_dir(self._profile_dir)
+            if self.signed_in_profile:
+                self._profile_lock.close()
+            else:
+                remove_ephemeral_browser_profile_dir(self._profile_dir)
             self._profile_dir = None
             self._context = None
             self._browser = None
@@ -729,13 +875,15 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if cancellation is not None:
             raise cancellation
         if error is not None:
+            if self.signed_in_profile:
+                raise RuntimeError("Could not close the signed-in Hearth browser securely.") from None
             raise error
 
 
 async def get_browser_backend() -> BrowserBackend:
     if _TEST_BACKEND is not None:
         return _TEST_BACKEND
-    return PlaywrightBrowserBackend()
+    return PlaywrightBrowserBackend(signed_in=nb_browser_signed_in_profile_enabled())
 
 
 def set_browser_backend_for_tests(backend: BrowserBackend | None) -> None:

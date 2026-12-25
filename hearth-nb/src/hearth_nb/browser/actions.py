@@ -232,6 +232,10 @@ class _BrowserActionTool(Tool):
         target = args.get("target")
         if scheduled_run_active():
             return ToolResult.error("TOOL_ERROR: Browser tools require an interactive turn.")
+        from hearth_nb.browser.runtime import signed_in_profile_turn_refusal
+
+        if refusal := signed_in_profile_turn_refusal():
+            return ToolResult.error(refusal)
         scope = browser_host_scope()
         if scope and scope.handoff:
             return ToolResult.error(scope.handoff)

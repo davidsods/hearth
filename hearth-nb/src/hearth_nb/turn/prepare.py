@@ -511,7 +511,12 @@ async def prepare_turn_context(
     }:
         from hearth_nb.browser.runtime import begin_browser_turn, set_browser_session, take_browser_session
 
-        begin_browser_turn(user_text, page_observations=state.page_observations)
+        begin_browser_turn(
+            user_text, page_observations=state.page_observations,
+            owner_typed_private_turn=_owner_typed_private_turn(
+                settings, trace_channel, chat_id, user_id, text_turn=text_turn,
+            ),
+        )
         if nb_browser_actions_enabled() and telegram_message_ids and user_id:
             set_browser_session(take_browser_session((chat_id, str(user_id))))
     from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
@@ -608,3 +613,31 @@ async def prepare_turn_context(
     if meal is not None:
         ctx.handler_notes["meal_request"] = meal
     return ctx, None, False, None
+
+
+def _owner_typed_private_turn(
+    settings: Any, trace_channel: str, chat_id: str, user_id: str | None, *, text_turn: bool,
+) -> bool:
+    """HEA-292: mirror memory bootstrap private_owner_turn for the signed-in browser gate."""
+    from hearth_nb.approvals import _TELEGRAM_VOICE_REPLY
+    from hearth_nb.memory_learn import _is_chat_text
+    from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+    from hearth_nb.send_turn import in_media_caption_turn
+    from hearth_nb.traces_cli import telegram_owner_chat_id
+
+    if (
+        not text_turn or in_media_caption_turn() or scheduled_run_active() or _TELEGRAM_VOICE_REPLY.get()
+        or not _is_chat_text(_reminder_turn_text())
+    ):
+        return False
+    if trace_channel == "hearth-nb":
+        return True
+    owner = telegram_owner_chat_id(settings) if trace_channel == "telegram" else None
+    return owner is not None and owner > 0 and bool(user_id) and str(user_id) == str(chat_id) == str(owner)
+
+
+def _reminder_turn_text() -> str:
+    from hearth_nb.reminders.runtime import get_reminder_turn_context
+
+    turn = get_reminder_turn_context()
+    return turn.user_turn_text if turn is not None else ""

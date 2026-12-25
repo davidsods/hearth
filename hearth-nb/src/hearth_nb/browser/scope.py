@@ -16,7 +16,7 @@ import idna
 
 from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import PageObservation
-from hearth_nb.browser.handoff import handoff_url, manual_handoff
+from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, handoff_url, manual_handoff
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
 
@@ -352,6 +352,8 @@ class BrowserHostScope:
         self.completed_actions: list[str] = []
         self.edits: dict[_EditKey, bool] = {}
         self.handoff = ""
+        self.signed_in_profile = False
+        self.owner_typed_private_turn = False
         self.failure = ""  # Edit verification failure.
         self.unresolved_open_failures: dict[str, str] = {}  # Normalized URL to safe display URL.
         self.unavailable_pages: set[str] = set()
@@ -510,13 +512,17 @@ class BrowserHostScope:
 
     def stop(self, url: str, manual_step: str, *, origin_only: bool = False) -> str:
         if not self.handoff:
-            origin_only = origin_only or self._fill_requested or self._fill_value_in_reply_urls(url)
+            origin_only = (origin_only or self._fill_requested or self._fill_value_in_reply_urls(url)
+                           or (self.signed_in_profile and (manual_step in SIGN_IN_STEPS or manual_step == ACCOUNT_CHANGE)))
             prepared = "\n".join(f"- {'fill' if kind == 'fill' else 'select'} {target}"
                                  for (_, kind, target, _), done in self.edits.items() if done)
             progress = self.progress(origin_only=origin_only)
             if failures := self._failure_details(origin_only=origin_only):
                 progress = f"{failures}\n\n{progress}"
-            self.handoff = manual_handoff(self._reply_url(url, origin_only=origin_only), manual_step, progress, prepared)
+            self.handoff = manual_handoff(
+                self._reply_url(url, origin_only=origin_only), manual_step, progress, prepared,
+                signed_in_profile=self.signed_in_profile,
+            )
         return self.handoff
 
     def incomplete_reply(self) -> str:

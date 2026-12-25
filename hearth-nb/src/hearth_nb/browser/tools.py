@@ -11,7 +11,11 @@ from typing import Any
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.browser.backend import (
+    PROFILE_BUSY,
+    PROFILE_DEBUG_DISABLED,
+    PROFILE_UNAVAILABLE,
     BrowserPageState,
+    PlaywrightBrowserBackend,
     ensure_browser_page,
     get_browser_backend,
     visible_text_from_html,
@@ -36,6 +40,7 @@ from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.handoff import PageControls, navigation_barrier, page_barrier
 from hearth_nb.browser.runtime import (
     browser_host_scope,
+    signed_in_profile_turn_refusal,
     browser_session,
     set_browser_session,
 )
@@ -183,6 +188,8 @@ async def _execute_page_tool(
             return ToolResult(browser_disabled_message())
         if scheduled_run_active():
             return ToolResult.error("TOOL_ERROR: Browser tools require an interactive turn.")
+        if refusal := signed_in_profile_turn_refusal():
+            return ToolResult.error(refusal)
         if scope is None:
             return ToolResult("TOOL_ERROR: browser turn was not initialized")
         if scope.handoff:
@@ -191,6 +198,7 @@ async def _execute_page_tool(
         if session is None:
             session = await get_browser_backend()
             set_browser_session(session)
+        scope.signed_in_profile = isinstance(session, PlaywrightBrowserBackend) and session.signed_in_profile
         previous = scope.last_page
         recovering = scope.actions_enabled and tool == "browser_read" and bool(previous) and session.page is None
         if recovering:
@@ -198,7 +206,7 @@ async def _execute_page_tool(
             url = previous
         if scope.actions_enabled and url and scope.may_open_url(url)[0]:
             labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
-            if step := navigation_barrier(url, labels):
+            if step := navigation_barrier(url, labels, signed_in_profile=scope.signed_in_profile):
                 return ToolResult.error(scope.stop(url, step))
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
             state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
@@ -208,6 +216,8 @@ async def _execute_page_tool(
         if scope.handoff:
             return ToolResult.error(scope.handoff)
         if isinstance(state, str):
+            if state in (PROFILE_BUSY, PROFILE_DEBUG_DISABLED, PROFILE_UNAVAILABLE):
+                return ToolResult.error(state)
             if recovering:
                 scope.unavailable_pages.add(navigation_url(previous))
                 return ToolResult.error("TOOL_ERROR: Could not restore the last browser page.")
@@ -234,7 +244,14 @@ async def _execute_page_tool(
         raw_text = scope.mask_filled(state.text)
         source_text = browser_source_text(raw_text)
         if tool == "browser_extract":
-            raw_text, source_text = _extract_fragment(state.html, raw_text, query=query, selector=selector)
+            html, fragment = state.html, ""
+            if (selector or "").strip() and isinstance(session, PlaywrightBrowserBackend) and session.signed_in_profile:
+                html = ""  # A missing or hidden DOM match must never fall back to raw markup.
+                fragment = await session.capture_visible_text(selector.strip())
+            raw_text, source_text = (
+                (fragment, browser_source_text(fragment)) if fragment
+                else _extract_fragment(html, raw_text, query=query, selector=selector)
+            )
             raw_text, source_text = scope.mask_filled(raw_text), scope.mask_filled(source_text)
             if not raw_text:
                 # The current turn may have no other observation of a carried-over page.
@@ -244,7 +261,11 @@ async def _execute_page_tool(
 
         body, link_count = None, 0
         if tool == "browser_read":
-            if targets := (PageControls(state.html).targets if scope.actions_enabled else []):
+            if scope.signed_in_profile and isinstance(session, PlaywrightBrowserBackend):
+                controls = await session.capture_visible_controls()  # Rendered controls only.
+            else:
+                controls = PageControls(state.html).targets if scope.actions_enabled else []
+            if targets := controls:
                 raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + "\n".join(targets[:8])
             body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))
         if body is None:
@@ -384,7 +405,7 @@ def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> tup
             )
         match = pattern.search(html or "")
         if match:
-            fragment = visible_text_from_html(match.group(1))
+            fragment = visible_text_from_html(match.group(0))
             return fragment, browser_source_text(fragment)
     if q:
         low = (text or "").lower()
