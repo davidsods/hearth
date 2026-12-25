@@ -266,3 +266,18 @@ def test_default_time_is_after_the_users_quiet_hours(env) -> None:
     env.monkeypatch.setenv("HEARTH_NB_QUIET_HOURS_ENABLED", "1")
     QuietStore(env.data).save_window("42", {"days": [], "start": "22:00", "end": "09:30", "urgent": ""})
     assert "every day at 9:30 AM" in suggestions(env)
+
+
+def test_every_saved_request_reaches_its_reader_when_it_runs_alone(env) -> None:
+    """Without this wording the unattended run gets no mail or calendar tool."""
+    from hearth_nb.calendar_read import user_message_requests_calendar_read
+    from hearth_nb.mail.runtime import user_message_requests_mail_read
+    from hearth_nb.scheduled_tasks.guard import preflight_refusal
+
+    env.monkeypatch.setenv("HEARTH_NB_EVENT_TRIGGERS_ENABLED", "0")
+    suggestions(env)
+    texts = [p.job.request_text for p in starter_routines._pending[next(iter(starter_routines._pending))].proposals]
+    assert len(texts) == 3
+    for text in texts:
+        assert preflight_refusal(text) is None
+        assert (user_message_requests_mail_read if "email" in text else user_message_requests_calendar_read)(text), text

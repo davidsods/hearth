@@ -313,15 +313,12 @@ async def _build(ctx: Any, said_start: str, watch: list[str]) -> tuple[list[Prop
         merchant, order = returns[0]
         found.append(Proposal(f"Check your mail for return deadlines every Monday at {_clock(hour, minute)}",
                               f"Your {merchant} order can go back until {order.deadline:%B} {order.deadline.day}.",
-                              job=_job(ctx, "check my order emails and tell me about any return deadlines in the next two weeks", start, [1], tz)))
+                              job=_job(ctx, "search my email for orders and tell me about any return deadlines in the next two weeks", start, [1], tz)))
     found += people[1:]
     spare = []
     if can_schedule and calendar_on:
         spare.append(Proposal("Tell you what's on your calendar tomorrow, every day at 6:00 PM",
                               job=_job(ctx, "tell me what's on my calendar tomorrow", "18:00", [], tz)))
-    if can_schedule and mail_on:
-        spare.append(Proposal("Tell you which emails need a reply, every weekday at 4:00 PM",
-                              job=_job(ctx, "tell me which emails need a reply", "16:00", [1, 2, 3, 4, 5], tz)))
     if can_trigger and mail_on:
         spare.append(Proposal((t := Trigger("mail", topic="bill")).describe(), trigger=t))
     if can_trigger and calendar_on and not title:
