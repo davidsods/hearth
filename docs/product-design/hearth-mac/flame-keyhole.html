@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Hearth · Flame Keyhole</title>
+<!-- HEA-11: David's Dec 25 selection. Editable Path2D master from the local
+     docs/product-design/hearth-mac/previews/logo-options.html design handoff
+     SHA256 69eb5db013781996405afaf977b27d60a8a3b429b64e286489014750c6196904.
+     Original icon geometry and colors. Scale shadow in proportion to the 256 px preview.
+     Open offline and save each linked PNG into Hearth/Assets.xcassets/AppIcon.appiconset. -->
+<style>
+body { font: 16px system-ui; color: #222438; background: #F1F1F0; margin: 3rem }
+a { display: inline-grid; justify-items: center; margin: 1rem; color: #384BDF }
+canvas { max-width: 128px; margin-bottom: 1rem }
+</style>
+<h1>Hearth · Flame Keyhole</h1>
+<script>
+(() => {
+  const salt = "#F1F1F0";
+  const ink = "#222438";
+  const cobalt = "#384BDF";
+  const colors = { base: cobalt, structure: salt, accent: salt };
+  function stroke(ctx, path, color, width) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke(new Path2D(path));
+  }
+
+  function fill(ctx, path, color) {
+    ctx.fillStyle = color;
+    ctx.fill(new Path2D(path));
+  }
+
+  function box(ctx, x, y, width, height, radius, color) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, radius);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  function flame(ctx, color) {
+    fill(ctx, "M48 57 C50 64 59 67 59 76 C59 82 54 86 48 86 C42 86 37 82 37 76 C37 70 41 68 42 63 C43 67 44 69 46 70 C49 66 48 61 48 57 Z", color);
+  }
+  function keyhole(ctx, colors) {
+    stroke(ctx, "M32 39 V28 C32 10 64 10 64 28 V39", colors.structure, 6);
+    fill(ctx, "M28 37 H68 Q74 37 74 43 V79 H79 V86 H17 V79 H22 V43 Q22 37 28 37 Z", colors.accent);
+    ctx.save();
+    ctx.translate(-6.2,-20);
+    ctx.scale(1.13,1.13);
+    flame(ctx, colors.base);
+    ctx.restore();
+    stroke(ctx, "M34 77 H62", colors.base, 3.2);
+  }
+
+  for (const size of [16, 32, 128, 256, 512]) {
+    for (const scale of [1, 2]) {
+      const link = document.createElement("a");
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size * scale;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(canvas.width / 120, canvas.height / 120);
+      ctx.save();
+      ctx.shadowColor = ink + "46";
+      ctx.shadowBlur = 4 * canvas.width / 256;
+      ctx.shadowOffsetY = 2 * canvas.width / 256;
+      box(ctx, 9, 8, 102, 102, 24, colors.base);
+      ctx.restore();
+      ctx.beginPath();
+      ctx.roundRect(9.5, 8.5, 101, 101, 23.5);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "#F1F1F035";
+      ctx.stroke();
+      ctx.translate(20, 16);
+      ctx.scale(.83, .83);
+      keyhole(ctx, colors);
+      link.download = `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`;
+      link.href = canvas.toDataURL();
+      link.append(canvas, `${size} pt · ${scale}×`);
+      document.body.append(link);
+    }
+  }
+})();
+</script>
