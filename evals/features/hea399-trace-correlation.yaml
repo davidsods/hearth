@@ -1,0 +1,20 @@
+# Offline SQLite evidence for test_hea399_trace_verification. No network or model.
+# These are synthetic lookup inputs. Only the writer-redacted result enters SQLite.
+name: hea399-trace-correlation
+cases:
+  - name: lone-email-collision
+    requested: "Look up alice@example.com"
+    recorded: "Look up bob@example.com"
+    expected: unverified
+  - name: lone-code-collision
+    requested: "Explain code=404"
+    recorded: "Explain code=500"
+    expected: unverified
+  - name: lone-redaction-even-when-text-originally-agreed
+    requested: "Explain code=404"
+    recorded: "Explain code=404"
+    expected: unverified
+  - name: exact-ordinary-turn
+    requested: "Explain the blue notebook"
+    recorded: "Explain the blue notebook"
+    expected: verified

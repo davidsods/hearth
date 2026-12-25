@@ -725,7 +725,10 @@ def grade_attempt(
 ) -> list[str]:
     """Plain-language failures for one reply. Empty means the attempt passed."""
     failures: list[str] = []
-    if case.needs_trace and trace is None:
+    if trace is not None and trace.get("_unverified_redaction"):
+        failures.append("unverified: redacted trace has no exact turn correlation")
+        trace = None
+    elif case.needs_trace and trace is None:
         where = f" (looked in {traces_path})" if traces_path else ""
         failures.append(f"no HEA-77 trace for this turn{where}. Is HEARTH_TRACING on?")
     elif trace is not None:
@@ -1276,7 +1279,15 @@ def _sole_unused(rows: list[tuple[float, str]], used: set[str]) -> str | None:
 
 
 class SqliteTraceSource:
-    """Read-only lookup of HEA-77 turns by user message and send time."""
+    """Read-only candidate lookup. A redacted candidate is not proof of a turn."""
+
+    @staticmethod
+    def _candidate(trace: dict[str, Any] | None, *, redacted: bool) -> dict[str, Any] | None:
+        # HEA-399: a lone collision is indistinguishable from the requested row.
+        # Keep the diagnostic lookup, but never persist or grade this as an exact hit.
+        if trace is not None and redacted:
+            return {**trace, "_unverified_redaction": True}
+        return trace
 
     def __init__(
         self,
@@ -1356,7 +1367,9 @@ class SqliteTraceSource:
                 if voice_rows:
                     _, chosen = max(voice_rows, key=lambda row: row[0])
                     self._used.add(chosen)
-                    return store.full_trace(chosen)
+                    trace = store.full_trace(chosen)
+                    masked = bool(trace and _TRACE_REDACTION_PLACEHOLDER.search(trace.get("user_message") or ""))
+                    return self._candidate(trace, redacted=masked)
                 return None
             # HEA-265: without a chat_ref the word-based placeholder match cannot be
             # scoped to a chat, so it is disabled; redacted sends then need expect_send
@@ -1412,9 +1425,7 @@ class SqliteTraceSource:
             if exact_rows:
                 chosen = min(exact_rows)[1]
             elif redacted_rows:
-                # Pattern redaction can erase the difference between two messages
-                # (alice@ vs bob@, code=404 vs code=500). Accept a redacted row only
-                # when it is the single candidate in this chat and send window.
+                # A unique diagnostic candidate still lacks exact turn evidence.
                 chosen = _sole_unused(redacted_rows, self._used)
             matches: list[tuple[bool, float, str]] = []
             if chosen is not None:
@@ -1431,10 +1442,9 @@ class SqliteTraceSource:
                     )
             if not matches:
                 return None
-            # Exact text wins; redacted and placeholder rows count only when unambiguous.
-            _, _, chosen = min(matches)
+            redacted_only, _, chosen = min(matches)
             self._used.add(chosen)
-            return store.full_trace(chosen)
+            return self._candidate(store.full_trace(chosen), redacted=redacted_only)
         finally:
             store.close()
 
@@ -2272,7 +2282,7 @@ async def _one_attempt(
     trace_id = None
     model_time_s: float | None = None
     first_token_s: float | None = None
-    if isinstance(trace, dict):
+    if isinstance(trace, dict) and not trace.get("_unverified_redaction"):
         trace_id = str(trace.get("trace_id") or "") or None
         raw_model = trace.get("model")
         model = str(raw_model) if raw_model else None
