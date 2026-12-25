@@ -80,15 +80,17 @@ struct TelegramLinkStore {
 
     private func save(_ state: LinkState) throws {
         try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stateURL.path)
     }
 }
 
 struct TelegramConnection: View {
     static func enabled(in support: URL) -> Bool {
         let key = "HEARTH_NB_TELEGRAM_PAIRING"
-        return EnvConfigStore.statusEnvironment(
+        let value = EnvConfigStore.statusEnvironment(
             base: ProcessInfo.processInfo.environment, file: HearthPaths(support: support).envFile
-        ) { $0 == key }[key] == "1"
+        ) { $0 == key }[key]
+        return ["1", "true", "yes", "on"].contains(value?.lowercased())  // the same values the service accepts
     }
 
     let store: TelegramLinkStore
