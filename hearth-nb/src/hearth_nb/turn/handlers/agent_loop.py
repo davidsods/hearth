@@ -18,6 +18,7 @@ from hearth_nb.browser.evidence import TOOL_RESULTS_DIR, safe_tool_result_filena
 from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.explicit_web_search import ExplicitWebSearchRunner, required_web_search_query
+from hearth_nb.web_turn_hint import web_turn_hint
 from hearth_nb.prompts.loader import (
     compose_hearth_system_prompt,
     estimate_turn_prompt_tokens,
@@ -129,7 +130,9 @@ class AgentLoopHandler:
                 model_line = f"{model_line}\n\n{web_suffix}"
             messages.append({"role": "user", "content": model_line})
         else:
-            messages.append({"role": "user", "content": user_message_for_model})
+            hint = web_turn_hint(ctx.turn_route, ctx.user_text)
+            model_line = f"{user_message_for_model}\n\n{hint}" if hint else user_message_for_model
+            messages.append({"role": "user", "content": model_line})
         # Context budget uses estimate_turn_prompt_tokens (hearth_nb.prompts.loader). The
         # HEA-241 refactor briefly dropped that import from app.py while HearthOllamaProvider
         # still called it → NameError in nanobot → byte heuristic (~4459) vs ~1100 real tokens
