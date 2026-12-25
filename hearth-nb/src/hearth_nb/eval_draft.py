@@ -56,7 +56,7 @@ _TELEGRAM_PREVIEW_CHARS = 3000
 _READS_PAGE_FLAG = "HEARTH_NB_SEARCH_READS_PAGE_ENABLED"
 _HISTORY_FLAGS = ("HEARTH_NB_HISTORY_ENABLED", "HEARTH_NB_THREAD_HISTORY_ENABLED")
 _NAME_INTRO = re.compile(
-    r"\b((?:my name is|i am|i'm|this is))\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?",
+    r"\b((?:my name is|i am|i'm|this is))\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
     re.IGNORECASE,
 )
 _SAFE_ID = re.compile(r"[^a-f0-9]")
@@ -292,24 +292,42 @@ def build_draft(
     return draft
 
 
+def _introduced_names(texts: list[str]) -> list[str]:
+    """Capitalized names people introduced, longest first, with each part on its own."""
+    names = {
+        name
+        for text in texts
+        for match in _NAME_INTRO.finditer(text)
+        for name in (match.group(2), *match.group(2).split())
+        if all(word[0].isupper() for word in name.split())
+    }
+    return sorted(names, key=len, reverse=True)
+
+
 def _redact_draft(draft: CaptureDraft) -> None:
-    draft.prompt = redact_personal(draft.prompt)
-    draft.observed_reply = redact_personal(draft.observed_reply)
-    draft.preturns = [redact_personal(p) for p in draft.preturns]
-    draft.prior_turns = [
-        {"role": t["role"], "content": redact_personal(t["content"])} for t in draft.prior_turns
-    ]
+    names = _introduced_names([draft.prompt, *(t["content"] for t in draft.prior_turns)])
+
+    def clean(text: str) -> str:
+        # The name can come back anywhere, such as "Hello Mira" in the reply.
+        text = redact_personal(text)
+        for name in names:
+            text = re.sub(rf"\b{re.escape(name)}\b", "[name]", text, flags=re.IGNORECASE)
+        return text
+
+    draft.prompt = clean(draft.prompt)
+    draft.observed_reply = clean(draft.observed_reply)
+    draft.preturns = [clean(p) for p in draft.preturns]
+    draft.prior_turns = [{"role": t["role"], "content": clean(t["content"])} for t in draft.prior_turns]
     if draft.mock_reply:
-        draft.mock_reply = redact_personal(draft.mock_reply)
+        draft.mock_reply = clean(draft.mock_reply)
     if draft.preference_value:
-        draft.preference_value = redact_personal(draft.preference_value)
-    draft.observed_queries = [redact_personal(q) for q in draft.observed_queries]
-    draft.require_substrings = [redact_personal(s) for s in draft.require_substrings]
+        draft.preference_value = clean(draft.preference_value)
+    draft.observed_queries = [clean(q) for q in draft.observed_queries]
+    draft.require_substrings = [clean(s) for s in draft.require_substrings]
     for call in draft.tool_calls:
-        if isinstance(call.get("arguments"), str):
-            call["arguments"] = redact_personal(call["arguments"])
-        if isinstance(call.get("result"), str):
-            call["result"] = redact_personal(call["result"])
+        for key in ("arguments", "result"):
+            if isinstance(call.get(key), str):
+                call[key] = clean(call[key])
 
 
 def format_personal_preview(draft: CaptureDraft) -> str:

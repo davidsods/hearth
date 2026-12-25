@@ -107,7 +107,7 @@ def badreply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         {
             **{k: v for k, v in store.full_trace("a" * 32).items() if k not in ("spans", "events")},
             "trace_id": "e" * 32, "chat_ref": tracing.chat_ref(f"telegram:{OWNER}"),
-            "user_message": "My name is Mira Quill, email mira@example.com", "final_reply": "wrong",
+            "user_message": "My name is Mira Quill, email mira@example.com", "final_reply": "Hello Mira Quill. Thanks, Mira.",
         }
     )
     store.close()
