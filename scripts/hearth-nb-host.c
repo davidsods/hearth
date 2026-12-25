@@ -58,7 +58,8 @@ int main(int argc, char **argv) {
         // Maintenance loads the sealed Python without relying on install metadata.
         bool keychain = argc == 3 && !strcmp(argv[1], "keychain") &&
             (!strcmp(command, "list-items") || !strcmp(command, "purge-data-protection"));
-        if (argc != 2 && !(argc == 3 && (keychain || check || !strcmp(command, "doctor") || !strcmp(command, "status"))))
+        if (argc != 2 && !(argc == 3 && (keychain || check || !strcmp(command, "doctor") ||
+                                        !strcmp(command, "status") || !strcmp(command, "index-clear"))))
             return fail("expected a release runtime directory or keychain maintenance command");
         char image[PATH_MAX], resolved[PATH_MAX];
         uint32_t size = sizeof(image);

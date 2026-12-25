@@ -196,8 +196,14 @@ private struct WorkspaceConnections: View {
     @State private var outcomes: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var catalog = (calendars: [ConnectionScopes.Calendar](), mailboxes: [ConnectionScopes.Mailbox]())
     @State private var error: String?
-    @State private var enforced = false
+    @State private var scopeDatabase: String?
     @State private var choosingFolders = false
+    @State private var confirmedIndexDatabase: String?
+    @State private var confirmingIndexClear = false
+    @State private var clearingIndex = false
+    @State private var indexClearStatus: String?
+
+    private var enforced: Bool { scopeDatabase != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -221,7 +227,7 @@ private struct WorkspaceConnections: View {
         }
         .task {
             while !Task.isCancelled {
-                enforced = await DaemonManager.shared.connectionScopeDatabase() != nil
+                scopeDatabase = await DaemonManager.shared.connectionScopeDatabase()
                 try? await Task.sleep(for: .seconds(3))
             }
         }
@@ -233,6 +239,17 @@ private struct WorkspaceConnections: View {
             let folders = urls.compactMap(ConnectionScopes.Folder.init)
             guard folders.count == urls.count else { error = "A selected folder is unavailable."; return }
             save { $0.folders = folders }
+        }
+        .onChange(of: scopeDatabase) { _, _ in
+            confirmingIndexClear = false
+            indexClearStatus = nil
+        }
+        .alert("Clear Hearth’s local index?", isPresented: $confirmingIndexClear, presenting: confirmedIndexDatabase) { database in
+            Button("Cancel", role: .cancel) { }
+                .keyboardShortcut(.defaultAction)
+            Button("Clear Local Index", role: .destructive) { clearIndex(confirmedDatabase: database) }
+        } message: { _ in
+            Text("This removes Hearth’s folder index entries and cached file contents on this Mac. Your original files, mail, calendar events, drafts, and connection choices stay in place.")
         }
     }
     @ViewBuilder private var controls: some View {
@@ -249,6 +266,28 @@ private struct WorkspaceConnections: View {
         if outcomes[.notifications] == .denied { Link("Notifications Access Denied", destination: FirstLaunchConnection.notifications.settingsURL) }
         Text("Updates stay in chat. macOS controls notification delivery and previews.")
         if let error { Text(error).foregroundStyle(.red) }
+        Divider()
+        Text("Local Index").font(.headline).accessibilityAddTraits(.isHeader)
+        Text("Hearth uses this index for local file search. Disconnecting stops future reads and keeps the index.")
+        Button(clearingIndex ? "Clearing local index…" : "Clear Local Index") {
+            confirmedIndexDatabase = scopeDatabase
+            confirmingIndexClear = true
+        }
+        .disabled(clearingIndex)
+        if let indexClearStatus { Text(indexClearStatus) }
+    }
+
+    private func clearIndex(confirmedDatabase: String) {
+        guard scopeDatabase == confirmedDatabase, !clearingIndex else { return }
+        clearingIndex = true
+        indexClearStatus = nil
+        Task {
+            let result = try? await DaemonManager.shared.clearLocalIndex(confirmedDatabase: confirmedDatabase)
+            clearingIndex = false
+            if scopeDatabase == confirmedDatabase {
+                indexClearStatus = result ?? "Hearth couldn’t clear its local index. Check Connections and try again."
+            }
+        }
     }
     private func picker<T: Hashable>(_ source: FirstLaunchConnection, _ key: WritableKeyPath<ConnectionScopes, T?>, _ choices: [T], label: @escaping (T) -> String) -> some View {
         let selected = scopes[keyPath: key]
