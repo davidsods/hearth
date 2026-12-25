@@ -70,6 +70,7 @@ _TABLES_BY_MIGRATION: tuple[frozenset[str], ...] = (
     _M0009_TABLES,
     _M0010_TABLES,
     frozenset(),  # m0011 adds columns to existing tables.
+    frozenset(),  # m0012 adds columns to scheduled_jobs.
 )
 _BACKUP_NAME_RE = re.compile(r"^hearth-(\d{8}T\d{6}Z(?:-\d{2})?)\.db$")
 _MIGRATION_BACKUP_NAME_RE = re.compile(r"^hearth-migration-(\d{8}T\d{6}Z(?:-\d{2})?)\.db$")

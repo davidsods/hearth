@@ -9,11 +9,13 @@ from typing import Any
 from nanobot.agent.tools.base import Tool
 
 from hearth_nb.scheduled_tasks.guard import (
+    READ_ONLY_TOOLS,
     ScheduledRunGate,
     build_scheduled_registry,
     preflight_refusal,
     scheduled_run,
 )
+from hearth_nb.scheduled_tasks.schedule import UNSAFE_REQUEST
 from hearth_nb.scheduled_tasks.store import ScheduledJob
 
 
@@ -30,13 +32,16 @@ async def run_scheduled_request(
     tool_pool: Iterable[Tool],
     approval_gate: Any,
 ) -> ScheduledRunResult:
+    if not job.has_safe_text():
+        return ScheduledRunResult(UNSAFE_REQUEST, False)
     refusal = preflight_refusal(job.request_text)
     if refusal is not None:
         return ScheduledRunResult(refusal, False)
     from hearth_nb.app import chat
 
     gate = ScheduledRunGate(approval_gate)
-    registry = build_scheduled_registry(tool_pool, gate, job.chat_id)
+    pool = (tool for tool in tool_pool if tool.name in READ_ONLY_TOOLS) if job.read_only else tool_pool
+    registry = build_scheduled_registry(pool, gate, job.chat_id)
     with scheduled_run():
         reply = await chat(
             job.request_text,

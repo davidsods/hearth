@@ -17,15 +17,13 @@ class ScheduledTasksHandler:
         return scheduled_turn_should_run(ctx.user_text)
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
-        from hearth_nb.egress_policy import to_thread_with_context
-
-        reply = await to_thread_with_context(
-            handle_scheduled_task_turn,
+        reply = await handle_scheduled_task_turn(
             ctx.user_text,
             chat_id=ctx.chat_id,
             data_dir=ctx.settings.data_dir,
             approval_gate=ctx.approval_gate,
             user_id=ctx.user_id,
+            settings=ctx.settings,
         )
         if reply is None:
             return None

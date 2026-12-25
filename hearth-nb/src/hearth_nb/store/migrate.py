@@ -21,6 +21,7 @@ from hearth_nb.store.migrations.m0008_file_organize import upgrade as _migrate_8
 from hearth_nb.store.migrations.m0009_scheduled_jobs import upgrade as _migrate_9
 from hearth_nb.store.migrations.m0010_reminder_recurrence import upgrade as _migrate_10
 from hearth_nb.store.migrations.m0011_list_deadlines import upgrade as _migrate_11
+from hearth_nb.store.migrations.m0012_routines import upgrade as _migrate_12
 
 MigrationFn = Callable[[sqlite3.Connection], None]
 
@@ -38,6 +39,7 @@ _MIGRATIONS_BY_VERSION: dict[int, MigrationFn] = {
     9: _migrate_9,
     10: _migrate_10,
     11: _migrate_11,
+    12: _migrate_12,
 }
 
 CURRENT_SCHEMA_VERSION: int = max(_MIGRATIONS_BY_VERSION)

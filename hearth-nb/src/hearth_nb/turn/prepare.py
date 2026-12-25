@@ -89,6 +89,7 @@ async def prepare_turn_context(
             or nb_calendar_write_enabled()
             or persisted_approvals_enabled()
             or nb_send_enabled()
+            or flag_env_value("HEARTH_NB_SCHEDULED_TASKS_ENABLED")
             or nb_browser_actions_enabled()
             or flag_env_value(NOTES_WRITE_FLAG) or bound_id is not None
         ):

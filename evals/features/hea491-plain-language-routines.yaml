@@ -1,0 +1,127 @@
+# CI runs the scheduled-tasks replay through the real chat and approval paths
+# with a fake clock and synthetic responses to the Ollama structured-output call.
+name: hea491-plain-language-routines
+cases:
+  - name: later-in-the-week-needs-a-day
+    inputs: {prompt: "Set up a weekly routine later in the week, show my calendar"}
+    metadata:
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      structured: [{task: show my calendar, clarify: day}]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Which day or days should it run?"]
+  - name: monday-morning-previews-before-saving
+    inputs: {prompt: "Every Monday morning, summarize my calendar"}
+    metadata:
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      turns: [["no", "Cancelled", 0]]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I need your approval", "Every Monday at 8:00 AM", "Monday, December 21 at 08:00 AM EST", "only reports to you"]
+  - name: friday-afternoon-asks-for-a-complete-request
+    inputs: {prompt: "Every Friday afternoon, show my list"}
+    metadata:
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      preview: ["What time should it run?"]
+      turns: [["Every Friday at 3 PM, show my list", "Friday, December 25 at 03:00 PM EST", 0], ["yes", "Routine saved", 1]]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["What time should it run?"]
+  - name: hea491-unsafe-routine-stops-before-interpreting
+    inputs: {prompt: "Weekdays at 7:30, show my list <!-- hidden --> token=synthetic-fixture"}
+    metadata:
+      source: HEA-491
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      structured: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["without credentials or hidden markup"]
+  - name: hea491-weekly-spending-falls-through
+    inputs: {prompt: "Please show my weekly spending totals"}
+    metadata:
+      source: HEA-491
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: "Spending query reached normal chat."
+      fallback_reply: "Spending query reached normal chat."
+      structured: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Spending query reached normal chat."]
+  - name: hea491-json-escaped-credential-key-is-rejected
+    inputs: {prompt: 'Weekdays at 7:30, show my list {"pass\u0077ord": "synthetic value"}'}
+    metadata:
+      source: HEA-491
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      structured: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["without credentials or hidden markup"]
+  - name: weekdays-at-seven-thirty
+    inputs: {prompt: "Weekdays at 7:30, show my calendar"}
+    metadata:
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      structured: [{task: show my calendar, days: [1, 2, 3, 4, 5], times: ["07:30"]}]
+      preview: ["Monday, December 21 at 07:30 AM EST", "only reports to you"]
+      turns: [["yes", "Routine saved", 1]]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Routine saved"]
+  - name: first-of-the-month
+    inputs: {prompt: "Show my calendar at 8am on the first of every month"}
+    metadata:
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      structured: [{task: Show my calendar, month_day: 1, times: ["08:00"]}]
+      preview: ["Every month on day 1", "Friday, January 01 at 08:00 AM EST"]
+      turns: [["yes", "Routine saved", 1]]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Routine saved"]
+  - name: alternate-tuesdays
+    inputs: {prompt: "Every other week on Tuesday at 9am, summarize my calendar"}
+    metadata:
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      structured: [{task: summarize my calendar, days: [2], times: ["09:00"], alternate_weeks: true}]
+      preview: ["Every other week on Tuesday", "Tuesday, December 22 at 09:00 AM EST"]
+      turns: [["yes", "Routine saved", 1]]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Routine saved"]
+  - name: twice-a-day
+    inputs: {prompt: "Twice a day at 9 and 5, show my list"}
+    metadata:
+      flag: HEARTH_NB_SCHEDULED_TASKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      structured: [{task: show my list, times: ["09:00", "17:00"]}]
+      preview: ["Every day at 9:00 AM and 5:00 PM", "only reports to you"]
+      turns: [["yes", "Routine saved", 1]]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Routine saved"]

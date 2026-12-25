@@ -73,6 +73,9 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             from hearth_nb.tools.registry import wrap_tool
 
             wrap_tool(SendOutboundMessageTool(), gate=gate, chat_id="")
+        if gate._organize_store is not None:
+            from hearth_nb.scheduled_tasks.routines import register_routine_executor
+            register_routine_executor(gate, settings.data_dir)
         if gate._persisted:
             from hearth_nb.watch.scheduled import register_scheduled_watch_executor
 

@@ -68,7 +68,7 @@ class ScheduledTaskService:
             for job, slot_ms in self._store.due(int(self._clock() * 1000)):
                 if self._chat_allowed is not None and not self._chat_allowed(job.chat_id):
                     continue
-                if not self._store.claim_slot(job.id, slot_ms):
+                if not self._store.claim_slot(job.id, slot_ms, version=job.updated_ms):
                     continue
                 async with foreground(self._data_dir):
                     await self._fire(job)

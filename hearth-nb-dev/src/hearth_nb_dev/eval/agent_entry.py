@@ -29,6 +29,7 @@ from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupport
 
 from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
+from hearth_nb_dev.eval.scheduled_tasks_fixture import use_scheduled_tasks_eval_fixture
 
 if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
@@ -237,6 +238,7 @@ async def run_nb_full_agent_turn(
             enable_eval_file_search(runtime),
             doc_env,
             use_research_eval_fixture(research_fixture) as fixture,
+            use_scheduled_tasks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as scheduled_tasks_fixture,
         ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
@@ -363,6 +365,8 @@ async def run_nb_full_agent_turn(
                 )
             with _eval_preferences(nb_settings.data_dir, meta.get("nb_eval_preferences", {})):
                 reply = await asyncio.wait_for(turn_call, timeout=case_timeout_sec)
+                if scheduled_tasks_fixture:
+                    initial_pending = await scheduled_tasks_fixture(nb_settings, gate, chat_id, reply)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"
@@ -400,7 +404,7 @@ async def run_nb_full_agent_turn(
         trace_id = str(getattr(trace_ctx, "trace_id", "") or "")
     pending = False
     try:
-        pending = gate.has_pending(chat_id)
+        pending = initial_pending if scheduled_tasks_fixture else gate.has_pending(chat_id)
     except Exception:
         pending = False
     out = HearthEvalOutput(

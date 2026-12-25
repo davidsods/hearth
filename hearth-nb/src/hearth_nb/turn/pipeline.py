@@ -22,6 +22,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "capabilities_help",
         "permission_check",
         "greeting",
+        "scheduled_tasks",
         "watch_early",
         "orders_early",
         "meal_early",
@@ -124,6 +125,9 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         await bind_trace_hooks(ctx)
         if searched:
             ctx.tracing_hook.record_deterministic_tool("search_local_files", status="ok")
+
+        if (early := await _run_matched_handler(ctx, by_name["scheduled_tasks"])) is not None:
+            return early
 
         if (early := await _run_matched_handler(ctx, by_name["orders_early"])) is not None:
             return early
