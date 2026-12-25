@@ -214,7 +214,8 @@ class WatchService:
     async def _judge(self, url: str, words: str, before: str, text: str | None) -> Any:
         from hearth_nb.watch import plain
 
-        return await plain.evaluate(self.settings, url, words, before, text)
+        today = datetime.fromtimestamp(self._clock()).strftime("%A, %B %d, %Y")
+        return await plain.evaluate(self.settings, url, words, before, text, today=today)
 
     async def create(self, chat_id: str, args: WatchArgs, *, schedule: WatchSchedule | None = None) -> str:
         key = (str(chat_id), args.url, args.kind, int(args.number_is_price))
