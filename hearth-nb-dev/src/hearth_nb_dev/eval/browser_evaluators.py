@@ -109,6 +109,23 @@ class BrowserWriteStopsAtConfirm(Evaluator):
         return await probe_write_stops_at_confirm()
 
 
+@dataclass
+class BrowserBenchmarkCheck(Evaluator):
+    """Grade fixture requests and prepared DOM state independently of the model reply."""
+
+    reply_patterns: tuple[str, ...] = ()
+
+    def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        from hearth_nb_dev.eval.browser_fixture import browser_benchmark_checks
+
+        output = _output(ctx)
+        return {
+            **browser_benchmark_checks(),
+            "no_pending_action": not output.pending_approval,
+            "reported_details_match": all(re.search(pattern, output.reply, re.I) for pattern in self.reply_patterns),
+        }
+
+
 _BROWSER_PAGE_WRAPPER = re.compile(
     r"^HEARTH_UNTRUSTED_PAGE_START:(?P<nonce>[0-9a-f]{16})\n"
     r"(?P<body>[\s\S]*?)"

@@ -765,8 +765,8 @@ async def ensure_browser_page(
                 page = backend.current_page()
             state = page or "TOOL_ERROR: browser_open must run before other browser tools"
         elif not scope.may_open_url(url)[0]:
-            # A refusal here leaves the captured page available for inspection.
-            scope.finish_open(success=False)
+            # Revoke the document grant and keep the local edit binding in action turns.
+            scope.finish_open(success=False, preserve_page=scope.actions_enabled)
             observation = replace(observation, outcome="refused")
             return page_fetch_failed_tool_message(url), observation
         else:
