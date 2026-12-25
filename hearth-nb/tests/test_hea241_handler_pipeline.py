@@ -74,6 +74,7 @@ def test_handler_order_pinned() -> None:
         "routine_manager",
         "quiet_hours",
         "scheduled_tasks",
+        "event_triggers",
         "watch_early",
         "orders_early",
         "meal_early",
@@ -137,6 +138,14 @@ async def _exercise_handler(
     if handler_name == "routine_manager":
         monkeypatch.setenv("HEARTH_NB_ROUTINE_MANAGER_ENABLED", "1")
         ctx.user_text = "What are you watching for me?"
+    if handler_name == "event_triggers":
+        async def structured(*args, model_cls, **kwargs):
+            return model_cls(kind="mail", sender="", topic="", minutes=0, folder="")
+
+        monkeypatch.setenv("HEARTH_NB_EVENT_TRIGGERS_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "false")
+        monkeypatch.setattr("hearth_nb.research_ollama.ollama_json_chat", structured)
+        ctx.user_text = "Let me know when I get new mail"
     if handler_name == "quiet_hours":
         monkeypatch.setenv("HEARTH_NB_QUIET_HOURS_ENABLED", "1")
         ctx.user_text = "What are my quiet hours?"

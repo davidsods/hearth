@@ -10,6 +10,7 @@ from hearth_nb.turn.handlers.directions import DirectionsHandler
 from hearth_nb.turn.handlers.apple_reminders import AppleRemindersEarlyHandler
 from hearth_nb.turn.handlers.shortcuts import ShortcutsRunHandler
 from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
+from hearth_nb.turn.handlers.event_triggers import EventTriggersHandler
 from hearth_nb.turn.handlers.everyday import EverydayHandler
 from hearth_nb.turn.handlers.google_connect import GoogleConnectHandler
 from hearth_nb.turn.handlers.google_mail import GoogleMailHandler
@@ -53,6 +54,7 @@ _HANDLERS: tuple[Handler, ...] = (
     RoutineManagerHandler(),
     QuietHoursHandler(),
     ScheduledTasksHandler(),
+    EventTriggersHandler(),
     WatchHandler(),
     OrdersHandler(),
     MealHandler(),
