@@ -42,6 +42,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_IDLE_BACKGROUND_ENABLED` | off | HEA-501 |  |
 | `HEARTH_NB_IMPORTANT_DATES_ENABLED` | off | HEA-234 |  |
 | `HEARTH_NB_KEYCHAIN_DATA_PROTECTION` | off | HEA-353 |  |
+| `HEARTH_NB_KNOWLEDGE_CRAWL_ENABLED` | off | HEA-502 |  |
 | `HEARTH_NB_LISTS_ENABLED` | on | HEA-220 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_LIST_DEADLINES_ENABLED` | off | HEA-439 |  |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |

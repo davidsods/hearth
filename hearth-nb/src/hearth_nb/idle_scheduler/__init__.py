@@ -8,7 +8,7 @@ import logging
 import os
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import wraps
 from pathlib import Path
@@ -50,6 +50,8 @@ class IdleScheduler:
         self.ready_at = clock() + cooldown
         self.pending = False
         self.step: asyncio.Task[None] | None = None
+        self.recurring_job: Callable[[], Awaitable[None]] | None = None
+        self.recurring_at = self.ready_at
 
     def submit(self, job_id: str, prompts: tuple[str, ...]) -> bool:
         """Register a stable job ID and up to eight short, tool-free inference steps."""
@@ -98,8 +100,20 @@ class IdleScheduler:
             "SELECT id, prompts, step FROM idle_jobs "
             "WHERE step < json_array_length(prompts) ORDER BY rowid LIMIT 1"
         ).fetchone()
-        if job is not None and not await asyncio.to_thread(self.power) and self.eligible():
-            self.step = asyncio.create_task(self._run_step(*job))
+        recurring = self.recurring_job if self.clock() >= self.recurring_at else None
+        if (job is not None or recurring is not None) and not await asyncio.to_thread(self.power) and self.eligible():
+            if recurring is not None:
+                # Give periodic reads a turn even if an Ollama step keeps retrying.
+                self.recurring_at = self.clock() + 30
+                self.step = asyncio.create_task(self._run_recurring(recurring))
+            elif job is not None:
+                self.step = asyncio.create_task(self._run_step(*job))
+
+    async def _run_recurring(self, job: Callable[[], Awaitable[None]]) -> None:
+        try:
+            await job()
+        except (OSError, TimeoutError, ValueError, sqlite3.Error) as exc:
+            _LOG.warning("Recurring background step will retry: %s", type(exc).__name__)
 
     async def _run_step(self, job_id: str, prompts: str, step: int) -> None:
         try:
@@ -147,8 +161,11 @@ async def serve(settings):
     lane = None
     try:
         if is_flag_enabled(FLAG):
+            from hearth_nb.memory.knowledge_crawl import register
+
             raw = os.environ.get("HEARTH_NB_IDLE_BACKGROUND_COOLDOWN_SECONDS", "120")
             lane = IdleScheduler(settings, cooldown=int(raw) if raw.isdecimal() else 120)
+            register(lane)
     except (OSError, sqlite3.Error) as exc:
         _LOG.warning("Background thinking could not start: %s", type(exc).__name__)
     if lane is None:

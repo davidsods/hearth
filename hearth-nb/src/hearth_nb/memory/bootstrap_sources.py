@@ -9,6 +9,7 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from hearth_nb import calendar_read
+from hearth_nb.contacts.runtime import read_me_relations
 from hearth_nb.file_read_turn import _opened_path
 from hearth_nb.flags import flag_env_value
 from hearth_nb.permission_check import probe_permissions
@@ -70,12 +71,9 @@ def _read(source: str, cutoff: datetime, now: datetime, roots: str) -> list[str]
         return None if result.permission != "granted" else [
             f"{e.title[:200]} ({e.start_local:%A %H:%M}) {', '.join(e.attendees[:5])[:150]}" for e in result.events[:LIMIT]]
     if source == "Contacts":
-        import Contacts
-        store = Contacts.CNContactStore.alloc().init()
-        me, error = store.unifiedMeContactWithKeysToFetch_error_([Contacts.CNContactRelationsKey], None)
-        if me is None:
-            return None if error is not None else []
-        return [f"{rel.value().name()} is your {rel.label().strip('_$!<>')}" for rel in islice(me.relations(), LIMIT)]
+        relations = read_me_relations()
+        return None if relations is None else [
+            f"{rel.value().name()} is your {rel.label().strip('_$!<>')}" for rel in islice(relations, LIMIT)]
     if source == "Apple Notes":
         result = scan_apple_notes("", limit=LIMIT, modified_since=cutoff.isoformat())
         return None if "error" in result else [f"{row['title'][:150]}\n{row['snippet'][:400]}" for row in result["rows"][:LIMIT]]

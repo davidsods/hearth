@@ -130,6 +130,17 @@ def nb_contacts_enabled() -> bool:
     return flag_env_value(HEARTH_NB_CONTACTS_ENABLED_ENV)
 
 
+def read_me_relations():
+    """Read only the Me card's relationships. Callers must check authorization first."""
+    import Contacts
+
+    store = Contacts.CNContactStore.alloc().init()
+    me, error = store.unifiedMeContactWithKeysToFetch_error_([Contacts.CNContactRelationsKey], None)
+    if error is not None:
+        return None
+    return me.contactRelations() if me is not None else ()
+
+
 def normalize_contact_query(text: str) -> str:
     return " ".join(text.strip().split())
 

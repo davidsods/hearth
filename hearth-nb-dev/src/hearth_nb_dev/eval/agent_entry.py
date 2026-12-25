@@ -268,6 +268,10 @@ async def run_nb_full_agent_turn(
                     image_block=render_image_text_message(excerpt=photo_text, telegram_message_id="1"),
                 )
             _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
+            if crawl_fixture := meta.get("knowledge_crawl_eval"):
+                from hearth_nb_dev.eval.knowledge_crawl_fixture import run_knowledge_crawl_fixture
+
+                await run_knowledge_crawl_fixture(nb_settings, crawl_fixture)
             if legacy_list_undo := meta.get("legacy_list_undo_fixture"):
                 from hearth_nb.action_journal import journal_store
                 from hearth_nb.lists.runtime import get_lists_store

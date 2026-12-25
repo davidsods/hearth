@@ -18,10 +18,16 @@ def control_intent(text: str) -> str | None:
     words = words[:-1] if words[-1:] == ["please"] else words
     if words[:2] in (["can", "you"], ["could", "you"], ["would", "you"]):
         words = words[2:]
-    if not {"background", "idle"}.intersection(words):
+    topics = {"background", "idle"}
+    activities = {"background", "idle", "thinking", "working", "work", "in", "the", "your", "again", "jobs"}
+    from hearth_nb.memory.knowledge_crawl import FLAG as CRAWL_FLAG
+
+    if is_flag_enabled(CRAWL_FLAG):
+        topics.add("crawl")
+        activities.update({"learning", "knowledge", "crawl", "my"})
+    if not topics.intersection(words):
         return None
     verb, *topic = words
-    activities = {"background", "idle", "thinking", "working", "work", "in", "the", "your", "again", "jobs"}
     if verb in {"is", "are", "status", "what's"} and set(topic) <= (
         activities | {"hearth", "you", "doing", "anything", "currently", "of", "on", "my", "paused", "running"}
     ):
