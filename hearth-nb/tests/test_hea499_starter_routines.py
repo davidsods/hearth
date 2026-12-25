@@ -192,7 +192,7 @@ def test_saved_items_match_what_was_shown(env) -> None:
     found, _ = saved(env)
     assert found == ['Brief you 20 minutes before each meeting about "Budget sync"', "Tell you about new mail from Maya Lin",
                      "Tell you about new mail from Sam Chen"]
-    daily, weekly = open_store(env.data).list_for_chat("42")
+    weekly, daily = sorted(open_store(env.data).list_for_chat("42"), key=lambda job: job.schedule_text)  # "Every Monday", "Every day"
     assert daily.read_only and weekly.read_only and daily.tz == TZ.key
     after = START + timedelta(minutes=1)
     assert slot_time(daily.cron_expr, after, forward=True) == START.replace(hour=8) + timedelta(days=1)

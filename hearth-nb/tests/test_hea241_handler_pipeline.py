@@ -140,7 +140,7 @@ async def _exercise_handler(
     if handler_name == "starter_routines":
         monkeypatch.setenv("HEARTH_NB_STARTER_ROUTINES_ENABLED", "1")
         monkeypatch.setattr("hearth_nb.memory.bootstrap._is_chat_text", lambda text: True)
-        ctx.user_text = "Suggest some routines"
+        ctx.user_text, ctx.trace_channel = "Suggest some routines", "hearth-nb"
     if handler_name == "routine_manager":
         monkeypatch.setenv("HEARTH_NB_ROUTINE_MANAGER_ENABLED", "1")
         ctx.user_text = "What are you watching for me?"

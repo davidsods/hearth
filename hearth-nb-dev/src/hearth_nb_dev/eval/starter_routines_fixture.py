@@ -61,7 +61,7 @@ def use_starter_routines_eval_fixture(metadata, work_dir):
 
     def saved(settings, chat_id):
         kept = [t.describe() for t in triggers.TriggerStore(settings.data_dir).list(chat_id)]
-        return kept + [f"{job.schedule_text}: {job.request_text}" for job in open_store(settings.data_dir).list_for_chat(chat_id)]
+        return kept + sorted(f"{job.schedule_text}: {job.request_text}" for job in open_store(settings.data_dir).list_for_chat(chat_id))
 
     async def seed(settings, chat_id):
         """Repeats share one data folder."""
@@ -90,7 +90,7 @@ def use_starter_routines_eval_fixture(metadata, work_dir):
 
     env = {"HEARTH_DATA_DIR": str(data_dir), "HEARTH_USER_TIMEZONE": START.tzinfo.key}
     env |= {f"HEARTH_NB_{name}_ENABLED": "1" for name in ("MAIL_READ", "CALENDAR_READ", "ORDERS_RETURNS", "ROUTINE_MANAGER")}
-    env |= {f"HEARTH_NB_{name}_ENABLED": "0" if name in script.get("off", ()) else "1" for name in ("EVENT_TRIGGERS", "SCHEDULED_TASKS")}
+    env |= {f"HEARTH_NB_{name}_ENABLED": "0" if name in script.get("disabled", ()) else "1" for name in ("EVENT_TRIGGERS", "SCHEDULED_TASKS")}
     mail.set_mail_backend_for_tests(inbox)
     calendar_read.set_calendar_backend_for_tests(synthetic_calendar())
     probe.set_permission_probe_backend_for_tests(probe.FakePermissionProbeBackend({"calendars": "granted", "automation_mail": "granted"}))
