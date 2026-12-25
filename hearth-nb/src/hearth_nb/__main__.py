@@ -121,6 +121,15 @@ def main() -> None:
         else:
             print("Local index already clear. Nothing remained to remove.")
         raise SystemExit(0)
+    if command == "mac-check":
+        from hearth_nb import mac_checks
+        from hearth_nb.egress import maybe_install_egress_hooks
+
+        if not mac_checks.enabled():
+            raise SystemExit("Checks are off.")
+        maybe_install_egress_hooks()
+        print(mac_checks.run_cli(sys.stdin.read()))
+        raise SystemExit(0)
     if command in {"index-folder", "search-my-files", "forget-folder"}:
         from hearth_nb.flags import is_flag_enabled
 

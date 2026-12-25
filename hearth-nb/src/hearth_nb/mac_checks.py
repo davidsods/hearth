@@ -1,0 +1,325 @@
+"""The early-meeting check a Mac chat can turn on: "a heads-up the night before if I start before 9" (HEA-509).
+
+The Mac app calls ``handle`` through ``python -m hearth_nb mac-check``. The background service calls ``tick``.
+The local model only reads what the user asked for. Code writes the review card, keeps the check off until the
+user approves it, reads the one calendar chosen in Connections, compares times and writes the update.
+Both sides share ``hearth.db``; the app shows ``mac-checks.json``, which holds every check and update.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from dataclasses import asdict, dataclass, replace
+from datetime import date, datetime, time as clock_time, timedelta
+from pathlib import Path
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from hearth_nb import calendar_read, connection_scopes, research_ollama
+from hearth_nb.flags import flag_env_value
+from hearth_nb.reminders.runtime import default_user_timezone
+from hearth_nb.scheduled_tasks.schedule import _clock
+from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.store.db import get_hearth_db
+
+logger = logging.getLogger(__name__)
+
+FLAG = "HEARTH_NB_MAC_CHECKS_ENABLED"
+SNAPSHOT = "mac-checks.json"
+_TICK_S = 30
+_RETRY_S = 300
+_KEEP_UPDATES_S = 30 * 86_400
+_DEFAULT_AT = "19:00"
+_MAX_TEXT = 2000
+_YES = {"yes", "yes please", "ok", "okay", "sure", "turn it on", "turn on", "yes turn it on"}
+_NO = {"no", "no thanks", "leave it off", "not now", "cancel"}
+_CHOOSE_CALENDAR = "Choose a calendar for Hearth in Connections, then ask me again. Nothing is turned on yet."
+_CALENDAR_CHANGED = "The calendar chosen in Connections changed. Resume this check to use the new one."
+_TIME = r"^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?$"
+clock = time.time
+
+
+class _Request(BaseModel):
+    """Every field is required: qwen4 leaves out fields that have a default."""
+
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["create", "change", "pause", "resume", "remove", "none"]
+    check_time: str = Field(pattern=_TIME)
+    meeting_before: str = Field(pattern=_TIME)
+
+
+@dataclass(frozen=True)
+class Check:
+    """One per chat. ``next_day`` is the local date of the next look at tomorrow's calendar."""
+
+    chat: str
+    state: Literal["proposed", "on", "paused"]
+    at: str
+    before: str
+    calendar_id: str
+    calendar: str
+    next_day: str = ""
+    done_day: str = ""
+    retry_at: float = 0
+    note: str = ""
+
+
+def enabled() -> bool:
+    return flag_env_value(FLAG)
+
+
+def local_zone() -> ZoneInfo:
+    """The Mac's own time zone, read again each time so the check follows the user when they travel."""
+    try:
+        return ZoneInfo(os.path.realpath("/etc/localtime").split("/zoneinfo/", 1)[1])
+    except (IndexError, OSError, ValueError):
+        return ZoneInfo(default_user_timezone())
+
+
+def _spoken(at: str) -> str:
+    return _clock(*map(int, at.split(":")))
+
+
+def _slot(day: date, at: str, zone: ZoneInfo) -> datetime:
+    return datetime.combine(day, clock_time.fromisoformat(at), zone)
+
+
+def _scheduled(check: Check, now: datetime) -> Check:
+    """Never a day that was already handled, so editing or resuming cannot send a second update."""
+    day = now.date() + timedelta(days=now.timestamp() >= _slot(now.date(), check.at, now.tzinfo).timestamp())
+    if check.done_day:
+        day = max(day, date.fromisoformat(check.done_day) + timedelta(days=1))
+    return replace(check, next_day=day.isoformat(), retry_at=0, note="")
+
+
+def _next_line(check: Check, now: datetime) -> str:
+    day = date.fromisoformat(check.next_day)
+    when = {0: "today", 1: "tomorrow"}.get((day - now.date()).days, f"{day:%A, %B} {day.day}")
+    return f"{when} at {_spoken(check.at)}"
+
+
+def _rule(check: Check) -> str:
+    return f"I'll look at {check.calendar} every day at {_spoken(check.at)} and tell you here if your first meeting the next day starts before {_spoken(check.before)}."
+
+
+class CheckStore:
+    def __init__(self, data_dir: Path) -> None:
+        self._path = Path(data_dir) / SNAPSHOT
+        self._db = get_hearth_db(data_dir)
+        # Created on first use, so flag off leaves hearth.db untouched.
+        for sql in ("mac_checks (chat TEXT PRIMARY KEY, body TEXT NOT NULL)",
+                    "mac_check_updates (chat TEXT NOT NULL, day TEXT NOT NULL, text TEXT NOT NULL, created_s REAL NOT NULL, PRIMARY KEY (chat, day))"):
+            self._write(f"CREATE TABLE IF NOT EXISTS {sql}")
+
+    def _write(self, sql: str, args: tuple = ()) -> int:
+        with self._db.lock, self._db.conn as conn:
+            return conn.execute(sql, args).rowcount
+
+    def _rows(self, sql: str, args: tuple = ()) -> list:
+        with self._db.lock:
+            return self._db.conn.execute(sql, args).fetchall()
+
+    def get(self, chat: str) -> Check | None:
+        rows = self._rows("SELECT body FROM mac_checks WHERE chat=?", (chat,))
+        return Check(**json.loads(rows[0]["body"])) if rows else None
+
+    def all(self) -> list[Check]:
+        return [Check(**json.loads(row["body"])) for row in self._rows("SELECT body FROM mac_checks ORDER BY chat")]
+
+    def save(self, check: Check) -> None:
+        self._write("INSERT OR REPLACE INTO mac_checks VALUES (?,?)", (check.chat, json.dumps(asdict(check))))
+
+    def remove(self, chat: str) -> None:
+        self._write("DELETE FROM mac_checks WHERE chat=?", (chat,))
+
+    def finish(self, before: Check, after: Check, text: str, now_s: float) -> None:
+        """Store the result and the day's one update together, unless the user changed the check meanwhile."""
+        with self._db.lock, self._db.conn as conn:
+            changed = conn.execute("UPDATE mac_checks SET body=? WHERE chat=? AND body=?",
+                                   (json.dumps(asdict(after)), before.chat, json.dumps(asdict(before)))).rowcount
+            if changed and text:
+                conn.execute("INSERT OR IGNORE INTO mac_check_updates VALUES (?,?,?,?)", (before.chat, before.next_day, text, now_s))
+
+    def publish(self, now: datetime) -> None:
+        """Write what the app shows. A reader sees the old file or the new one, never half of one."""
+        self._write("DELETE FROM mac_check_updates WHERE created_s<?", (now.timestamp() - _KEEP_UPDATES_S,))
+        checks = [{"chat": c.chat, "state": c.state, "summary": _rule(c), "note": c.note, "can_resume": c.state == "paused" or c.note == _CALENDAR_CHANGED,
+                   "next": _next_line(c, now) if c.state == "on" else ""} for c in self.all()]
+        updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"]}
+                   for row in self._rows("SELECT * FROM mac_check_updates ORDER BY created_s")]
+        body = json.dumps({"checks": checks, "updates": updates})
+        if self._path.exists() and self._path.read_text() == body:
+            return
+        pending = self._path.with_suffix(f".{os.getpid()}.tmp")
+        pending.touch(mode=0o600)
+        pending.write_text(body)
+        pending.replace(self._path)
+
+
+def _chosen_calendar() -> tuple[str, str]:
+    choice = connection_scopes.selection("calendar") if connection_scopes.enabled() else None
+    if not isinstance(choice, dict) or not choice.get("id"):
+        return "", ""
+    label = " ".join(str(choice.get("label") or "your calendar").split())[:120]
+    return str(choice["id"]), label
+
+
+async def _read(settings: Any, text: str, check: Check | None) -> _Request | None:
+    current = "There is no check in this chat yet." if check is None else f"This chat's check is {check.state}, looks at {check.at}, meeting before {check.before}."
+    return await research_ollama.ollama_json_chat(
+        settings, schema=_Request.model_json_schema(), model_cls=_Request, timeout_seconds=30,
+        system=(
+            "Hearth can run one kind of check: each day at check_time it looks at the next day's calendar and tells the user if their "
+            "first meeting starts before meeting_before. Classify the user's message. create: they ask for that heads-up. "
+            "change: they want a different time for the current check. pause, resume, remove: they want that done to the current check. "
+            "none: only when it is something else, such as a question about their calendar, a single reminder, or any other kind of check or condition. "
+            "Times are 24-hour HH:MM and only what the user said; use an empty string for a time they did not say. "
+            "\"The night before\" or \"the evening before\" is not a time."),
+        user=f"{current}\n\nMessage: {text[:_MAX_TEXT]}")
+
+
+async def handle(settings: Any, payload: dict) -> dict:
+    """One action from the app. An empty reply means the message is ordinary chat."""
+    store, chat, now = CheckStore(settings.data_dir), str(payload["chat"]), datetime.fromtimestamp(clock(), local_zone())
+    action, check = str(payload["action"]), store.get(chat)
+    if action == "say":
+        text = str(payload.get("text") or "")
+        words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
+        if check is not None and check.state == "proposed" and words in _YES | _NO:
+            action = "approve" if words in _YES else "decline"
+        else:
+            request = await _read(settings, text, check)
+            if request is None or request.operation == "none":
+                return {"reply": ""}
+            action = request.operation
+            if action == "change" and check is None:
+                action = "create"
+            if action in ("create", "change"):
+                return {"reply": _set(store, chat, check, request, now)}
+    reply = _apply(store, chat, check, action, now)
+    store.publish(now)
+    return {"reply": reply}
+
+
+def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, now: datetime) -> str:
+    before = request.meeting_before or (check.before if check else "")
+    if before in ("", "00:00"):
+        return "How early is early? For example: \"if my first meeting starts before 9 AM\". Nothing is turned on yet."
+    if check is not None and check.state != "proposed":
+        # Already approved: a new time is the user's own instruction, for this chat's check only.
+        check = replace(check, at=request.check_time or check.at, before=before)
+        check = _scheduled(check, now) if check.state == "on" else check
+        store.save(check)
+        store.publish(now)
+        tail = f"Next check: {_next_line(check, now)}." if check.state == "on" else "It's still paused."
+        return f"Updated. {_rule(check)} {tail}"
+    calendar_id, label = _chosen_calendar()
+    if not calendar_id:
+        return _CHOOSE_CALENDAR
+    check = Check(chat, "proposed", request.check_time or (check.at if check else _DEFAULT_AT), before, calendar_id, label)
+    store.save(check)
+    store.publish(now)
+    return f"Here's the check I'd set up. {_rule(check)} If nothing starts that early, I'll stay quiet. It's off until you turn it on."
+
+
+def _apply(store: CheckStore, chat: str, check: Check | None, action: str, now: datetime) -> str:
+    if check is None:
+        return "There's no check in this chat. Tell me what you'd like a heads-up about."
+    if action in ("approve", "resume"):
+        if action == "resume" and check.state == "proposed":
+            return "This check is waiting for your OK. Say \"turn it on\" or \"leave it off\"."
+        if check.state == "on" and check.note != _CALENDAR_CHANGED:
+            return f"It's already on. Next check: {_next_line(check, now)}."
+        calendar_id, label = _chosen_calendar()
+        if not calendar_id:
+            return _CHOOSE_CALENDAR
+        if action == "approve" and calendar_id != check.calendar_id:
+            check = replace(check, calendar_id=calendar_id, calendar=label)
+            store.save(check)
+            return f"Your calendar choice changed, so please look again. {_rule(check)} It's off until you turn it on."
+        first = check.state == "proposed"
+        check = _scheduled(replace(check, state="on", calendar_id=calendar_id, calendar=label), now)
+        store.save(check)
+        return f"It's on. {'First' if first else 'Next'} check: {_next_line(check, now)}, using {check.calendar}."
+    if action == "decline" and check.state == "proposed":
+        store.remove(chat)
+        return "OK, I left it off."
+    if action == "remove":
+        store.remove(chat)
+        return "Done. I removed this chat's early-meeting check."
+    if action == "pause" and check.state != "proposed":
+        store.save(replace(check, state="paused", note=""))
+        return "Paused. I won't check until you say \"resume\"."
+    if action == "pause":
+        return "This check isn't on yet, so there's nothing to pause."
+    raise ValueError("unknown check action")
+
+
+def _look(check: Check, now: datetime) -> tuple[str, str]:
+    """(update, problem). Both empty means nothing starts early: stay quiet."""
+    if _chosen_calendar()[0] != check.calendar_id:
+        return "", _CALENDAR_CHANGED
+    day = date.fromisoformat(check.next_day) + timedelta(days=1)
+    start, end = (_slot(d, "00:00", now.tzinfo) for d in (day, day + timedelta(days=1)))
+    result = calendar_read.list_events_for_query(
+        calendar_read.CalendarQuery(start, end, "tomorrow", False), require_complete=True, include_google=False)
+    if result.permission != "granted":
+        return "", f"I couldn't check your calendar: {redact_secrets(result.detail or 'Calendar is unavailable.')} I'll keep trying."
+    # An all-day event, free time or something already running at midnight is not a first meeting.
+    meetings = [e for e in result.events if not e.all_day and e.busy and e.start_local >= start]
+    first = min(meetings, key=lambda e: e.start_local, default=None)
+    if first is None or first.start_local >= _slot(day, check.before, now.tzinfo):
+        return "", ""
+    title = " ".join((calendar_read._sanitize_calendar_field(first.title) or "").split())
+    named = f", “{redact_secrets(title)[:120]}”," if title and "HEARTH_UNTRUSTED" not in title else ""
+    return f"Heads up: your first meeting tomorrow{named} starts at {_spoken(f'{first.start_local:%H:%M}')}.", ""
+
+
+def tick(settings: Any) -> None:
+    """Handle whatever is due. A day is finished once, so sleep, restarts and repeats cannot send it twice."""
+    store = CheckStore(settings.data_dir)
+    now = datetime.fromtimestamp(clock(), local_zone())
+    for check in store.all():
+        if check.state != "on":
+            continue
+        after, update = check, ""
+        if check.next_day < now.date().isoformat():
+            day = date.fromisoformat(check.next_day)
+            missed = check.note or f"I missed the check on {day:%A}, {day:%B} {day.day} because this Mac was asleep or Hearth wasn't running."
+            # Today still counts, even when the Mac woke up after today's time.
+            after = replace(check, done_day=check.next_day, next_day=now.date().isoformat(), retry_at=0, note=missed)
+        elif check.next_day == now.date().isoformat() and now.timestamp() >= max(_slot(now.date(), check.at, now.tzinfo).timestamp(), check.retry_at):
+            try:
+                update, problem = _look(check, now)
+            except Exception:
+                logger.exception("early-meeting check failed")
+                problem = "I couldn't check your calendar just now. I'll keep trying."
+            if problem:
+                after = replace(check, note=problem, retry_at=now.timestamp() + _RETRY_S)
+            else:
+                after = _scheduled(replace(check, done_day=check.next_day), now)
+        if after != check:
+            store.finish(check, after, update, now.timestamp())
+    store.publish(now)
+
+
+async def run_loop(settings: Any) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(tick, settings)
+        except Exception:
+            logger.exception("Mac checks tick failed")
+        await asyncio.sleep(_TICK_S)
+
+
+def run_cli(raw: str) -> str:
+    """JSON in, JSON out, for the Mac app."""
+    from hearth_nb.app import load_settings
+
+    return json.dumps(asyncio.run(handle(load_settings(), json.loads(raw))))

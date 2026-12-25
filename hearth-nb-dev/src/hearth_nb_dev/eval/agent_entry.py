@@ -31,6 +31,7 @@ from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
 from hearth_nb_dev.eval.routine_manager_fixture import use_routine_manager_eval_fixture
+from hearth_nb_dev.eval.mac_checks_fixture import use_mac_checks_eval_fixture
 from hearth_nb_dev.eval.scheduled_tasks_fixture import use_scheduled_tasks_eval_fixture
 
 if TYPE_CHECKING:
@@ -243,6 +244,7 @@ async def run_nb_full_agent_turn(
             use_scheduled_tasks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as scheduled_tasks_fixture,
             use_quiet_hours_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as replay_quiet_hours,
             use_routine_manager_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as routine_manager_fixture,
+            use_mac_checks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as mac_checks_replay,
         ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
@@ -400,6 +402,8 @@ async def run_nb_full_agent_turn(
                     initial_pending = await replay_scheduled_tasks(nb_settings, gate, chat_id, reply, original_jobs)
                 if replay_quiet_hours:
                     await replay_quiet_hours(nb_settings, gate, chat_id)
+                if mac_checks_replay:
+                    await mac_checks_replay(nb_settings)
                 if routine_manager_fixture:
                     await routine_manager_fixture[1](nb_settings, gate, chat_id)
     except asyncio.TimeoutError:
