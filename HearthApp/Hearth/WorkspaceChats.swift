@@ -21,23 +21,31 @@ final class WorkspaceChats {
         var canSend: Bool { readable && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
+    struct Target: Equatable { let chat: URL; let update: String }
     typealias Reply = ([FirstLocalChatMessage]) async throws -> FirstLocalChatMessage
     let support: URL
     private let reply: Reply
     private let guardRoot: URL?
     private let python: URL
+    private let runtime: MacChecks.Runtime
     private var loaded = false
     private(set) var chats: [Chat] = []
     private(set) var error: String?
+    private(set) var checks: [String: MacChecks.Check] = [:]
+    private(set) var checksRunning = true
+    private(set) var target: Target?
+    private(set) var checksEnabled = false
     private var directory: URL { support.appendingPathComponent("workspace-chats", isDirectory: true) }
 
     init(
         support: URL = HearthPaths.shared.appSupportDirectory,
         reply: @escaping Reply = WorkspaceChats.localReply,
         guardRoot: URL? = OllamaService.chatGuardRoot,
-        python: URL = OllamaService.chatGuardPython
+        python: URL = OllamaService.chatGuardPython,
+        runtime: MacChecks.Runtime = .init()
     ) {
         self.support = support
+        self.runtime = runtime
         self.reply = reply
         self.guardRoot = guardRoot
         self.python = python
@@ -46,6 +54,7 @@ final class WorkspaceChats {
     func load() {
         guard !loaded else { return }
         loaded = true
+        checksEnabled = runtime.enabled()
         let history = read(support)
         if !history.messages.isEmpty || !history.readable { chats.append(history) }
         do {
@@ -90,7 +99,14 @@ final class WorkspaceChats {
         chats[index].error = nil
         defer { chats[index].sending = false }
         do {
-            let result = try await reply(chats[index].messages + [.init(role: "user", content: content)])
+            var result: FirstLocalChatMessage
+            // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
+            if checksEnabled, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
+                result = .init(role: "assistant", content: answer)
+                await refreshChecks()
+            } else {
+                result = try await reply(chats[index].messages + [.init(role: "user", content: content)])
+            }
             chats[index].messages = try await FirstLocalChatHistory.save(
                 user: content, reply: result, to: id, root: guardRoot, python: python)
             chats[index].draft = ""
@@ -100,6 +116,59 @@ final class WorkspaceChats {
                 ?? "Hearth couldn’t finish this turn. Try again."
         }
     }
+
+    /// A button on the check card. It names the action itself, so the model never decides an approval.
+    func act(_ action: MacChecks.Action, in id: URL) async {
+        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].readable, !chats[index].sending else { return }
+        chats[index].sending = true
+        chats[index].error = nil
+        defer { chats[index].sending = false }
+        do {
+            let answer = try await runtime.run(["chat": key(id), "action": action.rawValue])
+            await refreshChecks()
+            chats[index].messages = try await FirstLocalChatHistory.save(
+                user: action.message, reply: .init(role: "assistant", content: answer), to: id, root: guardRoot, python: python)
+        } catch {
+            chats[index].error = "Hearth couldn’t change this check. Try again."
+        }
+    }
+
+    func check(in id: URL) -> MacChecks.Check? { checks[key(id)] }
+
+    func open(chat: String, update: String) {
+        load()
+        guard let id = chats.first(where: { key($0.id) == chat })?.id else { return }
+        target = Target(chat: id, update: update)
+    }
+
+    func opened() { target = nil }
+
+    func watchChecks() async {
+        while !Task.isCancelled {
+            checksEnabled = runtime.enabled()
+            if checksEnabled { await refreshChecks() } else { checks = [:] }
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    /// Adds each update to its own chat once. The saved message carries the update's id, so a restart can't repeat it.
+    func refreshChecks() async {
+        load()
+        guard let latest = MacChecks.load(in: support) else { return }
+        checks = Dictionary(latest.checks.map { ($0.chat, $0) }, uniquingKeysWith: { $1 })
+        checksRunning = checks.isEmpty ? true : await runtime.running()
+        for update in latest.updates {
+            guard let index = chats.firstIndex(where: { key($0.id) == update.chat }), chats[index].readable,
+                  let saved = try? FirstLocalChatHistory.read(from: chats[index].id),
+                  !saved.contains(where: { $0.update == update.id }) else { continue }
+            let messages = saved + [.init(role: "assistant", content: update.text, update: update.id)]
+            guard (try? FirstLocalChatHistory.write(messages, to: chats[index].id)) != nil else { continue }
+            chats[index].messages = messages
+            await runtime.notify(support, update)
+        }
+    }
+
+    private func key(_ id: URL) -> String { id == support ? "first" : id.lastPathComponent }
 
     private func read(_ id: URL) -> Chat {
         do { return Chat(id: id, messages: try FirstLocalChatHistory.read(from: id)) }

@@ -27,6 +27,10 @@ private struct Fixture: Decodable {
             await checkFirstLaunch(workspaceEnabled: arguments[1] == "on")
             return
         }
+        if arguments[0] == "early-meeting" {
+            try await checkEarlyMeeting(arguments)
+            return
+        }
         let config = URL(fileURLWithPath: arguments[1])
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: config))
         let store = makeStore(fixture, arguments: arguments)
@@ -168,6 +172,76 @@ private struct Fixture: Decodable {
         precondition(FirstLaunch.isActive() != workspaceEnabled)
     }
 
+    /// One chat turns a check on, gets its update once, and a notification opens that update.
+    @MainActor private static func checkEarlyMeeting(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let snapshot = support.appendingPathComponent("data/mac-checks.json")
+        try FileManager.default.createDirectory(at: snapshot.deletingLastPathComponent(), withIntermediateDirectories: true)
+        final class Log { var calls: [[String: String]] = [], notified: [String] = [], running = true, fails = false }
+        let log = Log()
+        func show(_ chat: String, _ state: String?, next: String = "", updates: [String] = []) throws {
+            let checks: [[String: Any]] = state.map { [["chat": chat, "state": $0, "summary": "Synthetic rule", "note": "",
+                                                       "next": next, "can_resume": $0 == "paused"]] } ?? []
+            let rows = updates.map { ["id": "\(chat)/\($0)", "chat": chat, "text": "Early \($0)"] }
+            try JSONSerialization.data(withJSONObject: ["checks": checks, "updates": rows]).write(to: snapshot, options: .atomic)
+        }
+        func make() -> WorkspaceChats {
+            WorkspaceChats(
+                support: support, reply: { _ in .init(role: "assistant", content: "Ordinary reply") },
+                guardRoot: URL(fileURLWithPath: arguments[2], isDirectory: true), python: URL(fileURLWithPath: arguments[3]),
+                runtime: .init(enabled: { true }, running: { log.running }, run: { payload in
+                    log.calls.append(payload)
+                    if log.fails { throw URLError(.cannotConnectToHost) }
+                    switch payload["action"]! {
+                    case "say" where payload["text"] == FirstLaunch.suggestion:
+                        try show(payload["chat"]!, "proposed")
+                        return "Synthetic card"
+                    case "approve":
+                        try show(payload["chat"]!, "on", next: "today at 7:00 PM")
+                        return "It's on. First check: today at 7:00 PM."
+                    case "say": return ""
+                    default: fatalError("Unexpected action")
+                    }
+                }, notify: { _, update in log.notified.append(update.id) }))
+        }
+
+        let store = make()
+        let other = store.create()!, id = store.create()!, chat = id.lastPathComponent
+        store.setDraft("Synthetic hello", in: other)
+        await store.send(in: other)
+        precondition(store.chats[0].messages.map(\.content) == ["Synthetic hello", "Ordinary reply"])
+        store.setDraft(FirstLaunch.suggestion, in: id)
+        await store.send(in: id)
+        precondition(store.check(in: id)?.state == .proposed && store.check(in: other) == nil)
+        precondition(store.chats[1].messages.map(\.content) == [FirstLaunch.suggestion, "Synthetic card"])
+        await store.act(.approve, in: id)
+        precondition(store.check(in: id)?.next == "today at 7:00 PM" && log.calls.last == ["chat": chat, "action": "approve"])
+        precondition(store.chats[1].messages.suffix(2).map(\.content) == ["Turn it on", "It's on. First check: today at 7:00 PM."])
+
+        try show(chat, "on", updates: ["2030-01-07"])
+        await store.refreshChecks()
+        await store.refreshChecks()
+        precondition(store.chats[1].messages.last?.content == "Early 2030-01-07" && store.chats[1].messages.count == 5)
+        precondition(store.chats[0].messages.count == 2 && log.notified == ["\(chat)/2030-01-07"])
+        let reopened = make()
+        await reopened.refreshChecks()
+        precondition(reopened.chats.first { $0.id == id }!.messages.count == 5 && log.notified.count == 1)
+        reopened.open(chat: chat, update: "\(chat)/2030-01-07")
+        precondition(reopened.target == .init(chat: id, update: "\(chat)/2030-01-07"))
+        reopened.open(chat: "missing", update: "x")
+        precondition(reopened.target?.chat == id)
+
+        log.running = false
+        await store.refreshChecks()
+        precondition(!store.checksRunning)
+        log.fails = true
+        await store.act(.pause, in: id)
+        precondition(store.chats[1].error != nil && store.chats[1].messages.count == 5)
+        store.setDraft("Synthetic question", in: id)
+        await store.send(in: id)
+        precondition(store.chats[1].messages.last?.content == "Ordinary reply")
+    }
+
     @MainActor private static func seed(_ store: WorkspaceChats, fixture: Fixture) async {
         store.load()
         precondition(store.chats.count == (fixture.history.isEmpty ? 0 : 1))
@@ -224,7 +298,8 @@ private struct Fixture: Decodable {
             return .init(role: "assistant", content: fixture.replyPrefix + content)
         },
         guardRoot: URL(fileURLWithPath: arguments[3], isDirectory: true),
-        python: URL(fileURLWithPath: arguments[4])
+        python: URL(fileURLWithPath: arguments[4]),
+        runtime: .init(enabled: { false })
     )
 }
 

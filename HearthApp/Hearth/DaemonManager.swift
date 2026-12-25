@@ -1163,6 +1163,30 @@ final class DaemonManager {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    var macChecksEnabled: Bool {
+        MacWorkspace.enabled
+            && ["1", "true", "yes", "on"].contains(macCheckSettings["HEARTH_NB_MAC_CHECKS_ENABLED"]?.lowercased())
+    }
+
+    /// Only the settings the check needs, on top of the health check's allowlist. No secrets.
+    var macCheckSettings: [String: String] {
+        let keys: Set = ["HEARTH_NB_MAC_CHECKS_ENABLED", "HEARTH_NB_CONNECTION_SCOPES", "HEARTH_HEARTH_DB", "HEARTH_USER_TIMEZONE"]
+        return environmentByReadingEnvFile(base: ProcessInfo.processInfo.environment, file: paths.envFile).filter { keys.contains($0.key) }
+    }
+
+    func macCheck(_ payload: [String: String]) async throws -> String {
+        let (executable, arguments) = try nbCommand("mac-check")
+        let environment = environmentForNbStatus().merging(macCheckSettings) { _, setting in setting }.merging([
+            "HEARTH_NB_OS_EGRESS_ENFORCE": "1", "HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE": "1",
+            "PYTHONSAFEPATH": "1", "PYTHONNOUSERSITE": "1",
+        ]) { _, required in required }
+        // The helper talks to the local model only. If sandbox setup fails, it never starts.
+        let profile = "(version 1) (allow default) (deny network*) (allow network-outbound (remote ip \"localhost:*\"))"
+        return try await MacChecks.reply(
+            executable: URL(fileURLWithPath: "/usr/bin/sandbox-exec"), arguments: ["-p", profile, executable.path] + arguments,
+            environment: environment, directory: paths.appSupportDirectory, input: JSONEncoder().encode(payload))
+    }
+
     /// Wait until the LaunchAgent PID stays stable with no new stderr tracebacks.
     func waitForStableDaemon(
         minStableSeconds: TimeInterval = 10,

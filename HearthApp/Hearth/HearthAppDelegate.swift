@@ -1,12 +1,17 @@
 import AppKit
+import UserNotifications
 
 @MainActor
-final class HearthAppDelegate: NSObject, NSApplicationDelegate {
+final class HearthAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let onboardingIncomplete = !UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         Self.applyActivationPolicy(onboardingIncomplete: onboardingIncomplete)
 
         HearthServices.statusBar.install(appState: HearthServices.appState)
+        if MacWorkspace.enabled {
+            UNUserNotificationCenter.current().delegate = self
+            Task { await HearthServices.chats.watchChecks() }
+        }
 
         if onboardingIncomplete {
             // Defer so SwiftUI registers the onboarding `Window` scene, then force it on-screen.
@@ -32,6 +37,15 @@ final class HearthAppDelegate: NSObject, NSApplicationDelegate {
         HearthServices.statusBar.toggleStatusMenu()
         NSApp?.activate(ignoringOtherApps: true)
         return true
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        guard let chat = info["chat"] as? String, let update = info["update"] as? String else { return }
+        await MainActor.run {
+            HearthServices.chats.open(chat: chat, update: update)
+            NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
+        }
     }
 
     static func applyActivationPolicy(onboardingIncomplete: Bool) {
