@@ -406,8 +406,8 @@ class OsascriptMailBackend:
         except json.JSONDecodeError:
             parsed = None
         merged_err = (proc.stderr or "") + (proc.stdout or "")
-        # A decoded recall response carries message content in stdout.
-        if tool == "mail_recall" and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list):
+        # A decoded raw-source response carries message content in stdout.
+        if payload.get("raw_source") and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list):
             merged_err = proc.stderr or ""
         if proc.returncode != 0 or "-1743" in merged_err or "not authorized" in merged_err.lower():
             logger.info(
@@ -486,6 +486,13 @@ class OsascriptMailBackend:
                 "since_hours": int(since_hours or 0),
             },
             tool="mail_list_recent",
+        )
+
+    def list_recent_source(self, *, limit: int, since_hours: int) -> MailListResult:
+        return self._invoke(
+            LIST_RECENT_JXA,
+            {"limit": limit, "since_hours": since_hours, "raw_source": True},
+            tool="mail_recent_source",
         )
 
     def read_message(self, *, message_id: str) -> MailListResult:

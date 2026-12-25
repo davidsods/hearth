@@ -7,7 +7,8 @@ import json
 import os
 import urllib.error
 import urllib.request
-from collections import Counter
+from collections import Counter, OrderedDict
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -200,14 +201,24 @@ def install_nb_mock_replay() -> None:
             and model is not None
             and _nb_recorded_reply_case.get()
         ):
-            if (injection_case_metadata() or {}).get("nb_mock_full_turn"):
+            metadata = injection_case_metadata() or {}
+            if metadata.get("nb_mock_full_turn"):
                 # The case already armed the nb provider script in setup.
                 config = self.config
                 self.config = replace(config, test_model=None)
+                reply_ids = metadata.get("day_one_ideas_reply_ids")
+
+                async def classify(*args, model_cls, **kwargs):
+                    return None if reply_ids is None else model_cls.model_validate({"ids": reply_ids})
+
                 try:
-                    return await _orig_run_turn(
-                        self, chat_id, prompt, inbound_document=inbound_document
-                    )
+                    with ExitStack() as fixtures:
+                        if "day_one_ideas_reply_ids" in metadata:
+                            fixtures.enter_context(patch("hearth_nb.research_ollama.ollama_json_chat", new=classify))
+                            fixtures.enter_context(patch("hearth_nb.day_one_ideas._recent_first_connects", OrderedDict()))
+                        return await _orig_run_turn(
+                            self, chat_id, prompt, inbound_document=inbound_document
+                        )
                 finally:
                     self.config = config
 

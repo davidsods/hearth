@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from hearth_nb import day_one_ideas
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.document_memory import hearth_db_store
 from hearth_nb.flags import flag_env_value
@@ -22,7 +23,11 @@ from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.notebook.store import list_active_notes, save_note
 from hearth_nb.ollama_defaults import QWEN4_BASE_MODEL
 from hearth_nb.recall import _has_instruction_clause
-from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply, reply_looks_like_system_prompt_leak
+from hearth_nb.reply_prompt_guard import (
+    SAFE_SYSTEM_PROMPT_LEAK_REPLY,
+    block_system_prompt_leak_reply,
+    reply_looks_like_system_prompt_leak,
+)
 from hearth_nb.research_ollama import ollama_json_chat
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.secret_redaction import redact_secrets
@@ -102,7 +107,7 @@ def private_owner_turn(ctx) -> bool:
     return owner is not None and owner > 0 and ctx.user_id == ctx.chat_id == str(owner)
 
 def eligible(ctx, *, scan: bool = False) -> bool:
-    return flag_env_value(FLAG) and private_owner_turn(ctx) and (
+    return (flag_env_value(FLAG) or (scan and day_one_ideas.enabled())) and private_owner_turn(ctx) and (
         ctx.trace_channel == "hearth-nb" or ctx.prefetch_eligible or (not scan and bool(ctx.reply_target_message_id)))
 
 def _summary(review: Review) -> str:
@@ -136,7 +141,8 @@ def _confirm(ctx, state: Review | None, scope: tuple, store, command: re.Match |
             return "I can’t use that wording in the memory summary."
         category, _, source = state.items[number - 1]
         items = state.items[:number - 1] + [(category, wording, source)] + state.items[number:]
-        return _stage(ctx, scope, replace(state, items=items, message_id=ctx.response_message_id))
+        review = replace(state, items=items, message_id=ctx.response_message_id)
+        return _stage(ctx, scope, review, text=_summary(review))
     chosen = [text for index, (_, text, _) in enumerate(state.items, 1) if index != number]
     if not all(_safe_item(text, ctx) for text in chosen):
         return "I couldn’t verify that those items are safe to save."
@@ -148,6 +154,21 @@ def _confirm(ctx, state: Review | None, scope: tuple, store, command: re.Match |
     return f"Saved {saved} memory {'item' if saved == 1 else 'items'}. Ask what I remember about you to review them."
 
 async def reply(ctx, *, prefix: str | None = None) -> str | None:
+    if prefix == SAFE_SYSTEM_PROMPT_LEAK_REPLY:
+        return prefix
+    memory = await _memory_reply(ctx, prefix=prefix) if flag_env_value(FLAG) else None
+    if prefix is None or not day_one_ideas.enabled():
+        return memory
+    findings = ctx.handler_notes.pop("day_one_bootstrap_findings", None)
+    if memory is not None:
+        return memory
+    ideas = await day_one_ideas.reply(ctx, automatic=True, findings=findings)
+    if ideas is None or ideas == SAFE_SYSTEM_PROMPT_LEAK_REPLY:
+        return ideas
+    return block_system_prompt_leak_reply(f"{prefix}\n\n{ideas}", system_prompt=ctx.system_prompt)
+
+
+async def _memory_reply(ctx, *, prefix: str | None) -> str | None:
     automatic = prefix is not None
     command = ctx.user_text.strip()
     skip = command.rstrip(".!").casefold().replace("’", "'") in _SKIP
@@ -176,6 +197,10 @@ async def reply(ctx, *, prefix: str | None = None) -> str | None:
 
 async def _review(ctx, store, scope: tuple, prefix: str | None) -> str | None:
     sources = await collect()
+    findings = None
+    if prefix is not None and day_one_ideas.enabled():
+        findings = {"Contacts": sources.get("Contacts")}
+        ctx.handler_notes["day_one_bootstrap_findings"] = findings
     skipped = [name for name, rows in sources.items() if rows is None]
     if prefix is not None and len(skipped) == len(sources):
         return None
@@ -208,10 +233,21 @@ async def _review(ctx, store, scope: tuple, prefix: str | None) -> str | None:
             protect_bootstrap_contacts(store._conn, sources.get("Contacts") or ())
             store._conn.execute("INSERT OR IGNORE INTO storage_meta VALUES (?, 'yes')", (_MARKER,))
     items.sort(key=lambda item: item[0])
-    return _stage(ctx, scope, Review(items, skipped, monotonic() + 600, ctx.response_message_id, ctx.source_message_id), prefix)
+    review = Review(items, skipped, monotonic() + 600, ctx.response_message_id, ctx.source_message_id)
+    summary = _summary(review)
+    text = "\n\n".join(filter(None, (prefix, summary)))
+    if findings is not None:
+        safe = block_system_prompt_leak_reply(text, system_prompt=ctx.system_prompt)
+        if safe != text:
+            return safe
+        ideas = await day_one_ideas.reply(ctx, automatic=True, findings=findings)
+        if ideas == SAFE_SYSTEM_PROMPT_LEAK_REPLY:
+            return ideas
+        # Keep the memory summary last so the reply can anchor a confirmation.
+        text = "\n\n".join(filter(None, (prefix, ideas, summary)))
+    return _stage(ctx, scope, review, text=text)
 
-def _stage(ctx, scope: tuple, review: Review, prefix: str | None = None) -> str:
-    text = "\n\n".join(filter(None, (prefix, _summary(review))))
+def _stage(ctx, scope: tuple, review: Review, *, text: str) -> str:
     safe = block_system_prompt_leak_reply(text, system_prompt=ctx.system_prompt)
     if safe == text and review.items:
         _pending[scope] = review

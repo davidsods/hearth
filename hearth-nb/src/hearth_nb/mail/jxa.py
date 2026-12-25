@@ -61,17 +61,25 @@ function run(argv) {
   var msgs = mailbox.messages();
   var out = [];
   for (var i = 0; i < msgs.length && out.length < limit; i++) {
+    if (input.raw_source && i >= 100) break;
     var msg = msgs[i];
     var received = msg.dateReceived();
     if (cutoff && received < cutoff) {
       continue;
+    }
+    var source = '';
+    if (input.raw_source) {
+      // Use the raw source property to avoid marking messages read.
+      try { source = String(msg.source() || ''); }
+      catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) throw e; }
     }
     out.push({
       message_id: String(msg.id()),
       sender: String(msg.sender() || ''),
       subject: String(msg.subject() || ''),
       date: received.toISOString(),
-      read: Boolean(msg.readStatus())
+      read: Boolean(msg.readStatus()),
+      ...(input.raw_source ? {body: source.length <= 262144 ? source : ''} : {})
     });
   }
   return JSON.stringify({ messages: out, count: out.length });
