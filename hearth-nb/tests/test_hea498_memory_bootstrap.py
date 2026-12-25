@@ -450,6 +450,10 @@ def test_bootstrap_uses_raw_mail_reader_without_marking_messages(conversation, m
     say, notes, inputs, *_ = conversation
     backend = mail.OsascriptMailBackend()
     monkeypatch.setattr(mail, "_TEST_BACKEND", backend)
+    # The live reader returns unavailable before osascript on non-macOS CI.
+    monkeypatch.setattr(mail.sys, "platform", "darwin")
+    # The osascript backend reports "unavailable" off macOS; exercise the native path on Linux CI too.
+    monkeypatch.setattr(mail.sys, "platform", "darwin")
     native_calls = []
 
     def run(argv, **kwargs):
