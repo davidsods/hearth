@@ -1,0 +1,15 @@
+name: hea511-optional-telegram-channel
+cases:
+  - name: only-the-approved-private-chat-reaches-hearth
+    inputs:
+      prompt: Synthetic Telegram pairing check
+    metadata:
+      source: HEA-511
+      telegram_pairing_eval_fixture:
+        owner_chat: 711001
+        unknown_chat: 711002
+        assistant_reply: "Your linked Telegram chat reached Hearth."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Your linked Telegram chat reached Hearth."

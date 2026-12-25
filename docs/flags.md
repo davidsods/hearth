@@ -33,6 +33,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_DOC_FOLLOWUP_ENABLED` | off | HEA-170 |  |
 | `HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED` | off | HEA-252 |  |
 | `HEARTH_NB_EGRESS_ENFORCE_ENABLED` | off | HEA-176 |  |
+| `HEARTH_NB_EVENT_TRIGGERS_ENABLED` | off | HEA-492 |  |
 | `HEARTH_NB_EVERYDAY_ENABLED` | off | HEA-144 |  |
 | `HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED` | off | HEA-515 |  |
 | `HEARTH_NB_FETCH_RELEVANCE_ENABLED` | off | HEA-178 |  |
@@ -48,6 +49,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_KNOWLEDGE_CRAWL_ENABLED` | off | HEA-502 |  |
 | `HEARTH_NB_LISTS_ENABLED` | on | HEA-220 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_LIST_DEADLINES_ENABLED` | off | HEA-439 |  |
+| `HEARTH_NB_MAC_CHECKS_ENABLED` | off | HEA-509 |  |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |
 | `HEARTH_NB_MAIL_READ_ENABLED` | off | HEA-58 |  |
 | `HEARTH_NB_MAKE_SPREADSHEET_ENABLED` | off | HEA-113 |  |
@@ -70,6 +72,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_PERSISTED_APPROVALS_ENABLED` | off | HEA-239 |  |
 | `HEARTH_NB_PHOTOS_ENABLED` | off | HEA-87 |  |
 | `HEARTH_NB_PHOTO_OCR_PERSIST` | off | HEA-243 |  |
+| `HEARTH_NB_PLAIN_WATCH_ENABLED` | off | HEA-494 |  |
 | `HEARTH_NB_PREFERENCE_TURN_ENABLED` | on | HEA-173 | HEA-203 |
 | `HEARTH_NB_PROGRESS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_QUIET_HOURS_ENABLED` | off | HEA-493 |  |

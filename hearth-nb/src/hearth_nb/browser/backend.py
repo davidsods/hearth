@@ -328,7 +328,50 @@ _VISIBLE_DOM = r"""([kind, limit]) => {
         const type = fields('type').toLowerCase();
         if (type === 'hidden' || el.disabled || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) || !shown(el)) continue;
         const label = fields('aria-label') || fields('name') || el.id;
-        out.push(`${el.localName} ${type} ${label.slice(0, 80)} (use ID ${el.id})`);
+        let state = '';
+        if (el.localName === 'input' && (type === 'checkbox' || type === 'radio')) {
+            state = el.checked ? ' checked' : ' unchecked';
+        } else if (el.localName === 'select') {
+            const opt = el.selectedOptions && el.selectedOptions[0];
+            if (opt && shown(opt)) state = ' selected: ' + visibleText(opt).slice(0, 80);
+        }
+        out.push(`${el.localName} ${type} ${label.slice(0, 80)} (use ID ${el.id})${state}`);
+    }
+    return out;
+}"""
+
+
+_CONTROL_STATE = r"""([target, signedIn]) => {
+    let nodes;
+    try { nodes = document.querySelectorAll(target); } catch (e) { return ''; }
+    if (nodes.length !== 1) return '';
+    const el = nodes[0];
+    if (el.localName !== 'input' || !['checkbox', 'radio'].includes((el.getAttribute('type') || '').toLowerCase())) return '';
+    if (el.closest('[hidden],[aria-hidden="true"]') || el.type === 'hidden') return '';
+    if (signedIn) {
+        const excluded = 'head,script,style,template,noscript,[hidden],[aria-hidden="true"]';
+        for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
+            if (node.nodeType !== Node.ELEMENT_NODE) continue;
+            const style = getComputedStyle(node);
+            if (node.matches(excluded) || style.display === 'none' || style.visibility !== 'visible'
+                || style.opacity === '0' || style.contentVisibility === 'hidden') return '';
+        }
+        if (!el.getClientRects().length) return '';
+    }
+    return el.checked ? 'checked' : 'unchecked';
+}"""
+
+
+_LIVE_CONTROL_STATES = r"""() => {
+    const out = {};
+    for (const el of document.querySelectorAll('input[id],select[id]')) {
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        if (el.localName === 'input' && (type === 'checkbox' || type === 'radio')) {
+            out[el.id] = el.checked ? 'checked' : 'unchecked';
+        } else if (el.localName === 'select') {
+            const opt = el.selectedOptions && el.selectedOptions[0];
+            out[el.id] = opt ? 'selected: ' + (opt.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+        }
     }
     return out;
 }"""
@@ -353,7 +396,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 else:
                     text = await self._page.inner_text("body") or visible_text_from_html(self.page.html)
                     text = cap_browser_visible_text(text)
-                self.page = replace(self.page, text=text, links=await self._capture_links())
+                # HEA-416: refresh the markup too, so browser_read lists the edited checked state.
+                html = await self._page.content()
+                self.page = replace(self.page, html=html, text=text, links=await self._capture_links())
         return completed
 
     async def action_snapshot(self, target: str):
@@ -414,6 +459,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._action_doc = None
         self._inert = False
 
+    render = False  # HEA-494: run the page's own scripts even when page actions are switched on; nothing acts on such a page
+
     async def _ensure(self) -> str | None:
         if self._context is not None:
             await self._install_route_policy()
@@ -449,7 +496,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             start = asyncio.ensure_future(async_playwright().start())
             self._playwright_start = start
             self._playwright = await asyncio.shield(start)
-            self._inert = self.signed_in_profile or nb_browser_actions_enabled()
+            self._inert = self.signed_in_profile or (nb_browser_actions_enabled() and not self.render)
             launch_kwargs: dict[str, object] = {
                 "user_data_dir": str(self._profile_dir),
                 "headless": True,
@@ -726,6 +773,26 @@ class PlaywrightBrowserBackend(BrowserBackend):
         except Exception:  # Browser errors can include private page data.
             return None
 
+    async def visible_control_state(self, target: str) -> str:
+        """HEA-416: checked/selected state of a visible control after a local click, else ''."""
+        if not self._page or self._primary_page_closed() or not isinstance(target, str):
+            return ""
+        try:
+            state = await self._page.evaluate(_CONTROL_STATE, [target, bool(self.signed_in_profile)])
+        except Exception:  # Browser errors can include private page data.
+            return ""
+        return f" {target} is {state}." if state in {"checked", "unchecked"} else ""
+
+    async def live_control_states(self) -> dict[str, str]:
+        """HEA-416: live checked/selected state by control ID; markup does not reflect edits."""
+        if not self._page or self._primary_page_closed():
+            return {}
+        try:
+            states = await self._page.evaluate(_LIVE_CONTROL_STATES)
+        except Exception:  # Browser errors can include private page data.
+            return {}
+        return {str(k): str(v) for k, v in states.items()} if isinstance(states, dict) else {}
+
     async def capture_visible_controls(self) -> list[str]:
         controls = await self._visible_dom("controls")
         return [str(item) for item in controls] if isinstance(controls, list) else []
@@ -912,10 +979,13 @@ class PlaywrightBrowserBackend(BrowserBackend):
             raise error
 
 
-async def get_browser_backend() -> BrowserBackend:
+async def get_browser_backend(*, render: bool = False) -> BrowserBackend:
     if _TEST_BACKEND is not None:
         return _TEST_BACKEND
-    return PlaywrightBrowserBackend(signed_in=nb_browser_signed_in_profile_enabled())
+    # A page watch runs page scripts unattended, so it never gets the signed-in profile.
+    backend = PlaywrightBrowserBackend(signed_in=nb_browser_signed_in_profile_enabled() and not render)
+    backend.render = render
+    return backend
 
 
 def set_browser_backend_for_tests(backend: BrowserBackend | None) -> None:

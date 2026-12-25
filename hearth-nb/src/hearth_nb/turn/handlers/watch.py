@@ -23,7 +23,8 @@ class WatchHandler:
                 chat_id=ctx.chat_id, user_id=ctx.user_id,
             )
         else:
-            watch_reply = await try_watch_turn_reply(ctx.user_text, settings=ctx.settings, chat_id=ctx.chat_id)
+            watch_reply = await try_watch_turn_reply(
+                ctx.user_text, settings=ctx.settings, chat_id=ctx.chat_id, gate=ctx.approval_gate, user_id=ctx.user_id)
         if watch_reply is None:
             return None
         safe_user = redact_watch_text(ctx.user_text, omit_query=True)

@@ -107,14 +107,18 @@ def _outcomes(data_dir: Path) -> Any:
     return db
 
 
-def record_outcome(data_dir: Path, key: str, outcome: Literal["update", "nothing", "failed"], at: float) -> None:
-    """Remember how the latest run went. Never raises: a run must not fail over its own record."""
+def record_outcome(data_dir: Path, key: str, outcome: Literal["update", "nothing", "failed"], at: float, *,
+                   keep_update: bool = False) -> None:
+    """Remember how the latest run went. Never raises: a run must not fail over its own record.
+
+    ``keep_update`` is for sources checked every few minutes, where the last real update is what matters."""
     if not routine_manager_enabled():
         return
     try:
         db = _outcomes(data_dir)
         with db.lock, db.conn as conn:
-            conn.execute("INSERT OR REPLACE INTO proactive_outcomes VALUES (?,?,?)", (key, at, outcome))
+            conn.execute("INSERT INTO proactive_outcomes VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET at=excluded.at, outcome=excluded.outcome"
+                         " WHERE NOT ? OR outcome<>'update'", (key, at, outcome, keep_update))
     except Exception as exc:  # noqa: BLE001
         logger.warning("run outcome not saved: %s", type(exc).__name__)
 
@@ -329,7 +333,29 @@ class _Goal:
             return goals._edit_goal(conn, owner.chat_id, "stop", item.ref, None, clock()).startswith("Stopped")
 
 
-SOURCES: tuple[Any, ...] = (_Scheduled(), _Watch(), _Briefing(), _Taught(), _FollowUp(), _Package(), _Goal())
+class _Trigger:
+    kind = "trigger"
+
+    def items(self, owner: Owner, now: float) -> list[Item]:
+        from hearth_nb.triggers import TriggerStore, triggers_enabled
+
+        return [Item(key := f"{self.kind}:{t.id}", t.describe(), "Waits for it to happen", t.paused,
+                     last=_last(owner, key), can=ALL - {"reschedule"})
+                for t in (TriggerStore(owner.data_dir).list(owner.chat_id) if triggers_enabled() else ())]
+
+    def change(self, owner: Owner, item: Item, operation: str, new: ScheduledJob | None) -> bool:
+        from hearth_nb.triggers import TriggerStore
+
+        store = TriggerStore(owner.data_dir)
+        trigger = next(t for t in store.list(owner.chat_id) if t.id == int(item.ref))
+        if operation == "resume":
+            store.start_from_now(trigger, clock())
+        else:
+            (store.pause if operation == "pause" else store.remove)(trigger.id)
+        return True
+
+
+SOURCES: tuple[Any, ...] = (_Scheduled(), _Trigger(), _Watch(), _Briefing(), _Taught(), _FollowUp(), _Package(), _Goal())
 
 
 def list_items(owner: Owner) -> list[Item]:

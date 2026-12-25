@@ -16,7 +16,7 @@ from hearth_nb.channels.telegram import HearthTelegramChannel
 
 def _channel(calls: dict[str, list]) -> HearthTelegramChannel:
     ch = object.__new__(HearthTelegramChannel)
-    ch._allowed = (42,)
+    ch._configured_allowed = (42,)
     ch._unrestricted = False
 
     async def _photo(message, chat_id, photo):

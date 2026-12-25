@@ -68,9 +68,14 @@ def test_failed_open(case, monkeypatch):
         f'TOOL_ERROR: Could not fetch the page. {case["reason"]} '
         "Tell the user why. Do not invent content or claim completion."
     )
-    record = classify_tool_result("browser_open", result, research_url=URL)
+    record = classify_tool_result(
+        "browser_open", result, source="browser_prefetch", outcome="failed", research_url=URL
+    )
     assert record.status == "error"
-    reply = finalize_turn_reply(PROMPT, "Done! The fictional catalog lists nine books.", tool_results=[record])
+    reply = finalize_turn_reply(
+        PROMPT, "Done! The fictional catalog lists nine books.",
+        tool_results=[record], page_observations=scope.page_observations,
+    )
     assert "fictional" not in reply.lower() and "done" not in reply.lower()
     assert "couldn't fetch" in reply.lower() or "could not" in reply.lower()
 

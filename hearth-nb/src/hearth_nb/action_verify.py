@@ -1519,6 +1519,58 @@ def _title_with_no_links_answer(
     return f"{result} {_NO_LINKS_REPLY}"
 
 
+def _leaf_page_answer_grounded(
+    user_text: str,
+    text: str,
+    tool_results: Sequence[ToolResultRecord],
+    page_observations: Sequence[PageObservation],
+) -> bool:
+    """HEA-416: a heading answer read from a leaf page survives a trailing empty link listing.
+
+    Holds only when the user asked for the page heading, the reply names no URL and no
+    links, and every reply word is a lead-in or comes from browser_open/browser_read text
+    of the page left open. Word matching only (HEA-313: no new regexes).
+    """
+    asked_words = [word.casefold() for word in _words(user_text or "")]
+    asked = set(asked_words)
+    if not asked & {"heading", "headings"}:
+        return False
+    # Also asked for the links ("report the final heading and the links"): keep the no-links answer.
+    # "Follow the links" only narrates navigation.
+    if any(
+        word in {"link", "links"} and not {"follow", "followed"} & set(asked_words[max(0, i - 2) : i])
+        for i, word in enumerate(asked_words)
+    ):
+        return False
+    reply_words = [word.casefold() for word in _words(text)]
+    if not reply_words or _reply_url_spans(text) or _claims_no_links(text):
+        return False
+    # "I followed the links" narrates navigation; any other mention of links is a link claim.
+    if any(
+        word in {"link", "links"} and not {"follow", "followed"} & set(reply_words[max(0, i - 2) : i])
+        for i, word in enumerate(reply_words)
+    ):
+        return False
+    page_words = {word.casefold() for word in _current_page_words(tool_results, page_observations)}
+    if not page_words or not any(word in page_words for word in reply_words):
+        return False
+    lead = _TITLE_LEAD_WORDS | {
+        "final", "heading", "headings", "is", "was", "page", "pages", "the", "a", "an",
+        "of", "on", "this", "that", "i", "followed", "follow", "read", "reached", "found",
+        "and", "to", "through", "from", "it", "its", "last", "there", "links", "link",
+    }
+    # Heading content must come from the page. Navigation narration ("from the start page
+    # through the collection index to the featured entry") may precede "heading".
+    heading_at = max(
+        (i for i, word in enumerate(reply_words) if word in {"heading", "headings"}), default=-1
+    )
+    narration = {"start", "index", "featured", "collection", "entry"} if heading_at >= 0 else set()
+    return all(
+        word in page_words or word in lead or (i < heading_at and word in narration)
+        for i, word in enumerate(reply_words)
+    )
+
+
 def verify_claimed_actions(
     user_text: str,
     reply: str,
@@ -1741,7 +1793,11 @@ def verify_claimed_actions(
             message = (
                 _title_with_no_links_answer(text, tool_results, page_observations) or message
             )
-        corrections.append(("lookup", message, "browser_zero_links"))
+        if not (
+            message == _NO_LINKS_REPLY
+            and _leaf_page_answer_grounded(user_text, text, tool_results, page_observations)
+        ):
+            corrections.append(("lookup", message, "browser_zero_links"))
     else:
         # HEA-282: a failed/refused browser_find_links (or one whose links were unavailable)
         # records link_count 0 without listing the page, so only a find_links call that

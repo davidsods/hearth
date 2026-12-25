@@ -360,6 +360,8 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_ROUTINES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-56"),
     FlagSpec("HEARTH_NB_SCHEDULED_TASKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-336"),
     FlagSpec("HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-414"),
+    FlagSpec("HEARTH_NB_MAC_CHECKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-509"),
+    FlagSpec("HEARTH_NB_EVENT_TRIGGERS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-492"),
     FlagSpec("HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-515"),
     FlagSpec("HEARTH_NB_WEB_TURN_HINT_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-517"),
     FlagSpec("HEARTH_NB_SEARCH_READS_PAGE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-191"),
@@ -432,6 +434,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-57",
     ),
+    FlagSpec("HEARTH_NB_PLAIN_WATCH_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-494"),
     FlagSpec("HEARTH_NB_WATCH_PAGE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-88"),
     FlagSpec(
         "HEARTH_NB_WEATHER_ENABLED",

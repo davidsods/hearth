@@ -214,6 +214,9 @@ private struct WorkspaceConnections: View {
                 let label = outcomes[connection].map { $0 == .pending ? "Disconnected" : $0.rawValue } ?? "Checking…"
                 LabeledContent(connection.title, value: label)
             }
+            if !enforced && TelegramConnection.enabled(in: support) {
+                ScrollView { TelegramConnection(store: .init(support: support)) }
+            }
         }
         .frame(maxWidth: 440)
         .padding(24)
@@ -275,6 +278,7 @@ private struct WorkspaceConnections: View {
         }
         .disabled(clearingIndex)
         if let indexClearStatus { Text(indexClearStatus) }
+        if TelegramConnection.enabled(in: support) { TelegramConnection(store: .init(support: support)) }
     }
 
     private func clearIndex(confirmedDatabase: String) {

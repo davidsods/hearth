@@ -28,7 +28,13 @@ def scheduled_watch_request(text: str) -> tuple[ParsedJob, dict[str, Any]] | str
     return parse_scheduled_watch(text, default_user_timezone) if _enabled() else None
 
 
-def _unavailable() -> str | None:
+def _unavailable(*, plain: bool = False) -> str | None:
+    if plain:  # HEA-494: a condition in the user's own words, on a simple interval
+        from hearth_nb.watch.plain import plain_watch_enabled
+
+        if not (watch_page_enabled() and plain_watch_enabled() and web_research_enabled_from_env()):
+            return "I can't watch pages right now, so I did not create a watch."
+        return None
     if not _enabled() or not scheduled_tasks_enabled() or not watch_page_enabled():
         return "Scheduled page watches are disabled, so I did not save a watch."
     if not web_research_enabled_from_env():
@@ -50,10 +56,10 @@ def _validate_args(args: dict[str, Any]) -> WatchArgs | str:
     return validate_watch_args(args)
 
 
-def _read_plan(payload: dict[str, Any]) -> tuple[WatchArgs, WatchSchedule] | str:
+def _read_plan(payload: dict[str, Any]) -> tuple[WatchArgs, WatchSchedule | None] | str:
     try:
         args = _validate_args(payload["watch"])
-        schedule = WatchSchedule(**payload["schedule"])
+        schedule = WatchSchedule(**payload["schedule"]) if payload["schedule"] is not None else None
     except (KeyError, TypeError):
         return _INVALID_PLAN
     return args if isinstance(args, str) else (args, schedule)
@@ -65,6 +71,11 @@ def scheduled_watch_summary(payload: dict[str, Any]) -> str:
         return plan
     args, schedule = plan
     what = describe(args.kind, args.value, args.number_is_price)
+    if schedule is None:
+        return _safe_reply(
+            f"Watch this page for {what}, checked every {args.interval_minutes} minutes. "
+            f"I'll only read the page and message you here.\n{watch_url_label(args.url)}"
+        )
     return _safe_reply(
         f"Set up a page watch in this chat for {what}.\n"
         f"{schedule.label} ({schedule.tz})\n{watch_url_label(args.url)}"
@@ -78,9 +89,9 @@ def register_scheduled_watch_executor(gate: ApprovalGate, settings: Any) -> None
     async def execute(payload: dict[str, Any]) -> str:
         if scheduled_run_active():
             return "A scheduled run cannot approve a page watch."
-        if unavailable := _unavailable():
-            return unavailable
         plan = _read_plan(payload)
+        if unavailable := _unavailable(plain=not isinstance(plan, str) and plan[1] is None):
+            return unavailable
         if isinstance(plan, str):
             return plan
         args, schedule = plan
@@ -104,11 +115,15 @@ def request_scheduled_watch(
         return validated
     if gate is None or not gate._persisted or not user_id:
         return "I can't hold an approval for this page watch. I did not save anything."
+    schedule = WatchSchedule(parsed.cron_expr, parsed.tz, parsed.schedule_text)
+    return ask_to_watch(validated, schedule, settings=settings, gate=gate, chat_id=chat_id, user_id=user_id)
+
+
+def ask_to_watch(
+    args: WatchArgs, schedule: WatchSchedule | None, *, settings: Any, gate: ApprovalGate, chat_id: str, user_id: str,
+) -> str:
     register_scheduled_watch_executor(gate, settings)
-    payload = {
-        "watch": validated.model_dump(),
-        "schedule": asdict(WatchSchedule(parsed.cron_expr, parsed.tz, parsed.schedule_text)),
-    }
+    payload = {"watch": args.model_dump(), "schedule": asdict(schedule) if schedule else None}
     summary = scheduled_watch_summary(payload)
     if summary == SAFE_SYSTEM_PROMPT_LEAK_REPLY:
         return summary

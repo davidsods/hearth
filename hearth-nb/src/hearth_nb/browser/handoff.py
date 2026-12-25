@@ -250,6 +250,8 @@ class PageControls(HTMLParser):
         self.targets: list[str] = []
         self._form: set[str] | None = None
         self._label_tag, self._label_text, self._label_submit = "", [], False
+        self._option: list[str] | None = None
+        self._option_selected = False
         self.feed(html)
 
     def _note_control(self, text: str, *, submit: bool = False) -> None:
@@ -277,7 +279,15 @@ class PageControls(HTMLParser):
                 self._form.add("input")
             if "disabled" not in fields and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", target := fields.get("id") or ""):
                 label = fields.get("aria-label") or fields.get("name") or target
-                self.targets.append(f"{tag} {field_type} {label[:80]} (use ID {target})")
+                state = ""
+                if tag == "input" and field_type in {"checkbox", "radio"}:
+                    state = " checked" if "checked" in fields else " unchecked"
+                elif tag == "select":
+                    state = " selected:"
+                self.targets.append(f"{tag} {field_type} {label[:80]} (use ID {target}){state}")
+        elif tag == "option" and self.targets and self.targets[-1].endswith(" selected:"):
+            self._option = [] if "selected" in fields else None
+            self._option_selected = "selected" in fields
         elif tag == "form":
             self._form = set()
             self.barrier = self.barrier or control_barrier(fields.get("action") or "")
@@ -289,11 +299,19 @@ class PageControls(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._label_tag:
             self._label_text.append(data)
+        if self._option is not None:
+            self._option.append(data)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == self._label_tag:
             self._note_control(" ".join(self._label_text), submit=self._label_submit)
             self._label_tag, self._label_text = "", []
+        if tag == "option" and self._option is not None:
+            chosen = " ".join("".join(self._option).split())[:80]
+            self.targets[-1] = self.targets[-1][: -len(" selected:")] + (f" selected: {chosen}" if chosen else "")
+            self._option = None
+        if tag == "select" and self.targets and self.targets[-1].endswith(" selected:"):
+            self.targets[-1] = self.targets[-1][: -len(" selected:")]
         if tag == "form":
             self.barrier = self.barrier or (SIGN_IN if self._form == {"input", "sign in"} else "")
             self._form = None

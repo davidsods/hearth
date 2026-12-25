@@ -189,7 +189,11 @@ def list_google_calendar_events(
             loc = _fence_calendar_field(str(item.get("location") or ""))
             notes = _fence_calendar_field(str(item.get("description") or ""))
             events.append(
-                CalendarEvent(title, st, en, loc, notes=notes, all_day=bool(start_raw.get("date")))
+                CalendarEvent(
+                    title, st, en, loc, notes=notes, all_day=bool(start_raw.get("date")),
+                    declined=any(isinstance(a, dict) and a.get("self") and a.get("responseStatus") == "declined"
+                                 for a in item.get("attendees") or ()),
+                )
             )
         return tuple(sorted(events, key=lambda e: e.start_local))
     except Exception as exc:
