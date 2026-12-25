@@ -68,4 +68,34 @@ final class WorkspaceUITests: XCTestCase {
     @MainActor private func label(containing text: String, in window: XCUIElement) -> XCUIElement {
         window.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
+
+    @MainActor func testNativeFirstLaunchAndChatWithoutTelegram() throws {
+        let env = ProcessInfo.processInfo.environment
+        let config = try JSONDecoder().decode(Configuration.self, from: Data(try XCTUnwrap(env["HEA506_CONFIGURATION"]).utf8))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: config.fixture)))
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let data = support.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        try Data("HEARTH_NB_TELEGRAM_PAIRING=1\n".utf8).write(to: support.appendingPathComponent(".env"))
+        try Data(#"{"botId":991111,"username":"synthetic_hearth_bot"}"#.utf8)
+            .write(to: data.appendingPathComponent("telegram-link-bot.json"))
+        var arguments = config.arguments
+        arguments[2] = support.path
+        let app = XCUIApplication(url: URL(fileURLWithPath: config.app))
+        app.launchArguments = arguments + ["synthetic-first-launch"]
+        app.launch()
+        defer { app.terminate() }
+        let window = app.windows["Workspace Fixture"]
+        let newChat = window.buttons["New Chat"]
+        XCTAssertTrue(newChat.waitForExistence(timeout: 8))
+        newChat.click()
+        let prompt = try XCTUnwrap(fixture.messages.first)
+        app.typeText(prompt + "\r")
+        XCTAssertTrue(label(containing: fixture.replyPrefix + prompt, in: window).waitForExistence(timeout: 8))
+        window.buttons["Connections"].click()
+        XCTAssertTrue(window.buttons["Link Telegram"].waitForExistence(timeout: 5))
+        XCTAssertTrue(label(containing: "Hearth’s model runs on this Mac. Telegram carries the messages", in: window).exists)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: data.appendingPathComponent("telegram-link.json").path))
+    }
 }

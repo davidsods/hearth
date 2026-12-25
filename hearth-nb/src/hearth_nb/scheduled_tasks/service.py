@@ -75,9 +75,12 @@ class ScheduledTaskService:
                 quiet = active_gate()
                 if quiet is not None and not job.read_only and quiet.holding(job.chat_id):
                     continue  # it may ask for approval, which must be seen first; it runs once quiet hours end
-                if not self._store.claim_slot(job.id, slot_ms, version=job.updated_ms):
-                    continue
                 async with foreground(self._data_dir):
+                    # Pairing can change while foreground() waits; recheck before claiming.
+                    if self._chat_allowed is not None and not self._chat_allowed(job.chat_id):
+                        continue
+                    if not self._store.claim_slot(job.id, slot_ms, version=job.updated_ms):
+                        continue
                     await self._fire(job)
 
     def _record(self, job: ScheduledJob, outcome: Literal["update", "nothing", "failed"]) -> None:
@@ -168,7 +171,7 @@ def chat_allowed_for(settings: Any) -> Callable[[str], bool]:
     return allowed
 
 
-async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver) -> None:
+async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver, *, chat_allowed: Callable[[str], bool] | None = None) -> None:
     """Start the tick with Telegram delivery. No-op when the flag is off; never raises."""
     global _ACTIVE
     from hearth_nb.scheduled_tasks import scheduled_tasks_enabled
@@ -195,7 +198,7 @@ async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver) -> Non
             runner=runner,
             deliver=deliver,
             confirm_shown=gate.mark_confirm_shown,
-            chat_allowed=chat_allowed_for(settings),
+            chat_allowed=chat_allowed if chat_allowed is not None else chat_allowed_for(settings),
         )
         await service.start()
         _ACTIVE = service

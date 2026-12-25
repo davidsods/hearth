@@ -22,6 +22,7 @@ from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 from telegram.error import NetworkError, RetryAfter
 
 from hearth_nb.briefing.content import compose_briefing
+from hearth_nb.channels.telegram_pairing import pairing_allows
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from hearth_nb.reminders.runtime import SQLiteReminderStore, default_user_timezone
 from hearth_nb.traces_cli import telegram_owner_chat_id
@@ -368,7 +369,7 @@ class BriefingService:
 
 async def send_telegram_briefing(channel: Any, chat_id: str, body: str) -> None:
     app = await channel._wait_for_app()
-    if app is None:
+    if app is None or not pairing_allows(channel, chat_id):
         raise ChannelNotReadyError("Telegram bot not running")
     # A timeout may mean Telegram already accepted the briefing.
     await app.bot.send_message(chat_id=int(chat_id), text=body)

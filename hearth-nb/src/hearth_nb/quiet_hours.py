@@ -257,7 +257,7 @@ def active_gate() -> QuietGate | None:
     return _ACTIVE
 
 
-def ensure_quiet_gate(settings: Any, deliver: Deliver) -> QuietGate | None:
+def ensure_quiet_gate(settings: Any, deliver: Deliver, *, chat_allowed: Callable[[str], bool] | None = None) -> QuietGate | None:
     """Start the release tick. None when the flag is off or the store cannot open."""
     global _ACTIVE
     if not quiet_hours_enabled():
@@ -277,7 +277,7 @@ def ensure_quiet_gate(settings: Any, deliver: Deliver) -> QuietGate | None:
     try:
         from hearth_nb.scheduled_tasks.service import chat_allowed_for
 
-        gate = QuietGate(settings, deliver, chat_allowed=chat_allowed_for(settings))
+        gate = QuietGate(settings, deliver, chat_allowed=chat_allowed or chat_allowed_for(settings))
     except Exception as exc:  # noqa: BLE001 — never break reminders or the turn
         logger.warning("quiet hours did not start: %s", type(exc).__name__)
         return None

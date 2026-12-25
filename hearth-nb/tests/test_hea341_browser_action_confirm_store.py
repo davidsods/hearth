@@ -714,7 +714,7 @@ def test_telegram_browser_callback_requires_matching_message_and_sender(
     pending = request(gate)
     receipt(gate, pending)
     channel = channel_for(settings, AsyncMock())
-    channel._allowed = (int(CHAT),)
+    channel._configured_allowed = (int(CHAT),)
     channel.send = AsyncMock()
     query = SimpleNamespace(
         data=f"yes:{pending.action_id}", answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
