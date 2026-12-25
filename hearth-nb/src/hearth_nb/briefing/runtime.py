@@ -346,11 +346,15 @@ class BriefingService:
             data_dir=self.data_dir, chat_id=sched.chat_id, local=retry_local if retry_due else local,
             reminder_store=self._reminder_store,
         )
+        from hearth_nb.nudges import for_briefing  # HEA-497; empty when its flag is off
+
+        nudge, nudged = for_briefing(self.data_dir, sched.chat_id)
         claim_day = retry_day if retry_due else local.date().isoformat()
         if not self.store.claim_delivery(sched, claim_day):
             raise CronJobSkippedError("schedule_changed_or_done")
         try:
-            await self._deliver(sched.chat_id, body)
+            await self._deliver(sched.chat_id, body + nudge)
+            nudged()
         except (ChannelNotReadyError, NetworkError, RetryAfter) as exc:
             if isinstance(exc, NetworkError) and not isinstance(
                 exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout),

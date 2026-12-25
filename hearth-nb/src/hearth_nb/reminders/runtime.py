@@ -509,6 +509,9 @@ async def stop_reminder_cron() -> None:
     from hearth_nb.triggers import stop_triggers
 
     stop_triggers()
+    from hearth_nb.nudges import stop_nudges
+
+    stop_nudges()
     from hearth_nb.quiet_hours import stop_quiet_gate
 
     stop_quiet_gate()
@@ -575,6 +578,9 @@ async def ensure_reminder_delivery(
     from hearth_nb.triggers import ensure_triggers  # HEA-492; no-op when its flag is off
 
     ensure_triggers(settings, proactive, urgent=deliver)
+    from hearth_nb.nudges import ensure_nudges  # HEA-497; no-op when its flag is off
+
+    ensure_nudges(settings, proactive)
     svc = get_reminder_service(settings, for_delivery=True)
     if svc is None:
         return None

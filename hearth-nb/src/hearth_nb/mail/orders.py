@@ -110,19 +110,24 @@ class Order:
     return_status: str | None = None
     _processing_from_return_update: bool = False
 
+    @property
+    def return_by(self) -> date | None:
+        if self.deadline is None and self.window:
+            days, basis = self.window
+            anchor = self.delivered if basis == "delivery" else self.purchased if basis else None
+            if anchor and days <= (date.max - anchor).days:
+                return anchor + timedelta(days=days)
+        return self.deadline
+
     def describe(self, *, prefer_return_status: bool = False) -> str:
         status = self.status
         if self.return_status:
             status = self.return_status if prefer_return_status or status == "unknown" else f"{status} · {self.return_status}"
         line = f"{self.merchant} · order {self.order_id} · {status}"
-        deadline = self.deadline
         if self.window:
             days, basis = self.window
-            anchor = self.delivered if basis == "delivery" else self.purchased if basis else None
-            if deadline is None and anchor and days <= (date.max - anchor).days:
-                deadline = anchor + timedelta(days=days)
             line += f" · return window {days} days" + (f" from {basis}" if basis else "")
-        line += f" · return deadline {deadline or 'not shown in Mail'}"
+        line += f" · return deadline {self.return_by or 'not shown in Mail'}"
         return f"{line}\n  Track package: {self.link}" if self.link else line
 
 

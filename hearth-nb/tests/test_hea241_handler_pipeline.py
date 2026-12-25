@@ -71,6 +71,7 @@ def test_handler_order_pinned() -> None:
         "capabilities_help",
         "permission_check",
         "greeting",
+        "nudges",
         "starter_routines",
         "routine_offers",
         "routine_manager",
@@ -138,6 +139,10 @@ async def _exercise_handler(
     if handler_name == "recall_early":
         monkeypatch.setenv("HEARTH_NB_RECALL_ACROSS_SOURCES_ENABLED", "1")
         ctx.user_text = "Recall the kitchen remodel"
+    if handler_name == "nudges":
+        monkeypatch.setenv("HEARTH_NB_NUDGES_ENABLED", "1")
+        monkeypatch.setattr("hearth_nb.memory.bootstrap._is_chat_text", lambda text: True)
+        ctx.user_text, ctx.trace_channel = "Stop nudging me", "hearth-nb"
     if handler_name == "starter_routines":
         monkeypatch.setenv("HEARTH_NB_STARTER_ROUTINES_ENABLED", "1")
         monkeypatch.setattr("hearth_nb.memory.bootstrap._is_chat_text", lambda text: True)
