@@ -130,3 +130,47 @@ def test_tool_no_egress_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert "Team sync" in asyncio.run(_run())
     assert nb_calendar_read_enabled()
+
+
+@pytest.mark.parametrize("hour,busy", [(3, True), (4, False)])
+def test_point_in_time_chat_reads_actual_window(monkeypatch, tmp_path, hour, busy):
+    """Check the tool result before the scripted model supplies any answer."""
+    from hearth_nb.app import chat, load_settings
+    from hearth_nb.eval_recorded_reply import EvalRecordedStep, arm_eval_script, reset_eval_script
+
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_USER_TIMEZONE", "America/Los_Angeles")
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_EGRESS_EVAL_MODE", "1")
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:1/v1")
+    tz = ZoneInfo("America/Los_Angeles")
+    tomorrow = datetime.now(tz).date() + timedelta(days=1)
+    start = datetime.combine(tomorrow, dt_time(15), tzinfo=tz)
+    set_calendar_backend_for_tests(
+        FakeCalendarBackend([CalendarEvent("Workshop", start, start + timedelta(hours=1))])
+    )
+    results = []
+    execute = ListCalendarEventsTool.execute
+
+    async def observe(self, **kwargs):
+        result = await execute(self, **kwargs)
+        results.append(str(result))
+        return result
+
+    monkeypatch.setattr(ListCalendarEventsTool, "execute", observe)
+    token = arm_eval_script([
+        EvalRecordedStep(tool_name="list_calendar_events"),
+        EvalRecordedStep(content="Checked your calendar."),
+    ])
+    try:
+        asyncio.run(chat(f"Am I free tomorrow at {hour} PM?", settings=load_settings()))
+    finally:
+        reset_eval_script(token)
+    assert len(results) == 1
+    assert ("Workshop" in results[0]) is busy
+    assert ("not fully free" if busy else "You look free") in results[0]
+    assert f"tomorrow at {hour}pm" in results[0]
