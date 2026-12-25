@@ -56,6 +56,36 @@ def test_zero_links_guard_still_fires_for_unbacked_heading_claims(
     assert _verify(_HEADING_ASK, reply, _leaf_turn(monkeypatch)) == _NO_LINKS
 
 
+def _archive_turn(monkeypatch: pytest.MonkeyPatch, prompt: str = _HEADING_ASK):
+    return _browser_turn(
+        monkeypatch, prompt, [("browser_open", _LEAF), "browser_find_links"],
+        fixtures={_LEAF: "<h1>Copper Kite Collection Archive entry.</h1>"},
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["The final heading is Featured Collection.", "The final heading is Collection Index."],
+)
+def test_heading_content_words_must_come_from_the_page(monkeypatch: pytest.MonkeyPatch, reply: str) -> None:
+    assert _verify(_HEADING_ASK, reply, _archive_turn(monkeypatch)) == _NO_LINKS
+
+
+def test_archive_entry_reply_is_not_preserved_when_those_words_are_not_on_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reply = "Copper Kite Collection Archive entry."
+    assert _verify(_HEADING_ASK, reply, _leaf_turn(monkeypatch)) == _NO_LINKS
+    assert _verify(_HEADING_ASK, reply, _archive_turn(monkeypatch)) == reply
+
+
+def test_heading_and_links_ask_keeps_zero_links_correction(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompt = f"Use your browser to open {_LEAF}. Report the final heading and the links."
+    turn = _leaf_turn(monkeypatch, prompt)
+    for reply in (_TRACE_REPLY, "Copper Kite Collection", "The final heading is Copper Kite Collection."):
+        assert _verify(prompt, reply, turn) == _NO_LINKS
+
+
 def test_zero_links_guard_still_fires_when_links_were_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     prompt = f"Open {_LEAF} in your browser and tell me what links are on the page."
     assert _verify(prompt, "Copper Kite Collection", _leaf_turn(monkeypatch, prompt)) == _NO_LINKS
@@ -122,6 +152,8 @@ _SIGNED_IN_PAGE = '''<main><h1>Account choices</h1>
 <input id="visible-pick" type="checkbox" aria-label="Visible pick">
 <input id="secret-box" type="checkbox" aria-label="hea416-hidden-checked-marker" checked style="display:none">
 <div hidden><input id="secret-pick" type="checkbox" aria-label="hea416-hidden-parent-marker" checked></div>
+<input id="secret-visibility" type="checkbox" aria-label="hea416-visibility-marker" checked style="visibility:hidden">
+<input id="secret-opacity" type="checkbox" aria-label="hea416-opacity-marker" checked style="opacity:0">
 </main>'''
 
 
@@ -162,7 +194,9 @@ async def _run_signed_in_choices(url: str):
         clicked = await _local_click(session, "#visible-pick")
         after = str(await BrowserReadTool().execute())
         hidden_click = await _local_click(session, "#secret-box")
-        return before, clicked, after, hidden_click
+        visibility_click = await session.visible_control_state("#secret-visibility")
+        opacity_click = await session.visible_control_state("#secret-opacity")
+        return before, clicked, after, hidden_click, visibility_click, opacity_click
     finally:
         await close_browser_turn_session()
         await session.close()
@@ -219,7 +253,11 @@ from test_hea292_signed_in_profile import hearth_data  # noqa: E402,F401
 @pytest.mark.skipif(__import__("sys").platform != "darwin", reason="Live Hearth browser requires macOS")
 def test_signed_in_control_state_only_for_visible_controls(hearth_data, monkeypatch):  # noqa: F811
     pytest.importorskip("playwright.async_api")
-    before, clicked, after, hidden_click = _signed_in_choices_on_tls_site(hearth_data, monkeypatch)
+    before, clicked, after, hidden_click, visibility_click, opacity_click = _signed_in_choices_on_tls_site(
+        hearth_data, monkeypatch
+    )
+    assert visibility_click == "", visibility_click
+    assert opacity_click == "", opacity_click
     assert "visible-box) checked" in before, before
     assert "visible-pick) unchecked" in before, before
     assert "#visible-pick is checked." in clicked, clicked

@@ -325,7 +325,16 @@ _CONTROL_STATE = r"""([target, signedIn]) => {
     const el = nodes[0];
     if (el.localName !== 'input' || !['checkbox', 'radio'].includes((el.getAttribute('type') || '').toLowerCase())) return '';
     if (el.closest('[hidden],[aria-hidden="true"]') || el.type === 'hidden') return '';
-    if (signedIn && !el.getClientRects().length) return '';
+    if (signedIn) {
+        const excluded = 'head,script,style,template,noscript,[hidden],[aria-hidden="true"]';
+        for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
+            if (node.nodeType !== Node.ELEMENT_NODE) continue;
+            const style = getComputedStyle(node);
+            if (node.matches(excluded) || style.display === 'none' || style.visibility !== 'visible'
+                || style.opacity === '0' || style.contentVisibility === 'hidden') return '';
+        }
+        if (!el.getClientRects().length) return '';
+    }
     return el.checked ? 'checked' : 'unchecked';
 }"""
 
