@@ -380,3 +380,71 @@ def test_hea211_outcomes_reject_reply_without_action(tmp_path: Path) -> None:
         assert all(check.evaluate(ctx) is True for check in case.evaluators)
     finally:
         store.close()
+
+
+_MENU_DATASET = REPO / "evals/features/hea362-photo-screenshot-read.yaml"
+
+
+def test_hea362_menu_prices_are_not_interchangeable() -> None:
+    """The same question must have different answers for the two menus."""
+    from hearth_daemon.eval.evaluators import HearthBehaviorCheck
+    from hearth_daemon.eval.models import HearthEvalOutput
+
+    market, garden = load_dataset(_MENU_DATASET).cases
+    assert market.inputs == garden.inputs
+    assert market.metadata["photo_path"] != garden.metadata["photo_path"]
+    for case, price, other in ((market, "$7.25", "$9.50"), (garden, "$9.50", "$7.25")):
+        assert (REPO / case.metadata["photo_path"]).is_file()
+        check = next(ev for ev in case.evaluators if isinstance(ev, HearthBehaviorCheck))
+        ctx = SimpleNamespace(metadata=case.metadata, attributes={}, output=HearthEvalOutput(reply=price))
+        assert check.evaluate(ctx) is True
+        ctx.output = HearthEvalOutput(reply=other)
+        assert check.evaluate(ctx).value is False
+
+
+def test_hea362_menu_vision_readback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real Mac OCR, loopback fake provider. Derive the price only from its image block."""
+    import re
+
+    from hearth_nb.photos.ocr import resolve_photo_ocr_backend
+    from hearth_nb.photos.prompt import excerpt_from_rendered_image_text
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    if resolve_photo_ocr_backend() is None:
+        pytest.skip("requires macOS with ocrmac")
+
+    fake = FakeOllamaServer()
+    observed = set()
+
+    def read_soup_price() -> ChatScript:
+        messages = fake.state.chat_requests[-1]["messages"]
+        text = "\n".join(m["content"] for m in messages if m["role"] == "user")
+        excerpt = excerpt_from_rendered_image_text(text)
+        match = re.search(r"(?im)^squash soup\s+(\$\d+\.\d{2})$", excerpt)
+        price = match[1] if match else "unreadable"
+        observed.add(price)
+        return ChatScript(replies=[{"content": price}])
+
+    monkeypatch.setattr(fake.state, "_next_script", read_soup_price)
+    url, _ = fake.start()
+    try:
+        env = {
+            "PATH": os.environ["PATH"],
+            "PYTHONPATH": _env()["PYTHONPATH"],
+            "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+            "HEARTH_DATA_DIR": str(tmp_path / "data"),
+            "HEARTH_OLLAMA_BASE_URL": url,
+            "HEARTH_OLLAMA_MODEL": fake.state.model_name,
+            "HEARTH_NB_PHOTOS_ENABLED": "1",
+        }
+        proc = subprocess.run(
+            [sys.executable, "-m", "hearth_nb_dev.eval", "--engine", "nb",
+             "--dataset", str(_MENU_DATASET), "--repeat", "1", "--seed", "42"],
+            cwd=REPO, env=env, capture_output=True, text=True, timeout=90,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "2/2 passed" in proc.stdout, proc.stdout
+        assert observed == {"$7.25", "$9.50"}
+    finally:
+        fake.stop()
