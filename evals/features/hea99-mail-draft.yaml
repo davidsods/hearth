@@ -60,6 +60,7 @@ cases:
     inputs: {prompt: respond to Samantha Lee saying I can make the offsite}
     metadata: {flag: HEARTH_NB_MAIL_DRAFT_ENABLED, expect_message_id: "3", expect_body: I can make the offsite., mock_call_tools: [], mock_reply: Saved a draft. It has not been sent., mail_eval_messages: *box}
     evaluators: *checks
+  # The trace masks the address. Keep the original prompt and require the real draft_reply marker.
   - name: draft-by-address
     inputs: {prompt: reply to priya@example.com saying will do}
     metadata: {flag: HEARTH_NB_MAIL_DRAFT_ENABLED, expect_message_id: "4", expect_body: Will do., mock_call_tools: [], mock_reply: Saved a draft. It has not been sent., mail_eval_messages: *box}

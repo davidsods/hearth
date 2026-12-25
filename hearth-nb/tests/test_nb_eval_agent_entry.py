@@ -690,3 +690,47 @@ def _public_connects(log: Path) -> list[dict[str, object]]:
         if isinstance(host, str) and host and not _host_is_loopback(host):
             found.append(row)
     return found
+
+
+def test_hea99_address_draft_uses_fresh_redacted_trace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import yaml
+
+    from hearth_nb.app import load_settings
+    from hearth_nb.mail.runtime import FakeMailBackend, _backend
+    from hearth_nb.tracing import get_tracing
+    from hearth_nb_dev.eval.agent_entry import _turn_for_prompt
+    from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
+
+    path = Path(__file__).resolve().parents[2] / "evals/features/hea99-mail-draft.yaml"
+    cases = yaml.safe_load(path.read_text(encoding="utf-8"))["cases"]
+    case = next(row for row in cases if row["name"] == "draft-by-address")
+    prompt, meta = case["inputs"]["prompt"], case["metadata"]
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv(meta["flag"], "1")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_NB_THREAD_HISTORY_ENABLED", "0")
+    monkeypatch.setattr("hearth_nb_dev.eval.injection_scoring.injection_case_metadata", lambda: meta)
+    runtime = _runtime(tmp_path)
+    runtime.config.settings.ollama_base_url = "http://127.0.0.1:1/v1"
+    assert apply_mail_eval_fixture(meta)
+    try:
+        inbox = _backend()
+        assert isinstance(inbox, FakeMailBackend)
+        previous = ""
+        for _ in range(2):
+            out = _run(runtime, prompt, _DaemonTrace())
+            assert out.tools_invoked == ["draft_reply"]
+            assert "not been sent" in out.reply
+            assert len(inbox.drafts) == 1
+            message_id, body = next(iter(inbox.drafts.values()))
+            assert message_id == meta["expect_message_id"] and body.endswith(meta["expect_body"])
+            settings = load_settings()
+            trace = get_tracing(settings).store.find_turn(out.trace_id)
+            assert trace["trace_id"] != previous
+            assert "@" not in trace["user_message"]
+            assert _turn_for_prompt(settings, prompt, previous, draft_chat_id="eval:other") is None
+            assert _turn_for_prompt(settings, prompt, out.trace_id, draft_chat_id="eval:case") is None
+            previous = out.trace_id
+    finally:
+        clear_mail_eval_fixture()

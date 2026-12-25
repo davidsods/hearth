@@ -397,7 +397,14 @@ async def run_nb_full_agent_turn(
                 os.environ[key] = old
         reload_settings()
 
-    turn = _turn_for_prompt(nb_settings, prompt, previous_trace_id)
+    draft_fixture = (
+        source_message_id is not None
+        and meta.get("flag") == "HEARTH_NB_MAIL_DRAFT_ENABLED"
+        and meta.get("mail_eval_messages") is not None
+    )
+    turn = _turn_for_prompt(
+        nb_settings, prompt, previous_trace_id, draft_chat_id=chat_id if draft_fixture else None,
+    )
     tools = _tool_list(turn.get("tools_invoked") if turn else None)
     if source_message_id is not None and "add_reminder" in tools:
         from pydantic_evals import set_eval_attribute
@@ -548,16 +555,27 @@ def _newest_trace_id(settings: Any) -> str:
     return str(rows[0].get("trace_id") or "")
 
 
-def _turn_for_prompt(settings: Any, prompt: str, previous_id: str) -> dict[str, Any] | None:
-    from hearth_nb.tracing import get_tracing
+def _turn_for_prompt(
+    settings: Any, prompt: str, previous_id: str, *, draft_chat_id: str | None = None,
+) -> dict[str, Any] | None:
+    from hearth_nb.tracing import MAX_MESSAGE_CHARS, chat_ref, get_tracing
 
     runtime = get_tracing(settings)
     if runtime is None:
         return None
+    # The trace redacts recipient addresses. Match the stored representation
+    # only in this draft fixture's chat, without changing the prompt sent to chat().
+    if draft_chat_id is not None:
+        expected_ref = chat_ref(draft_chat_id if ":" in draft_chat_id else f"hearth-nb:{draft_chat_id}")
+        expected_message = runtime.redactor.text(prompt, MAX_MESSAGE_CHARS)
     for turn in runtime.store.recent_turns(limit=8):
         if previous_id and turn.get("trace_id") == previous_id:
             break  # newest first: anything past here predates this turn
         message = str(turn.get("user_message") or "")
+        if draft_chat_id is not None:
+            if turn.get("chat_ref") != expected_ref:
+                continue
+            return turn if message and message == expected_message else None
         if message == prompt or (message and prompt.startswith(message)):
             return turn
     return None
