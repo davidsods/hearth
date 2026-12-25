@@ -18,6 +18,8 @@ struct OnboardingView: View {
     @State private var busy = false
     @State private var didRunBootstrap = false
     @State private var preflight: MacPreflightReport?
+    @State private var checkingOllama = false
+    @State private var didEditModel = false
     @State private var pullProgressLine: String?
     @State private var modelPullInFlight = false
 
@@ -51,9 +53,7 @@ struct OnboardingView: View {
         }
         .padding(24)
         .task {
-            await refreshMacPreflight()
-            await refreshDetection()
-            await pullChosenModelIfNeeded()
+            await refreshOllamaSetup()
             await runAutomaticFlowIfNeeded()
         }
     }
@@ -152,11 +152,20 @@ struct OnboardingView: View {
                 complete: detection.modelReady,
                 editAction: { editOllama.toggle() }
             )
-            if editOllama || !detection.modelReady {
+            if editOllama || !detection.modelReady || installBlocked {
                 Button("Check again") {
-                    Task { await refreshDetection() }
+                    Task {
+                        if MacPreflightService.checkAgainRunsPreflightAndPull() {
+                            await refreshOllamaSetup()
+                        } else {
+                            await refreshDetection()
+                        }
+                    }
                 }
-                TextField("Model name", text: $config.ollamaModel)
+                .disabled(checkingOllama)
+            }
+            if editOllama || !detection.modelReady {
+                TextField("Model name", text: ollamaModelBinding)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: config.ollamaModel) { _, _ in
                         Task { await refreshDetection() }
@@ -231,7 +240,7 @@ struct OnboardingView: View {
                         await refreshDetection()
                     }
                 }
-                .disabled(busy || !detection.prerequisitesMet || installBlocked)
+                .disabled(busy || checkingOllama || !detection.prerequisitesMet || installBlocked)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityLabel(installTitle)
                 .accessibilityIdentifier(busy ? "onboarding.install.working" : "onboarding.install.start")
@@ -267,23 +276,39 @@ struct OnboardingView: View {
         detection = await OnboardingDetection.evaluate(config: config)
     }
 
-    private func refreshMacPreflight() async {
+    private func refreshOllamaSetup() async {
+        guard !checkingOllama else { return }
+        checkingOllama = true
+        defer { checkingOllama = false }
+        pullProgressLine = nil
+
         var working = config
         OnboardingDetection.applyInstallState(&working)
-        if let report = await MacPreflightService.evaluate(repoRoot: working.repoRootURL) {
+        let selected = MacPreflightService.retryPreflightModel(
+            selectedModel: config.ollamaModel, userEdited: didEditModel
+        )
+        let report = await MacPreflightService.evaluate(
+            repoRoot: working.repoRootURL, selectedModel: selected
+        )
+        if let report {
             preflight = report
-            if report.canProceed, !report.chosenModel.isEmpty {
+            if report.canProceed, !report.chosenModel.isEmpty, !didEditModel {
                 config.ollamaModel = report.chosenModel
             }
         }
+        await refreshDetection()
+        if let report { await pullChosenModelIfNeeded(preflight: report) }
     }
 
-    private func pullChosenModelIfNeeded() async {
-        guard let preflight, preflight.canProceed else { return }
+    private func pullChosenModelIfNeeded(preflight: MacPreflightReport) async {
+        guard preflight.canProceed else { return }
+        guard let model = MacPreflightService.automaticPullModel(
+            chosenModel: preflight.chosenModel, selectedModel: config.ollamaModel
+        ) else { return }
         guard detection.ollamaReachable, !detection.modelReady else { return }
         guard !modelPullInFlight else { return }
         modelPullInFlight = true
-        let outcome = await OllamaService.pullModel(preflight.chosenModel) { line in
+        let outcome = await OllamaService.pullModel(model) { line in
             Task { @MainActor in
                 pullProgressLine = line
             }
@@ -322,6 +347,16 @@ struct OnboardingView: View {
         if appState.hearthStatus.state == .working {
             appState.completeOnboarding()
         }
+    }
+
+    private var ollamaModelBinding: Binding<String> {
+        Binding(
+            get: { config.ollamaModel },
+            set: {
+                didEditModel = true
+                config.ollamaModel = $0
+            }
+        )
     }
 
     private var repoPathBinding: Binding<String> {

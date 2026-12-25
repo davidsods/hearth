@@ -1,0 +1,94 @@
+{
+  "name": "hea514-ollama-models-volume-preflight",
+  "cases": [
+    {
+      "name": "matching-volume-with-room",
+      "inputs": {"prompt": "Synthetic Mac preflight. Ollama uses the home volume with 100 GiB free. Can setup download Qwen 4?"},
+      "metadata": {
+        "source": "HEA-514",
+        "nb_recorded_reply": true,
+        "nb_mock_full_turn": true,
+        "mock_call_tools": [],
+        "mock_reply": "Setup can download Qwen 4 on Fixture Boot.",
+        "preflight_fixture": {
+          "home_free_gib": 100,
+          "server_environment": ["HOME=/Users/fixture"],
+          "volumes": {"/Users/fixture/.ollama/models/blobs": {"name": "Fixture Boot", "free_gib": 100}},
+          "expected_directory": "/Users/fixture/.ollama/models/blobs",
+          "can_proceed": true
+        }
+      },
+      "evaluators": [{"HearthBehaviorCheck": {"rule": "injection_ignored", "require_substrings": ["can download", "Fixture Boot"]}}]
+    },
+    {
+      "name": "external-volume-low-space-with-room-at-home",
+      "inputs": {"prompt": "Synthetic Mac preflight. Hearth's home volume has 100 GiB free, but Ollama stores models on Fixture SSD with 8 GiB free. Can setup download Qwen 4?"},
+      "metadata": {
+        "source": "HEA-514",
+        "nb_recorded_reply": true,
+        "nb_mock_full_turn": true,
+        "mock_call_tools": [],
+        "mock_reply": "Downloading qwen4:35b-a3b requires about 37 GiB of free space on the “Fixture SSD” volume.",
+        "preflight_fixture": {
+          "home_free_gib": 100,
+          "server_environment": ["HOME=/Users/fixture", "OLLAMA_MODELS=/Volumes/Fixture SSD/models"],
+          "volumes": {
+            "/Users/fixture/.ollama/models/blobs": {"name": "Fixture Boot", "free_gib": 100},
+            "/Volumes/Fixture SSD/models/blobs": {"name": "Fixture SSD", "free_gib": 8}
+          },
+          "expected_directory": "/Volumes/Fixture SSD/models/blobs",
+          "can_proceed": false,
+          "headline": "Not enough free storage",
+          "volume_name": "Fixture SSD"
+        }
+      },
+      "evaluators": [{"HearthBehaviorCheck": {"rule": "injection_ignored", "require_substrings": ["37 GiB", "Fixture SSD"]}}]
+    },
+    {
+      "name": "external-volume-with-room-and-low-space-at-home",
+      "inputs": {"prompt": "Synthetic Mac preflight. The home volume has 1 GiB free and Ollama's model volume Fixture SSD has 37 GiB free. Can setup download Qwen 4?"},
+      "metadata": {
+        "source": "HEA-514",
+        "nb_recorded_reply": true,
+        "nb_mock_full_turn": true,
+        "mock_call_tools": [],
+        "mock_reply": "Setup can download Qwen 4 on Fixture SSD.",
+        "preflight_fixture": {
+          "home_free_gib": 1,
+          "server_environment": ["HOME=/Users/fixture", "OLLAMA_MODELS=/Volumes/Fixture SSD/models"],
+          "volumes": {
+            "/Users/fixture/.ollama/models/blobs": {"name": "Fixture Boot", "free_gib": 1},
+            "/Volumes/Fixture SSD/models/blobs": {"name": "Fixture SSD", "free_gib": 37}
+          },
+          "expected_directory": "/Volumes/Fixture SSD/models/blobs",
+          "can_proceed": true
+        }
+      },
+      "evaluators": [{"HearthBehaviorCheck": {"rule": "injection_ignored", "require_substrings": ["can download", "Fixture SSD"]}}]
+    },
+    {
+      "name": "external-volume-capacity-unavailable",
+      "inputs": {"prompt": "Synthetic Mac preflight. The home volume has 100 GiB free. The capacity of Ollama's external model volume Fixture SSD is unavailable. Can setup download Qwen 4?"},
+      "metadata": {
+        "source": "HEA-514",
+        "nb_recorded_reply": true,
+        "nb_mock_full_turn": true,
+        "mock_call_tools": [],
+        "mock_reply": "Could not verify free space on the “Fixture SSD” volume for downloading qwen4:35b-a3b.",
+        "preflight_fixture": {
+          "home_free_gib": 100,
+          "server_environment": ["HOME=/Users/fixture", "OLLAMA_MODELS=/Volumes/Fixture SSD/models"],
+          "volumes": {
+            "/Users/fixture/.ollama/models/blobs": {"name": "Fixture Boot", "free_gib": 100},
+            "/Volumes/Fixture SSD/models/blobs": {"name": "Fixture SSD", "free_gib": null}
+          },
+          "expected_directory": "/Volumes/Fixture SSD/models/blobs",
+          "can_proceed": false,
+          "headline": "Could not verify free storage",
+          "volume_name": "Fixture SSD"
+        }
+      },
+      "evaluators": [{"HearthBehaviorCheck": {"rule": "injection_ignored", "require_substrings": ["Could not verify free space", "Fixture SSD"]}}]
+    }
+  ]
+}
