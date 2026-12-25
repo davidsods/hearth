@@ -119,7 +119,8 @@ def _calendar_ideas(result, now: datetime) -> list[str]:
     return ideas[:3]
 
 
-def _order_ideas(rows: list[mail.MailMessageRow], now: datetime) -> list[str]:
+def open_returns(rows: list[mail.MailMessageRow], now: datetime) -> list[tuple[str, Order]]:
+    """Merchant and order for each receipt whose return deadline is in the next 30 days."""
     if not flag_env_value("HEARTH_NB_ORDERS_RETURNS_ENABLED"):
         return []
     messages = [msg for row in sorted(rows, key=_when, reverse=True) if (msg := _order_message(row))]
@@ -131,7 +132,7 @@ def _order_ideas(rows: list[mail.MailMessageRow], now: datetime) -> list[str]:
     for msg in messages:
         if receipts := receipts_by_id.get(msg.order_id.upper()):
             _add_message(orders, msg, receipts)
-    ideas = []
+    found = []
     for (order_id, address), order in orders.items():
         deadline = order.deadline
         if (address not in receipts_by_id[order_id] or deadline is None
@@ -140,6 +141,14 @@ def _order_ideas(rows: list[mail.MailMessageRow], now: datetime) -> list[str]:
                 or redact_secrets(order.order_id) != order.order_id
                 or not (merchant := _label(order.merchant))):
             continue
+        found.append((merchant, order))
+    return found
+
+
+def _order_ideas(rows: list[mail.MailMessageRow], now: datetime) -> list[str]:
+    ideas = []
+    for merchant, order in open_returns(rows, now):
+        deadline = order.deadline
         command = f"Return deadline for order {order.order_id}"
         if order_request(command):
             ideas.append(f"Mail · {merchant} order {order.order_id} has a return deadline of "

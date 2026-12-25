@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from hearth_nb import page_save
+from hearth_nb import starter_routines
 from hearth_nb.memory_learn import remember_offer
 from hearth_nb.memory import bootstrap
 from hearth_nb.memory.knowledge_crawl import contacts_memory_access
@@ -25,6 +26,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "capabilities_help",
         "permission_check",
         "greeting",
+        "starter_routines",
         "routine_manager",
         "quiet_hours",
         "scheduled_tasks",
@@ -121,6 +123,9 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         greeting_handler = by_name["greeting"]
         early = await _run_matched_handler(ctx, greeting_handler)
         if early is not None:
+            return early
+
+        if (early := await _run_matched_handler(ctx, by_name["starter_routines"])) is not None:
             return early
 
         if (early := await _run_matched_handler(ctx, by_name["routine_manager"])) is not None:
@@ -254,8 +259,11 @@ async def run_chat_handler_pipeline(
                 setup.store, setup.offer, reply, channel=ctx.trace_channel,
                 turn=origin, message_id=ctx.response_message_id,
             )
-        if (bootstrap_allowed and type(reply) is str and not (ctx.approval_gate and ctx.approval_gate.has_pending(ctx.chat_id))):
-            return await bootstrap.reply(ctx, prefix=reply) or reply
+        if type(reply) is str and not (ctx.approval_gate and ctx.approval_gate.has_pending(ctx.chat_id)):
+            if bootstrap_allowed and (added := await bootstrap.reply(ctx, prefix=reply)):
+                return added
+            if ctx.trace_channel == "hearth-nb" or ctx.prefetch_eligible:
+                return await starter_routines.offer(ctx, reply)
         return reply
     except asyncio.CancelledError as exc:
         cancellation = exc

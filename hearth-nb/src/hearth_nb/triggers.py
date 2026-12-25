@@ -207,7 +207,8 @@ def trigger_turn_should_run(text: str) -> bool:
     return triggers_enabled() and any(p.match(text or "") for p in (_WHEN, _BRIEF))
 
 
-async def handle_trigger_turn(text: str, *, chat_id: str, user_id: str, settings: Any, gate: Any) -> str | None:
+async def read_trigger(text: str, settings: Any) -> Trigger | str | None:
+    """The trigger a request asks for, why it can't be set up, or None when the request is something else."""
     value = await research_ollama.ollama_json_chat(
         settings, timeout_seconds=30, schema=_Request.model_json_schema(), model_cls=_Request,
         system=(
@@ -221,8 +222,6 @@ async def handle_trigger_turn(text: str, *, chat_id: str, user_id: str, settings
         user=text)
     if value is None or value.kind == "none":
         return None
-    if chat_id.startswith("-"):
-        return "Set this up in a private chat, so only you see what arrives."
     if problem := _source_problem(value.kind):
         return problem
     said = " ".join(text.split()).casefold()
@@ -244,6 +243,17 @@ async def handle_trigger_turn(text: str, *, chat_id: str, user_id: str, settings
         trigger = Trigger("folder", topic=topic, folder=path)
     if redact_secrets(trigger.describe()) != trigger.describe():
         return "Please leave out passwords and codes. Nothing was saved."
+    return trigger
+
+
+async def handle_trigger_turn(text: str, *, chat_id: str, user_id: str, settings: Any, gate: Any) -> str | None:
+    trigger = await read_trigger(text, settings)
+    if trigger is None:
+        return None
+    if chat_id.startswith("-"):
+        return "Set this up in a private chat, so only you see what arrives."
+    if isinstance(trigger, str):
+        return trigger
     if gate is None or gate._organize_store is None:
         return "I can't ask for your yes here, so nothing was saved."
     if _SERVICE is None:
@@ -455,6 +465,10 @@ def ensure_triggers(settings: Any, deliver: Deliver, *, urgent: Deliver) -> None
         _SERVICE = service
     except Exception as exc:  # noqa: BLE001 — never break reminders or the turn
         logger.warning("event triggers did not start: %s", type(exc).__name__)
+
+
+def running() -> bool:
+    return triggers_enabled() and _SERVICE is not None
 
 
 def stop_triggers() -> None:
