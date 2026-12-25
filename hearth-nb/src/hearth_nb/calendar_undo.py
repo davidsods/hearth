@@ -11,6 +11,7 @@ import sqlite3
 from datetime import datetime
 
 from hearth_nb import calendar_write as cw
+from hearth_nb import connection_scopes
 from hearth_nb.action_journal import journal_store, undo_enabled
 from hearth_nb.calendar_event_registry import delete_calendar_event, rekey_calendar_event
 from hearth_nb.reminders.runtime import default_user_timezone
@@ -108,6 +109,14 @@ def undo_calendar(action: str, forward: dict, inverse: dict, *, chat_id: str) ->
         return True, f"{cannot}: I can't find that event anymore. Nothing was changed."
     if not _same(current, after):
         return True, f"{title!r} was changed after I updated it, so I left it alone."
+
+    if connection_scopes.enabled():
+        try:  # Recheck the selected calendar immediately before undo mutates the event.
+            current = backend.get_event(event_id)
+        except Exception:
+            return unreachable
+        if current is None:
+            return True, f"{cannot}: I can't find that event anymore. Nothing was changed."
 
     if action == "calendar_create":
         if not backend.delete_event(event_id):

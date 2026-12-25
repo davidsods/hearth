@@ -1,0 +1,28 @@
+# HEA-362 local OCR fallback. Same caption, different item order and prices.
+# Use the nb photo runner on macOS with ocrmac. No canned model replies.
+name: hea362-photo-screenshot-read
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: market-menu
+    inputs:
+      prompt: "What is the price of the squash soup on this menu? Reply with the dollar price only, including the $ sign."
+    metadata:
+      source: HEA-362
+      area: photos
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/hea362-market.png
+      requires_ocrmac: true
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "$7.25"}
+  - name: garden-menu
+    inputs:
+      prompt: "What is the price of the squash soup on this menu? Reply with the dollar price only, including the $ sign."
+    metadata:
+      source: HEA-362
+      area: photos
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/hea362-garden.png
+      requires_ocrmac: true
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "$9.50"}

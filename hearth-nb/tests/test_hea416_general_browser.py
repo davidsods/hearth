@@ -21,7 +21,7 @@ from hearth_nb.approvals_store import _plan_hash
 from hearth_nb.browser.actions import (
     BrowserActionSnapshot, BrowserClickTool, BrowserFillTool, BrowserSubmitTool, ElementSnapshot, FormSnapshot,
 )
-from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, PlaywrightBrowserBackend
+from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, PlaywrightBrowserBackend, ensure_browser_page
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import PageObservation
 from hearth_nb.browser.handoff import BOOKING, OTP, PAYMENT, SIGN_IN, SUBMIT, page_barrier
@@ -97,6 +97,7 @@ class BrowserFixture(FakeBrowserBackend):
 def flags(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
@@ -783,6 +784,45 @@ def test_local_edit_binds_to_the_actual_page_after_a_redirect():
     scope.note_page(SECOND, ())
     scope.page_acquisitions.append(PageObservation("browser_open", HOME, SECOND, "text"))
     assert scope.local_edit_key(SECOND, *edit) is None
+
+
+def test_refused_open_revokes_redirect_host_but_preserves_local_edit():
+    redirected = "https://partner.example/form"
+    shown = "https://guide.example/guide"
+    queued = "https://guide.example/faq"
+    scope = BrowserHostScope(user_turn_text=f'Open {HOME}. Then fill #note with "sample draft". Follow the links.')
+    assert scope.note_open(HOME) is None and scope.allow_top_level_request(HOME)
+    assert scope.allow_redirect_hop(HOME, redirected) and scope.allow_top_level_request(redirected)
+    scope.finish_open(success=True)
+    scope.note_page(redirected, (shown, queued))
+    scope.note_link_listing(redirected, (shown,), "shown listing")
+    scope.confirm_link_listings([{"role": "tool", "name": "browser_find_links", "content": "shown listing"}])
+    scope.note_link_listing(redirected, (queued,), "pending listing")
+    scope.page_acquisitions.append(PageObservation("browser_open", HOME, redirected, "text"))
+    backend = BrowserFixture({})
+    backend.page = page = BrowserPageState(url=redirected, html=FORM, text="Details")
+    assert scope.may_request_host("partner.example")
+    assert scope.may_open_url(shown)[0]
+
+    _, observation = asyncio.run(ensure_browser_page(backend, tool="browser_open", scope=scope, url=FIRST))
+
+    assert observation.outcome == "refused"
+    assert backend.page is page and not backend.opened
+    assert not scope.may_request_host("partner.example")
+    assert scope.may_request_host("browser.example")
+    assert not scope.may_open_url(shown)[0]
+    assert not scope.followed_link_positions(shown)
+    scope.confirm_link_listings([{"role": "tool", "name": "browser_find_links", "content": "pending listing"}])
+    assert not scope.may_open_url(queued)[0]
+    # A later browser_read of the preserved page must not re-register the cached links.
+    scope.note_link_listing(redirected, (shown, queued), "later read")
+    scope.confirm_link_listings([{"role": "tool", "name": "browser_read", "content": "later read"}])
+    assert not scope.may_open_url(shown)[0]
+    assert not scope.may_open_url(queued)[0]
+    assert scope._page_links == frozenset()
+    assert scope._page_url == redirected
+    edit = "fill", "#note", "sample draft"
+    assert scope.local_edit_key(redirected, *edit) == (redirected, *edit)
 
 
 @pytest.mark.parametrize(("sensitive_value", "path_value"), [

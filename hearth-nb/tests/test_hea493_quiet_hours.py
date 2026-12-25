@@ -221,6 +221,22 @@ def test_repeated_failure_is_reported_once_then_recovery_is_sent(env) -> None:
     assert day(23) == 1
 
 
+def test_paused_connection_notice_is_sent_without_a_news_check(env) -> None:
+    from hearth_nb import connection_scopes
+
+    job, day, _ = _routine(env, [])
+
+    async def runner(_job):
+        connection_scopes.paused.get().append("Choose a mailbox in Connections.")
+        return ScheduledRunResult("", False)
+
+    service = ScheduledTaskService(env.dir, runner=runner, deliver=env.send, clock=lambda: env.clock[0])
+    env.clock[0] = at("2026-12-21T09:01")
+    asyncio.run(service.tick())
+    assert "Scheduled check paused" in env.sent[-1][1] and not env.asked
+    assert open_store(env.dir).list_for_chat(CHAT)[0].paused_until_ms == -1
+
+
 def test_approval_prompt_is_never_held_unseen(env) -> None:
     env.gate.store.save_window(CHAT, {**NIGHT, "end": "10:00"})
     job, day, shown = _routine(env, [ScheduledRunResult("I need your approval", True)] * 2)

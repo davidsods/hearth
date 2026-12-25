@@ -345,6 +345,23 @@ async def run_nb_full_agent_turn(
                     prior_messages=prior or None,
                     message_fixture=(meta.get("telegram_eval_messages") or {}).get(prompt),
                 )
+            elif meta.get("browser_benchmark_scheduled"):
+                from hearth_nb.browser.tools import browser_tools
+                from hearth_nb.scheduled_tasks.runner import run_scheduled_request
+                from hearth_nb.scheduled_tasks.store import ScheduledJob
+
+                async def scheduled_browser_reply() -> str:
+                    job = ScheduledJob(
+                        id="eval-browser", chat_id=chat_id, cron_expr="0 9 * * *", tz="UTC",
+                        schedule_text="Every morning", request_text=prompt, created_at_ms=0,
+                        last_fired_slot_ms=None,
+                    )
+                    result = await run_scheduled_request(
+                        job, settings=nb_settings, tool_pool=browser_tools(), approval_gate=gate,
+                    )
+                    return result.reply
+
+                turn_call = scheduled_browser_reply()
             elif inbound_document is None:
                 source_message_id = f"eval:{chat_id}:{uuid.uuid4()}"
                 turn_call = chat(

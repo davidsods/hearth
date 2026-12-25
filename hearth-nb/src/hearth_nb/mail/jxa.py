@@ -4,6 +4,14 @@ from __future__ import annotations
 
 import re
 
+SELECTED_MAILBOX_JXA = r"""
+function selectedMailbox(Mail, {account, path}) {
+  var accounts = Mail.accounts().filter(a => String(a.id()) === account && a.enabled());
+  var matches = path.reduce((parents, name) => parents.length === 1 ? parents[0].mailboxes().filter(box => String(box.name()) === name) : [], accounts);
+  return matches.length === 1 ? matches[0] : null;
+}
+"""
+
 MAILBOX_TREE_JXA = r"""
 function* mailboxesInTree(root, strict) {
   // Index each collection lazily so one large folder list does not limit the search.
@@ -38,7 +46,7 @@ function* allMailboxes(Mail, strict) {
 """
 
 # Read-only Mail.app access. Arguments arrive as argv[0] JSON; never interpolate user text here.
-LIST_RECENT_JXA = r"""
+LIST_RECENT_JXA = SELECTED_MAILBOX_JXA + r"""
 function run(argv) {
   var input = JSON.parse(argv[0]);
   var Mail = Application('Mail');
@@ -51,8 +59,8 @@ function run(argv) {
   }
   var mailbox;
   try {
-    mailbox = Mail.mailboxes.byName(mailboxName);
-    if (!mailbox.exists()) {
+    mailbox = input.scope ? selectedMailbox(Mail, input.scope) : Mail.mailboxes.byName(mailboxName);
+    if (!mailbox || (!input.scope && !mailbox.exists())) {
       return JSON.stringify({ error: 'mailbox_not_found' });
     }
   } catch (e) {
@@ -61,24 +69,32 @@ function run(argv) {
   var msgs = mailbox.messages();
   var out = [];
   for (var i = 0; i < msgs.length && out.length < limit; i++) {
+    if (input.raw_source && i >= 100) break;
     var msg = msgs[i];
     var received = msg.dateReceived();
     if (cutoff && received < cutoff) {
       continue;
+    }
+    var source = '';
+    if (input.raw_source) {
+      // Use the raw source property to avoid marking messages read.
+      try { source = String(msg.source() || ''); }
+      catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) throw e; }
     }
     out.push({
       message_id: String(msg.id()),
       sender: String(msg.sender() || ''),
       subject: String(msg.subject() || ''),
       date: received.toISOString(),
-      read: Boolean(msg.readStatus())
+      read: Boolean(msg.readStatus()),
+      ...(input.raw_source ? {body: source.length <= 262144 ? source : ''} : {})
     });
   }
   return JSON.stringify({ messages: out, count: out.length });
 }
 """
 
-READ_MESSAGE_JXA = MAILBOX_TREE_JXA + r"""
+READ_MESSAGE_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
 function run(argv) {
   var input = JSON.parse(argv[0]);
   var targetId = String(input.message_id || '');
@@ -86,7 +102,9 @@ function run(argv) {
     return JSON.stringify({ error: 'missing_message_id' });
   }
   var Mail = Application('Mail');
-  for (var mailbox of allMailboxes(Mail)) {
+  var chosen = input.scope && selectedMailbox(Mail, input.scope);
+  if (input.scope && !chosen) return JSON.stringify({error: 'mailbox_not_found'});
+  for (var mailbox of (input.scope ? [chosen] : allMailboxes(Mail))) {
     try { var msgs = mailbox.messages(); } catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) { throw e; } continue; }
     for (var msg of msgs) {
       if (String(msg.id()) === targetId) {
@@ -114,7 +132,7 @@ function run(argv) {
 }
 """
 
-SEARCH_MAIL_JXA = MAILBOX_TREE_JXA + r"""
+SEARCH_MAIL_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
 function run(argv) {
   var input = JSON.parse(argv[0]);
   var senderNeedle = (input.sender || '').toLowerCase();
@@ -133,8 +151,10 @@ function run(argv) {
   var out = [];
   var seen = new Set();
   var scanned = 0;
-  scan: for (var root of Mail.accounts().concat([Mail])) {
-    for (var mailbox of mailboxesInTree(root)) {
+  var chosen = input.scope && selectedMailbox(Mail, input.scope);
+  if (input.scope && !chosen) return JSON.stringify({error: 'mailbox_not_found'});
+  scan: for (var root of (input.scope ? [chosen] : Mail.accounts().concat([Mail]))) {
+    for (var mailbox of (input.scope ? [chosen] : mailboxesInTree(root))) {
       if (input.raw_source && cutoff && ++scanned > 100) break scan;
       var msgs;
       try {

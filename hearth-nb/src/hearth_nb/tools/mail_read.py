@@ -52,7 +52,7 @@ class MailListRecentTool(Tool):
             "type": "object",
             "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-                "mailbox": {"type": "string", "description": "Mailbox name (default INBOX)."},
+                "mailbox": {"type": "string", "description": "Mailbox name (defaults to the selected mailbox, or INBOX without a scope)."},
                 "since_hours": {
                     "type": "integer",
                     "minimum": 0,
@@ -64,7 +64,7 @@ class MailListRecentTool(Tool):
     async def execute(
         self,
         limit: int = 20,
-        mailbox: str = "INBOX",
+        mailbox: str = "",
         since_hours: int | None = None,
         **_: Any,
     ) -> ToolResult:
@@ -79,7 +79,7 @@ class MailListRecentTool(Tool):
             result = await to_thread_with_context(
                 list_recent_mail,
                 limit=int(limit),
-                mailbox=str(mailbox or "INBOX"),
+                mailbox=str(mailbox or ""),
                 since_hours=hours,
             )
         return ToolResult(format_list_result(result))

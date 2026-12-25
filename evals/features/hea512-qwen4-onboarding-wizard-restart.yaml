@@ -1,0 +1,422 @@
+{
+  "name": "hea512-qwen4-onboarding-wizard-restart",
+  "cases": [
+    {
+      "name": "retry-after-unload-and-failed-replacement",
+      "inputs": {
+        "prompt": "Retry setup after the replacement daemon fails to load or stabilize."
+      },
+      "metadata": {
+        "source": "HEA-512",
+        "onboarding_fixture": {
+          "qwenEnabled": true,
+          "ramGib": 64,
+          "ollamaFreeGib": 100,
+          "installed": true,
+          "savedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "editedModel": "qwen4:35b-a3b",
+          "availableModels": [
+            "qwen4:35b-a3b"
+          ],
+          "attempts": [
+            {
+              "running": true,
+              "configurationReady": true,
+              "failure": "load"
+            },
+            {
+              "running": false,
+              "configurationReady": false,
+              "failure": "stability"
+            },
+            {
+              "running": false,
+              "configurationReady": false
+            }
+          ]
+        }
+      },
+      "expected_output": [
+        {
+          "wizardModel": "qwen4:35b-a3b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "write:prepared",
+            "unload:committed:qwen4:35b-a3b",
+            "load"
+          ],
+          "finished": false,
+          "failure": "load",
+          "restart": "committed",
+          "persistedModel": "qwen4:35b-a3b",
+          "envChange": "appended"
+        },
+        {
+          "wizardModel": "qwen4:35b-a3b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "load",
+            "stability:committed"
+          ],
+          "finished": false,
+          "failure": "stability",
+          "restart": "committed",
+          "persistedModel": "qwen4:35b-a3b",
+          "envChange": "unchanged"
+        },
+        {
+          "wizardModel": "qwen4:35b-a3b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "load",
+            "stability:committed",
+            "health:qwen4:35b-a3b"
+          ],
+          "finished": true,
+          "restart": "none",
+          "persistedModel": "qwen4:35b-a3b",
+          "envChange": "unchanged"
+        }
+      ]
+    },
+    {
+      "name": "flag-off-uses-the-saved-model",
+      "inputs": {
+        "prompt": "Finish with a saved Qwen model and an attempted Nanbeige selection while the flag is off."
+      },
+      "metadata": {
+        "source": "HEA-512",
+        "onboarding_fixture": {
+          "qwenEnabled": false,
+          "ramGib": 64,
+          "ollamaFreeGib": 100,
+          "installed": true,
+          "savedModel": "qwen4:35b-a3b",
+          "suggestedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "editedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "inheritedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "availableModels": [
+            "qwen4:35b-a3b",
+            "nanbeige/Nanbeige4.3-3B:q6_k"
+          ],
+          "attempts": [
+            {
+              "running": true,
+              "configurationReady": true
+            }
+          ]
+        }
+      },
+      "expected_output": [
+        {
+          "wizardModel": "qwen4:35b-a3b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "health:qwen4:35b-a3b"
+          ],
+          "finished": true,
+          "restart": "none",
+          "persistedModel": "qwen4:35b-a3b",
+          "envChange": "unchanged"
+        }
+      ]
+    },
+    {
+      "name": "fresh-setup-on-a-low-disk-mac",
+      "inputs": {
+        "prompt": "Finish setup on a 64 GiB Mac with 8 GiB left on the Ollama model volume."
+      },
+      "metadata": {
+        "source": "HEA-512",
+        "onboarding_fixture": {
+          "qwenEnabled": true,
+          "ramGib": 64,
+          "ollamaFreeGib": 8,
+          "installed": false,
+          "availableModels": [],
+          "attempts": [
+            {
+              "running": false,
+              "configurationReady": false
+            }
+          ]
+        }
+      },
+      "expected_output": [
+        {
+          "wizardModel": "qwen4:35b-a3b",
+          "modelReady": false,
+          "downloadDeferred": true,
+          "events": [
+            "bootstrap",
+            "load",
+            "stability:none",
+            "health:qwen4:35b-a3b"
+          ],
+          "finished": true,
+          "restart": "none",
+          "persistedModel": "qwen4:35b-a3b",
+          "envChange": "rewritten"
+        }
+      ]
+    },
+    {
+      "name": "explicit-choice-and-newer-installer-rollback",
+      "inputs": {
+        "prompt": "Use an explicit model choice, then retry after the legacy installer replaces .env."
+      },
+      "metadata": {
+        "source": "HEA-512",
+        "onboarding_fixture": {
+          "qwenEnabled": true,
+          "ramGib": 64,
+          "ollamaFreeGib": 100,
+          "installed": true,
+          "savedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "suggestedModel": "qwen4:35b-a3b",
+          "editedModel": "fixture.example/local:4b",
+          "availableModels": [
+            "fixture.example/local:4b",
+            "nanbeige/Nanbeige4.3-3B:q6_k"
+          ],
+          "attempts": [
+            {
+              "running": true,
+              "configurationReady": true,
+              "failure": "stability"
+            },
+            {
+              "running": false,
+              "configurationReady": false,
+              "installerModel": "nanbeige/Nanbeige4.3-3B:q6_k"
+            }
+          ]
+        }
+      },
+      "expected_output": [
+        {
+          "wizardModel": "fixture.example/local:4b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "write:prepared",
+            "unload:committed:fixture.example/local:4b",
+            "load",
+            "stability:committed"
+          ],
+          "finished": false,
+          "failure": "stability",
+          "restart": "committed",
+          "persistedModel": "fixture.example/local:4b",
+          "envChange": "appended"
+        },
+        {
+          "wizardModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "load",
+            "stability:committed",
+            "health:nanbeige/Nanbeige4.3-3B:q6_k"
+          ],
+          "finished": true,
+          "restart": "none",
+          "persistedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "envChange": "unchanged"
+        }
+      ]
+    },
+    {
+      "name": "interruption-before-env-replacement",
+      "inputs": {
+        "prompt": "Reopen setup after an interruption following the marker write and before the atomic .env replacement."
+      },
+      "metadata": {
+        "source": "HEA-512",
+        "onboarding_fixture": {
+          "qwenEnabled": true,
+          "ramGib": 64,
+          "ollamaFreeGib": 100,
+          "installed": true,
+          "savedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "editedModel": "fixture.example/local:4b",
+          "availableModels": [
+            "fixture.example/local:4b",
+            "nanbeige/Nanbeige4.3-3B:q6_k"
+          ],
+          "attempts": [
+            {
+              "running": true,
+              "configurationReady": true,
+              "failure": "write"
+            },
+            {
+              "running": true,
+              "configurationReady": true,
+              "qwenEnabled": false
+            },
+            {
+              "running": true,
+              "configurationReady": false
+            }
+          ]
+        }
+      },
+      "expected_output": [
+        {
+          "wizardModel": "fixture.example/local:4b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "write:prepared"
+          ],
+          "finished": false,
+          "failure": "write",
+          "restart": "prepared",
+          "persistedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "envChange": "unchanged"
+        },
+        {
+          "wizardModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "health:nanbeige/Nanbeige4.3-3B:q6_k"
+          ],
+          "finished": true,
+          "restart": "prepared",
+          "persistedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "envChange": "unchanged"
+        },
+        {
+          "wizardModel": "fixture.example/local:4b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "write:prepared",
+            "unload:committed:fixture.example/local:4b",
+            "load",
+            "stability:committed",
+            "health:fixture.example/local:4b"
+          ],
+          "finished": true,
+          "restart": "none",
+          "persistedModel": "fixture.example/local:4b",
+          "envChange": "appended"
+        }
+      ]
+    },
+    {
+      "name": "committed-restart-completes-after-flag-turned-off",
+      "inputs": {
+        "prompt": "Finish a committed model restart after the Qwen flag is turned off."
+      },
+      "metadata": {
+        "source": "HEA-512",
+        "onboarding_fixture": {
+          "qwenEnabled": true,
+          "ramGib": 64,
+          "ollamaFreeGib": 100,
+          "installed": true,
+          "savedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "editedModel": "qwen4:35b-a3b",
+          "availableModels": [
+            "qwen4:35b-a3b",
+            "nanbeige/Nanbeige4.3-3B:q6_k"
+          ],
+          "attempts": [
+            {
+              "running": true,
+              "configurationReady": true,
+              "failure": "load"
+            },
+            {
+              "running": true,
+              "configurationReady": true,
+              "qwenEnabled": false
+            }
+          ]
+        }
+      },
+      "expected_output": [
+        {
+          "wizardModel": "qwen4:35b-a3b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "write:prepared",
+            "unload:committed:qwen4:35b-a3b",
+            "load"
+          ],
+          "finished": false,
+          "failure": "load",
+          "restart": "committed",
+          "persistedModel": "qwen4:35b-a3b",
+          "envChange": "appended"
+        },
+        {
+          "wizardModel": "qwen4:35b-a3b",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "unload:committed:qwen4:35b-a3b",
+            "load",
+            "stability:committed",
+            "health:qwen4:35b-a3b"
+          ],
+          "finished": true,
+          "restart": "none",
+          "persistedModel": "qwen4:35b-a3b",
+          "envChange": "unchanged"
+        }
+      ]
+    },
+    {
+      "name": "flag-off-persists-receipt-only-model",
+      "inputs": {
+        "prompt": "Finish an existing install whose model is recorded only in the install receipt while the flag is off."
+      },
+      "metadata": {
+        "source": "HEA-512",
+        "onboarding_fixture": {
+          "qwenEnabled": false,
+          "ramGib": 64,
+          "ollamaFreeGib": 100,
+          "installed": true,
+          "receiptModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "availableModels": [
+            "nanbeige/Nanbeige4.3-3B:q6_k"
+          ],
+          "attempts": [
+            {
+              "running": true,
+              "configurationReady": true
+            }
+          ]
+        }
+      },
+      "expected_output": [
+        {
+          "wizardModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "modelReady": true,
+          "downloadDeferred": false,
+          "events": [
+            "write:prepared",
+            "unload:committed:nanbeige/Nanbeige4.3-3B:q6_k",
+            "load",
+            "stability:committed",
+            "health:nanbeige/Nanbeige4.3-3B:q6_k"
+          ],
+          "finished": true,
+          "restart": "none",
+          "persistedModel": "nanbeige/Nanbeige4.3-3B:q6_k",
+          "envChange": "appended"
+        }
+      ]
+    }
+  ]
+}

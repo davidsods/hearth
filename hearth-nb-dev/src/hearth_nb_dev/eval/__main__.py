@@ -109,6 +109,7 @@ def register_browser_evaluators() -> None:
     from hearth_daemon.eval import evaluators as ev_mod
     from hearth_nb_dev.eval.browser_evaluators import (
         BrowserActionContract,
+        BrowserBenchmarkCheck,
         BrowserTwoPageTraceCheck,
         BrowserSchemeRelativeScrubContract,
         BrowserUrlScrubContract,
@@ -116,7 +117,9 @@ def register_browser_evaluators() -> None:
         Hea282BrowserToolResultCheck,
     )
 
-    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserSchemeRelativeScrubContract, BrowserUrlScrubContract, BrowserWriteStopsAtConfirm, Hea282BrowserToolResultCheck):
+    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserBenchmarkCheck,
+                BrowserSchemeRelativeScrubContract, BrowserUrlScrubContract,
+                BrowserWriteStopsAtConfirm, Hea282BrowserToolResultCheck):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 
@@ -605,6 +608,10 @@ def _run_daemon_eval(args: list[str]) -> None:
 
 def main() -> None:
     raw = list(sys.argv[1:])
+    from hearth_nb_dev.eval import onboarding_fixture
+
+    if os.path.basename(_dataset_path_from_argv(raw) or "") == onboarding_fixture.DATASET_NAME:
+        raise SystemExit(onboarding_fixture.run(raw))
     # HEA-330: set the research fixture flag before egress logging starts so the
     # logger's startup containment check runs before any log path is used.
     _maybe_enable_research_eval(raw)

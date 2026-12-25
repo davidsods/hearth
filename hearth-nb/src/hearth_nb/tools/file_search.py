@@ -14,6 +14,7 @@ from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb import connection_scopes
 from hearth_nb.tools.file_search_sanitize import sanitize_search_term
 
 HEARTH_NB_FILE_SEARCH_ENABLED_ENV = "HEARTH_NB_FILE_SEARCH_ENABLED"
@@ -86,6 +87,8 @@ def _is_macos() -> bool:
 
 
 def expand_search_roots(extra: list[Path] | None = None) -> list[Path]:
+    if connection_scopes.enabled():
+        return connection_scopes.folders()
     if extra:
         return [Path(r).expanduser().resolve() for r in extra]
     env_roots = os.environ.get("HEARTH_FILE_SEARCH_ROOTS", "")
@@ -130,11 +133,11 @@ def path_allowed_for_read(path: Path, roots: list[Path]) -> Path | None:
     """Resolve ``path`` and ensure it stays under an allowed root (no symlink escape)."""
     try:
         resolved = path.expanduser().resolve(strict=False)
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     if ".." in path.parts:
         return None
-    if _path_components_denied(resolved):
+    if _path_components_denied(resolved) or not connection_scopes.permits(resolved):
         return None
     for root in roots:
         try:
@@ -326,5 +329,7 @@ class SearchLocalFilesTool(Tool):
         if not term:
             return ToolResult("TOOL_ERROR: file search query must not be empty.")
         cap = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
+        if connection_scopes.enabled() and not expand_search_roots():
+            return ToolResult(connection_scopes.denied(connection_scopes.FILE_DENIED))
         hits = await search_files_async(term, limit=cap)
         return ToolResult(format_file_search_hits(hits))

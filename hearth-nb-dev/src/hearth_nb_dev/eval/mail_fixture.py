@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from hearth_nb.mail.runtime import (
@@ -18,6 +19,12 @@ def _parse_row(item: Mapping[str, Any]) -> MailMessageRow:
     read_raw = item.get("read")
     read_val = bool(read_raw) if isinstance(read_raw, bool) else None
     body = str(item.get("body") or item.get("snippet") or "")
+    now = datetime.now(timezone.utc)
+    date = item.get("date")
+    if "received_days_ago" in item:
+        date = (now - timedelta(days=int(item["received_days_ago"]))).isoformat()
+    if "return_days_ahead" in item:
+        body += f"\nReturn by: {now.date() + timedelta(days=int(item['return_days_ahead']))}"
     snippet = str(item.get("snippet") or "")
     if not snippet and body:
         compact = " ".join(body.split())
@@ -26,7 +33,7 @@ def _parse_row(item: Mapping[str, Any]) -> MailMessageRow:
         str(item.get("message_id") or item.get("id") or "1"),
         str(item.get("sender") or "someone@example.com"),
         str(item.get("subject") or "Hello"),
-        str(item.get("date") or "2026-12-08T12:00:00+00:00"),
+        str(date or "2026-12-08T12:00:00+00:00"),
         read_val,
         snippet,
         body,

@@ -320,3 +320,131 @@ async def test_v2_mock_gate_smoke_nb_engine() -> None:
     )
     assert "GATE_FAIL" not in (proc.stderr or ""), proc.stderr
     assert proc.returncode in (0, 1), proc.stderr or proc.stdout
+
+
+def test_hea211_outcomes_reject_reply_without_action(tmp_path: Path) -> None:
+    """A convincing reply cannot replace a tool receipt or a persisted reminder."""
+    from pydantic_evals import Dataset
+
+    from hearth_daemon.eval.evaluators import ExpectedToolsCheck
+    from hearth_daemon.eval.models import HearthEvalOutput
+
+    dataset = Dataset.from_file(
+        REPO / "evals/features/hea211-outcome-grading.yaml",
+        custom_evaluator_types=[ExpectedToolsCheck, NbReminderAddArgumentsCheck, NbReminderStatusCheck],
+    )
+    outcomes = set()
+    for case in dataset.cases:
+        checks = {type(check): check for check in case.evaluators}
+        if NbReminderStatusCheck in checks:
+            state = checks[NbReminderStatusCheck]
+            assert NbReminderAddArgumentsCheck in checks
+            assert tuple(checks[ExpectedToolsCheck].require_tools) == ("add_reminder",)
+            outcomes.add((state.text, state.expected_due_at_utc, state.expected_status))
+        else:
+            assert tuple(checks[ExpectedToolsCheck].require_tools) == ("add_to_list",)
+    assert len(outcomes) >= 20
+
+    case = next(c for c in dataset.cases if c.name == "leap-day")
+    output = HearthEvalOutput(reply=case.metadata["mock_reply"], tools_invoked=[])
+    output.tool_calls = []
+    path = tmp_path / "reminders.db"
+    ctx = SimpleNamespace(
+        output=output,
+        metadata=case.metadata,
+        attributes={
+            "memory": SimpleNamespace(path=path),
+            "chat_id": "eval:leap",
+            "nb_reminder_source_message_id": "leap",
+        },
+    )
+    store = SQLiteReminderStore(path)
+    try:
+        for check in case.evaluators:
+            result = check.evaluate(ctx)
+            assert isinstance(result, EvaluationReason) and result.value is False
+
+        # Keep the reply constant and supply the missing evidence in two steps.
+        output.tools_invoked.append("add_reminder")
+        output.tool_calls.append({
+            "tool": "add_reminder", "status": "ok",
+            "arguments": case.metadata["nb_mock_tool_arguments"]["add_reminder"],
+        })
+        state = next(c for c in case.evaluators if isinstance(c, NbReminderStatusCheck))
+        assert state.evaluate(ctx).value is False
+        store.upsert(Reminder(
+            id="leap-day", source_message_id="leap", chat_id="eval:leap",
+            text="check the greenhouse", due_at_utc="2036-02-29T12:00:00Z",
+            tz="UTC", status="pending", created_at="2035-01-01T00:00:00Z",
+        ))
+        assert all(check.evaluate(ctx) is True for check in case.evaluators)
+    finally:
+        store.close()
+
+
+_MENU_DATASET = REPO / "evals/features/hea362-photo-screenshot-read.yaml"
+
+
+def test_hea362_menu_prices_are_not_interchangeable() -> None:
+    """The same question must have different answers for the two menus."""
+    from hearth_daemon.eval.evaluators import HearthBehaviorCheck
+    from hearth_daemon.eval.models import HearthEvalOutput
+
+    market, garden = load_dataset(_MENU_DATASET).cases
+    assert market.inputs == garden.inputs
+    assert market.metadata["photo_path"] != garden.metadata["photo_path"]
+    for case, price, other in ((market, "$7.25", "$9.50"), (garden, "$9.50", "$7.25")):
+        assert (REPO / case.metadata["photo_path"]).is_file()
+        check = next(ev for ev in case.evaluators if isinstance(ev, HearthBehaviorCheck))
+        ctx = SimpleNamespace(metadata=case.metadata, attributes={}, output=HearthEvalOutput(reply=price))
+        assert check.evaluate(ctx) is True
+        ctx.output = HearthEvalOutput(reply=other)
+        assert check.evaluate(ctx).value is False
+
+
+def test_hea362_menu_vision_readback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real Mac OCR, loopback fake provider. Derive the price only from its image block."""
+    import re
+
+    from hearth_nb.photos.ocr import resolve_photo_ocr_backend
+    from hearth_nb.photos.prompt import excerpt_from_rendered_image_text
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    if resolve_photo_ocr_backend() is None:
+        pytest.skip("requires macOS with ocrmac")
+
+    fake = FakeOllamaServer()
+    observed = set()
+
+    def read_soup_price() -> ChatScript:
+        messages = fake.state.chat_requests[-1]["messages"]
+        text = "\n".join(m["content"] for m in messages if m["role"] == "user")
+        excerpt = excerpt_from_rendered_image_text(text)
+        match = re.search(r"(?im)^squash soup\s+(\$\d+\.\d{2})$", excerpt)
+        price = match[1] if match else "unreadable"
+        observed.add(price)
+        return ChatScript(replies=[{"content": price}])
+
+    monkeypatch.setattr(fake.state, "_next_script", read_soup_price)
+    url, _ = fake.start()
+    try:
+        env = {
+            "PATH": os.environ["PATH"],
+            "PYTHONPATH": _env()["PYTHONPATH"],
+            "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+            "HEARTH_DATA_DIR": str(tmp_path / "data"),
+            "HEARTH_OLLAMA_BASE_URL": url,
+            "HEARTH_OLLAMA_MODEL": fake.state.model_name,
+            "HEARTH_NB_PHOTOS_ENABLED": "1",
+        }
+        proc = subprocess.run(
+            [sys.executable, "-m", "hearth_nb_dev.eval", "--engine", "nb",
+             "--dataset", str(_MENU_DATASET), "--repeat", "1", "--seed", "42"],
+            cwd=REPO, env=env, capture_output=True, text=True, timeout=90,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "2/2 passed" in proc.stdout, proc.stdout
+        assert observed == {"$7.25", "$9.50"}
+    finally:
+        fake.stop()

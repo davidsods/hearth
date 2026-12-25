@@ -2119,6 +2119,7 @@ def start_inbound_worker(
 
 
 async def run_telegram_bot() -> None:
+    from hearth_nb.connection_scopes import publish_runtime
     token = _resolve_telegram_token()
     install_log_redaction(token)
     logging.basicConfig(level=os.environ.get("HEARTH_LOG_LEVEL", "INFO"))
@@ -2169,6 +2170,7 @@ async def run_telegram_bot() -> None:
     try:
         async with serve_idle_background(settings):
             worker = start_inbound_worker(channel, settings, token, gate)
+            publish_runtime()
             await channel.start()
     finally:
         if worker is not None:

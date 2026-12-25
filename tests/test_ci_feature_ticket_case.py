@@ -120,6 +120,34 @@ def test_run_nb_hermetic_on_fixture_dataset() -> None:
     assert not gate.eval_run_failed(out, code), out[-2000:]
 
 
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_onboarding_fixture_routes_to_mac_nb_eval(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    dataset = gate.REPO / "evals/features/hea512-qwen4-onboarding-wizard-restart.yaml"
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 1)
+
+    def unexpected_ollama(_dataset):
+        pytest.fail("Onboarding verification must run the Swift fixture")
+
+    monkeypatch.setattr(gate.sys, "platform", platform)
+    monkeypatch.setattr(gate.subprocess, "run", run)
+    monkeypatch.setattr(gate, "run_nb_fake_ollama_eval", unexpected_ollama)
+    rc = gate.run_ticket_datasets([dataset])
+
+    if platform == "darwin":
+        assert rc == 1
+        assert commands == [[
+            sys.executable, "-m", "hearth_nb.eval", "--engine", "nb", "--dataset", str(dataset),
+            "--repeat", str(gate.EVAL_REPEAT), "--seed", str(gate.EVAL_SEED),
+        ]]
+    else:
+        assert rc == 0
+        assert commands == []
+
+
 def test_main_script_importable() -> None:
     proc = subprocess.run(
         [sys.executable, str(_SCRIPT), "--title", "ci(test): gate", "--no-run-eval"],

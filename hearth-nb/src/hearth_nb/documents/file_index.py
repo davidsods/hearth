@@ -9,7 +9,7 @@ import sqlite3
 import stat
 import struct
 from collections.abc import Iterator, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from fcntl import LOCK_EX, flock
 from http.client import HTTPConnection
 from pathlib import Path
@@ -17,6 +17,7 @@ from typing import NamedTuple, Protocol
 
 from nanobot.agent.tools.base import Schema
 
+from hearth_nb import connection_scopes
 from hearth_nb.documents.extract import extract_local_document, safe_display_name
 from hearth_nb.documents.limits import (
     DOCUMENT_MAX_BYTES_DEFAULT, DOCUMENT_MAX_PAGES_DEFAULT, DOCUMENT_MAX_STORED_CHARS_DEFAULT,
@@ -213,7 +214,7 @@ def _index_file(
     db: sqlite3.Connection, root: str, path: Path, known: dict[str, str], embedder: Embedder
 ) -> None:
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or path.resolve() != path:
+    if not stat.S_ISREG(info.st_mode) or path.resolve() != path or not connection_scopes.permits(path):
         return
     key = str(path)
     # Rebuild passages and embeddings written before index-time sanitization.
@@ -280,12 +281,14 @@ def search_indexed_passages(
     passages: list[Passage] = []
     skipped = False
     for name, page, body, stamp in rows:
+        if not connection_scopes.permits(Path(name)):
+            continue
         if name not in verified:
             path = Path(name)
             verified[name] = None
             try:
                 info = path.lstat()
-                if stat.S_ISREG(info.st_mode) and path.resolve() == path and os.access(path, os.R_OK):
+                if _readable_file(path, info):
                     verified[name] = _file_stamp(info)
             except OSError:
                 pass
@@ -297,6 +300,9 @@ def search_indexed_passages(
         query, [f"{safe_display_name(p.path)}\n{p.text}" for p in passages], top_k=limit,
     )
     return [passages[index] for index in ranked], skipped
+
+def _readable_file(path: Path, info: os.stat_result) -> bool:
+    return stat.S_ISREG(info.st_mode) and path.resolve() == path and os.access(path, os.R_OK)
 
 def index_folder(db: sqlite3.Connection, root: str, embedder: Embedder) -> str:
     with db:
@@ -341,12 +347,17 @@ class SearchMyFiles:
         (vector,) = self.embedder.embed([arguments["query"].strip()], query=True)
         normalized = struct.unpack(f"<{len(vector)}f", _vector(vector))
         rows = self.db.execute(
-            "SELECT DISTINCT path, page, text, embedding FROM indexed_passage ORDER BY path, page, text"
+            "SELECT DISTINCT p.path, p.page, p.text, p.embedding, f.stamp FROM indexed_passage p "
+            "JOIN indexed_file f USING (folder, path) ORDER BY p.path, p.page, p.text"
         )
+        scoped = connection_scopes.enabled()
+        eligible = (row[:4] for row in rows if not scoped or _current_passage(Path(row[0]), row[4]))
         return [Passage(path, page, body) for path, page, body, _ in
-                heapq.nlargest(5, rows, key=lambda row: _score(row[3], normalized))]
+                heapq.nlargest(5, eligible, key=lambda row: _score(row[3], normalized))]
 
     def _refresh_root(self, root: str) -> None:
+        if not connection_scopes.permits(Path(root)):
+            return
         try:
             if Path(root).exists() or Path(root).is_symlink():
                 if refresh(self.db, root, self.embedder)[1]:
@@ -359,6 +370,13 @@ class SearchMyFiles:
         # Missing or unreadable as a whole: never answer from text we can no longer verify.
         with self.db:
             self.db.execute("DELETE FROM indexed_file WHERE folder = ?", (root,))
+
+def _current_passage(path: Path, stamp: str) -> bool:
+    with suppress(OSError):
+        if connection_scopes.permits(path):
+            info = path.lstat()
+            return _readable_file(path, info) and _file_stamp(info) == stamp
+    return False
 
 def _answer(ollama: Ollama, query: str, passages: Sequence[Passage], model: str) -> str:
     if not passages:
@@ -388,6 +406,8 @@ def run_command(data_dir: Path, model: str, command: str, value: str) -> str:
                 return forget_folder(db, value)
             if command == "index-folder":
                 root = folder_path(value)
+                if not connection_scopes.permits(Path(root)):
+                    return connection_scopes.denied(connection_scopes.FILE_DENIED)
                 if not Path(root).is_dir() or Path(root).is_symlink():
                     return "Choose an existing folder to index."
                 return index_folder(db, root, ollama)

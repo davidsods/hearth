@@ -50,6 +50,10 @@ jobs:
               - "scripts/lib/build-tg-tools.sh"
               - ".github/workflows/macos-build.yml"
               - ".github/workflows/macos-app-release.yml"
+            onboarding_eval:
+              - "evals/features/hea512-qwen4-onboarding-wizard-restart.yaml"
+              - "HearthApp/Verification/*OnboardingChecks.swift"
+              - "hearth-nb-dev/src/hearth_nb_dev/eval/onboarding_fixture.py"
       - id: decide
         env:
           EVENT: ${{ github.event_name }}
@@ -58,6 +62,7 @@ jobs:
           PR_USER: ${{ github.event.pull_request.user.login || '' }}
           PR_LABELS: ${{ github.event_name == 'pull_request' && toJSON(github.event.pull_request.labels.*.name) || '[]' }}
           PATHS_MACOS: ${{ steps.filter.outputs.macos }}
+          ONBOARDING_EVAL_CHANGED: ${{ steps.filter.outputs.onboarding_eval }}
         run: |
           set -euo pipefail
           has_label_build_mac=false
@@ -82,7 +87,7 @@ jobs:
           fi
           if [ "$EVENT" = "pull_request" ]; then
             echo "macos_paths=$PATHS_MACOS" >> "$GITHUB_OUTPUT"
-            if [ "$has_label_build_mac" = "true" ]; then
+            if [ "$has_label_build_mac" = "true" ] || [ "$ONBOARDING_EVAL_CHANGED" = "true" ]; then
               echo "real_macos=true" >> "$GITHUB_OUTPUT"
             else
               echo "real_macos=false" >> "$GITHUB_OUTPUT"
@@ -112,6 +117,10 @@ jobs:
           bash scripts/lib/build-mapkit-directions.sh
       - name: Select Xcode 16.4 (macOS 15 SDK on Intel image)
         run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+      - name: Onboarding nb-hermetic eval (HEA-512)
+        run: |
+          PYTHONPATH=hearth-nb-dev/src python3 -m hearth_nb.eval --engine nb --repeat 5 --seed 42 \
+            --dataset evals/features/hea512-qwen4-onboarding-wizard-restart.yaml
       - name: Unit tests (HearthTests)
         run: |
           set -euo pipefail
@@ -193,7 +202,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: macOS build deferred (Ubuntu stub for required checks)
         run: |
-          echo "Pull requests use this Ubuntu stub unless labeled build-mac."
+          echo "Pull requests use this Ubuntu stub unless they request build-mac or change the onboarding fixture."
           echo "Paid macOS runners run on: push to main (app/Swift paths), workflow_dispatch, or build-mac PRs."
           echo "Required check reports success without billing macOS minutes."
       - name: NOTICE packaging inputs (Ubuntu stub)

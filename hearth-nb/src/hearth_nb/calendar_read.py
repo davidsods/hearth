@@ -11,6 +11,7 @@ from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
+from hearth_nb import connection_scopes
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.secret_redaction import redact_secrets
 
@@ -506,12 +507,21 @@ class EventKitCalendarBackend:
             )
         try:
             store = EventKit.EKEventStore.alloc().init()
-            if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) not in ({3} if limit else {3, 4}):
-                return CalendarListResult((), "denied", _calendar_denied_copy())
+            scoped = connection_scopes.enabled()
+            if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) not in ({3} if scoped or limit else {3, 4}):
+                return CalendarListResult((), "denied", connection_scopes.denied(_calendar_denied_copy()))
+            calendars = None
+            if scoped:
+                choice = connection_scopes.selection("calendar")
+                identifier = choice.get("id") if isinstance(choice, dict) else None
+                calendar = store.calendarWithIdentifier_(identifier) if isinstance(identifier, str) and identifier else None
+                if calendar is None:
+                    return CalendarListResult((), "denied", connection_scopes.denied("Choose an available calendar in Connections."))
+                calendars = [calendar]
             pred = store.predicateForEventsWithStartDate_endDate_calendars_(
                 NSDate.dateWithTimeIntervalSince1970_(start.timestamp()),
                 NSDate.dateWithTimeIntervalSince1970_(end.timestamp()),
-                None,
+                calendars,
             )
             out: list[CalendarEvent] = []
             for ek in (store.eventsMatchingPredicate_(pred) or [])[-limit if limit else None:]:
@@ -565,7 +575,7 @@ def list_events_for_query(
 ) -> CalendarListResult:
     backend: CalendarReadBackend = _TEST_BACKEND or EventKitCalendarBackend()
     result = backend.list_events(start=query.start_local, end=query.end_local)
-    if not include_google or (require_complete and result.permission != "granted"):
+    if connection_scopes.enabled() or not include_google or (require_complete and result.permission != "granted"):
         return result
     try:
         from hearth_nb.google.api import list_google_calendar_events

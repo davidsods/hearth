@@ -25,13 +25,14 @@ _BUYABLE = re.compile(r"\bin stock\b|\badd to (?:cart|bag|basket)\b|\bbuy now\b"
 
 
 class _Text(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, excluded_tags: frozenset[str]) -> None:
         super().__init__()
+        self.excluded_tags = _DROP | excluded_tags
         self.stack: list[str] = []
         self.parts: dict[str, list[str]] = {"all": [], "main": [], "article": []}
 
     def _emit(self, text: str) -> None:
-        if any(t in _DROP for t in self.stack):
+        if any(t in self.excluded_tags for t in self.stack):
             return
         content = [t for t in ("main", "article") if t in self.stack]
         if not content and any(t in _CHROME for t in self.stack):
@@ -44,6 +45,12 @@ class _Text(HTMLParser):
             self._emit("\n")
         if tag not in _VOID:
             self.stack.append(tag)
+            if "blockquote" in self.excluded_tags and any(
+                name == "class" and {"gmail_quote", "yahoo_quoted", "moz-cite-prefix"} & set((value or "").casefold().split())
+                or name == "id" and (value or "").casefold() in {"divrplyfwdmsg", "appendonsend"}
+                for name, value in attrs
+            ):
+                self.stack.append("blockquote")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self.stack:
@@ -63,10 +70,10 @@ def _clip(text: str, limit: int) -> str:
     return head[: max(head.rfind(" "), head.rfind("\n"), 0)]
 
 
-def main_text(html: str) -> str:
+def main_text(html: str, *, excluded_tags: frozenset[str] = frozenset()) -> str:
     """Redacted readable lines of the page: ``<main>``, else ``<article>``, else the body."""
     if "<" in html:
-        parser = _Text()
+        parser = _Text(excluded_tags)
         parser.feed(html)
         parser.close()
         for key in ("main", "article", "all"):

@@ -40,6 +40,10 @@ struct MacPreflightReport: Equatable, Decodable {
     var fixHint: String?
     var facts: Facts
 
+    var blocksHost: Bool {
+        !canProceed && headline != "Not enough free storage" && headline != "Could not verify free storage"
+    }
+
     enum CodingKeys: String, CodingKey {
         case outcome
         case canProceed = "can_proceed"

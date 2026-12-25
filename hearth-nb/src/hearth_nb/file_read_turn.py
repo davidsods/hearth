@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from hearth_nb import connection_scopes
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.extract import safe_display_name
 from hearth_nb.documents.ingest import ingest_inbound_document
@@ -206,13 +207,16 @@ def _walk_candidates(roots: list[Path], wanted: set[str], exact_basenames: set[s
 
 def _locate(name: str, explicit: bool, *, drafting: bool = False) -> tuple[Path, list[Path]] | list[Path] | str | None:
     """The matching file with its allowed roots, a reply, or None to leave the turn alone."""
-    if not get_settings().file_search_roots.strip():
-        return NO_FOLDERS if explicit else None
-    roots = file_search.expand_search_roots()
+    scoped = connection_scopes.enabled()
+    roots = file_search.expand_search_roots() if scoped or get_settings().file_search_roots.strip() else []
+    if not roots:
+        if not explicit:
+            return None
+        return connection_scopes.denied(connection_scopes.FILE_DENIED) if scoped else NO_FOLDERS
     if name.startswith(("/", "~")) or "/" in name:
         path = file_search.path_allowed_for_read(Path(name), roots)
         if path is None:
-            return OUTSIDE
+            return connection_scopes.denied(connection_scopes.FILE_DENIED) if scoped else OUTSIDE
         matches = [path] if path.is_file() else []
     else:
         matches = _find(name, roots)
@@ -263,7 +267,7 @@ def _outside_refusal(text: str) -> FileReadTurn | None:
     if not tokens:
         return None
     configured = get_settings().file_search_roots.strip()
-    roots = file_search.expand_search_roots() if configured else []
+    roots = file_search.expand_search_roots() if configured or connection_scopes.enabled() else []
     for start, _end, raw in tokens:
         candidate = _resolved_path_token(text, start, raw, roots)
         if file_search.path_allowed_for_read(candidate, roots) is not None:
@@ -330,6 +334,7 @@ async def _load(path: Path, roots: list[Path], settings, chat_id: str) -> str | 
                 chat_id,
                 "",
                 InboundDocument(filename=path.name, file_key=key, path=copy, mime_type=None),
+                local_source=path if connection_scopes.enabled() else None,
             )
     except OSError:
         return COULD_NOT_READ

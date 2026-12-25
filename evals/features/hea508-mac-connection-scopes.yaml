@@ -1,0 +1,23 @@
+# The hermetic nb runner disconnects the selected mailbox before a due check.
+name: hea508-mac-connection-scopes
+cases:
+  - name: exact-sources-and-pause-on-disconnect
+    inputs:
+      prompt: Check the selected synthetic mailbox.
+    metadata:
+      source: HEA-508
+      accounts:
+        - {id: fixture-a, label: "Example (a@example.test)"}
+        - {id: fixture-b, label: "Example (b@example.test)"}
+      mailbox_paths: [[Projects, Inbox], [Other, Inbox]]
+      calendars:
+        - {id: fixture-cal-a, label: "Work · Example A"}
+        - {id: fixture-cal-b, label: "Work · Example B"}
+      folder_names: [first, second]
+      connection_scope_eval_fixture:
+        owner_chat: "123"
+        selected: {account: fixture-a, label: "Example (a@example.test)", path: [Projects, Inbox]}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Scheduled check paused (daily). I can't find the selected account and mailbox. Choose a mailbox in Connections."

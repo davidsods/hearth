@@ -273,7 +273,13 @@ class _BrowserActionTool(Tool):
             )
             if local and hasattr(session, "perform_local_action"):
                 with suppress(Exception):  # Never echo the value or retry a possibly applied edit.
-                    if await session.perform_local_action(self.kind, args, snapshot):
+                    local_args = args
+                    if self.kind == "fill":
+                        value = scope.resolve_local_fill(key, args["value"])
+                        if not _valid_value(value):
+                            return ToolResult.error("TOOL_ERROR: The requested saved detail is unavailable.")
+                        local_args = {**args, "value": value}
+                    if await session.perform_local_action(self.kind, local_args, snapshot):
                         scope.note_local_action(key)
                         return ToolResult(f"{scope.completed_actions[-1]}. No form was submitted.")
             scope.failure = "I could not verify the requested browser edit. Reopen the page and inspect its current controls."
@@ -281,6 +287,8 @@ class _BrowserActionTool(Tool):
         if element is None or gate is None:
             return ToolResult.error(ACTION_REFUSAL)
         form, value = element.form, args.get("value", "")
+        if self.kind == "fill" and value.startswith("saved:"):
+            return ToolResult.error(ACTION_REFUSAL)
         fields = form.fields if form else ()
         # HEA-347: 1-3 char values (e.g. a default checkbox "on") match ordinary prompt text, so ignore them.
         values = tuple(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields))
@@ -349,7 +357,10 @@ class BrowserClickTool(_BrowserActionTool):
 
 class BrowserFillTool(_BrowserActionTool):
     kind = "fill"
-    description = "Fill a named browser field by element reference."
+    description = (
+        "Fill a named browser field by element reference. If the user asks to fill it with saved detail KEY, "
+        "pass saved:KEY as the value."
+    )
 
 
 class BrowserSubmitTool(_BrowserActionTool):

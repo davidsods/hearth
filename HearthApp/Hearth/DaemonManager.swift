@@ -1129,6 +1129,13 @@ final class DaemonManager {
         await readLaunchAgentSnapshot(label: activeEngineConfig().launchAgentLabel)
     }
 
+    func connectionScopeDatabase() async -> String? {
+        guard activeEngineConfig().kind == .nb, let pid = await launchAgentSnapshot().pid else { return nil }
+        let marker = paths.dataDirectory.appendingPathComponent("connection-scopes-runtime.json")
+        guard let data = try? Data(contentsOf: marker), let state = try? JSONDecoder().decode([String].self, from: data), state.count == 2, state[0] == String(pid) else { return nil }
+        return state[1]
+    }
+
     /// Wait until the LaunchAgent PID stays stable with no new stderr tracebacks.
     func waitForStableDaemon(
         minStableSeconds: TimeInterval = 10,
