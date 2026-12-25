@@ -1175,16 +1175,26 @@ final class DaemonManager {
     }
 
     func macCheck(_ payload: [String: String]) async throws -> String {
-        let (executable, arguments) = try nbCommand("mac-check")
+        struct Reply: Decodable { let reply: String }
+        // The helper talks to the local model only.
+        let line = try await macHelper("mac-check", network: "(allow network-outbound (remote ip \"localhost:*\"))", input: JSONEncoder().encode(payload))
+        return try JSONDecoder().decode(Reply.self, from: line).reply
+    }
+
+    /// The Debug panel's read-only report. No network at all.
+    func macDebug() async throws -> Data { try await macHelper("mac-debug") }
+
+    private func macHelper(_ command: String, network: String = "", input: Data = Data()) async throws -> Data {
+        let (executable, arguments) = try nbCommand(command)
         let environment = environmentForNbStatus().merging(macCheckSettings) { _, setting in setting }.merging([
             "HEARTH_NB_OS_EGRESS_ENFORCE": "1", "HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE": "1",
             "PYTHONSAFEPATH": "1", "PYTHONNOUSERSITE": "1",
         ]) { _, required in required }
-        // The helper talks to the local model only. If sandbox setup fails, it never starts.
-        let profile = "(version 1) (allow default) (deny network*) (allow network-outbound (remote ip \"localhost:*\"))"
-        return try await MacChecks.reply(
+        // If sandbox setup fails, the helper never starts.
+        let profile = "(version 1) (allow default) (deny network*) " + network
+        return try await MacChecks.output(
             executable: URL(fileURLWithPath: "/usr/bin/sandbox-exec"), arguments: ["-p", profile, executable.path] + arguments,
-            environment: environment, directory: paths.appSupportDirectory, input: JSONEncoder().encode(payload))
+            environment: environment, directory: paths.appSupportDirectory, input: input)
     }
 
     /// Wait until the LaunchAgent PID stays stable with no new stderr tracebacks.

@@ -116,7 +116,11 @@ struct MacWorkspace: View {
         case .connections:
             WorkspaceConnections(support: store.support, status: connectionStatus)
         case .debug:
-            Text("Debug").font(.title2).accessibilityAddTraits(.isHeader)
+            #if DEBUG
+            MacDebug(support: store.support, status: connectionStatus)
+            #else
+            EmptyView()
+            #endif
         case nil:
             ContentUnavailableView("Start a chat", systemImage: "bubble",
                                    description: Text("Choose New Chat to message Hearth."))
@@ -427,13 +431,18 @@ struct ConnectionScopes: Codable {
         if !selected { return "Disconnected" }
         return permission != .connected ? "Access unavailable" : present ? "Connected" : "Selection unavailable"
     }
-    @MainActor static func notify(in support: URL, chat: String? = nil, update: String? = nil) async {
-        guard MacWorkspace.enabled, !NSApplication.shared.isActive, load(in: support).notifications,
-              await DaemonManager.shared.connectionScopeDatabase() != nil,
-              await FirstLaunchMac.permission(.notifications, request: false) == .connected else { return }
+    @MainActor @discardableResult
+    static func notify(in support: URL, chat: String? = nil, update: String? = nil) async -> MacDelivery.Outcome {
+        guard MacWorkspace.enabled, load(in: support).notifications else { return .off }
+        guard !NSApplication.shared.isActive else { return .appActive }
+        guard await DaemonManager.shared.connectionScopeDatabase() != nil else { return .serviceStopped }
+        guard await FirstLaunchMac.permission(.notifications, request: false) == .connected else { return .notAllowed }
         let content = UNMutableNotificationContent()
         content.title = "Hearth"; content.body = "There’s an update in your chat."
         if let chat, let update { content.userInfo = ["chat": chat, "update": update] }
-        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: update ?? UUID().uuidString, content: content, trigger: nil))
+        do {
+            try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: update ?? UUID().uuidString, content: content, trigger: nil))
+            return .posted
+        } catch { return .failed }
     }
 }

@@ -138,6 +138,13 @@ def test_early_meeting_check_lives_in_its_own_chat(workspace_host, tmp_path):
 
 
 @requires_swift
+def test_debug_panel_shows_listed_fields_and_only_reads(workspace_host, tmp_path):
+    """HEA-510: separate delivery outcomes, unknown markers, one run's trace, and no private text."""
+    _, binary, _ = workspace_host
+    subprocess.run([str(binary), "debug", str(tmp_path)], check=True, timeout=60)
+
+
+@requires_swift
 @pytest.mark.parametrize("enforce_egress", ["0", "1"], ids=["enforcement-off", "enforcement-on"])
 def test_workspace_index_clear_requires_verified_runtime(workspace_host, tmp_path, enforce_egress):
     _, binary, _ = workspace_host
