@@ -17,6 +17,7 @@ from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 
 from hearth_nb.idle_scheduler import foreground
+from hearth_nb.quiet_hours import active_gate
 from hearth_nb.scheduled_tasks.store import ScheduledJob, SQLiteScheduledJobStore
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import resolve_hearth_db_path
@@ -68,26 +69,37 @@ class ScheduledTaskService:
             for job, slot_ms in self._store.due(int(self._clock() * 1000)):
                 if self._chat_allowed is not None and not self._chat_allowed(job.chat_id):
                     continue
+                quiet = active_gate()
+                if quiet is not None and not job.read_only and quiet.holding(job.chat_id):
+                    continue  # it may ask for approval, which must be seen first; it runs once quiet hours end
                 if not self._store.claim_slot(job.id, slot_ms, version=job.updated_ms):
                     continue
                 async with foreground(self._data_dir):
                     await self._fire(job)
 
     async def _fire(self, job: ScheduledJob) -> None:
+        quiet = active_gate()
         try:
             result = await asyncio.wait_for(self._runner(job), timeout=_RUN_TIMEOUT_S)
-            body = redact_secrets(result.reply).strip() or "(nothing to report)"
-            await self._deliver(job.chat_id, f"Scheduled ({job.schedule_text}):\n{body}")
+            body = redact_secrets(result.reply).strip()
+            if quiet is not None and not result.held_approval and not await quiet.has_news(job.id, job.request_text, body):
+                return
+            # An approval prompt is never held: it is marked as shown right after this send.
+            send = quiet.deliver if quiet is not None and result.held_approval else self._deliver
+            await send(job.chat_id, f"Scheduled ({job.schedule_text}):\n{body or '(nothing to report)'}")
+            if quiet is not None:
+                quiet.remember_report(job.id, body)
             if result.held_approval and self._confirm_shown is not None:
                 self._confirm_shown(job.chat_id)
         except Exception as exc:  # noqa: BLE001 — one failed job must not stop the others
             logger.warning("scheduled task failed: %s", type(exc).__name__)
+            notice = f"I couldn't run your scheduled task ({job.schedule_text}). It will run again at its next time."
             try:
-                await self._deliver(
-                    job.chat_id,
-                    f"I couldn't run your scheduled task ({job.schedule_text}). "
-                    "It will run again at its next time.",
-                )
+                if quiet is not None and quiet.is_repeat(job.id, notice):
+                    return
+                await self._deliver(job.chat_id, notice)
+                if quiet is not None:
+                    quiet.remember_report(job.id, notice)
             except Exception:  # noqa: BLE001
                 logger.warning("scheduled task failure notice not delivered")
 

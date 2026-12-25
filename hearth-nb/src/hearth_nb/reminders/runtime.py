@@ -506,6 +506,9 @@ async def stop_reminder_cron() -> None:
     from hearth_nb.package_tracking import stop_package_watch
 
     stop_package_watch()
+    from hearth_nb.quiet_hours import stop_quiet_gate
+
+    stop_quiet_gate()
     if _ACTIVE is not None:
         await _ACTIVE.stop()
         _ACTIVE = None
@@ -534,6 +537,10 @@ async def ensure_reminder_delivery(
     goal_delivery: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> ReminderService | None:
     """Attach Telegram (or test) delivery and start cron for pending rows."""
+    from hearth_nb.quiet_hours import ensure_quiet_gate
+
+    quiet = ensure_quiet_gate(settings, deliver)  # HEA-493; None when its flag is off
+    proactive = quiet.wrap(deliver) if quiet else deliver
     await follow_through.start_delivery(settings, goal_delivery)
     if goals_enabled():
         from hearth_nb.channels.telegram import telegram_chat_allowed
@@ -544,7 +551,8 @@ async def ensure_reminder_delivery(
                 unrestricted=settings.telegram_allow_unrestricted,
             ):
                 raise PermissionError("Goal check-in chat is unavailable")
-            await (goal_delivery or deliver)(chat_id, body)
+            send = goal_delivery or deliver
+            await (quiet.wrap(send) if quiet else send)(chat_id, body)
 
         try:
             await ensure_goal_cron(settings.data_dir, deliver_goal)
@@ -552,13 +560,13 @@ async def ensure_reminder_delivery(
             _LOG.warning("Could not start goal check-ins")
     from hearth_nb.watch.service import ensure_watch_delivery
 
-    await ensure_watch_delivery(settings, deliver)  # HEA-88; no-op when its flag is off
+    await ensure_watch_delivery(settings, proactive)  # HEA-88; no-op when its flag is off
     from hearth_nb.scheduled_tasks.service import ensure_scheduled_task_delivery
 
-    await ensure_scheduled_task_delivery(settings, deliver)  # HEA-336; no-op when flag off
+    await ensure_scheduled_task_delivery(settings, proactive)  # HEA-336; no-op when flag off
     from hearth_nb.package_tracking import start_package_watch  # HEA-100, even with reminders off
 
-    start_package_watch(settings, deliver)
+    start_package_watch(settings, proactive)
     svc = get_reminder_service(settings, for_delivery=True)
     if svc is None:
         return None

@@ -31,6 +31,7 @@ from hearth_nb.turn.handlers.spending_totals import SpendingTotalsHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.pdf_form import PdfFormHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
+from hearth_nb.turn.handlers.quiet_hours import QuietHoursHandler
 from hearth_nb.turn.handlers.recall import RecallHandler
 from hearth_nb.turn.handlers.research import ResearchHandler
 from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
@@ -48,6 +49,7 @@ _HANDLERS: tuple[Handler, ...] = (
     HelpHandler(),
     PermissionCheckHandler(),
     GreetingHandler(),
+    QuietHoursHandler(),
     ScheduledTasksHandler(),
     WatchHandler(),
     OrdersHandler(),

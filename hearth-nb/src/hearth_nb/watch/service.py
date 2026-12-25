@@ -25,6 +25,7 @@ from pydantic_core import PydanticCustomError
 
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.quiet_hours import active_gate
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db
@@ -301,7 +302,9 @@ class WatchService:
         if alert:
             link = watch_url_label(row["url"])
             alert = redact_watch_text(sanitize_assistant_reply(alert))
-            await self.deliver(row["chat_id"], f"Page watch #{row['id']}: {alert}\n{link}")
+            sending = self.deliver(row["chat_id"], f"Page watch #{row['id']}: {alert}\n{link}")
+            quiet = active_gate()
+            await (quiet.once(f"watch:{row['id']}:{row['next_check']}", sending) if quiet else sending)
         self._write(
             "UPDATE page_watches SET content=?, met=?, failures=?, next_check=?"
             " WHERE id=? AND next_check=? AND schedule=?",
