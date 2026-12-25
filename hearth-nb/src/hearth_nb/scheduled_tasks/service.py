@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 
+from hearth_nb import connection_scopes
 from hearth_nb.idle_scheduler import foreground
 from hearth_nb.scheduled_tasks.store import ScheduledJob, SQLiteScheduledJobStore
 from hearth_nb.secret_redaction import redact_secrets
@@ -74,8 +76,17 @@ class ScheduledTaskService:
                     await self._fire(job)
 
     async def _fire(self, job: ScheduledJob) -> None:
+        reasons: list[str] = []
+        token = connection_scopes.paused.set(reasons)
         try:
             result = await asyncio.wait_for(self._runner(job), timeout=_RUN_TIMEOUT_S)
+            if reasons:
+                if self._store.set_pause(replace(job, paused_until_ms=-1), now_ms=int(self._clock() * 1000)):
+                    try:
+                        await self._deliver(job.chat_id, redact_secrets(f"Scheduled check paused ({job.schedule_text}). {reasons[0]}"))
+                    except Exception:  # noqa: BLE001 — already paused; do not fall through to the retry promise
+                        logger.warning("scheduled task pause notice not delivered")
+                return
             body = redact_secrets(result.reply).strip() or "(nothing to report)"
             await self._deliver(job.chat_id, f"Scheduled ({job.schedule_text}):\n{body}")
             if result.held_approval and self._confirm_shown is not None:
@@ -90,6 +101,8 @@ class ScheduledTaskService:
                 )
             except Exception:  # noqa: BLE001
                 logger.warning("scheduled task failure notice not delivered")
+        finally:
+            connection_scopes.paused.reset(token)
 
     async def start(self) -> None:
         if self._cron is not None:

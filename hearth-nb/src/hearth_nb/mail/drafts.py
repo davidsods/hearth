@@ -23,6 +23,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from hearth_nb import connection_scopes
 from hearth_nb.approvals import current_approval_user_id
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.mail.draft_jxa import SAVE_DRAFT_JXA, assert_draft_jxa_never_transmits
@@ -126,7 +127,7 @@ def _compose(sender: str, message: str) -> str:
 
 
 def _run_jxa(script: str, payload: dict[str, Any]) -> dict[str, Any]:
-    if sys.platform != "darwin":
+    if sys.platform != "darwin" or connection_scopes.enabled():
         return {"error": "unavailable"}
     try:
         proc = subprocess.run(

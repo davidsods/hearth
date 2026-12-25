@@ -58,6 +58,8 @@ async def ingest_inbound_document(
     chat_id: str,
     caption: str,
     document: InboundDocument,
+    *,
+    local_source: Path | None = None,
 ) -> IngestOutcome:
     """Extract one local file into the thread. Idempotent per chat (one stored copy)."""
     filename = safe_display_name(document.filename)
@@ -181,6 +183,7 @@ async def ingest_inbound_document(
                     chars_total=chars_total,
                     pages_total=result.pages_total or len(segments),
                     table_payload=table_payload,
+                    local_source=local_source,
                 )
                 stored = True
             except SpreadsheetStoreError as exc:

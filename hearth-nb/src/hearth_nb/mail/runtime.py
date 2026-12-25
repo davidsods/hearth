@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from email.utils import parseaddr
 from typing import Any, Literal, Protocol
 
+from hearth_nb import connection_scopes
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.mail.jxa import (
@@ -379,6 +380,16 @@ class OsascriptMailBackend:
     def _invoke(self, script: str, payload: dict[str, Any], *, tool: str) -> MailListResult:
         if sys.platform != "darwin":
             return MailListResult((), "unavailable", "Mail read requires macOS.")
+        scoped = connection_scopes.enabled()
+        if scoped:
+            choice = connection_scopes.selection("email")
+            path = choice.get("path") if isinstance(choice, dict) else None
+            if not (isinstance(path, list) and path and all(isinstance(part, str) and part for part in path)
+                    and isinstance(choice.get("account"), str) and choice["account"]):
+                return MailListResult((), "denied", connection_scopes.denied(connection_scopes.MAIL_MISSING))
+            if payload.get("mailbox") not in (None, "", path[-1], " › ".join(path)):
+                return MailListResult((), "denied", "That mailbox is outside the selection in Connections.")
+            payload = {**payload, "scope": choice}
         argv_json = json.dumps(payload, ensure_ascii=False)
         started = time.perf_counter()
         try:
@@ -407,15 +418,19 @@ class OsascriptMailBackend:
             parsed = None
         merged_err = (proc.stderr or "") + (proc.stdout or "")
         # A decoded raw-source response carries message content in stdout.
-        if payload.get("raw_source") and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list):
+        if scoped or (payload.get("raw_source") and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list)):
             merged_err = proc.stderr or ""
-        if proc.returncode != 0 or "-1743" in merged_err or "not authorized" in merged_err.lower():
+            if isinstance(parsed, dict) and parsed.get("error") == "mail_unavailable":
+                merged_err += str(parsed.get("detail", ""))
+        unauthorized = "-1743" in merged_err or "not authorized" in merged_err.lower()
+        if proc.returncode != 0 or unauthorized:
             logger.info(
                 "mail tool=%s status=denied count=0 duration_ms=%d",
                 tool,
                 duration_ms,
             )
-            return MailListResult((), "denied", _mail_denied_copy())
+            detail = _mail_denied_copy()
+            return MailListResult((), "denied", connection_scopes.denied(detail) if unauthorized else detail)
         if not isinstance(parsed, dict):
             logger.info(
                 "mail tool=%s status=error count=0 duration_ms=%d",
@@ -424,6 +439,10 @@ class OsascriptMailBackend:
             )
             return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
         if parsed.get("error"):
+            if scoped and parsed["error"] == "mailbox_not_found":
+                return MailListResult((), "denied", connection_scopes.denied(connection_scopes.MAIL_MISSING))
+            if scoped and parsed["error"] == "message_not_found":
+                return MailListResult((), "denied", "That message is no longer in the mailbox selected in Connections.")
             logger.info(
                 "mail tool=%s status=unavailable count=0 duration_ms=%d",
                 tool,
@@ -482,7 +501,7 @@ class OsascriptMailBackend:
             LIST_RECENT_JXA,
             {
                 "limit": int(limit),
-                "mailbox": str(mailbox or "INBOX"),
+                "mailbox": str(mailbox),
                 "since_hours": int(since_hours or 0),
             },
             tool="mail_list_recent",
@@ -562,7 +581,7 @@ def _backend() -> MailReadBackend:
     return OsascriptMailBackend()
 
 
-def list_recent_mail(*, limit: int = 20, mailbox: str = "INBOX", since_hours: int = 0) -> MailListResult:
+def list_recent_mail(*, limit: int = 20, mailbox: str = "", since_hours: int = 0) -> MailListResult:
     return _backend().list_recent(limit=limit, mailbox=mailbox, since_hours=since_hours)
 
 

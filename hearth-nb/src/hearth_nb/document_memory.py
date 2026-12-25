@@ -12,6 +12,7 @@ from itertools import count
 from pathlib import Path
 from time import monotonic
 
+from hearth_nb import connection_scopes
 from hearth_nb.documents.draft import source_drafting_enabled
 from hearth_nb.documents.types import StoredDocument
 from hearth_nb.secret_redaction import redact_credentials
@@ -102,8 +103,11 @@ class HearthDbStore:
         chars_total: int,
         pages_total: int,
         table_payload: dict[str, object] | None = None,
+        local_source: Path | None = None,
     ) -> None:
         body: dict[str, object] = {"segments": segments}
+        if local_source is not None:
+            body["local_source"] = str(local_source)
         if table_payload is not None:
             from hearth_nb.documents.sheets import (
                 SpreadsheetStoreError,
@@ -211,6 +215,10 @@ class HearthDbStore:
         except (json.JSONDecodeError, KeyError, TypeError):
             logger.warning("Stored document skipped reason=stored_document_invalid")
             return None
+        if connection_scopes.enabled() and str(row["file_key"]).startswith("localfile-"):
+            source = payload.get("local_source")
+            if not isinstance(source, str) or not connection_scopes.permits(Path(source)):
+                return None
         if not isinstance(raw_segments, list) or not all(
             isinstance(part, str) for part in raw_segments
         ):

@@ -24,6 +24,7 @@ from hearth_nb.calendar_read import (
     _prepare_calendar_text,
     _sanitize_calendar_field,
 )
+from hearth_nb import connection_scopes
 from hearth_nb.calendar_event_registry import (
     StoredCalendarEvent,
     get_stored_calendar_event,
@@ -792,6 +793,8 @@ class FakeCalendarWriteBackend:
         if event is None:
             return None
         calendar = self.event_calendars.get(event_id, "")
+        if not connection_scopes.permits_calendar(self._calendar_ids.get(calendar, "")):
+            return None
         return {
             "title": event.title,
             "start": event.start_local.timestamp(),
@@ -888,6 +891,10 @@ class EventKitCalendarWriteBackend:
     def get_event(self, event_id: str) -> dict | None:
         event = self._authorized_store().eventWithIdentifier_(event_id)  # type: ignore[attr-defined]
         if event is None:
+            return None
+        calendar = event.calendar()
+        calendar_id = str(calendar.calendarIdentifier() or "") if calendar is not None else ""
+        if not connection_scopes.permits_calendar(calendar_id):
             return None
         place = event.structuredLocation()
         return {

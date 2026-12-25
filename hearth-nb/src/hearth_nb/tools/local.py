@@ -8,6 +8,7 @@ from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb import connection_scopes
 from hearth_nb.preference_turn import (
     coerce_preference_tool_args,
     list_preferences_tool_result,
@@ -15,6 +16,7 @@ from hearth_nb.preference_turn import (
     save_preference_tool_result,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
+from hearth_nb.tools.file_search import path_allowed_for_read
 
 
 def _hearth_db_store():
@@ -95,7 +97,7 @@ class SearchLocalFilesTool(Tool):
 
     @property
     def description(self) -> str:
-        return "Search local files by name under the Hearth data directory."
+        return "Search local files by name."
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -116,6 +118,10 @@ class SearchLocalFilesTool(Tool):
         roots = [Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()]
         extra = os.environ.get("HEARTH_FILE_SEARCH_ROOTS", "")
         roots.extend(Path(part).expanduser() for part in extra.split(",") if part.strip())
+        scoped = connection_scopes.enabled()
+        roots = connection_scopes.folders() if scoped else roots
+        if not roots:
+            return ToolResult(connection_scopes.denied(connection_scopes.FILE_DENIED))
         hits: list[str] = []
         scanned = 0
         for root in roots:
@@ -125,8 +131,9 @@ class SearchLocalFilesTool(Tool):
                 dirnames[:] = [name for name in dirnames if not name.startswith(".")][:40]
                 for name in filenames:
                     scanned += 1
-                    if needle in name.lower():
-                        hits.append(str(Path(dirpath) / name))
+                    candidate = Path(dirpath) / name
+                    if needle in name.lower() and (not scoped or path_allowed_for_read(candidate, roots) == candidate):
+                        hits.append(str(candidate))
                         if len(hits) >= cap:
                             return ToolResult("\n".join(hits))
                     if scanned >= 2000:

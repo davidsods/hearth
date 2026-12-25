@@ -22,7 +22,7 @@ final class WorkspaceChats {
     }
 
     typealias Reply = ([FirstLocalChatMessage]) async throws -> FirstLocalChatMessage
-    private let support: URL
+    let support: URL
     private let reply: Reply
     private let guardRoot: URL?
     private let python: URL
@@ -94,6 +94,7 @@ final class WorkspaceChats {
             chats[index].messages = try await FirstLocalChatHistory.save(
                 user: content, reply: result, to: id, root: guardRoot, python: python)
             chats[index].draft = ""
+            await ConnectionScopes.notify(in: support)
         } catch {
             chats[index].error = (error as? OllamaService.UnverifiedRuntime)?.errorDescription
                 ?? "Hearth couldn’t finish this turn. Try again."
