@@ -1514,7 +1514,7 @@ class HearthTelegramChannel(TelegramChannel):
             photo_temp_cleanup,
         )
         caption = caption_from_message(message)
-        if memory_caption := self._memory_caption(message, chat_id, caption):
+        if memory_caption := getattr(self, "_memory_caption", lambda *_: None)(message, chat_id, caption):
             caption = caption._replace(text="") if isinstance(caption, PhotoCaption) else ""
         raw_message_id = getattr(message, "message_id", None)
         telegram_message_id = (
@@ -1590,7 +1590,7 @@ class HearthTelegramChannel(TelegramChannel):
         from hearth_nb.photos.pipeline import deliver_inbound_photo_turn
         from hearth_nb.photos.telegram_photo import caption_from_message, photo_temp_cleanup
         caption = caption_from_message(message)
-        if memory_caption := self._memory_caption(message, chat_id, caption):
+        if memory_caption := getattr(self, "_memory_caption", lambda *_: None)(message, chat_id, caption):
             caption = caption._replace(text="") if isinstance(caption, PhotoCaption) else ""
         raw_message_id = getattr(message, "message_id", None)
         telegram_message_id = (
@@ -1668,7 +1668,7 @@ class HearthTelegramChannel(TelegramChannel):
         ):
             await self._process_inbound_image_document(message, int(chat_id), document)
             return
-        if memory_caption := self._memory_caption(message, chat_id, caption):
+        if memory_caption := getattr(self, "_memory_caption", lambda *_: None)(message, chat_id, caption):
             caption = ""
         filename = fallback_filename(file_name, mime_type)
         file_key = safe_file_key(
