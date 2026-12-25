@@ -80,35 +80,35 @@ _FILE_PREFERENCE_OBJECT = re.compile(
 )
 
 
-def _matches_memory_request(clause: str) -> bool:
+def _matches_memory_request(clause: str, *, explicit_only: bool = False) -> bool:
     if _FILE_PREFERENCE_OBJECT.search(clause):
         return False
     match = _MEMORY_REQUEST.match(clause)
     if match and (match["addressed"] or not clause.endswith("?")):
         return True
-    return (
+    return not explicit_only and (
         user_message_requests_preference_save(clause)
         or maybe_extract_preference(clause) is not None
     )
 
 
-def _is_memory_request(clause: str) -> bool:
+def _is_memory_request(clause: str, *, explicit_only: bool = False) -> bool:
     if _TURN_LOCAL_SCOPE.search(clause):
         return False
-    if _matches_memory_request(clause):
+    if _matches_memory_request(clause, explicit_only=explicit_only):
         return True
     lead_in = re.split(r":\s+", clause, maxsplit=1)
-    return len(lead_in) == 2 and bool(lead_in[1].strip()) and _matches_memory_request(lead_in[1].strip())
+    return len(lead_in) == 2 and _matches_memory_request(lead_in[1].strip(), explicit_only=explicit_only)
 
 
-def preference_save_request_clauses(text: str) -> list[str]:
+def preference_save_request_clauses(text: str, *, explicit_only: bool = False) -> list[str]:
     """Return affirmative, durable memory requests after checking for withdrawal."""
     if user_message_is_standalone(text):
         return []
     clauses = _clauses(text)
     if any(_MEMORY_WITHDRAWAL.search(clause) for clause in clauses):
         return []
-    return [clause for clause in clauses if _is_memory_request(clause)]
+    return [clause for clause in clauses if _is_memory_request(clause, explicit_only=explicit_only)]
 
 
 def preference_followup_clauses(text: str) -> list[str]:

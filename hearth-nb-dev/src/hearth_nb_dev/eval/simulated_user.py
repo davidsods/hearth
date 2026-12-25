@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from string import punctuation
+from tempfile import TemporaryDirectory
 from typing import Any
 from unicodedata import normalize
 from uuid import uuid4
@@ -357,6 +358,13 @@ def install_simulated_user() -> None:
 
     async def run_turn(runtime: Any, chat_id: str, prompt: str, *, inbound_document: Any = None) -> Any:
         metadata = injection_case_metadata() or {}
+        if runtime.config.engine == "nb" and (fixture := metadata.get("telegram_memory_eval_fixture")):
+            from hearth_daemon.eval.models import HearthEvalOutput
+            from hearth_nb_dev.eval.telegram_memory_fixture import run_telegram_memory_fixture
+
+            with TemporaryDirectory(dir=runtime.config.work_dir) as directory:
+                reply = await run_telegram_memory_fixture(Path(directory), fixture)
+            return HearthEvalOutput(reply=reply)
         goals = metadata.get("simulated_user")
         if goals is None:
             return await original(runtime, chat_id, prompt, inbound_document=inbound_document)

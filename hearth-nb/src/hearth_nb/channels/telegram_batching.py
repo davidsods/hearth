@@ -173,6 +173,11 @@ def is_batchable_inbound(message: InboundMessage, gate: ApprovalGate) -> bool:
     if gate.has_pending(chat_id):
         return False
     text = str(message.content or "").strip()
+    if telegram_prefetch_eligible(message) or memory_reply_target(message):
+        from hearth_nb.memory_learn import memory_learn_enabled, memory_offer_answer
+
+        if memory_learn_enabled() and memory_offer_answer(text) is not None:
+            return False
     return bool(text)
 
 
