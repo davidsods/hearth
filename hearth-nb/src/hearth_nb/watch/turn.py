@@ -232,10 +232,14 @@ def user_message_might_be_watch_turn(user_text: str) -> bool:
         return True
     if _STOP.fullmatch(text):
         return True
-    return parse_watch_request(text) is not None
+    from hearth_nb.watch.plain import plain_request
+
+    return parse_watch_request(text) is not None or plain_request(text) is not None
 
 
-async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -> str | None:
+async def try_watch_turn_reply(
+    user_text: str, *, settings: Any, chat_id: str, gate: Any = None, user_id: str | None = None,
+) -> str | None:
     """Deterministic reply for a watch turn; None leaves the turn to the normal path."""
     if not watch_page_enabled():
         return None
@@ -251,6 +255,10 @@ async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -
         )
     if stop := _STOP.fullmatch(text):
         return _stop(settings, chat_id, stop[1])
+    from hearth_nb.watch.plain import plain_request, request_plain_watch
+
+    if (plain := plain_request(text)) is not None:
+        return request_plain_watch(plain, settings=settings, gate=gate, chat_id=chat_id, user_id=user_id)
     parsed = parse_watch_request(text)
     if parsed is None:
         return None

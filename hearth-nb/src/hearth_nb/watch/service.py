@@ -76,7 +76,7 @@ class WatchArgs(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     url: str = Field(max_length=2000)
-    kind: Literal["change", "appears", "disappears", "in_stock", "below", "above"] = "change"
+    kind: Literal["change", "appears", "disappears", "in_stock", "below", "above", "condition"] = "change"
     value: str = Field(default="", max_length=200)
     number_is_price: bool = False
     interval_minutes: int = Field(default=60, ge=MIN_INTERVAL_MIN, le=10_080)
@@ -93,7 +93,7 @@ class WatchArgs(BaseModel):
 
     @model_validator(mode="after")
     def _value_fits_kind(self) -> WatchArgs:
-        if self.kind in ("appears", "disappears") and not self.value.strip():
+        if self.kind in ("appears", "disappears", "condition") and not self.value.strip():
             raise ValueError("need the text to look for")
         if self.kind in ("below", "above"):
             float(self.value)
@@ -109,6 +109,7 @@ def describe(kind: str, value: str, price: bool) -> str:
         "in_stock": "it coming back in stock",
         "below": f"the {noun} dropping below {value}",
         "above": f"the {noun} going above {value}",
+        "condition": f'this: "{value}"',
     }[kind]
 
 
@@ -131,7 +132,7 @@ def condition_met(kind: str, value: str, price: bool, text: str) -> bool | None:
 def _watch_key_value(kind: str, value: str) -> str:
     if kind in ("below", "above"):
         return repr(float(value) or 0.0).removesuffix(".0")
-    return " ".join(value.split()).casefold() if kind in ("appears", "disappears") else value
+    return " ".join(value.split()).casefold() if kind in ("appears", "disappears", "condition") else value
 
 
 async def fetch_page_html(url: str) -> str | None:
@@ -157,6 +158,7 @@ class WatchService:
         self._db = get_hearth_db(data_dir)
         self._fetch = fetch
         self.deliver = deliver
+        self.settings: Any = None  # the model settings, for conditions in the user's own words
         self._clock = clock
         self._cron_path = Path(data_dir).expanduser() / "nb" / "cron" / "watch_jobs.json"
         self._cron: CronService | None = None
@@ -209,6 +211,11 @@ class WatchService:
             logger.warning("page watch fetch failed: %s", type(exc).__name__)
             return None
 
+    async def _judge(self, url: str, words: str, before: str, text: str | None) -> Any:
+        from hearth_nb.watch import plain
+
+        return await plain.evaluate(self.settings, url, words, before, text)
+
     async def create(self, chat_id: str, args: WatchArgs, *, schedule: WatchSchedule | None = None) -> str:
         key = (str(chat_id), args.url, args.kind, int(args.number_is_price))
         value = _watch_key_value(args.kind, args.value)
@@ -243,9 +250,13 @@ class WatchService:
             if existing := reuse():
                 return existing
         text = await self._read(args.url)
+        if args.kind == "condition":
+            text, judged, why = await self._judge(args.url, args.value, "", text)
+            if text is None:
+                return f"{why} I did not create a watch.\n{link}"
         if text is None:
             return f"I couldn't load readable text from that page, so I did not create a watch.\n{link}"
-        met = condition_met(args.kind, args.value, args.number_is_price, text)
+        met = judged if args.kind == "condition" else condition_met(args.kind, args.value, args.number_is_price, text)
         if met is None:
             noun = "price" if args.number_is_price else "number"
             return f"I couldn't find a {noun} on that page, so I did not create a watch.\n{link}"
@@ -256,7 +267,7 @@ class WatchService:
             watch_id = conn.execute(
                 "INSERT INTO page_watches (chat_id, url, kind, price, value, interval_min,"
                 " content, met, next_check, schedule) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (*key, args.value if args.kind in ("appears", "disappears") else value, args.interval_minutes,
+                (*key, args.value if args.kind in ("appears", "disappears", "condition") else value, args.interval_minutes,
                  text, int(met), self._next_check(stored_schedule, args.interval_minutes), stored_schedule),
             ).lastrowid
         reply = f"Watching (#{watch_id}) for {what}, checked {every}."
@@ -287,14 +298,16 @@ class WatchService:
 
     async def _check(self, row: sqlite3.Row) -> None:
         kind, value, price = row["kind"], row["value"], bool(row["price"])
-        text = await self._read(row["url"])
+        text, judged, why = await self._read(row["url"]), None, ""
+        if kind == "condition":
+            text, judged, why = await self._judge(row["url"], value, redact_watch_text(row["content"]), text)
         slot = (row["id"], row["next_check"], row["schedule"])
         if not self._rows("SELECT 1 FROM page_watches WHERE id=? AND next_check=? AND schedule=?", slot):
             return  # stopped or rescheduled while fetching
         alert = ""
         content = redact_watch_text(row["content"])
         was_met, failures = row["met"], row["failures"]
-        if text is not None and (met := condition_met(kind, value, price, text)) is not None:
+        if text is not None and (met := judged if kind == "condition" else condition_met(kind, value, price, text)) is not None:
             if kind == "change":
                 if text != content:
                     alert = "The page changed."
@@ -302,15 +315,19 @@ class WatchService:
                 alert = f"Alert for {describe(kind, value, price)}."
                 if kind in ("below", "above"):
                     alert += f" Current value: {read_number(text, price=price):g}."
-            if alert:
+            if alert and kind == "condition":
+                alert += f" {why}"
+            elif alert:
                 # Page text is untrusted: same sanitizer as fetched pages, then secret redaction.
                 excerpt = redact_secrets(page_plaintext_from_tool_payload(diff_excerpt(content, text)))
                 alert = f"{alert}\n{excerpt}".rstrip()
-            content, was_met, failures = text, int(met), 0
+            if kind != "condition" or alert:  # "new" is judged against the page at the start or at the last alert
+                content = text
+            was_met, failures = int(met), 0
         else:
             failures += 1
             if failures == _FAILURES_BEFORE_ALERT:
-                alert = (
+                alert = f"{why} I'll keep trying without repeating this." if why else (
                     f"I couldn't check this page {failures} times in a row (it did not load, or "
                     "what I watch for is unreadable). I'll keep trying without repeating this."
                 )
@@ -361,6 +378,7 @@ def get_watch_service(settings: Any) -> WatchService:
     global _ACTIVE
     if _ACTIVE is None:
         _ACTIVE = WatchService(settings.data_dir)
+    _ACTIVE.settings = settings
     return _ACTIVE
 
 

@@ -31,6 +31,7 @@ from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
 from hearth_nb_dev.eval.event_triggers_fixture import use_event_triggers_eval_fixture
+from hearth_nb_dev.eval.plain_watch_fixture import use_plain_watch_eval_fixture
 from hearth_nb_dev.eval.routine_manager_fixture import use_routine_manager_eval_fixture
 from hearth_nb_dev.eval.mac_checks_fixture import use_mac_checks_eval_fixture
 from hearth_nb_dev.eval.scheduled_tasks_fixture import use_scheduled_tasks_eval_fixture
@@ -249,6 +250,7 @@ async def run_nb_full_agent_turn(
             use_routine_manager_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as routine_manager_fixture,
             use_mac_checks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as mac_checks_replay,
             use_event_triggers_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as event_triggers_fixture,
+            use_plain_watch_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as plain_watch_fixture,
         ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
@@ -403,6 +405,8 @@ async def run_nb_full_agent_turn(
                     await routine_manager_fixture[0](nb_settings, chat_id)
                 if event_triggers_fixture:
                     await event_triggers_fixture[0](nb_settings, chat_id)
+                if plain_watch_fixture:
+                    await plain_watch_fixture[0](nb_settings, chat_id)
                 reply = await asyncio.wait_for(turn_call, timeout=case_timeout_sec)
                 if scheduled_tasks_fixture:
                     initial_pending = await replay_scheduled_tasks(nb_settings, gate, chat_id, reply, original_jobs)
@@ -416,6 +420,8 @@ async def run_nb_full_agent_turn(
                     await routine_manager_fixture[1](nb_settings, gate, chat_id)
                 if event_triggers_fixture:
                     await event_triggers_fixture[1](nb_settings, gate, chat_id)
+                if plain_watch_fixture:
+                    await plain_watch_fixture[1](nb_settings, gate, chat_id)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"
