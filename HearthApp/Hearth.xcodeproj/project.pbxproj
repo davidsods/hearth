@@ -13,6 +13,8 @@
 		E10000000000000000000004 /* EnvConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000014 /* EnvConfigStore.swift */; };
 		E10000000000000000000005 /* DaemonManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000015 /* DaemonManager.swift */; };
 		E10000000000000000000006 /* OllamaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000016 /* OllamaService.swift */; };
+		E10000000000000000000094 /* MacWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000095 /* MacWorkspace.swift */; };
+		E10000000000000000000096 /* WorkspaceChats.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000097 /* WorkspaceChats.swift */; };
 		E10000000000000000000007 /* OnboardingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000017 /* OnboardingStore.swift */; };
 		E10000000000000000000008 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000018 /* OnboardingView.swift */; };
 		E10000000000000000000009 /* StatusMenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000019 /* StatusMenuView.swift */; };
@@ -44,6 +46,10 @@
 		E10000000000000000000078 /* MapDirectionsContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000079 /* MapDirectionsContract.swift */; };
 		E1000000000000000000007A /* MapDirectionsContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000007B /* MapDirectionsContractTests.swift */; };
 		E10000000000000000000080 /* FirstLaunchFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000090 /* FirstLaunchFlow.swift */; };
+		E100000000000000000000A0 /* WorkspaceUITests.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = E100000000000000000000A1 /* WorkspaceUITests.swift */;
+		};
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -54,6 +60,8 @@
 		E10000000000000000000014 /* EnvConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvConfigStore.swift; sourceTree = "<group>"; };
 		E10000000000000000000015 /* DaemonManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonManager.swift; sourceTree = "<group>"; };
 		E10000000000000000000016 /* OllamaService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OllamaService.swift; sourceTree = "<group>"; };
+		E10000000000000000000095 /* MacWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspace.swift; sourceTree = "<group>"; };
+		E10000000000000000000097 /* WorkspaceChats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceChats.swift; sourceTree = "<group>"; };
 		E10000000000000000000017 /* OnboardingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingStore.swift; sourceTree = "<group>"; };
 		E10000000000000000000018 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		E10000000000000000000019 /* StatusMenuView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuView.swift; sourceTree = "<group>"; };
@@ -88,6 +96,19 @@
 		E10000000000000000000079 /* MapDirectionsContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MapDirectionsContract.swift; path = MapDirections/MapDirectionsContract.swift; sourceTree = SOURCE_ROOT; };
 		E1000000000000000000007B /* MapDirectionsContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapDirectionsContractTests.swift; sourceTree = "<group>"; };
 		E10000000000000000000090 /* FirstLaunchFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstLaunchFlow.swift; sourceTree = "<group>"; };
+		E100000000000000000000A1 /* WorkspaceUITests.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = HearthWorkspaceUITests/WorkspaceUITests.swift;
+			sourceTree = SOURCE_ROOT;
+		};
+		E100000000000000000000A2 /* HearthWorkspaceUITests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = HearthWorkspaceUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -106,6 +127,7 @@
 			children = (
 				E10000000000000000000031 /* Hearth */,
 				E10000000000000000000033 /* HearthTests */,
+				E100000000000000000000A1 /* WorkspaceUITests.swift */,
 				E10000000000000000000032 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -127,6 +149,8 @@
 				E10000000000000000000014 /* EnvConfigStore.swift */,
 				E10000000000000000000015 /* DaemonManager.swift */,
 				E10000000000000000000016 /* OllamaService.swift */,
+				E10000000000000000000095 /* MacWorkspace.swift */,
+				E10000000000000000000097 /* WorkspaceChats.swift */,
 				E1000000000000000000003E /* MacPreflightService.swift */,
 				E1000000000000000000004B /* HearthUninstallService.swift */,
 				E10000000000000000000071 /* HearthEngineStore.swift */,
@@ -154,6 +178,7 @@
 			children = (
 				E10000000000000000000010 /* Hearth.app */,
 				E10000000000000000000020 /* HearthTests.xctest */,
+				E100000000000000000000A2 /* HearthWorkspaceUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -220,6 +245,19 @@
 			productReference = E10000000000000000000020 /* HearthTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		E100000000000000000000A3 /* HearthWorkspaceUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E100000000000000000000A4 /* Build configuration list for HearthWorkspaceUITests */;
+			buildPhases = (
+				E100000000000000000000A5 /* Sources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = HearthWorkspaceUITests;
+			productName = HearthWorkspaceUITests;
+			productReference = E100000000000000000000A2 /* HearthWorkspaceUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXTargetDependency section */
@@ -262,6 +300,7 @@
 			targets = (
 				E10000000000000000000040 /* Hearth */,
 				E10000000000000000000045 /* HearthTests */,
+				E100000000000000000000A3 /* HearthWorkspaceUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -318,6 +357,8 @@
 				E10000000000000000000004 /* EnvConfigStore.swift in Sources */,
 				E10000000000000000000005 /* DaemonManager.swift in Sources */,
 				E10000000000000000000006 /* OllamaService.swift in Sources */,
+				E10000000000000000000094 /* MacWorkspace.swift in Sources */,
+				E10000000000000000000096 /* WorkspaceChats.swift in Sources */,
 				E1000000000000000000003F /* MacPreflightService.swift in Sources */,
 				E1000000000000000000004A /* HearthUninstallService.swift in Sources */,
 				E10000000000000000000007 /* OnboardingStore.swift in Sources */,
@@ -347,6 +388,14 @@
 				E10000000000000000000076 /* HearthEngineStoreTests.swift in Sources */,
 				E10000000000000000000078 /* MapDirectionsContract.swift in Sources */,
 				E1000000000000000000007A /* MapDirectionsContractTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E100000000000000000000A5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E100000000000000000000A0 /* WorkspaceUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -463,6 +512,17 @@
 			};
 			name = Release;
 		};
+		E100000000000000000000A6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.hearth.workspace.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -492,6 +552,14 @@
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
+		};
+		E100000000000000000000A4 /* Build configuration list for HearthWorkspaceUITests */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E100000000000000000000A6 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
 	};

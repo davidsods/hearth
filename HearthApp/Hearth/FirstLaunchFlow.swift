@@ -79,10 +79,12 @@ final class FirstLaunchFlow {
         queue.removeFirst()
         working = false
     }
-    func finish() {
-        guard stage == .connections, !working, queue.isEmpty, case let .ready(model) = runtime else { return }
+    func finish(onReady: () -> Void = {}) {
+        let returning = stage == .chat && defaults.string(forKey: FirstLaunch.modelKey) != nil
+        guard stage == .connections || returning, !working, queue.isEmpty, case let .ready(model) = runtime else { return }
         defaults.set(model, forKey: FirstLaunch.modelKey)
         stage = .chat
+        onReady()
     }
 }
 @MainActor enum FirstLaunchMac {
@@ -165,6 +167,7 @@ final class FirstLaunchFlow {
     }
 }
 struct FirstLaunchView: View {
+    @EnvironmentObject private var appState: AppState
     @State private var flow = FirstLaunchFlow()
     @State private var draft = ""
     @State private var messages = FirstLocalChatHistory.load()
@@ -186,7 +189,10 @@ struct FirstLaunchView: View {
         }
         .disabled(flow.working)
         .padding(28)
-        .task { await flow.prepare() }
+        .task {
+            await flow.prepare()
+            if flow.stage == .chat { appState.finishFirstLaunch(flow) }
+        }
     }
     @ViewBuilder private var welcome: some View {
         Text("Your AI runs on this Mac").font(.largeTitle)
@@ -205,7 +211,9 @@ struct FirstLaunchView: View {
             LabeledContent(connection.title, value: flow.outcome(connection).rawValue)
             connectionButton(connection)
         }
-        Button(flow.outcomes.values.contains(.connected) ? "Open Chat" : "Skip for now", action: flow.finish)
+        Button(flow.outcomes.values.contains(.connected) ? "Open Chat" : "Skip for now") {
+            appState.finishFirstLaunch(flow)
+        }
         Button("Connect All") { flow.begin(FirstLaunchConnection.allCases) }
     }
     @ViewBuilder private func connectionButton(_ connection: FirstLaunchConnection) -> some View {

@@ -14,10 +14,14 @@ struct LaunchWindowCoordinator: View {
                     presentOnboardingWindow()
                 } else {
                     dismissOnboardingWindow()
+                    presentWorkspace()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .hearthOpenOnboarding)) { _ in
                 presentOnboardingWindow()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .hearthOpenWorkspace)) { _ in
+                presentWorkspace()
             }
             .onReceive(NotificationCenter.default.publisher(for: .hearthOpenSettings)) { _ in
                 openWindow(id: "hearth-settings")
@@ -25,6 +29,12 @@ struct LaunchWindowCoordinator: View {
                     HearthAppNavigation.focusHearthSettingsWindow()
                 }
             }
+    }
+
+    private func presentWorkspace() {
+        guard appState.canOpenWorkspace else { return }
+        openWindow(id: MacWorkspace.windowID)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func presentOnboardingWindow() {

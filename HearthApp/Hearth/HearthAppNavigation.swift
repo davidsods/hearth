@@ -3,6 +3,7 @@ import AppKit
 extension Notification.Name {
     static let hearthOpenOnboarding = Notification.Name("hearth.openOnboarding")
     static let hearthOpenSettings = Notification.Name("hearth.openSettings")
+    static let hearthOpenWorkspace = Notification.Name("hearth.openWorkspace")
 }
 
 enum HearthAppNavigation {
