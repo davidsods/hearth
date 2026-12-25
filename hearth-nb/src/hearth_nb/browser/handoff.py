@@ -13,10 +13,12 @@ SIGN_IN_FRAME = "Complete sign-in yourself in your browser window."
 PASSWORD = "Enter your password on the website."
 OTP = "Complete the two-factor or verification-code step on the website."
 CAPTCHA = "Complete the CAPTCHA on the website."
+SIGN_IN_STEPS = frozenset({SIGN_IN, SIGN_IN_FRAME, PASSWORD, OTP, CAPTCHA})
 PAYMENT = "Review the payment details and complete checkout on the website."
 BOOKING = "Review the booking details and confirm the booking on the website."
 SUBMIT = "Review the form and submit it on the website."
 ACTION_LINK = "Review and activate the link yourself on the website."
+ACCOUNT_CHANGE = "Review and make the account change yourself on the website."
 SECRET_REQUEST_HANDOFF = "Enter the required information yourself directly in the browser window. Keep it out of this chat."
 CUT_OFF_REPLY = "My reply was cut off before I finished, so I haven't sent it. Please ask me again."
 
@@ -32,6 +34,17 @@ _BOOKING_QUERY = _BOOKING_PROMPT + r"|^(?=.*\b(?:booking|reservation)\b)(?=.*\bc
 _FINAL_PROMPT = r"\b(?:review (?:and )?submit|final submission)\b"
 _SIGN_IN = r"\b(?:login|log in|signin|sign in|oauth2?|authenticate)\b"
 _SIGN_IN_SEGMENT = ((rf"^{_SIGN_IN}$", SIGN_IN),)
+_ACCOUNT_CHANGE = (
+    r"\b(?:(?:sign|log) ?(?:out|off)|unsubscribe|delete|remove|revoke|deactivate|"
+    r"(?:end|revoke|destroy|terminate) ?session|"
+    r"(?:close|disable|update) ?(?:your |the )?(?:account|profile|settings|preferences)|"
+    r"(?:cancel|confirm) ?(?:your |the )?(?:subscription|order|booking|reservation|appointment)|"
+    r"(?:add|empty|clear) ?(?:to )?(?:cart|basket)|"
+    r"(?:account|session|subscription|cart|profile|settings|preferences|orders?|bookings?) "
+    r"(?:add|cancel|clear|close|confirm|disable|end|reset|update)|"
+    r"(?:action|operation|cmd) (?:add|cancel|clear|close|confirm|disable|reset|update)|"
+    r"(?:change|reset) ?password)\b"
+)
 _SIGN_IN_PROMPT = r"\b(?:sign ?in|log ?in|authentication) (?:is required|required|to continue)\b"
 _WALLS = (
     (r"captcha|turnstile", CAPTCHA),
@@ -217,11 +230,13 @@ def is_sign_in_path(path: str) -> bool:
     return any(control_barrier(segment, _SIGN_IN_SEGMENT) for segment in path.split("/"))
 
 
-def navigation_barrier(url: str, label: str = "", *, final: bool = True) -> str:
+def navigation_barrier(url: str, label: str = "", *, final: bool = True, signed_in_profile: bool = False) -> str:
     try:
         parsed = urlsplit(url)
     except ValueError:
         return ""
+    if signed_in_profile and control_barrier(f"{parsed.path} {parsed.query} {label}", ((_ACCOUNT_CHANGE, ACCOUNT_CHANGE),)):
+        return ACCOUNT_CHANGE
     booking = control_barrier(f"{parsed.path} {parsed.query}", ((_BOOKING_QUERY, BOOKING),)) if parsed.query else ""
     return booking or control_barrier(f"{parsed.path} {label}") or control_barrier(parsed.query) or (
         SUBMIT if final and re.search(r"\b(?:submit|finalize)\b", f"{unquote(parsed.path)} {unquote(parsed.query)} {label}", re.I) else ""
@@ -299,8 +314,20 @@ def handoff_url(url: str, *, origin_only: bool = False) -> str:
     return "/".join(page.split("/", 3)[:3]) if origin_only else page
 
 
-def manual_handoff(url: str, step: str, progress: str = "", prepared: str = "", *, origin_only: bool = False) -> str:
+def manual_handoff(
+    url: str, step: str, progress: str = "", prepared: str = "", *,
+    origin_only: bool = False, signed_in_profile: bool = False,
+) -> str:
     page = handoff_url(url, origin_only=origin_only)
+    if signed_in_profile and step in SIGN_IN_STEPS:
+        page = handoff_url(url, origin_only=True)
+        instructions = (
+            f"I stopped at {page}. Open the Hearth sign-in window on your Mac "
+            "with `python -m hearth_nb.browser.sign_in` in the Hearth environment. "
+            "Sign in there, quit Chromium with Command-Q, then ask me again. "
+            "Keep passwords and verification codes out of this chat."
+        )
+        return "\n\n".join(part for part in (instructions, progress) if part)
     intro = f"I stopped at {page}. The temporary browser session closes at the end of this turn."
     edits = f"Re-enter these prepared edits on the website:\n{prepared}" if prepared else ""
     return "\n\n".join(part for part in (intro, progress, edits, f"Manual step: {step}") if part)

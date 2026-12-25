@@ -15,6 +15,7 @@ from typing import Any
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb import connection_scopes
+from hearth_nb.settings import SIGNED_IN_PROFILE_NAME
 from hearth_nb.tools.file_search_sanitize import sanitize_search_term
 
 HEARTH_NB_FILE_SEARCH_ENABLED_ENV = "HEARTH_NB_FILE_SEARCH_ENABLED"
@@ -29,7 +30,7 @@ SEARCH_ASYNC_TIMEOUT_SEC = 12.0
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hearth-nb-fs")
 
-_DENIED_DIR_NAMES = frozenset({".hearth", ".ssh", ".nanobot"})
+_DENIED_DIR_NAMES = frozenset({".hearth", ".ssh", ".nanobot", SIGNED_IN_PROFILE_NAME})
 _DENIED_BASENAMES = frozenset({".env", "test-bot.env", "telegram-bot-token"})
 _TEXT_SUFFIXES = frozenset(
     {
@@ -122,7 +123,7 @@ def _basename_denied(name: str) -> bool:
 
 def _path_components_denied(path: Path) -> bool:
     for part in path.parts:
-        if part in _DENIED_DIR_NAMES:
+        if part.casefold() in _DENIED_DIR_NAMES:
             return True
         if _basename_denied(part):
             return True

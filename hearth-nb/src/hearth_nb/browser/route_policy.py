@@ -100,6 +100,7 @@ async def dispatch_browser_route(
     record_redirect: Callable[[Any, str], None],
     scope_active: Callable[[], bool] = lambda: True,
     primary_frame: Any = None,
+    signed_in_profile: bool = False,
 ) -> None:
     deny = should_abort_request(request, scope=scope)
     if deny == "non_get":
@@ -116,6 +117,10 @@ async def dispatch_browser_route(
         return
     current = navigation_url(req_url)
     host = host_from_https_url(current)
+    # HEA-292: session cookies must never leave over plain HTTP, including redirect hops.
+    if signed_in_profile and not current.startswith("https:"):
+        await route.abort("blockedbyclient")
+        return
     if scope is None or scope.handoff or not host:
         await route.abort("blockedbyclient")
         return
@@ -156,8 +161,11 @@ async def dispatch_browser_route(
         for hop in range(MAX_REDIRECT_HOPS + 1):
             if scope.handoff or not scope_active():
                 return await route.abort("blockedbyclient")
-            if scope.actions_enabled and not main_frame and navigation_barrier(current):
-                return await abort_blocked_navigation(current)
+            if signed_in_profile or (scope.actions_enabled and not main_frame):
+                if step := navigation_barrier(current, signed_in_profile=signed_in_profile):
+                    if main_frame:
+                        scope.stop(current, step, origin_only=True)
+                    return await abort_blocked_navigation(current)
             log_browser_request_host(tool, host)
             response = await route.fetch(**fetch_options)
             try:
@@ -173,6 +181,9 @@ async def dispatch_browser_route(
                     return
                 target = _redirect_target(current, response.headers.get("location", ""))
                 next_host = host_from_https_url(target)
+                if signed_in_profile and target and not target.startswith("https:"):
+                    await route.abort("blockedbyclient")
+                    return
                 if not next_host:
                     await route.abort("blockedbyclient")
                     return

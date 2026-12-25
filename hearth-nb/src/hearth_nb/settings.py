@@ -7,6 +7,7 @@ secrets. Direct ``os.environ`` / ``os.getenv`` reads outside this module and
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, ClassVar
@@ -15,6 +16,8 @@ from pydantic import Field, SecretStr, field_serializer
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE
+
+SIGNED_IN_PROFILE_NAME = ".hearth-browser-profile"
 
 
 class NbSettings(BaseSettings):
@@ -129,6 +132,15 @@ class NbSettings(BaseSettings):
 def get_settings() -> NbSettings:
     """Load and cache settings for the process."""
     return NbSettings()
+
+
+def playwright_debugging_enabled() -> bool:
+    return any(key in os.environ for key in ("DEBUG", "DEBUGP", "PWDEBUG", "NODE_DEBUG"))
+
+
+def browser_sign_in_environment() -> dict[str, str]:
+    """Pass only basic OS configuration to the standalone Chromium process."""
+    return {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR", "LANG") if key in os.environ}
 
 
 def reload_settings() -> NbSettings:

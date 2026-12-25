@@ -106,6 +106,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_BRIEFING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-61"),
     FlagSpec("HEARTH_NB_BROWSER_ACTIONS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-289"),
     FlagSpec("HEARTH_NB_BROWSER_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-227"),
+    FlagSpec("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-292"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-459"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-434"),
     FlagSpec("HEARTH_NB_CALENDAR_READ_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-91"),
@@ -489,6 +490,10 @@ def goals_enabled() -> bool:
 
 def nb_browser_actions_enabled() -> bool:
     return flag_env_value("HEARTH_NB_BROWSER_ENABLED") and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
+
+
+def nb_browser_signed_in_profile_enabled() -> bool:
+    return nb_browser_actions_enabled() and flag_env_value("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED")
 
 
 def nb_semantic_preference_routing_enabled() -> bool:
