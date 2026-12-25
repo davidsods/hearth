@@ -36,7 +36,7 @@ class Home:
     def __init__(self, data, monkeypatch) -> None:
         self.settings = SimpleNamespace(data_dir=data, telegram_allowed_chat_ids=[42], telegram_allow_unrestricted=False,
                                         ollama_base_url="http://127.0.0.1:9/v1", ollama_model="m")
-        self.now, self.sent, self.asked, self.useful, self.promised, self.fail, self.idle = 0.0, [], [], None, [], False, True
+        self.now, self.sent, self.asked, self.useful, self.promised, self.fail, self.idle, self.done = 0.0, [], [], None, [], False, True, 0
         self.lane = SimpleNamespace(clock=lambda: self.now, power=lambda: None, eligible=lambda: self.idle, recurring_job=None)
         self.others = 0
         monkeypatch.setattr(nudges, "clock", lambda: self.now)
@@ -45,7 +45,9 @@ class Home:
             self.asked.append(user)
             if self.fail:
                 return None
-            numbers = self.promised if "note a person saved" in system else self.useful
+            if "promises" in model_cls.model_fields:
+                return model_cls.model_validate({"promises": [{"note": n, "done_in_note": self.done} for n in self.promised]})
+            numbers = self.useful
             return model_cls.model_validate({"numbers": numbers if numbers is not None else list(range(1, len(user.splitlines()) + 1))})
 
         monkeypatch.setattr(opportunities.research_ollama, "ollama_json_chat", model)
@@ -213,6 +215,14 @@ def test_recent_and_covered_promises_are_left_out(home):
     home.promised = [1]
     home.look()
     assert not home.ideas()
+    home.note("Dana got the photos")
+    home.done = 1  # the later note, listed first
+    home.promised = [2]
+    home.look("2030-01-20T10:00")
+    assert not home.ideas()
+    home.done = 0
+    home.look("2030-01-20T10:00")
+    assert len(home.ideas()) == 1
 
 
 def test_runs_on_the_idle_lane_and_shares_it(home):
