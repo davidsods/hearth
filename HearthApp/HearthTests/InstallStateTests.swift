@@ -459,7 +459,7 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertTrue(resolved.canProceed)
 
         let onboarding = try source("HearthApp/Hearth/OnboardingView.swift")
-        XCTAssertTrue(onboarding.contains("selectedModel: config.ollamaModel, userEdited: didEditModel"))
+        XCTAssertTrue(onboarding.contains("selectedModel: config.ollamaModel, userEdited: config.didEditModel || pendingModelRestart"))
         XCTAssertTrue(onboarding.contains("selectedModel: selected"))
         let preflight = try source("HearthApp/Hearth/MacPreflightService.swift")
         XCTAssertTrue(preflight.contains("EnvConfigStore.normalizedModel(selectedModel)"))
