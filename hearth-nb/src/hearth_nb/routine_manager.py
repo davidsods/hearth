@@ -468,6 +468,7 @@ async def handle_manager_turn(text: str, *, owner: Owner, settings: Any, gate: A
         if until:
             return f"I can pause that until you resume it. Say \"pause {number[1]}\". Nothing changed."
         items = [by_key[shown[index]]]
+        text = f"{text[:change.start('what')]}1{change['what'][number.end():]}"  # the model sees a list of one
     if not items:
         return None
     operation = _PLAIN.get(change["verb"].casefold())

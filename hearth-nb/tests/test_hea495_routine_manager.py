@@ -141,6 +141,7 @@ def test_move_by_number_reschedules_only_that_item(env) -> None:
     assert [i.when for i in list_items(owner(env))] == ["Every weekday at 8:00 AM", "Every 60 minutes", "Every day at 9:00 AM"]
     # The model only ever sees the item the user numbered.
     assert "daily briefing" in env.asked[0] and "unread mail" not in env.asked[0]
+    assert "1. Your daily briefing" in env.asked[0] and "Request: move 1 to " in env.asked[0]
 
 
 def test_move_keeps_days_or_takes_new_ones(env) -> None:
