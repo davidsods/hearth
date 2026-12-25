@@ -34,7 +34,6 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_EGRESS_ENFORCE_ENABLED` | off | HEA-176 |  |
 | `HEARTH_NB_EVERYDAY_ENABLED` | off | HEA-144 |  |
 | `HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED` | off | HEA-515 |  |
-| `HEARTH_NB_WEB_TURN_HINT_ENABLED` | off | HEA-517 |  |
 | `HEARTH_NB_FETCH_RELEVANCE_ENABLED` | off | HEA-178 |  |
 | `HEARTH_NB_FILE_READ` | off | HEA-52 |  |
 | `HEARTH_NB_FILE_SEARCH_ENABLED` | off | HEA-83 |  |
@@ -97,5 +96,6 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_WATCH_PAGE_ENABLED` | off | HEA-88 |  |
 | `HEARTH_NB_WEATHER_ENABLED` | off | HEA-145 |  |
 | `HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED` | on | HEA-175 | HEA-203 |
+| `HEARTH_NB_WEB_TURN_HINT_ENABLED` | off | HEA-517 |  |
 | `HEARTH_NB_WHY_ENABLED` | off | HEA-177 |  |
 | `HEARTH_WEB_RESEARCH_ENABLED` | on | HEA-38 | Legacy Hearth web research default (daemon parity) |
