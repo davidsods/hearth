@@ -4,13 +4,14 @@ import os
 from contextlib import suppress
 from contextvars import ContextVar
 from pathlib import Path
+from hearth_nb.flags import flag_env_value
 from hearth_nb.settings import get_settings
 from hearth_nb.store.db import resolve_hearth_db_path
 FILE_DENIED = "I can't read that file. Select an available folder in Connections."
 MAIL_MISSING = "I can't find the selected account and mailbox. Choose a mailbox in Connections."
 paused: ContextVar[list[str] | None] = ContextVar("scoped_check_denials", default=None)
 def enabled() -> bool:
-    return os.getenv("HEARTH_NB_CONNECTION_SCOPES", "").lower() in {"1", "true", "yes", "on"}
+    return flag_env_value("HEARTH_NB_CONNECTION_SCOPES")
 def publish_runtime() -> None:
     settings = get_settings()
     if settings.launch_agent_label != "com.hearth.nb":

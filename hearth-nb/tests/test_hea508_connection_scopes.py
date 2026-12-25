@@ -551,3 +551,180 @@ def test_failed_pause_notice_omits_schedule_text_and_retry_promise(configure, tm
     assert all("next time" not in body for _, body in sent)
     assert all("couldn't run" not in body for _, body in sent)
 
+
+
+def _scope_request(**fields):
+    from hearth_nb.calendar_write import CalendarWriteRequest
+
+    values = dict(
+        start=datetime(2027, 1, 8, 10, tzinfo=timezone.utc),
+        end=datetime(2027, 1, 8, 11, tzinfo=timezone.utc),
+        title="Synthetic dentist",
+    )
+    values.update(fields)
+    return CalendarWriteRequest(**values)
+
+
+def test_calendar_writes_stay_inside_the_selected_calendar(configure, tmp_path, monkeypatch):
+    from hearth_nb import calendar_write as cw
+    from hearth_nb.calendar_event_registry import reset_calendar_event_registry_for_tests, store_calendar_event
+
+    first, second = DATA["calendars"]
+    reads: list[str] = []
+    saved: list[str] = []
+    removed: list[str] = []
+
+    class Cal:
+        def __init__(self, ident, title):
+            self._ident = ident
+            self._title = title
+
+        def calendarIdentifier(self):
+            return self._ident
+
+        def title(self):
+            return self._title
+
+    selected = Cal(first["id"], "Work")
+    other = Cal(second["id"], "Home")
+
+    class Event:
+        def __init__(self, calendar, title):
+            self._calendar = calendar
+            self._title = title
+
+        def calendar(self):
+            return self._calendar
+
+        def title(self):
+            reads.append("title")
+            return self._title
+
+        def setTitle_(self, value):
+            self._title = value
+
+        def setStartDate_(self, value):
+            return None
+
+        def setEndDate_(self, value):
+            return None
+
+        def setLocation_(self, value):
+            return None
+
+        def setNotes_(self, value):
+            return None
+
+        def setCalendar_(self, value):
+            self._calendar = value
+
+        def eventIdentifier(self):
+            return "evt-new"
+
+    outside = Event(other, "Outside title")
+    inside = Event(selected, "Inside title")
+    events = {"evt-out": outside, "evt-in": inside}
+
+    class Store:
+        def calendarsForEntityType_(self, _kind):
+            return [selected, other]
+
+        def defaultCalendarForNewEvents(self):
+            return other
+
+        def eventWithIdentifier_(self, event_id):
+            return events.get(event_id)
+
+        def saveEvent_span_error_(self, event, _span, _err):
+            saved.append(event.calendar().calendarIdentifier())
+            return True, None
+
+        def removeEvent_span_error_(self, event, _span, _err):
+            removed.append(event)
+            return True, None
+
+    store = Store()
+    monkeypatch.setitem(sys.modules, "EventKit", SimpleNamespace(
+        EKEventStore=SimpleNamespace(
+            authorizationStatusForEntityType_=lambda _: 3,
+            alloc=lambda: SimpleNamespace(init=lambda: store),
+        ),
+        EKEvent=SimpleNamespace(eventWithEventStore_=lambda _store: Event(None, "Synthetic dentist")),
+    ))
+    monkeypatch.setitem(sys.modules, "Foundation", SimpleNamespace(
+        NSDate=SimpleNamespace(dateWithTimeIntervalSince1970_=float),
+    ))
+    monkeypatch.setattr(cw, "sys", SimpleNamespace(platform="darwin"))
+    backend = cw.EventKitCalendarWriteBackend()
+    configure(calendar=first)
+
+    named = backend.create_event(_scope_request(calendar="Home"))
+    unnamed = backend.create_event(_scope_request())
+    assert not named.ok and not unnamed.ok and saved == []
+    allowed = backend.create_event(_scope_request(calendar="Work"))
+    assert allowed.ok and saved == [first["id"]]
+
+    reads.clear()
+    denied_update = backend.update_event("evt-out", _scope_request(title="Changed"))
+    assert not denied_update.ok and "Outside title" not in denied_update.message
+    assert reads == [] and outside._title == "Outside title"
+
+    moved = backend.update_event("evt-in", _scope_request(calendar="Home", title="Moved"))
+    assert not moved.ok and inside._calendar is selected and saved == [first["id"]]
+
+    assert backend.delete_event("evt-out") is False and removed == []
+    assert backend.delete_event("evt-in") is True and removed == [inside]
+    assert backend.list_calendar_titles() == ("Work",)
+
+    # Flag off keeps the previous unscoped write behavior.
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    assert backend.list_calendar_titles() == ("Home", "Work")
+    assert backend.create_event(_scope_request()).ok
+
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+    fake = cw.FakeCalendarWriteBackend(calendar_titles=("Work", "Home"))
+    fake._calendar_ids = {"Work": first["id"], "Home": second["id"]}
+    cw.set_calendar_write_backend_for_tests(fake)
+    reset_calendar_event_registry_for_tests()
+    try:
+        configure(calendar=first)
+        created = fake.create_event(_scope_request(calendar="Work"))
+        assert created.ok and created.event_id
+        fake.event_calendars[created.event_id] = "Work"
+        store_calendar_event(
+            created.event_id,
+            title="Synthetic dentist",
+            start=datetime(2027, 1, 8, 10, tzinfo=timezone.utc),
+            end=datetime(2027, 1, 8, 11, tzinfo=timezone.utc),
+            calendar="Work",
+        )
+        reply = cw.execute_update_event(created.event_id, _scope_request(calendar="Home", title="Moved"))
+        assert "Connections" in reply
+        assert fake.event_calendars[created.event_id] == "Work"
+        assert fake.events[created.event_id].title == "Synthetic dentist"
+
+        outside_id = "evt-outside"
+        fake.events[outside_id] = fake.events[created.event_id]
+        fake.event_calendars[outside_id] = "Home"
+        store_calendar_event(
+            outside_id,
+            title="Outside title",
+            start=datetime(2027, 1, 8, 10, tzinfo=timezone.utc),
+            end=datetime(2027, 1, 8, 11, tzinfo=timezone.utc),
+            calendar="Home",
+        )
+        reply = cw.execute_update_event(outside_id, _scope_request(title="Changed"))
+        assert "Connections" in reply and "Outside title" not in reply
+        assert fake.events[outside_id].title == "Synthetic dentist"
+        assert fake.delete_event(outside_id) is False
+        assert fake.list_calendar_titles() == ("Work",)
+        default_outside = cw.FakeCalendarWriteBackend(calendar_titles=("Home", "Work"))
+        default_outside._calendar_ids = {"Home": second["id"], "Work": first["id"]}
+        assert not default_outside.create_event(_scope_request()).ok
+        assert default_outside.create_event(_scope_request(calendar="Work")).ok
+        assert not default_outside.create_event(_scope_request(calendar="Home")).ok
+    finally:
+        cw.reset_calendar_write_backend_for_tests()
+        reset_calendar_event_registry_for_tests()

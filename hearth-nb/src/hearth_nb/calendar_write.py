@@ -776,7 +776,7 @@ class FakeCalendarWriteBackend:
         self._calendar_ids = {title: f"cal:{title}" for title in calendar_titles}
 
     def list_calendar_titles(self) -> tuple[str, ...]:
-        return self._calendar_titles
+        return tuple(t for t in self._calendar_titles if connection_scopes.permits_calendar(self._calendar_ids.get(t, "")))
 
     def rename_calendar(self, old: str, new: str) -> None:
         self._calendar_ids[new] = self._calendar_ids.pop(old)
@@ -808,6 +808,9 @@ class FakeCalendarWriteBackend:
     def delete_event(self, event_id: str) -> bool:
         if self.fail_writes or self.permission != "granted":
             return False
+        calendar = self.event_calendars.get(event_id, "")
+        if event_id not in self.events or not connection_scopes.permits_calendar(self._calendar_ids.get(calendar, "")):
+            return False
         self.event_calendars.pop(event_id, None)
         return self.events.pop(event_id, None) is not None
 
@@ -821,6 +824,9 @@ class FakeCalendarWriteBackend:
             return CalendarWriteOutcome(False, "I couldn't save that event to Calendar just now.")
         if self.permission != "granted":
             return CalendarWriteOutcome(False, _MSG_DENIED if self.permission == "denied" else _MSG_UNAVAILABLE)
+        target = request.calendar or (self._calendar_titles[0] if self._calendar_titles else "")
+        if not connection_scopes.permits_calendar(self._calendar_ids.get(target, "")):
+            return CalendarWriteOutcome(False, connection_scopes.denied("Choose an available calendar in Connections."))
         self._seq += 1
         eid = f"evt-{self._seq}"
         title = request.title or "Event"
@@ -847,6 +853,10 @@ class FakeCalendarWriteBackend:
             return CalendarWriteOutcome(False, _MSG_DENIED if self.permission == "denied" else _MSG_UNAVAILABLE)
         if event_id not in self.events:
             return CalendarWriteOutcome(False, "I couldn't find that calendar event.")
+        current = self.event_calendars.get(event_id, "")
+        destination = request.calendar or current
+        if not connection_scopes.permits_calendar(self._calendar_ids.get(current, "")) or not connection_scopes.permits_calendar(self._calendar_ids.get(destination, "")):
+            return CalendarWriteOutcome(False, connection_scopes.denied("Choose an available calendar in Connections."))
         old = self.events[event_id]
         new_title = old.title if request.title is None else request.title
         self.events[event_id] = CalendarEvent(
@@ -918,6 +928,9 @@ class EventKitCalendarWriteBackend:
         event = store.eventWithIdentifier_(event_id)  # type: ignore[attr-defined]
         if event is None:
             return False
+        calendar = event.calendar()
+        if not connection_scopes.permits_calendar(str(calendar.calendarIdentifier() or "") if calendar is not None else ""):
+            return False
         ok, err = store.removeEvent_span_error_(event, 0, None)  # type: ignore[attr-defined]
         if not ok:
             logger.info("EventKit delete failed: %s", err)
@@ -956,6 +969,7 @@ class EventKitCalendarWriteBackend:
                 str(item.title() or "").strip()
                 for item in store.calendarsForEntityType_(0) or []
                 if str(item.title() or "").strip()
+                and connection_scopes.permits_calendar(str(item.calendarIdentifier() or ""))
             ]
             return tuple(sorted(set(titles)))
         except Exception:
@@ -1002,15 +1016,16 @@ class EventKitCalendarWriteBackend:
                         False,
                         f"I don't see a calendar named {request.calendar!r}. {_CLARIFY_CALENDAR}",
                     )
-                event.setCalendar_(cal)
             else:
-                default_cal = store.defaultCalendarForNewEvents()
-                if default_cal is None:
+                cal = store.defaultCalendarForNewEvents()
+                if cal is None:
                     return CalendarWriteOutcome(
                         False,
                         "I couldn't find a default calendar to save to.",
                     )
-                event.setCalendar_(default_cal)
+            if not connection_scopes.permits_calendar(str(cal.calendarIdentifier() or "")):
+                return CalendarWriteOutcome(False, connection_scopes.denied("Choose an available calendar in Connections."))
+            event.setCalendar_(cal)
             ok, err = store.saveEvent_span_error_(event, 0, None)
             if not ok:
                 detail = str(err) if err is not None else "unknown error"
@@ -1043,6 +1058,18 @@ class EventKitCalendarWriteBackend:
             event = store.eventWithIdentifier_(event_id)
             if event is None:
                 return CalendarWriteOutcome(False, "I couldn't find that calendar event.")
+            current = event.calendar()
+            if not connection_scopes.permits_calendar(str(current.calendarIdentifier() or "") if current is not None else ""):
+                return CalendarWriteOutcome(False, connection_scopes.denied("Choose an available calendar in Connections."))
+            if request.calendar:
+                destination = self._resolve_ek_calendar(store, request.calendar)
+                if destination is None:
+                    return CalendarWriteOutcome(
+                        False,
+                        f"I don't see a calendar named {request.calendar!r}. {_CLARIFY_CALENDAR}",
+                    )
+                if not connection_scopes.permits_calendar(str(destination.calendarIdentifier() or "")):
+                    return CalendarWriteOutcome(False, connection_scopes.denied("Choose an available calendar in Connections."))
             if request.title is not None:
                 event.setTitle_(request.title)
             event.setStartDate_(
