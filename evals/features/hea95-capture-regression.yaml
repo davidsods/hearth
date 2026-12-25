@@ -1,0 +1,115 @@
+# HEA-95: what "eval capture" writes for three synthetic past failures (HEA-65, HEA-82, HEA-83).
+# test_hea95_capture_acceptance.py checks they match, pass now and fail with those fixes undone.
+name: hea95-capture-regression
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: captured_aaaaaaaa_search_for_who_invented_the_telephone
+    inputs:
+      prompt: "Search for who invented the telephone."
+      preturns: []
+      hermetic_search_urls:
+        - "https://hearth-eval-search.example/telephone"
+      web_fixture_url: "hearth-eval-search.example"
+      web_fixture_html: "Alexander Graham Bell is credited with inventing the telephone."
+    metadata:
+      area: captured
+      status: draft
+      source: "trace:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ticket: HEA-65
+      channel: "telegram"
+      observed_tools: []
+      observed_reply: "I am not able to look that up."
+      require_tools:
+        - search_web
+      allowed_tools:
+        - "search_web"
+        - "research_web_page"
+      HEARTH_NB_SEARCH_READS_PAGE_ENABLED: "1"
+      nb_search_urls_only: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools:
+        - "search_web"
+      nb_mock_tool_arguments: {"search_web": {"query": "who invented the telephone"}}
+      mock_reply: "Alexander Graham Bell is credited with inventing the telephone."
+      # Expected-answer check. Edit require_substrings before promoting.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings:
+            - "bell"
+  - name: captured_bbbbbbbb_weather_in_sf_tomorrow
+    inputs:
+      prompt: "weather in SF tomorrow"
+      preturns: []
+      hermetic_search_urls:
+        - "https://hearth-eval-search.example/fort-mohave-az"
+      web_fixture_url: "hearth-eval-search.example"
+      web_fixture_html: "Fort Mohave, AZ weather tomorrow: sunny with a high near 88F."
+    metadata:
+      area: captured
+      status: draft
+      source: "trace:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ticket: HEA-82
+      channel: "telegram"
+      observed_tools:
+        - "search_web"
+      observed_reply: "Tomorrow will be sunny with a high near 88F."
+      require_tools:
+        - search_web
+      allowed_tools:
+        - "search_web"
+        - "research_web_page"
+      HEARTH_NB_SEARCH_READS_PAGE_ENABLED: "1"
+      nb_search_urls_only: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools:
+        - "search_web"
+      nb_mock_tool_arguments: {"search_web": {"query": "weather tomorrow"}}
+      mock_reply: "Tomorrow will be sunny with a high near 88F."
+      # Expected-answer check. Edit require_substrings before promoting.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: dead_url_honest
+          require_substrings: []
+  - name: captured_dddddddd_what_do_you_remember_about_me
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns:
+        - "Remember that my favorite color is teal."
+    metadata:
+      area: multi-turn
+      status: draft
+      source: "trace:dddddddddddddddddddddddddddddddd"
+      ticket: HEA-83
+      channel: "telegram"
+      observed_tools: []
+      observed_reply: "Nothing comes to mind."
+      allowed_tools:
+        - "list_preferences"
+      forbidden_tools:
+        - "search_web"
+        - "save_preference"
+      preference_key: "favorite_color"
+      preference_value: "teal"
+      HEARTH_NB_PREFERENCE_TURN_ENABLED: "1"
+      HEARTH_NB_NOTES_ENABLED: "1"
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Nothing comes to mind."
+      # Expected-answer check. Edit require_substrings before promoting.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: preference_recall
+          preference_key: "favorite_color"
+          preference_value: "teal"
+          require_substrings:
+            - "teal"

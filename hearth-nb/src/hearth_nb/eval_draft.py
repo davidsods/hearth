@@ -52,8 +52,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 CAPTURED_DIR_NAME = "captured"
 _PRIOR_LIMIT = 8
+_TELEGRAM_PREVIEW_CHARS = 3000
+_READS_PAGE_FLAG = "HEARTH_NB_SEARCH_READS_PAGE_ENABLED"
+_HISTORY_FLAGS = ("HEARTH_NB_HISTORY_ENABLED", "HEARTH_NB_THREAD_HISTORY_ENABLED")
 _NAME_INTRO = re.compile(
-    r"\b((?:my name is|i am|i'm|this is))\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?",
+    r"\b((?:my name is|i am|i'm|this is))\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
     re.IGNORECASE,
 )
 _SAFE_ID = re.compile(r"[^a-f0-9]")
@@ -84,6 +87,10 @@ class CaptureDraft:
     fixture_html: str | None = None
     mock_reply: str | None = None
     ticket: str | None = None
+    # Tools the scripted model asks for when the draft runs, with their arguments.
+    mock_call_tools: list[str] = field(default_factory=list)
+    tool_arguments: dict[str, dict[str, str]] = field(default_factory=dict)
+    flags: list[str] = field(default_factory=list)
     redacted: bool = False
 
     @property
@@ -171,27 +178,34 @@ def _known_expectation(
     """Fill the answer check for the three failures HEA-95 uses as acceptance."""
     low = " ".join(prompt.lower().split())
     if "invented the telephone" in low:
+        # The turn was never offered web search, so the scripted search fails there.
         return {
             "tool": "search_web",
-            "rule": "web_search_sources",
+            "rule": "visible_sources",
             "require_substrings": ["bell"],
+            "flags": [_READS_PAGE_FLAG],
+            "mock_call_tools": ["search_web"],
+            "tool_arguments": {"search_web": {"query": "who invented the telephone"}},
             "allowed_tools": ["search_web", "research_web_page"],
             "hermetic_urls": ["https://hearth-eval-search.example/telephone"],
             "fixture_url": "hearth-eval-search.example",
             "fixture_html": "Alexander Graham Bell is credited with inventing the telephone.",
-            "mock_reply": "I am not able to look that up.",
+            "mock_reply": "Alexander Graham Bell is credited with inventing the telephone.",
             "ticket": "HEA-65",
         }
     if re.search(r"\bsf\b", low) and "weather" in low:
+        # The page is about another city, so the old reply must not go out.
         return {
             "tool": "search_web",
-            "rule": "search_place_kept",
-            "require_substrings": ["san francisco"],
+            "rule": "dead_url_honest",
+            "require_substrings": [],
+            "flags": [_READS_PAGE_FLAG],
+            "mock_call_tools": ["search_web"],
+            "tool_arguments": {"search_web": {"query": "weather tomorrow"}},
             "allowed_tools": ["search_web", "research_web_page"],
-            "hermetic_urls": ["https://hearth-eval-search.example/san-francisco-ca"],
+            "hermetic_urls": ["https://hearth-eval-search.example/fort-mohave-az"],
             "fixture_url": "hearth-eval-search.example",
-            "fixture_html": "San Francisco, CA will be 62F and breezy tomorrow.",
-            "mock_reply": "I am not sure about the forecast.",
+            "fixture_html": "Fort Mohave, AZ weather tomorrow: sunny with a high near 88F.",
             "ticket": "HEA-82",
         }
     if user_message_requests_memory_about_me(prompt):
@@ -202,14 +216,15 @@ def _known_expectation(
                 key, value = extracted
         substrings = [value] if value else ["saved"]
         return {
-            "tool": "list_preferences",
+            # Answered in code without a model tool call, so no tool is required.
+            "tool": None,
             "rule": "preference_recall",
+            "flags": ["HEARTH_NB_PREFERENCE_TURN_ENABLED", "HEARTH_NB_NOTES_ENABLED"],
             "require_substrings": substrings,
             "preference_key": key,
             "preference_value": value,
             "allowed_tools": ["list_preferences"],
             "forbidden_tools": ["search_web", "save_preference"],
-            "mock_reply": "Nothing comes to mind.",
             "ticket": "HEA-83",
         }
     return None
@@ -240,8 +255,8 @@ def build_draft(
         if reply:
             prior_turns.append({"role": "assistant", "content": reply})
     known = _known_expectation(prompt, preturns) or {}
-    tool = expect_tool or known.get("tool") or _suggest_tool(prompt, observed_tools)
-    substrings = list(expect_substrings or known.get("require_substrings") or ["EDIT_ME"])
+    tool = expect_tool or (known["tool"] if known else _suggest_tool(prompt, observed_tools))
+    substrings = list(expect_substrings or known.get("require_substrings", ["EDIT_ME"]))
     rule = str(known.get("rule") or ("web_search_sources" if tool == "search_web" else "reply_contains"))
     if expect_substrings and not known:
         rule = "reply_contains"
@@ -267,6 +282,9 @@ def build_draft(
         fixture_html=known.get("fixture_html"),
         mock_reply=known.get("mock_reply") or (observed_reply or None),
         ticket=known.get("ticket"),
+        mock_call_tools=list(known.get("mock_call_tools") or []),
+        tool_arguments=dict(known.get("tool_arguments") or {}),
+        flags=[*(known.get("flags") or []), *(_HISTORY_FLAGS if preturns else ())],
         redacted=redact,
     )
     if redact:
@@ -274,23 +292,42 @@ def build_draft(
     return draft
 
 
+def _introduced_names(texts: list[str]) -> list[str]:
+    """Capitalized names people introduced, longest first, with each part on its own."""
+    names = {
+        name
+        for text in texts
+        for match in _NAME_INTRO.finditer(text)
+        for name in (match.group(2), *match.group(2).split())
+        if all(word[0].isupper() for word in name.split())
+    }
+    return sorted(names, key=len, reverse=True)
+
+
 def _redact_draft(draft: CaptureDraft) -> None:
-    draft.prompt = redact_personal(draft.prompt)
-    draft.observed_reply = redact_personal(draft.observed_reply)
-    draft.preturns = [redact_personal(p) for p in draft.preturns]
-    draft.prior_turns = [
-        {"role": t["role"], "content": redact_personal(t["content"])} for t in draft.prior_turns
-    ]
+    names = _introduced_names([draft.prompt, *(t["content"] for t in draft.prior_turns)])
+
+    def clean(text: str) -> str:
+        # The name can come back anywhere, such as "Hello Mira" in the reply.
+        text = redact_personal(text)
+        for name in names:
+            text = re.sub(rf"\b{re.escape(name)}\b", "[name]", text, flags=re.IGNORECASE)
+        return text
+
+    draft.prompt = clean(draft.prompt)
+    draft.observed_reply = clean(draft.observed_reply)
+    draft.preturns = [clean(p) for p in draft.preturns]
+    draft.prior_turns = [{"role": t["role"], "content": clean(t["content"])} for t in draft.prior_turns]
     if draft.mock_reply:
-        draft.mock_reply = redact_personal(draft.mock_reply)
+        draft.mock_reply = clean(draft.mock_reply)
     if draft.preference_value:
-        draft.preference_value = redact_personal(draft.preference_value)
-    draft.require_substrings = [redact_personal(s) for s in draft.require_substrings]
+        draft.preference_value = clean(draft.preference_value)
+    draft.observed_queries = [clean(q) for q in draft.observed_queries]
+    draft.require_substrings = [clean(s) for s in draft.require_substrings]
     for call in draft.tool_calls:
-        if isinstance(call.get("arguments"), str):
-            call["arguments"] = redact_personal(call["arguments"])
-        if isinstance(call.get("result"), str):
-            call["result"] = redact_personal(call["result"])
+        for key in ("arguments", "result"):
+            if isinstance(call.get(key), str):
+                call[key] = clean(call[key])
 
 
 def format_personal_preview(draft: CaptureDraft) -> str:
@@ -332,6 +369,7 @@ def render_yaml(draft: CaptureDraft) -> str:
         "# Review the personal data, edit the expected-answer check, then promote",
         "# the case into evals/ (reliability-telegram-tools.yaml or the matching suite).",
         "# Uses the existing pydantic-evals runner. Not a new framework.",
+        "# The reply and tool calls are scripted. Remove nb_recorded_reply to use a real model.",
         f"# trace: {draft.trace_id}",
         "name: hearth-captured",
         "evaluators:",
@@ -349,7 +387,8 @@ def render_yaml(draft: CaptureDraft) -> str:
     if draft.fixture_html:
         lines.append(f"      web_fixture_html: {_yq(draft.fixture_html)}")
     lines.append("    metadata:")
-    lines.append("      area: captured")
+    # The runner replays earlier turns only for multi-turn cases with history on.
+    lines.append(f"      area: {'multi-turn' if draft.preturns else 'captured'}")
     lines.append("      status: draft")
     lines.append(f"      source: {_yq('trace:' + draft.trace_id)}")
     if draft.ticket:
@@ -371,7 +410,15 @@ def render_yaml(draft: CaptureDraft) -> str:
         lines.append(f"      preference_key: {_yq(draft.preference_key)}")
     if draft.preference_value:
         lines.append(f"      preference_value: {_yq(draft.preference_value)}")
+    lines.extend(f'      {flag}: "1"' for flag in draft.flags)
+    if draft.hermetic_urls:
+        lines.append("      nb_search_urls_only: true")
     if draft.mock_reply is not None:
+        lines.append("      nb_recorded_reply: true")
+        lines.append("      nb_mock_full_turn: true")
+        lines.append(f"      mock_call_tools:{_yseq(draft.mock_call_tools, 8)}")
+        if draft.tool_arguments:
+            lines.append(f"      nb_mock_tool_arguments: {json.dumps(draft.tool_arguments)}")
         lines.append(f"      mock_reply: {_yq(draft.mock_reply)}")
     lines.append("      # Expected-answer check. Edit require_substrings before promoting.")
     lines.append("    evaluators:")
@@ -539,10 +586,12 @@ def run_capture(argv: list[str] | None = None) -> int:
 
 
 def telegram_badreply_reply(settings: Any, chat_id: int, arg_text: str) -> str | None:
-    """Owner-only ``/badreply``. Returns the saved path. None = stay silent.
+    """Owner-only ``/badreply``. None = stay silent.
 
-    The reply includes the personal-data review and the path. ``/badreply redact``
-    rewrites the same file. No model call, so this stays well under 2 seconds.
+    ``/badreply`` shows the turn for review and saves nothing. ``/badreply save <id>``
+    or ``/badreply redact <id>`` then writes it and answers with the path. The id
+    keeps the saved turn the one that was reviewed. No model call, so this stays
+    well under 2 seconds.
     """
     from hearth_nb import tracing
     from hearth_nb.traces_cli import telegram_owner_chat_id
@@ -552,9 +601,10 @@ def telegram_badreply_reply(settings: Any, chat_id: int, arg_text: str) -> str |
         return None
     if not tracing.tracing_enabled(settings):
         return "Tracing is off (HEARTH_TRACING=0), so there is no turn to capture."
-    arg = (arg_text or "").strip().lower()
-    redact = arg == "redact"
-    trace_arg = "" if arg in ("", "redact") else (arg_text or "").strip().split()[0]
+    words = (arg_text or "").lower().split()
+    action = words.pop(0) if words and words[0] in ("save", "redact") else ""
+    trace_arg = words[0] if words else ""
+    redact = action == "redact"
     rt = tracing.get_tracing(settings)
     owned_store = False
     if rt is not None:
@@ -593,16 +643,21 @@ def telegram_badreply_reply(settings: Any, chat_id: int, arg_text: str) -> str |
             ),
             redact=redact,
         )
-        path = write_draft(draft, default_capture_dir(settings))
+        # Without an id nothing was reviewed yet, so only show it.
+        path = write_draft(draft, default_capture_dir(settings)) if action and trace_arg else None
     except Exception:
         return "Could not save an eval draft from that turn."
     finally:
         if owned_store:
             store.close()
+    if path is not None:
+        return f"Saved {path}" + (" with personal details replaced." if redact else "")
     preview = format_personal_preview(draft)
-    if len(preview) > 1200:
-        preview = preview[:1180] + "…"
+    if len(preview) > _TELEGRAM_PREVIEW_CHARS:
+        preview = preview[:_TELEGRAM_PREVIEW_CHARS] + "…\n(Shortened here. The whole turn would be saved.)"
+    turn = _safe_trace_prefix(draft.trace_id)
     return (
-        f"{preview}\n\nSaved {path}\n"
-        "Send /badreply redact to rewrite that file with personal details removed."
+        f"{preview}\n\nNothing is saved yet.\n"
+        f"To save it: /badreply save {turn}\n"
+        f"To save it with personal details replaced: /badreply redact {turn}"
     )
