@@ -46,7 +46,7 @@ class Home:
             if self.fail:
                 return None
             if "promises" in model_cls.model_fields:
-                return model_cls.model_validate({"promises": [{"note": n, "done_in_note": self.done} for n in self.promised]})
+                return model_cls.model_validate({"promises": [{"note": n, "who_owes_it": "note_writer", "done_in_note": self.done} for n in self.promised]})
             numbers = self.useful
             return model_cls.model_validate({"numbers": numbers if numbers is not None else list(range(1, len(user.splitlines()) + 1))})
 

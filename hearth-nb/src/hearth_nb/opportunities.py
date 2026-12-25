@@ -15,7 +15,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -51,6 +51,7 @@ class _Chosen(BaseModel):
 class _Promise(BaseModel):
     model_config = ConfigDict(extra="forbid")
     note: int
+    who_owes_it: Literal["note_writer", "someone_else"]
     done_in_note: int
 
 
@@ -237,10 +238,11 @@ async def _from_notes(settings: Any, now: datetime) -> list[_Idea]:
         return []
     answer = await _ask(
         settings, _Promises, "Each line is a note a person saved. List the notes where that person says they will do something for someone else, or owe them something. "
-        "Leave out facts, preferences, wishes and things other people will do. For each one, done_in_note is the number of another note that says "
+        "Leave out facts, preferences and wishes. who_owes_it is someone_else when another person will do it, such as 'Ana will drive'. For each one, done_in_note is the number of another note that says "
         "it has happened, such as 'Sam got the keys' for 'I'll bring Sam the keys', or 0 when no note does. Return an empty list if there are none.",
         [text for text, _ in notes])
-    picked = dict.fromkeys(p.note for p in answer.promises if 1 <= p.note <= len(notes) and (p.done_in_note == p.note or not 1 <= p.done_in_note <= len(notes)))
+    picked = dict.fromkeys(p.note for p in answer.promises
+                           if p.who_owes_it == "note_writer" and 1 <= p.note <= len(notes) and (p.done_in_note == p.note or not 1 <= p.done_in_note <= len(notes)))
     tomorrow = (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
     return [_Idea("commitment", f"commitment:{text}".casefold(), f"You noted “{text.rstrip('.')}” a while ago, and I haven't seen that it's done.",
                   now + timedelta(days=7), about=text, remind=tomorrow)

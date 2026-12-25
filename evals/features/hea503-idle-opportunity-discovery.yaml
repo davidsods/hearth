@@ -17,7 +17,7 @@ cases:
           - {title: Dentist, start: "2030-01-10T14:00"}
           - {title: Budget call, start: "2030-01-10T14:30"}
         notes: [I promised Dana the holiday photos]
-        structured: [[1], [1, 2, 4, 3], [1], [1, 2], [1], [1]]
+        structured: [[1], [1, 2, 4, 3], [1], [1, 2], [1], [1, 2]]
         turns:
           - {at: "2030-01-08T10:00", look: interrupted}
           - {at: "2030-01-08T10:30", look: idle, sent: [["“Dentist” and “Budget call” overlap", "“Project review” with 1 other"]], never: [recycling, photos]}

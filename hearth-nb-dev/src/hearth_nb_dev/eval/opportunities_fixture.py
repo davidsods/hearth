@@ -39,7 +39,7 @@ def use_opportunities_eval_fixture(metadata, work_dir):
         """Numbers to keep, or for the notes, numbers of open promises."""
         numbers = responses.popleft()
         if "promises" in model_cls.model_fields:
-            return model_cls.model_validate({"promises": [{"note": n, "done_in_note": 0} for n in numbers]})
+            return model_cls.model_validate({"promises": [{"note": n, "who_owes_it": "note_writer", "done_in_note": 0} for n in numbers]})
         return model_cls.model_validate({"numbers": numbers})
 
     async def deliver(chat_id, body):
