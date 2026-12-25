@@ -75,6 +75,8 @@ from hearth_nb.channels.telegram_confirm import (
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
     _store_adapter_prefetch_eligible,
+    bind_memory_reply,
+    memory_reply_target,
     strip_untrusted_prefetch_eligibility,
     telegram_prefetch_eligible,
     message_batching_enabled,
@@ -147,7 +149,7 @@ _PREFETCH_ENTITY_TYPES = frozenset({MessageEntity.URL, MessageEntity.TEXT_LINK})
 _MESSAGE_FIELDS = tuple(inspect.signature(Message.__init__).parameters)
 
 
-def _message_prefetch_eligible(message: object, user: object, chat_id: int) -> bool:
+def _message_prefetch_eligible(message: object, user: object, chat_id: int, *, reply: bool = False) -> bool:
     """Allowlist: one plain text message typed by the private chat's own human user."""
     chat = getattr(message, "chat", None)
     if getattr(chat, "type", None) != "private":
@@ -164,7 +166,8 @@ def _message_prefetch_eligible(message: object, user: object, chat_id: int) -> b
     if getattr(message, "api_kwargs", None):
         return False
     return not any(
-        getattr(message, name, None) for name in _MESSAGE_FIELDS if name not in _PREFETCH_MESSAGE_FIELDS
+        getattr(message, name, None) for name in _MESSAGE_FIELDS
+        if name not in _PREFETCH_MESSAGE_FIELDS and not (reply and name in {"reply_to_message", "quote"})
     )
 
 
@@ -285,6 +288,7 @@ _CALENDAR_CONFIRM_CHUNKS: contextvars.ContextVar[list[tuple[str, int | None, boo
     "hearth_calendar_confirm_chunks",
     default=None,
 )
+_MEMORY_SUMMARY_IDS = contextvars.ContextVar("hearth_memory_summary_ids", default=None)
 
 
 async def _send_recording_calendar_confirms(
@@ -578,6 +582,7 @@ class HearthTelegramChannel(TelegramChannel):
 
     async def send(self, msg: OutboundMessage) -> None:
         from hearth_nb.approval_prompt import telegram_outbound_is_literal_approval_confirm
+        from hearth_nb.memory.bootstrap import Summary
         from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
 
         content = (msg.content or "").lstrip()
@@ -612,13 +617,17 @@ class HearthTelegramChannel(TelegramChannel):
                 send_approval=send_approval,
             )
         delivery_token = _SEND_CONFIRM_DELIVERY.set(delivery)
+        summary_token = _MEMORY_SUMMARY_IDS.set(ids := [] if isinstance(msg.content, Summary) else None)
         try:
             if delivery and delivery.sections:
                 for index, section in enumerate(delivery.sections):
                     await super().send(replace(msg, content=section, media=[] if index else msg.media))
             else:
                 await super().send(msg)
+            if ids and type(ids[-1]) is int and ids[-1] > 0:
+                msg.content.review.message_id = str(ids[-1])
         finally:
+            _MEMORY_SUMMARY_IDS.reset(summary_token)
             _LITERAL_SHORTCUT_CONFIRM.reset(token)
             _SEND_CONFIRM_DELIVERY.reset(delivery_token)
 
@@ -645,7 +654,10 @@ class HearthTelegramChannel(TelegramChannel):
         if send_confirm is not None and send_confirm.send_approval:
             preview_id = send_confirm.approval_id
         if not preview_id or "text" not in kwargs:
-            return await super()._call_with_retry(fn, *args, **kwargs)
+            sent = await super()._call_with_retry(fn, *args, **kwargs)
+            if (ids := _MEMORY_SUMMARY_IDS.get()) is not None and ("text" in kwargs or args == ("sendRichMessage",)):
+                ids.append(sent.get("message_id") if isinstance(sent, dict) else getattr(sent, "message_id", None))
+            return sent
         gate = _TELEGRAM_DELIVERY_GATE.get() or approval_gate_for(self._settings)
 
         async def send_if_current(*a, **kw):
@@ -1294,6 +1306,8 @@ class HearthTelegramChannel(TelegramChannel):
             _PUBLISHED_INBOUND.reset(published)
         if inbound is not None and _message_prefetch_eligible(message, user, int(chat_id)):
             _mint_text_adapter_prefetch_eligible(inbound)
+        elif inbound is not None and reply_to_id and _message_prefetch_eligible(message, user, int(chat_id), reply=True):
+            bind_memory_reply(inbound)
 
     async def _process_inbound_voice(
         self, message: object, chat_id: int, voice: object
@@ -1913,6 +1927,7 @@ async def _deliver_turn_body(
                 approval_gate=gate,
                 source_message_id=source_message_id,
                 reply_target_text=reply_target_text,
+                reply_target_message_id=str(target) if _TELEGRAM_REPLY_IDS.get() and (target := memory_reply_target(message)) else None,
                 integrity_state=integrity_state,
                 prior_messages=prior_messages,
                 user_id=approval_user_id,

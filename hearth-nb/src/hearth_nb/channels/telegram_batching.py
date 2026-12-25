@@ -105,6 +105,19 @@ def strip_untrusted_prefetch_eligibility(meta: dict) -> None:
     meta.pop("prefetch_eligible", None)
 
 
+def _memory_reply_fields(message: InboundMessage) -> tuple:
+    return (message.channel, message.content, message.sender_id, message.chat_id,
+            *((message.metadata or {}).get(key) for key in ("user_id", "message_id", "reply_to_message_id")))
+
+def bind_memory_reply(message: InboundMessage) -> None:
+    message._memory_reply = weakref.ref(message), _memory_reply_fields(message)
+
+def memory_reply_target(message: InboundMessage) -> int | None:
+    # A metadata copy or shallow object copy cannot transfer the adapter's grant.
+    owner, fields = getattr(message, "_memory_reply", (None, None))
+    return fields[-1] if owner and owner() is message and fields == _memory_reply_fields(message) else None
+
+
 def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage:
     if not messages:
         raise ValueError("merge_inbound_messages requires at least one message")
@@ -146,6 +159,8 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     if carry_prefetch:
         # Only a single-message merge keeps the adapter's proof, bound to the new object.
         transfer_adapter_prefetch_eligible(first, merged)
+    if len(messages) == 1 and memory_reply_target(first):
+        bind_memory_reply(merged)
     return merged
 
 

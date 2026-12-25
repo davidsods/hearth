@@ -494,7 +494,7 @@ class FakeCalendarBackend:
 
 
 class EventKitCalendarBackend:
-    def list_events(self, *, start: datetime, end: datetime) -> CalendarListResult:
+    def list_events(self, *, start: datetime, end: datetime, limit: int | None = None) -> CalendarListResult:
         if sys.platform != "darwin":
             return CalendarListResult((), "unavailable", "Calendar read requires macOS.")
         try:
@@ -506,7 +506,7 @@ class EventKitCalendarBackend:
             )
         try:
             store = EventKit.EKEventStore.alloc().init()
-            if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) not in {3, 4}:
+            if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) not in ({3} if limit else {3, 4}):
                 return CalendarListResult((), "denied", _calendar_denied_copy())
             pred = store.predicateForEventsWithStartDate_endDate_calendars_(
                 NSDate.dateWithTimeIntervalSince1970_(start.timestamp()),
@@ -514,7 +514,7 @@ class EventKitCalendarBackend:
                 None,
             )
             out: list[CalendarEvent] = []
-            for ek in store.eventsMatchingPredicate_(pred) or []:
+            for ek in (store.eventsMatchingPredicate_(pred) or [])[-limit if limit else None:]:
                 st = datetime.fromtimestamp(float(ek.startDate().timeIntervalSince1970()), tz=timezone.utc)
                 en = datetime.fromtimestamp(float(ek.endDate().timeIntervalSince1970()), tz=timezone.utc)
                 org_name: str | None = None

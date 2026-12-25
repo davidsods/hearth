@@ -83,7 +83,7 @@ function run(argv) {
     const rows = [];
     let locked = 0;
     const query = args.query.toLowerCase().replace(/\\s+/g, " ");
-    for (let i = 0; i < ids.length && rows.length < args.limit; i++) {
+    for (let i = 0; i < ids.length && (!args.modified_since || i < 100) && rows.length < args.limit; i++) {
         const id = ids[i];
         const title = titles[i];
         if (typeof id !== "string" || typeof title !== "string") continue;
@@ -91,10 +91,11 @@ function run(argv) {
             const note = notes.byId(id);
             const folder = note.container().name();
             if (typeof folder !== "string" || isDeleted(folder)) continue;
-            if (protection[i] !== false || (args.full_text && note.passwordProtected() !== false)) {
+            if (protection[i] !== false || ((args.full_text || args.modified_since) && note.passwordProtected() !== false)) {
                 locked++;
                 continue;
             }
+            if (args.modified_since && note.modificationDate() < new Date(args.modified_since)) continue;
             if (args.title_only) {
                 if (title.toLowerCase().replace(/\\s+/g, " ").trim() === query &&
                     (!args.folder || folder.toLowerCase() === args.folder.toLowerCase())) {
@@ -104,7 +105,7 @@ function run(argv) {
                 continue;
             }
             const plaintext = note.plaintext();
-            const body = plaintext.replace(/\\s+/g, " ").trim();
+            const body = (args.modified_since ? plaintext : plaintext.replace(/\\s+/g, " ")).trim();
             const index = body.toLowerCase().indexOf(query);
             if (index === -1 && !title.toLowerCase().includes(query)) continue;
             const start = Array.from(body.slice(0, Math.max(0, index - 45))).length;
@@ -165,6 +166,8 @@ def _fixture_search(arguments: dict[str, Any]) -> dict[str, Any]:
     hits: list[dict[str, str]] = []
     locked = 0
     for row in _TEST_NOTES_ROWS or ():
+        if (since := arguments.get("modified_since")) and (row.get("modified_date", "") < since or row.get("locked")):
+            continue
         title = str(row.get("title") or "")
         body = str(row.get("body") or "")
         folder = str(row.get("folder") or "Notes")
@@ -217,10 +220,11 @@ def read_apple_note_text(note_id: str) -> dict[str, Any]:
 
 def scan_apple_notes(
     query: str, *, limit: int = 10, title_only: bool = False, folder: str = "", full_text: bool = False,
+    modified_since: str = "",
 ) -> dict[str, Any]:
     if not apple_notes_enabled():
         return {"rows": [], "error": "Apple Notes access is disabled."}
-    args = {"query": query.strip(), "limit": int(limit)}
+    args = {"query": query.strip(), "limit": int(limit), **({"modified_since": modified_since} if modified_since else {})}
     if full_text:
         args["full_text"] = True
     if title_only:
@@ -256,7 +260,7 @@ def _invoke_live(script: str, arguments: dict[str, Any], *, unavailable: str = U
     try:
         proc = subprocess.run(
             ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, json.dumps(arguments)],
-            capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
+            capture_output=True, text=True, encoding="utf-8", timeout=5 if arguments.get("modified_since") else 30, check=False,
         )
         if proc.returncode:
             if re.search(r"\bnot authorized to send apple events\b|\(-1743\)", proc.stderr, re.I):

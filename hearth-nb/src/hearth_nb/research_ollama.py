@@ -124,7 +124,7 @@ async def ollama_json_chat(
     owns = client is None
     timeout = max(0.1, float(timeout_seconds))
     if client is None:
-        client = httpx.AsyncClient(timeout=timeout)
+        client = httpx.AsyncClient(timeout=timeout, trust_env=False)
     try:
         resp = await client.post(url, json=body, timeout=timeout)
         if _format_schema_request_failed(resp):
