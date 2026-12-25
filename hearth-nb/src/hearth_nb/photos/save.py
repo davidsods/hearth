@@ -268,7 +268,7 @@ def _propose_list(gate: ApprovalGate, ctx: TurnContext, name: str, lines: list[s
     )
 
 
-def _propose_calendar(gate: ApprovalGate, ctx: TurnContext, fields: dict[str, str]) -> str:
+def _propose_calendar(gate: ApprovalGate, ctx: TurnContext, fields: dict[str, str], *, photo_save: bool = True) -> str:
     from hearth_nb.calendar_write import CalendarWriteClarify, CalendarWriteValidationError, nb_calendar_write_enabled, validate_create_request
     from hearth_nb.tools.calendar_write import CreateEventTool
     from hearth_nb.tools.registry import wrap_tool
@@ -281,11 +281,11 @@ def _propose_calendar(gate: ApprovalGate, ctx: TurnContext, fields: dict[str, st
     wrap_tool(CreateEventTool(), gate=gate, chat_id=ctx.chat_id)
     return gate.request(
         ctx.chat_id, action_type="create_event", impact=ImpactTag.OUTBOUND, summary="",
-        payload={**fields, "calendar": request.calendar}, user_id=ctx.user_id, photo_save=True,
+        payload={**fields, "calendar": request.calendar}, user_id=ctx.user_id, photo_save=photo_save,
     )
 
 
-def _propose_reminder(gate: ApprovalGate, ctx: TurnContext, fields: dict[str, str]) -> str:
+def _propose_reminder(gate: ApprovalGate, ctx: TurnContext, fields: dict[str, str], *, photo_save: bool = True) -> str:
     from hearth_nb.apple_reminders import (
         AppleReminderClarify, ResolvedAppleReminder, _backend, _format_due_display,
         build_tool_payload, enforce_list_write_guard, format_confirm_summary, nb_apple_reminders_enabled,
@@ -306,7 +306,7 @@ def _propose_reminder(gate: ApprovalGate, ctx: TurnContext, fields: dict[str, st
     return gate.request(
         ctx.chat_id, action_type="apple_reminders_add", impact=ImpactTag.OUTBOUND,
         summary=format_confirm_summary(title=prepared.title, due_phrase=prepared.due_phrase, list_name=prepared.list_name),
-        payload=build_tool_payload(prepared), user_id=ctx.user_id, photo_save=True,
+        payload=build_tool_payload(prepared), user_id=ctx.user_id, photo_save=photo_save,
     )
 
 
