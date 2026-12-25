@@ -1,0 +1,38 @@
+name: hea469-lists-single-quoted-item-spans
+cases:
+  - name: straight-quotes-preserve-one-shopping-item
+    inputs:
+      preturns: ["Add 'milk, eggs and bread due by Friday' to my shopping list"]
+      prompt: Show me my shopping list
+    metadata: &list_add
+      source: HEA-469
+      area: multi-turn
+      flag: HEARTH_NB_LIST_DEADLINES_ENABLED
+      HEARTH_NB_LISTS_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [add_to_list]
+      nb_mock_tool_arguments:
+        add_to_list:
+          list_name: shopping
+          items: ["'milk, eggs and bread due by Friday'"]
+      mock_reply: Added to your shopping list.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Your shopping list has:\n- 'milk, eggs and bread due by Friday'"
+  - name: curly-quotes-followed-by-possessive
+    inputs:
+      preturns: ["Add ‘milk, eggs and bread due by Friday’ and parents' anniversary gift to my shopping list"]
+      prompt: Show me my shopping list
+    metadata:
+      <<: *list_add
+      nb_mock_tool_arguments:
+        add_to_list:
+          list_name: shopping
+          items: ["‘milk, eggs and bread due by Friday’", "parents' anniversary gift"]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Your shopping list has:\n- ‘milk, eggs and bread due by Friday’\n- parents' anniversary gift"

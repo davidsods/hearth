@@ -63,22 +63,25 @@ def _expand_item_phrase(text: str, *, syntax: str | None = None) -> list[str]:
     return [part for part in parts if part]
 
 
-def _items(kw: dict[str, Any]) -> list[str]:
-    phrases: list[str] = []
+def _items(kw: dict[str, Any], *, atomic_array: bool = False) -> list[str]:
+    pieces: list[str] = []
     raw = kw.get("items")
     if isinstance(raw, list):
-        phrases.extend(str(x) for x in raw)
+        for value in raw:
+            if atomic_array:
+                pieces.append(str(value).strip())
+            else:
+                pieces.extend(_expand_item_phrase(str(value)))
     item = kw.get("item")
     if isinstance(item, str):
-        phrases.append(item)
+        pieces.extend(_expand_item_phrase(item))
     seen: set[str] = set()
     out: list[str] = []
-    for phrase in phrases:
-        for piece in _expand_item_phrase(phrase):
-            key = piece.casefold()
-            if key not in seen:
-                seen.add(key)
-                out.append(piece)
+    for piece in pieces:
+        key = piece.casefold()
+        if piece and key not in seen:
+            seen.add(key)
+            out.append(piece)
     return out
 
 
@@ -88,7 +91,7 @@ def _sid() -> str | None:
 
 
 async def _add(list_name: str, **kw: Any) -> str:
-    items = _items(kw)
+    items = _items(kw, atomic_array=list_deadlines_enabled())
     if not items:
         return "TOOL_ERROR: No items to add."
     if list_deadlines_enabled():
@@ -155,8 +158,15 @@ async def _clear(list_name: str, **_kw: Any) -> str:
 def named_list_tools() -> list[Tool]:
     base = {"type": "object", "properties": {"list_name": {"type": "string"}}, "required": ["list_name"]}
     ops = {**base, "properties": {**base["properties"], "items": {"type": "array", "items": {"type": "string"}}, "item": {"type": "string"}}}
+    add_description = "Add item(s) to a named list."
+    if list_deadlines_enabled():
+        add_description += (
+            " Use items with one string per distinct item. Keep quoted text including its original"
+            " quotation marks, commas, 'and' and deadline words together in one string."
+            " Apostrophes in possessives and abbreviated years are ordinary text."
+        )
     return [
-        _T("add_to_list", "Add item(s) to a named list.", ops, _add),
+        _T("add_to_list", add_description, ops, _add),
         _T("remove_from_list", "Remove item(s) from a named list.", ops, _remove),
         _T("read_list", "Read a named list.", base, _read),
         _T("clear_list", "Clear all items from a named list (needs approval).", base, _clear),
