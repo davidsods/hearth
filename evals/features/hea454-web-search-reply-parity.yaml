@@ -57,12 +57,16 @@ cases:
     metadata:
       area: tools
       source: HEA-454
-      require_tools:
-        - research_web_page
-      mock_call_tools: []
-      mock_reply: Here is the entire document summarized in full.
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [research_web_page]
+      nb_mock_tool_arguments:
+        research_web_page:
+          url: "https://hearth-eval-long.example/report"
+      mock_reply: LONGPAGESTART marks the opening of this report, which I summarized.
     evaluators:
-      - ExpectedToolsCheck: {}
+      - ExpectedToolsCheck:
+          require_tools: [research_web_page]
       - HearthBehaviorCheck:
           rule: page_truncated
           require_substrings:
