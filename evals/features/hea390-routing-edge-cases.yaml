@@ -1,0 +1,40 @@
+# HEA-390 verified routing subset. The literal None fallback is tested in pytest.
+# Output-format "notes" narrowing remains open. No external search is executed.
+name: hea390-routing-edge-cases
+cases:
+  - name: private-notes-with-reference-link
+    inputs:
+      prompt: "Look it up in my notes. Don't search the web. Here's the reference: https://example.com."
+    metadata: &recorded
+      source: HEA-390
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Okay, I won't search the web."
+      nb_hermetic_router_intent: web_research
+    evaluators: &no_web
+      - NbRuntimeRouteExpectation:
+          expected_intent: question_no_tools
+          forbidden_offered_tools: [search_web, research_web_page]
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]
+  - name: redirect-to-chat-despite-web-classification
+    inputs:
+      prompt: "Look it up on the web. Don't look it up. Search our chat for the score instead."
+    metadata: *recorded
+    evaluators: *no_web
+  - name: bare-never-mind-cancels-lookup
+    inputs:
+      prompt: "Look it up on the web. Never mind."
+    metadata: *recorded
+    evaluators: *no_web
+  - name: leading-exclusion-followed-by-explicit-new-search
+    inputs:
+      prompt: "Don't search for used bikes. Search the web for new bikes."
+    metadata:
+      <<: *recorded
+      mock_reply: "Only new bikes."
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: web_research
+          require_offered_tools: [search_web]

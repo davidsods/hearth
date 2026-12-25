@@ -54,6 +54,7 @@ _VETOED = [
     "The details are in our wiki:\nhttps://wiki.example.com/p\nAlso look up the latest news.",
     'Look it up in our wiki:\n"https://wiki.example.com/secret"\nAlso check the weather.',
     "Look it up in my notes. https://example.com/a",
+    "Look it up in my notes. Don't search the web. Here's the reference: https://example.com.",
     # Ticket examples: explicit open/lookup cancellations.
     "Fetch https://example.com/a and summarize it. You don't need to open it.",
     "Here is the article https://example.com/a but don't open the article.",
