@@ -107,12 +107,18 @@ def _briefing_service(ctx: Any) -> Any:
     return get_briefing_service(ctx.settings) if str(telegram_owner_chat_id(ctx.settings)) == str(ctx.chat_id) else None
 
 
+def eligible(ctx: Any) -> bool:
+    """An ordinary message from the owner in their private chat."""
+    from hearth_nb.memory.bootstrap import private_owner_turn
+
+    return enabled() and private_owner_turn(ctx) and (ctx.trace_channel == "hearth-nb" or ctx.prefetch_eligible)
+
+
 def _can_deliver(ctx: Any) -> bool:
     """Something is switched on and running that could carry a proposal to this chat."""
-    from hearth_nb.memory.bootstrap import private_owner_turn
     from hearth_nb.scheduled_tasks.service import chat_allowed_for
 
-    if not private_owner_turn(ctx) or not chat_allowed_for(ctx.settings)(str(ctx.chat_id)):
+    if not chat_allowed_for(ctx.settings)(str(ctx.chat_id)):
         return False
     return triggers.running() or (st.scheduled_tasks_enabled() and st.runner_ready()) or _briefing_service(ctx) is not None
 
@@ -133,11 +139,11 @@ async def _connected(ctx: Any) -> bool:
 
 
 async def offer(ctx: Any, reply: str) -> str:
-    """Add the question to an ordinary reply, once ever. Never breaks the reply."""
+    """Add the question to the reply of an ``eligible`` turn, once ever. Never breaks the reply."""
     from hearth_nb.document_memory import hearth_db_store
     from hearth_nb.memory import bootstrap
 
-    if not enabled() or _key(ctx) in _pending or _REQUEST.fullmatch(ctx.user_text or ""):
+    if _key(ctx) in _pending or _REQUEST.fullmatch(ctx.user_text or ""):
         return reply
     try:
         if not _can_deliver(ctx):

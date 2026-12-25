@@ -139,6 +139,7 @@ async def _exercise_handler(
         ctx.user_text = "Recall the kitchen remodel"
     if handler_name == "starter_routines":
         monkeypatch.setenv("HEARTH_NB_STARTER_ROUTINES_ENABLED", "1")
+        monkeypatch.setattr("hearth_nb.memory.bootstrap._is_chat_text", lambda text: True)
         ctx.user_text = "Suggest some routines"
     if handler_name == "routine_manager":
         monkeypatch.setenv("HEARTH_NB_ROUTINE_MANAGER_ENABLED", "1")

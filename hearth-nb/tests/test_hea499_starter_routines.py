@@ -83,7 +83,8 @@ def context(env, text: str, chat: str = "42"):
 
 
 def offered(env, chat: str = "42") -> bool:
-    return asyncio.run(starter_routines.offer(context(env, "Hello", chat), "Hi.")) != "Hi."
+    ctx = context(env, "Hello", chat)
+    return starter_routines.eligible(ctx) and asyncio.run(starter_routines.offer(ctx, "Hi.")) != "Hi."
 
 
 def say(env, text: str, *answers: dict, chat: str = "42") -> str | None:

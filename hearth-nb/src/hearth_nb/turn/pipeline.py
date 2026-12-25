@@ -248,6 +248,7 @@ async def run_chat_handler_pipeline(
     contacts_token = contacts_memory_access.set(bootstrap.private_owner_turn(ctx))
     try:
         bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
+        starter_allowed = starter_routines.eligible(ctx)  # checked here because the turn's context is gone afterwards
         if bootstrap.eligible(ctx) and (answer := await bootstrap.reply(ctx)) is not None:
             return answer
         origin = get_reminder_turn_context()
@@ -262,7 +263,7 @@ async def run_chat_handler_pipeline(
         if type(reply) is str and not (ctx.approval_gate and ctx.approval_gate.has_pending(ctx.chat_id)):
             if bootstrap_allowed and (added := await bootstrap.reply(ctx, prefix=reply)):
                 return added
-            if ctx.trace_channel == "hearth-nb" or ctx.prefetch_eligible:
+            if starter_allowed:
                 return await starter_routines.offer(ctx, reply)
         return reply
     except asyncio.CancelledError as exc:
