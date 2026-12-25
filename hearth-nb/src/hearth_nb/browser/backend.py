@@ -436,6 +436,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._action_doc = None
         self._inert = False
 
+    render = False  # HEA-494: run the page's own scripts even when page actions are switched on; nothing acts on such a page
+
     async def _ensure(self) -> str | None:
         if self._context is not None:
             await self._install_route_policy()
@@ -471,7 +473,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             start = asyncio.ensure_future(async_playwright().start())
             self._playwright_start = start
             self._playwright = await asyncio.shield(start)
-            self._inert = self.signed_in_profile or nb_browser_actions_enabled()
+            self._inert = self.signed_in_profile or (nb_browser_actions_enabled() and not self.render)
             launch_kwargs: dict[str, object] = {
                 "user_data_dir": str(self._profile_dir),
                 "headless": True,
@@ -945,10 +947,13 @@ class PlaywrightBrowserBackend(BrowserBackend):
             raise error
 
 
-async def get_browser_backend() -> BrowserBackend:
+async def get_browser_backend(*, render: bool = False) -> BrowserBackend:
     if _TEST_BACKEND is not None:
         return _TEST_BACKEND
-    return PlaywrightBrowserBackend(signed_in=nb_browser_signed_in_profile_enabled())
+    # A page watch runs page scripts unattended, so it never gets the signed-in profile.
+    backend = PlaywrightBrowserBackend(signed_in=nb_browser_signed_in_profile_enabled() and not render)
+    backend.render = render
+    return backend
 
 
 def set_browser_backend_for_tests(backend: BrowserBackend | None) -> None:
