@@ -253,6 +253,18 @@ def _apple_notes(query: Query) -> SourceResult:
     return SourceResult(list(notes.values())[:limit], issue)
 
 
+def _mail_source_text(source: str, *, drop_html_quotes: bool = False) -> str:
+    try:
+        part = message_from_bytes(source.encode(), policy=policy.default).get_body(("plain", "html"))
+        body = part.get_content() if part is not None else ""
+        if part is not None and part.get_content_subtype() == "html":
+            excluded_tags = frozenset({"blockquote"}) if drop_html_quotes else frozenset()
+            return main_text(body, excluded_tags=excluded_tags)
+        return body
+    except (LookupError, ValueError):
+        return ""
+
+
 def _mail(*, limit: int = 100, since_hours: int = 0) -> SourceResult:
     backend = _mail_backend()
     live = isinstance(backend, OsascriptMailBackend)
@@ -270,13 +282,7 @@ def _mail(*, limit: int = 100, since_hours: int = 0) -> SourceResult:
             message = backend.read_message(message_id=row.message_id).messages
             body = message[0].body if message else ""
         elif body:
-            try:
-                part = message_from_bytes(body.encode(), policy=policy.default).get_body(("plain", "html"))
-                body = part.get_content() if part is not None else ""
-                if part is not None and part.get_content_subtype() == "html":
-                    body = main_text(body)
-            except (LookupError, ValueError):
-                body = ""
+            body = _mail_source_text(body)
         if not body:
             issue = issue or "some message bodies unavailable"
         rows.append(Evidence(row.subject, row.date, body))
