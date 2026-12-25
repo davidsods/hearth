@@ -190,6 +190,15 @@ class WatchService:
     def remove(self, watch_id: int) -> None:
         self._write("DELETE FROM page_watches WHERE id=?", (watch_id,))
 
+    def set_paused(self, watch_id: int, paused: bool) -> None:
+        for row in self._rows("SELECT schedule, interval_min FROM page_watches WHERE id=?", (watch_id,)):
+            due = PAUSED if paused else self._next_check(row["schedule"], row["interval_min"])
+            self._write("UPDATE page_watches SET next_check=? WHERE id=?", (due, watch_id))
+
+    def reschedule(self, watch_id: int, schedule: WatchSchedule) -> None:
+        self._write("UPDATE page_watches SET schedule=?, next_check=CASE WHEN next_check>=? THEN next_check ELSE ? END WHERE id=?",
+                    (json.dumps(asdict(schedule)), PAUSED, schedule.next_check(self._clock()), watch_id))
+
     async def _read(self, url: str) -> str | None:
         try:
             if url_has_credentials(urlsplit(url)):
@@ -214,6 +223,9 @@ class WatchService:
             match = next((row for row in candidates if _watch_key_value(args.kind, row["value"]) == value), None)
             if match is None:
                 return None
+            if next((r for r in self.list_for_chat(chat_id) if r["id"] == match["id"] and r["next_check"] >= PAUSED), None):
+                self._db.conn.execute("UPDATE page_watches SET next_check=? WHERE id=?",  # asking again resumes a paused watch
+                                      (self._next_check(match["schedule"], match["interval_min"]), match["id"]))
             cadence = every
             if schedule is None and match["schedule"]:
                 cadence = watch_cadence(match["schedule"], match["interval_min"]).replace("Every ", "every ", 1)

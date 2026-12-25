@@ -160,6 +160,11 @@ class SQLiteBriefingStore:
                 (retry_key, chat_id, date_key),
             ).rowcount == 1
 
+    def delete(self, chat_id: str) -> None:
+        """The timer finds no schedule and skips."""
+        with self._lock, self._c:
+            self._c.execute("DELETE FROM briefing_schedule WHERE chat_id=?", (str(chat_id),))
+
     def disable(self, chat_id: str) -> None:
         row = self.get()
         if row is None or row.chat_id != str(chat_id):

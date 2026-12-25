@@ -809,6 +809,8 @@ async def chat(
     from hearth_nb.send_turn import in_media_caption_turn
     routine_choice = None if in_media_caption_turn() else take_routine_choice(settings.data_dir, trace_channel, chat_id, user_id)
     text_turn = model_user_text is None and inbound_document_view is None and not uploaded_file_context
+    from hearth_nb.routine_manager import Owner, take_shown_list
+    manager_list = take_shown_list(Owner(settings.data_dir, str(chat_id), str(user_id or "")), user_text)
     if text_turn and routine_choice is not None and not routine_text_safe(user_text):
         return UNSAFE_REQUEST
     if scheduled_turn_should_run(user_text) and not routine_text_safe(user_text):
@@ -898,6 +900,8 @@ async def chat(
         ctx.handler_notes["meeting_choice_turn"] = meeting_choice_turn
     if routine_choice is not None:
         ctx.handler_notes["routine_choice"] = routine_choice
+    if manager_list:
+        ctx.handler_notes["routine_manager_list"] = manager_list
     ctx.response_message_id = response_message_id
     ctx.reply_target_message_id = reply_target_message_id
     reply = await run_chat_handler_pipeline(ctx)
