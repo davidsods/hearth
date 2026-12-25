@@ -97,6 +97,7 @@ def test_off_by_default_and_other_people_and_other_requests_are_left_alone(local
     assert not page_save.should_run(make("add this to my calendar", "someone-else"))
     assert not page_save.should_run(make("remind me to call mom at 6"))
     assert not page_save.should_run(make("what's on my calendar today?"))
+    assert not page_save.should_run(make("what do my notes say about this place?"))
     assert not page_save.should_run(make("add this to my calendar https://example.com/new"))  # that link was not read
     monkeypatch.delenv(page_save.FLAG)
     assert not page_save.should_run(make("add this to my calendar"))

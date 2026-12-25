@@ -39,6 +39,8 @@ def use_page_save_eval_fixture(metadata):
             if pending := gate.get_pending(chat_id):
                 mark_confirm_delivered_after_send(gate, chat_id, pending.action_id, user_id=chat_id, sent_text=reply)
         assert not responses, "Unused structured responses"
+        if pending := gate.get_pending(chat_id):  # repeats share one approval store
+            await chat(f"no:{pending.action_id}", settings=settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id)
 
     names = ("CALENDAR_WRITE", "APPLE_REMINDERS", "APPLE_NOTES", "APPLE_NOTES_WRITE")
     env = {f"HEARTH_NB_{name}_ENABLED": "1" for name in names} | {"HEARTH_USER_TIMEZONE": "America/New_York"}

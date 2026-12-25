@@ -31,7 +31,7 @@ FLAG = "HEARTH_NB_PAGE_SAVE_ENABLED"
 _PAGE_TOOLS = frozenset({"research_web_page", "browser_open", "browser_read"})
 _KEEP_S, _KEEP_TURNS, _MAX_PAGES, _MAX_ASKS = 1800, 4, 50, 2
 _SOURCE_CHARS = 9000
-_CUE = re.compile(r"\b(?:calendar|remind(?:er)?s?|notes?)\b", re.I)
+_CUE = re.compile(r"\b(?:add|put|save|copy|create|make|set|store|keep)\b.*\b(?:calendar|reminders?|notes?)\b|\bremind\s+me\b", re.I)
 _REFERS = re.compile(
     r"\b(?:this|that|it|these|those|the\s+(?:page|event|deadline|recipe|article|class|show|concert|appointment|booking|reservation|due\s+date))\b", re.I)
 _URL = re.compile(r"https?://\S+", re.I)
@@ -193,8 +193,10 @@ async def _pick(settings: Any, said: tuple[str, ...], lines: list[str]) -> _Pick
         system=(
             "The user is looking at a page and asks to save something from it. Copy the details from the page or from the user's own words. "
             "wants: calendar to put an event from the page on their calendar, reminder to be reminded about something on the page, note to save "
-            "page text to Notes, other when they ask anything else or the thing to save is not on the page. "
-            "title: the name of the event, the thing that is due, or the note, in the page's words. "
+            "page text to Notes, other for a question, or when what they describe is their own task or plan and has nothing to do with the page, "
+            "such as 'remind me to water that plant'. "
+            "title: the name of the event, the thing that is due, or the note, in the page's words. It must make sense away from the page, so "
+            "for one session of a class give the class name and the session. "
             "date_text, start_text, end_text, zone_text, place: copied exactly as written, such as 'Saturday, May 5, 2030', '6:30 pm', '8 pm', "
             "'Pacific Time', 'City Library'. Use an empty string for each one that is not given. Never work out or guess a date or time. "
             "Something the user says themselves wins over the page. "
