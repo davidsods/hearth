@@ -806,7 +806,8 @@ async def chat(
 
     bind_approval_user_id(str(user_id or ""))
     meeting_choice_turn = begin_direct_meeting_turn(settings.data_dir, trace_channel, chat_id)
-    routine_choice = take_routine_choice(settings.data_dir, trace_channel, chat_id, user_id)
+    from hearth_nb.send_turn import in_media_caption_turn
+    routine_choice = None if in_media_caption_turn() else take_routine_choice(settings.data_dir, trace_channel, chat_id, user_id)
     text_turn = model_user_text is None and inbound_document_view is None and not uploaded_file_context
     if text_turn and routine_choice is not None and not routine_text_safe(user_text):
         return UNSAFE_REQUEST

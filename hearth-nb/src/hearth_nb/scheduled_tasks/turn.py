@@ -20,6 +20,7 @@ from hearth_nb.scheduled_tasks.schedule import UNSAFE_REQUEST, ScheduleClarify, 
 from hearth_nb.scheduled_tasks.store import ScheduledJob
 from hearth_nb.scheduled_tasks.summary import describe_job, scheduled_task_approval_summary
 from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.send_turn import in_media_caption_turn
 
 if TYPE_CHECKING:
     from hearth_nb.approvals import ApprovalGate
@@ -223,6 +224,8 @@ async def handle_scheduled_task_turn(
         return None
     if not routine_text_safe(user_text):
         return UNSAFE_REQUEST
+    if in_media_caption_turn():
+        return None
     old, edit, until, original_request = None, None, None, user_text
     if action == "list":
         return await to_thread_with_context(lambda: format_job_list(open_store(data_dir).list_for_chat(chat_id)))

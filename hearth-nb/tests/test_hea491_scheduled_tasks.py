@@ -721,3 +721,91 @@ def test_hea513_group_edit_returns_private_chat_message_without_interpreting(env
         assert reply == "Manage routines in a private chat so only you receive the reports."
 
     asyncio.run(run())
+
+
+def test_hea513_forwarded_ambiguous_request_does_not_start_disambiguation(env):
+    from hearth_nb.scheduled_tasks import turn as routine_turn
+    from hearth_nb.send_turn import media_caption_turn
+
+    settings, now, _ = env
+    store = open_store(settings.data_dir)
+    store.add(CHAT, ParsedJob("0 8 * * 1", TZ.key, "Every Monday at 8:00 AM", "check my list"),
+              now_ms=int(now[0] * 1000))
+    store.add(CHAT, ParsedJob("0 9 * * *", TZ.key, "Every day at 9:00 AM", "check my list"),
+              now_ms=int(now[0] * 1000) + 1)
+    routine_turn._choices.clear()
+
+    async def run():
+        with media_caption_turn():
+            reply = await handle_scheduled_task_turn(
+                "Pause my list routine", chat_id=CHAT, data_dir=settings.data_dir,
+                approval_gate=approval_gate_for(settings), user_id=USER, settings=settings,
+                trace_channel="telegram",
+            )
+        assert reply is None
+        assert routine_turn._choices == {}
+
+    asyncio.run(run())
+
+
+def test_hea513_forwarded_choice_reply_does_not_consume_pending_choice(env):
+    from hearth_nb.scheduled_tasks import turn as routine_turn
+    from hearth_nb.scheduled_tasks.turn import take_routine_choice
+    from hearth_nb.send_turn import in_media_caption_turn, media_caption_turn
+
+    settings, now, _ = env
+    store = open_store(settings.data_dir)
+    monday = store.add(CHAT, ParsedJob("0 8 * * 1", TZ.key, "Every Monday at 8:00 AM", "check my list"),
+                       now_ms=int(now[0] * 1000))
+    daily = store.add(CHAT, ParsedJob("0 9 * * *", TZ.key, "Every day at 9:00 AM", "check my list"),
+                      now_ms=int(now[0] * 1000) + 1)
+
+    async def run():
+        assert "Which one" in await say(settings, "Pause my list routine")
+        pending = dict(routine_turn._choices)
+        assert pending
+        with media_caption_turn():
+            choice = None if in_media_caption_turn() else take_routine_choice(
+                settings.data_dir, "telegram", CHAT, USER,
+            )
+            reply = await handle_scheduled_task_turn(
+                "2", chat_id=CHAT, data_dir=settings.data_dir,
+                approval_gate=approval_gate_for(settings), user_id=USER, settings=settings,
+                trace_channel="telegram", choice=choice,
+            )
+        assert choice is None and reply is None
+        assert routine_turn._choices == pending
+        assert approval_gate_for(settings).get_pending(CHAT) is None
+        preview = await say(settings, "2")
+        assert "pause" in preview.lower()
+        shown(settings)
+        assert "Routine paused" in await say(settings, "yes")
+        paused = [job for job in (store.get(monday.id), store.get(daily.id)) if job.paused_until_ms == -1]
+        assert len(paused) == 1
+
+    asyncio.run(run())
+
+
+def test_hea513_forwarded_edit_does_not_call_interpreter(env, monkeypatch):
+    from hearth_nb.send_turn import media_caption_turn
+
+    settings, now, _ = env
+    store = open_store(settings.data_dir)
+    store.add(CHAT, ParsedJob("0 8 * * 1", TZ.key, "Every Monday at 8:00 AM", "summarize my calendar"),
+              now_ms=int(now[0] * 1000))
+
+    async def boom(*args, **kwargs):
+        pytest.fail("A forwarded edit must not reach the interpreter")
+
+    monkeypatch.setattr(routines, "interpret", boom)
+
+    async def run():
+        with media_caption_turn():
+            reply = await handle_scheduled_task_turn(
+                "Move my Monday summary to 9", chat_id=CHAT, data_dir=settings.data_dir,
+                approval_gate=approval_gate_for(settings), user_id=USER, settings=settings,
+                trace_channel="telegram",
+            )
+        assert reply is None
+
+    asyncio.run(run())
