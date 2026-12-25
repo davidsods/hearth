@@ -38,7 +38,7 @@ def test_text_turn_builds_update_with_eval_chat_id(
         bus = _Bus()
 
     @asynccontextmanager
-    async def _fake_channel(_settings: Any):
+    async def _fake_channel(_settings: Any, *, outbound_message_id: int | None = None):
         yield _Channel(), object(), []
 
     async def _fake_accept(_channel: Any, update: Any) -> None:

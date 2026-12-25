@@ -341,6 +341,7 @@ async def run_nb_full_agent_turn(
                     prompt=prompt,
                     inbound_document=nb_document,
                     prior_messages=prior or None,
+                    message_fixture=(meta.get("telegram_eval_messages") or {}).get(prompt),
                 )
             elif inbound_document is None:
                 source_message_id = f"eval:{chat_id}:{uuid.uuid4()}"

@@ -61,7 +61,7 @@ from hearth_nb.approvals import (
     resolve_approval_reply,
 )
 from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, CALENDAR_APPROVAL_TOOLS
-from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled
 from hearth_nb.idle_scheduler import active_scheduler, foreground, prioritize_update, serve as serve_idle_background
 from hearth_nb.idle_scheduler.control import control_intent, control_reply
 from hearth_nb.channels.telegram_approvals import approval_buttons_for_pending, approval_gate_for
@@ -97,6 +97,11 @@ from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 from hearth_nb.test_bot_token import verify_test_bot_token
 from hearth_nb.tools.apple_notes_write import PREVIEW_UNAVAILABLE, notes_approval_fits
 from hearth_nb.traces_cli import telegram_owner_chat_id, telegram_traces_reply
+from hearth_nb.turn.handlers.meeting_prep import (
+    CHOICE_DELIVERY_FLAG,
+    TelegramMeetingChoiceTurn,
+    telegram_meeting_choice_turn,
+)
 from hearth_nb.why_command import WHY_TURN_LABEL, telegram_why_reply, why_enabled
 from hearth_nb.channels.telegram_progress import (
     TelegramTurnProgress,
@@ -289,6 +294,9 @@ _CALENDAR_CONFIRM_CHUNKS: contextvars.ContextVar[list[tuple[str, int | None, boo
     default=None,
 )
 _MEMORY_SUMMARY_IDS = contextvars.ContextVar("hearth_memory_summary_ids", default=None)
+_MEETING_CHOICE_IDS: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "hearth_telegram_meeting_choice_ids", default=None,
+)
 
 
 async def _send_recording_calendar_confirms(
@@ -655,8 +663,14 @@ class HearthTelegramChannel(TelegramChannel):
             preview_id = send_confirm.approval_id
         if not preview_id or "text" not in kwargs:
             sent = await super()._call_with_retry(fn, *args, **kwargs)
-            if (ids := _MEMORY_SUMMARY_IDS.get()) is not None and ("text" in kwargs or args == ("sendRichMessage",)):
-                ids.append(sent.get("message_id") if isinstance(sent, dict) else getattr(sent, "message_id", None))
+            summary_ids = _MEMORY_SUMMARY_IDS.get()
+            choice_ids = _MEETING_CHOICE_IDS.get()
+            if (summary_ids is not None or choice_ids is not None) and ("text" in kwargs or args == ("sendRichMessage",)):
+                message_id = sent.get("message_id") if isinstance(sent, dict) else getattr(sent, "message_id", None)
+                if summary_ids is not None:
+                    summary_ids.append(message_id)
+                if choice_ids is not None:
+                    choice_ids.append(message_id if type(message_id) is int else 0)
             return sent
         gate = _TELEGRAM_DELIVERY_GATE.get() or approval_gate_for(self._settings)
 
@@ -1681,6 +1695,10 @@ async def deliver_turn(
     draft_token = telegram_draft_turn.set(draft_turn)
     typed = not any(meta.get(key) for key in ("telegram_forwarded", "is_callback", "inbound_voice", "inbound_audio", "telegram_batched"))
     proof = _TELEGRAM_REPLY_IDS.set((meta.get("message_id"), meta.get("reply_to_message_id")) if typed else None)
+    choice_token = telegram_meeting_choice_turn.set(
+        TelegramMeetingChoiceTurn(meta.get("reply_to_message_id"))
+        if typed and approval_user_id and flag_env_value(CHOICE_DELIVERY_FLAG) else None
+    )
     voice = _TELEGRAM_VOICE_REPLY.set(any(meta.get(key) for key in ("inbound_voice", "inbound_audio", "voice_low_confidence")))
     priority = contextlib.AsyncExitStack()
     try:
@@ -1704,6 +1722,7 @@ async def deliver_turn(
         _APPROVAL_USER_ID.reset(user_token)
         telegram_draft_turn.reset(draft_token)
         _TELEGRAM_REPLY_IDS.reset(proof)
+        telegram_meeting_choice_turn.reset(choice_token)
         _TELEGRAM_VOICE_REPLY.reset(voice)
         await priority.aclose()
 
@@ -1974,6 +1993,11 @@ async def _deliver_turn_body(
         reply = low_confidence_prefix(heard) + reply
     # ``chat`` returns only after HearthIntegrityHook.finalize_content.
     buttons = approval_buttons_for_pending(pending_for_confirm)
+    choice_turn = telegram_meeting_choice_turn.get()
+    choice_ids: list[int] = []
+    choice_ids_token = _MEETING_CHOICE_IDS.set(
+        choice_ids if choice_turn is not None and reply == choice_turn.prompt else None
+    )
     try:
         calendar_ids = await _send_recording_calendar_confirms(
             channel,
@@ -1992,6 +2016,10 @@ async def _deliver_turn_body(
     except Exception:
         logger.exception("telegram turn reply send failed")
         return
+    finally:
+        _MEETING_CHOICE_IDS.reset(choice_ids_token)
+    if choice_turn is not None and choice_ids and min(choice_ids) > 0:
+        choice_turn.delivered_message_ids = tuple(choice_ids)
     if (
         pending_for_confirm is not None and calendar_ids is not None
         and approval_user_id and not forwarded and not send_confirm
