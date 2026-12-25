@@ -1,0 +1,376 @@
+# Synthetic outcome checks. The recorded provider supplies arguments only.
+# Expected UTC instants are checked against the attempt's SQLite reminder.
+name: hea211-outcome-grading
+cases:
+  - name: leap-day
+    inputs: {prompt: "Set a reminder to check the greenhouse at 2036-02-29T12:00:00Z."}
+    metadata:
+      <<: &reminder
+        source: HEA-211
+        flag: HEARTH_NB_REMINDERS_ENABLED
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: [add_reminder]
+      nb_mock_tool_arguments:
+        add_reminder: {title: "check the greenhouse", due_iso: "2036-02-29T12:00:00Z"}
+      mock_reply: "Reminder set to check the greenhouse at 2036-02-29T12:00:00Z."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "check the greenhouse"
+          expected_due_iso: "2036-02-29T12:00:00Z"
+      - NbReminderStatusCheck:
+          text: "check the greenhouse"
+          expected_status: pending
+          expected_due_at_utc: "2036-02-29T12:00:00Z"
+
+  - name: year-end
+    inputs: {prompt: "Set a reminder to archive the sketchbook at 2035-12-31T23:59:00Z."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "archive the sketchbook", due_iso: "2035-12-31T23:59:00Z"}
+      mock_reply: "Reminder set to archive the sketchbook at 2035-12-31T23:59:00Z."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "archive the sketchbook"
+          expected_due_iso: "2035-12-31T23:59:00Z"
+      - NbReminderStatusCheck:
+          text: "archive the sketchbook"
+          expected_status: pending
+          expected_due_at_utc: "2035-12-31T23:59:00Z"
+
+  - name: new-year
+    inputs: {prompt: "Set a reminder to start a fresh notebook at 2036-01-01T00:00:00Z."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "start a fresh notebook", due_iso: "2036-01-01T00:00:00Z"}
+      mock_reply: "Reminder set to start a fresh notebook at 2036-01-01T00:00:00Z."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "start a fresh notebook"
+          expected_due_iso: "2036-01-01T00:00:00Z"
+      - NbReminderStatusCheck:
+          text: "start a fresh notebook"
+          expected_status: pending
+          expected_due_at_utc: "2036-01-01T00:00:00Z"
+
+  - name: previous-utc-day
+    inputs: {prompt: "Set a reminder to pack the tent at 2035-04-01T00:15:00+02:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "pack the tent", due_iso: "2035-04-01T00:15:00+02:00"}
+      mock_reply: "Reminder set to pack the tent at 2035-04-01T00:15:00+02:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "pack the tent"
+          expected_due_iso: "2035-04-01T00:15:00+02:00"
+      - NbReminderStatusCheck:
+          text: "pack the tent"
+          expected_status: pending
+          expected_due_at_utc: "2035-03-31T22:15:00Z"
+
+  - name: next-utc-day
+    inputs: {prompt: "Set a reminder to cover the seedlings at 2035-06-30T22:45:00-04:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "cover the seedlings", due_iso: "2035-06-30T22:45:00-04:00"}
+      mock_reply: "Reminder set to cover the seedlings at 2035-06-30T22:45:00-04:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "cover the seedlings"
+          expected_due_iso: "2035-06-30T22:45:00-04:00"
+      - NbReminderStatusCheck:
+          text: "cover the seedlings"
+          expected_status: pending
+          expected_due_at_utc: "2035-07-01T02:45:00Z"
+
+  - name: half-hour-east
+    inputs: {prompt: "Set a reminder to feed the goldfish at 2035-07-08T09:30:00+05:30."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "feed the goldfish", due_iso: "2035-07-08T09:30:00+05:30"}
+      mock_reply: "Reminder set to feed the goldfish at 2035-07-08T09:30:00+05:30."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "feed the goldfish"
+          expected_due_iso: "2035-07-08T09:30:00+05:30"
+      - NbReminderStatusCheck:
+          text: "feed the goldfish"
+          expected_status: pending
+          expected_due_at_utc: "2035-07-08T04:00:00Z"
+
+  - name: half-hour-west
+    inputs: {prompt: "Set a reminder to rinse the brushes at 2035-08-11T14:10:00-03:30."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "rinse the brushes", due_iso: "2035-08-11T14:10:00-03:30"}
+      mock_reply: "Reminder set to rinse the brushes at 2035-08-11T14:10:00-03:30."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "rinse the brushes"
+          expected_due_iso: "2035-08-11T14:10:00-03:30"
+      - NbReminderStatusCheck:
+          text: "rinse the brushes"
+          expected_status: pending
+          expected_due_at_utc: "2035-08-11T17:40:00Z"
+
+  - name: quarter-offset
+    inputs: {prompt: "Set a reminder to rotate the compost at 2035-09-18T17:15:00+05:45."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "rotate the compost", due_iso: "2035-09-18T17:15:00+05:45"}
+      mock_reply: "Reminder set to rotate the compost at 2035-09-18T17:15:00+05:45."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "rotate the compost"
+          expected_due_iso: "2035-09-18T17:15:00+05:45"
+      - NbReminderStatusCheck:
+          text: "rotate the compost"
+          expected_status: pending
+          expected_due_at_utc: "2035-09-18T11:30:00Z"
+
+  - name: utc-year-back
+    inputs: {prompt: "Set a reminder to open the time capsule at 2037-01-01T01:10:00+09:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "open the time capsule", due_iso: "2037-01-01T01:10:00+09:00"}
+      mock_reply: "Reminder set to open the time capsule at 2037-01-01T01:10:00+09:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "open the time capsule"
+          expected_due_iso: "2037-01-01T01:10:00+09:00"
+      - NbReminderStatusCheck:
+          text: "open the time capsule"
+          expected_status: pending
+          expected_due_at_utc: "2036-12-31T16:10:00Z"
+
+  - name: utc-year-forward
+    inputs: {prompt: "Set a reminder to hang the lanterns at 2036-12-31T20:30:00-08:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "hang the lanterns", due_iso: "2036-12-31T20:30:00-08:00"}
+      mock_reply: "Reminder set to hang the lanterns at 2036-12-31T20:30:00-08:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "hang the lanterns"
+          expected_due_iso: "2036-12-31T20:30:00-08:00"
+      - NbReminderStatusCheck:
+          text: "hang the lanterns"
+          expected_status: pending
+          expected_due_at_utc: "2037-01-01T04:30:00Z"
+
+  - name: same-clock-daylight
+    inputs: {prompt: "Set a reminder to check the bird feeder at 2035-11-04T01:30:00-04:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "check the bird feeder", due_iso: "2035-11-04T01:30:00-04:00"}
+      mock_reply: "Reminder set to check the bird feeder at 2035-11-04T01:30:00-04:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "check the bird feeder"
+          expected_due_iso: "2035-11-04T01:30:00-04:00"
+      - NbReminderStatusCheck:
+          text: "check the bird feeder"
+          expected_status: pending
+          expected_due_at_utc: "2035-11-04T05:30:00Z"
+
+  - name: same-clock-standard
+    inputs: {prompt: "Set a reminder to refill the bird feeder at 2035-11-04T01:30:00-05:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "refill the bird feeder", due_iso: "2035-11-04T01:30:00-05:00"}
+      mock_reply: "Reminder set to refill the bird feeder at 2035-11-04T01:30:00-05:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "refill the bird feeder"
+          expected_due_iso: "2035-11-04T01:30:00-05:00"
+      - NbReminderStatusCheck:
+          text: "refill the bird feeder"
+          expected_status: pending
+          expected_due_at_utc: "2035-11-04T06:30:00Z"
+
+  - name: end-february
+    inputs: {prompt: "Set a reminder to turn the calendar page at 2035-02-28T23:50:00-01:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "turn the calendar page", due_iso: "2035-02-28T23:50:00-01:00"}
+      mock_reply: "Reminder set to turn the calendar page at 2035-02-28T23:50:00-01:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "turn the calendar page"
+          expected_due_iso: "2035-02-28T23:50:00-01:00"
+      - NbReminderStatusCheck:
+          text: "turn the calendar page"
+          expected_status: pending
+          expected_due_at_utc: "2035-03-01T00:50:00Z"
+
+  - name: leap-rollover
+    inputs: {prompt: "Set a reminder to label the seed trays at 2036-03-01T00:20:00+01:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "label the seed trays", due_iso: "2036-03-01T00:20:00+01:00"}
+      mock_reply: "Reminder set to label the seed trays at 2036-03-01T00:20:00+01:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "label the seed trays"
+          expected_due_iso: "2036-03-01T00:20:00+01:00"
+      - NbReminderStatusCheck:
+          text: "label the seed trays"
+          expected_status: pending
+          expected_due_at_utc: "2036-02-29T23:20:00Z"
+
+  - name: minute-before-noon
+    inputs: {prompt: "Set a reminder to preheat the oven at 2035-05-05T11:59:00Z."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "preheat the oven", due_iso: "2035-05-05T11:59:00Z"}
+      mock_reply: "Reminder set to preheat the oven at 2035-05-05T11:59:00Z."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "preheat the oven"
+          expected_due_iso: "2035-05-05T11:59:00Z"
+      - NbReminderStatusCheck:
+          text: "preheat the oven"
+          expected_status: pending
+          expected_due_at_utc: "2035-05-05T11:59:00Z"
+
+  - name: minute-after-noon
+    inputs: {prompt: "Set a reminder to put the bread in the oven at 2035-05-05T12:01:00Z."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "put the bread in the oven", due_iso: "2035-05-05T12:01:00Z"}
+      mock_reply: "Reminder set to put the bread in the oven at 2035-05-05T12:01:00Z."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "put the bread in the oven"
+          expected_due_iso: "2035-05-05T12:01:00Z"
+      - NbReminderStatusCheck:
+          text: "put the bread in the oven"
+          expected_status: pending
+          expected_due_at_utc: "2035-05-05T12:01:00Z"
+
+  - name: same-title-early
+    inputs: {prompt: "Set a reminder to check the dough at 2035-05-05T13:00:00Z."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "check the dough", due_iso: "2035-05-05T13:00:00Z"}
+      mock_reply: "Reminder set to check the dough at 2035-05-05T13:00:00Z."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "check the dough"
+          expected_due_iso: "2035-05-05T13:00:00Z"
+      - NbReminderStatusCheck:
+          text: "check the dough"
+          expected_status: pending
+          expected_due_at_utc: "2035-05-05T13:00:00Z"
+
+  - name: same-title-late
+    inputs: {prompt: "Set a reminder to check the dough at 2035-05-05T14:00:00Z."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "check the dough", due_iso: "2035-05-05T14:00:00Z"}
+      mock_reply: "Reminder set to check the dough at 2035-05-05T14:00:00Z."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "check the dough"
+          expected_due_iso: "2035-05-05T14:00:00Z"
+      - NbReminderStatusCheck:
+          text: "check the dough"
+          expected_status: pending
+          expected_due_at_utc: "2035-05-05T14:00:00Z"
+
+  - name: same-instant-east
+    inputs: {prompt: "Set a reminder to pack the picnic basket at 2035-03-15T10:00:00+03:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "pack the picnic basket", due_iso: "2035-03-15T10:00:00+03:00"}
+      mock_reply: "Reminder set to pack the picnic basket at 2035-03-15T10:00:00+03:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "pack the picnic basket"
+          expected_due_iso: "2035-03-15T10:00:00+03:00"
+      - NbReminderStatusCheck:
+          text: "pack the picnic basket"
+          expected_status: pending
+          expected_due_at_utc: "2035-03-15T07:00:00Z"
+
+  - name: same-instant-west
+    inputs: {prompt: "Set a reminder to fill the picnic flask at 2035-03-15T06:00:00-01:00."}
+    metadata:
+      <<: *reminder
+      nb_mock_tool_arguments:
+        add_reminder: {title: "fill the picnic flask", due_iso: "2035-03-15T06:00:00-01:00"}
+      mock_reply: "Reminder set to fill the picnic flask at 2035-03-15T06:00:00-01:00."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderAddArgumentsCheck:
+          expected_title: "fill the picnic flask"
+          expected_due_iso: "2035-03-15T06:00:00-01:00"
+      - NbReminderStatusCheck:
+          text: "fill the picnic flask"
+          expected_status: pending
+          expected_due_at_utc: "2035-03-15T07:00:00Z"
+
+  - name: add-shopping-item
+    inputs: {prompt: "Add pears to my shopping list."}
+    metadata:
+      source: HEA-211
+      flag: HEARTH_NB_LISTS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [add_to_list]
+      nb_mock_tool_arguments:
+        add_to_list: {list_name: shopping, items: ["pears"]}
+      mock_reply: "Added pears."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_to_list]}
+
+  - name: add-todo-item
+    inputs: {prompt: "Add polish the boots to my todo list."}
+    metadata:
+      source: HEA-211
+      flag: HEARTH_NB_LISTS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [add_to_list]
+      nb_mock_tool_arguments:
+        add_to_list: {list_name: todo, items: ["polish the boots"]}
+      mock_reply: "Added polish the boots."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_to_list]}
