@@ -18,6 +18,7 @@ final class AppState: ObservableObject {
     init() {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
+        if FirstLaunch.isActive() { return }
         // Unit tests construct AppState. Skip launchd so a test run does not bootout
         // a developer's agents. The real app stops whichever engine is not selected.
         // hearth-nb stays off unless the engine setting selects it, and the classic

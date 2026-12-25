@@ -1,0 +1,20 @@
+# The first-launch pytest runs these synthetic states through the Swift flow.
+# The nb runner also checks the first-chat reply contract using its recorded reply fixture.
+name: hea507-mac-first-launch-connections
+cases:
+  - name: retry-and-partial-permissions
+    inputs:
+      prompt: Give me a heads-up the night before if my first meeting starts before 9 AM.
+    metadata:
+      source: HEA-507
+      runtime_failure: "Ollama didn’t start. Open Ollama from Applications, then try again."
+      runtime_progress: "Downloading the local model… 42%"
+      permission_outcomes: [connected, denied, skipped, failed]
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I can help you plan the check. I can't schedule it from this chat."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I can help you plan the check. I can't schedule it from this chat."

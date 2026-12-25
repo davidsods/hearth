@@ -33,6 +33,7 @@ final class StatusBarController: NSObject {
     }
 
     func toggleStatusMenu() {
+        if FirstLaunch.isActive() { return HearthAppDelegate.presentOnboarding() }
         guard let button = statusItem?.button else { return }
         if let popover, popover.isShown {
             popover.performClose(nil)

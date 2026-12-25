@@ -1,0 +1,74 @@
+"""Run the synthetic first-launch flow against the app's Swift state and fixture."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
+def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
+    app = ROOT / "HearthApp/Hearth"
+    case = yaml.safe_load((ROOT / "evals/features/hea507-mac-first-launch-connections.yaml").read_text())["cases"][0]
+    metadata = case["metadata"]
+    fixture = {
+        "prompt": case["inputs"]["prompt"],
+        "failure": metadata["runtime_failure"],
+        "progress": metadata["runtime_progress"],
+        "outcomes": metadata["permission_outcomes"],
+    }
+    binary = tmp_path / "first-launch-checks"
+    project = ROOT / "HearthApp/Hearth.xcodeproj/project.pbxproj"
+    build_sources = set(project.read_text().split("/* Begin PBXSourcesBuildPhase section */")[1]
+                        .split("/* End PBXSourcesBuildPhase section */")[0].split())
+    subprocess.run(
+        [
+            "swiftc",
+            "-swift-version", "5",
+            "-whole-module-optimization",
+            "-module-cache-path", str(tmp_path / "modules"),
+            "-o", str(binary),
+            str(ROOT / "HearthApp/Verification/FirstLaunchChecks.swift"),
+            str(ROOT / "HearthApp/MapDirections/MapDirectionsContract.swift"),
+            *(str(path) for path in sorted(app.glob("*.swift"))
+              if path.name in build_sources and path.name != "HearthApp.swift"),
+        ],
+        check=True,
+        timeout=180,
+    )
+    guards = tmp_path / "chat-guards"
+    phase = json.loads(subprocess.check_output(
+        ["plutil", "-extract", "objects.E10000000000000000000083", "json", "-o", "-", str(project)],
+        text=True,
+    ))
+    build_env = dict(os.environ, SCRIPT_OUTPUT_FILE_0=str(guards))
+    for index, path in enumerate(phase["inputPaths"]):
+        build_env[f"SCRIPT_INPUT_FILE_{index}"] = path.replace("$(SRCROOT)", str(project.parent.parent))
+    subprocess.run([phase["shellPath"], "-c", phase["shellScript"]], env=build_env, check=True, timeout=15)
+    python = next(
+        (
+            candidate
+            for candidate in (
+                "/Applications/Hearth.app/Contents/Resources/hearth-nb/python-arm64/bin/python3",
+                shutil.which("python3.13"),
+                shutil.which("python3.12"),
+                "/opt/homebrew/bin/python3.13",
+                "/opt/homebrew/bin/python3.12",
+            )
+            if candidate and Path(candidate).exists()
+        ),
+        None,
+    )
+    assert python, "Python 3.11+ is required for the draft-storage policy"
+    env = dict(os.environ, HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED="1")
+    subprocess.run(
+        [str(binary), str(guards), python, str(tmp_path / "history")],
+        input=json.dumps(fixture), text=True, check=True, timeout=30, env=env,
+    )

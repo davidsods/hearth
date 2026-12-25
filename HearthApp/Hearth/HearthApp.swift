@@ -11,8 +11,8 @@ struct HearthApp: App {
 
     var body: some Scene {
         Window("Welcome to Hearth", id: "onboarding") {
-            OnboardingView()
-                .environmentObject(appState)
+            if FirstLaunch.isActive() { FirstLaunchView() }
+            else { OnboardingView().environmentObject(appState) }
         }
         .defaultSize(width: 520, height: 560)
         .defaultLaunchBehavior(appState.showOnboarding ? .presented : .suppressed)

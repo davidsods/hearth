@@ -249,7 +249,7 @@ extension OllamaService {
         }
     }
 
-    private static func ollamaExecutable() -> String? {
+    static func ollamaExecutable() -> String? {
         which("ollama") ?? ["/usr/local/bin/ollama", "/opt/homebrew/bin/ollama"]
             .first(where: FileManager.default.isExecutableFile(atPath:))
     }
