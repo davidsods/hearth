@@ -22,6 +22,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_CALENDAR_READ_ENABLED` | off | HEA-91 |  |
 | `HEARTH_NB_CALENDAR_WRITE_ENABLED` | off | HEA-97 |  |
 | `HEARTH_NB_CONFIRM_BUTTONS_ENABLED` | off | HEA-103 |  |
+| `HEARTH_NB_CONNECTION_SCOPES` | off | HEA-508 |  |
 | `HEARTH_NB_CONTACTS_ENABLED` | off | HEA-92 |  |
 | `HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED` | off | HEA-444 |  |
 | `HEARTH_NB_DAY_ONE_IDEAS_ENABLED` | off | HEA-500 |  |

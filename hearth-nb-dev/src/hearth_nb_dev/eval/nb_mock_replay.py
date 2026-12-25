@@ -165,6 +165,12 @@ def install_nb_mock_replay() -> None:
             if "day_one_ideas_reply_ids" in metadata:
                 from hearth_nb import day_one_ideas
                 day_one_ideas._recent_first_connects.clear()
+            if fixture := metadata.get("connection_scope_eval_fixture"):
+                from hearth_nb_dev.eval.connection_scope_fixture import run_connection_scope_fixture
+
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    reply = await run_connection_scope_fixture(Path(directory), fixture)
+                return HearthEvalOutput(reply=reply)
             if fixture := metadata.get("follow_through_eval_fixture"):
                 from hearth_nb_dev.eval.follow_through_fixture import run_follow_through_fixture
 
@@ -293,7 +299,7 @@ def install_nb_engine_gap_overrides() -> None:
         if (
             config.engine == "nb"
             and config.test_model is not None
-            and (meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture") or (
+            and (meta.get("connection_scope_eval_fixture") or meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture") or (
                 meta.get("nb_recorded_reply") and meta.get("mock_reply") is not None
             ))
         ):

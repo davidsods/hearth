@@ -1,4 +1,8 @@
+import EventKit
+import OSAKit
 import SwiftUI
+import UniformTypeIdentifiers
+import UserNotifications
 
 enum WorkspacePalette {
     static let salt = color(0xF1F1F0)
@@ -107,7 +111,7 @@ struct MacWorkspace: View {
         case let .chat(id):
             if let chat = store.chats.first(where: { $0.id == id }) { conversation(chat) }
         case .connections:
-            WorkspaceConnections(status: connectionStatus)
+            WorkspaceConnections(support: store.support, status: connectionStatus)
         case .debug:
             Text("Debug").font(.title2).accessibilityAddTraits(.isHeader)
         case nil:
@@ -186,14 +190,21 @@ struct MacWorkspace: View {
 }
 
 private struct WorkspaceConnections: View {
+    let support: URL
     let status: FirstLaunchFlow.Permission
+    @State private var scopes = ConnectionScopes()
     @State private var outcomes: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
+    @State private var catalog = (calendars: [ConnectionScopes.Calendar](), mailboxes: [ConnectionScopes.Mailbox]())
+    @State private var error: String?
+    @State private var enforced = false
+    @State private var choosingFolders = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Connections").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Divider()
-            ForEach(FirstLaunchConnection.allCases) { connection in
+            if enforced { ScrollView { controls } }
+            ForEach(enforced ? [] : FirstLaunchConnection.allCases) { connection in
                 let label = outcomes[connection].map { $0 == .pending ? "Disconnected" : $0.rawValue } ?? "Checking…"
                 LabeledContent(connection.title, value: label)
             }
@@ -201,10 +212,126 @@ private struct WorkspaceConnections: View {
         .frame(maxWidth: 440)
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task {
+        .task(id: enforced) {
+            if enforced { scopes = .load(in: support); await refresh(); return }
             for connection in FirstLaunchConnection.allCases {
                 outcomes[connection] = await status(connection, false)
+                if Task.isCancelled { return }
             }
         }
+        .task {
+            while !Task.isCancelled {
+                enforced = await DaemonManager.shared.connectionScopeDatabase() != nil
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if enforced { Task { await refresh() } }
+        }
+        .fileImporter(isPresented: $choosingFolders, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
+            guard enforced, let urls = try? result.get() else { return }
+            let folders = urls.compactMap(ConnectionScopes.Folder.init)
+            guard folders.count == urls.count else { error = "A selected folder is unavailable."; return }
+            save { $0.folders = folders }
+        }
+    }
+    @ViewBuilder private var controls: some View {
+        picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
+        picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
+        Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")
+        LabeledContent("Files", value: scopes.folders.isEmpty ? "Disconnected" : "Selected folders")
+        ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
+        Button("Change Folders") { choosingFolders = true }
+        if !scopes.folders.isEmpty { Button("Disconnect Files") { save { $0.folders = [] } } }
+        Toggle("Mac notifications", isOn: Binding(get: { scopes.notifications }, set: { enabled in
+            save { $0.notifications = enabled }; if enabled { Task { await refresh(.notifications) } }
+        }))
+        if outcomes[.notifications] == .denied { Link("Notifications Access Denied", destination: FirstLaunchConnection.notifications.settingsURL) }
+        Text("Updates stay in chat. macOS controls notification delivery and previews.")
+        if let error { Text(error).foregroundStyle(.red) }
+    }
+    private func picker<T: Hashable>(_ source: FirstLaunchConnection, _ key: WritableKeyPath<ConnectionScopes, T?>, _ choices: [T], label: @escaping (T) -> String) -> some View {
+        let selected = scopes[keyPath: key]
+        let permission = outcomes[source] ?? .pending
+        let value = ConnectionScopes.message(selected: selected != nil, present: selected.map(choices.contains) ?? false, permission: permission)
+        return Menu("\(source.title) · \(value)") {
+            if let selected { Text(label(selected)) }
+            ForEach(choices, id: \.self) { choice in Button(label(choice)) { save { $0[keyPath: key] = choice } } }
+            if selected != nil { Button("Disconnect") { save { $0[keyPath: key] = nil } } }
+            Button("Check Access") { Task { await refresh(source) } }
+            if permission != .connected { Link("Open System Settings", destination: source.settingsURL) }
+        }
+    }
+    private func save(_ change: (inout ConnectionScopes) -> Void) {
+        var next = scopes
+        change(&next)
+        do { try next.save(in: support); scopes = next; error = nil }
+        catch { self.error = "Hearth couldn’t save the connection change." }
+    }
+    private func refresh(_ request: FirstLaunchConnection? = nil) async {
+        for connection in FirstLaunchConnection.allCases where connection != .files && enforced {
+            outcomes[connection] = await status(connection, request == connection)
+        }
+        guard enforced else { return }
+        catalog.calendars = outcomes[.calendar] == .connected ? EKEventStore().calendars(for: .event).map { .init(id: $0.calendarIdentifier, label: "\($0.title) · \($0.source.title)") } : []
+        catalog.mailboxes = outcomes[.email] == .connected ? await Task.detached { Self.mailCatalog() }.value : []
+    }
+    nonisolated private static func mailCatalog() -> [ConnectionScopes.Mailbox] {
+        let script = """
+        const visit = (owner, account, label, prefix) => owner.mailboxes().flatMap(box => {
+            const path = [...prefix, String(box.name())]; return [{account, label, path}, ...visit(box, account, label, path)]; });
+        JSON.stringify(Application('com.apple.mail').accounts().filter(a => a.enabled()).flatMap(a =>
+            visit(a, String(a.id()), a.name() + ' (' + a.emailAddresses().join(', ') + ')', [])));
+        """
+        guard let language = OSALanguage(forName: "JavaScript"),
+              let result = OSAScript(source: script, language: language).executeAndReturnError(nil)?.stringValue,
+              let rows = try? JSONDecoder().decode([ConnectionScopes.Mailbox].self, from: Data(result.utf8)) else { return [] }
+        return Dictionary(grouping: rows) { [$0.account] + $0.path }.values.compactMap { $0.count == 1 ? $0.first : nil }
+            .sorted { ($0.label, $0.displayPath, $0.account) < ($1.label, $1.displayPath, $1.account) }
+    }
+}
+struct ConnectionScopes: Codable {
+    struct Calendar: Codable, Hashable { let id: String; let label: String }
+    struct Mailbox: Codable, Hashable {
+        let account, label: String
+        let path: [String]
+        var displayPath: String { path.joined(separator: " › ") }
+    }
+    struct Folder: Codable, Hashable {
+        let path: String
+        let device, inode: UInt64
+        init?(_ url: URL) {
+            let path = url.resolvingSymlinksInPath().path
+            var info = stat()
+            guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, access(path, R_OK | X_OK) == 0 else { return nil }
+            (self.path, device, inode) = (path, UInt64(UInt32(bitPattern: info.st_dev)), info.st_ino)
+        }
+        var available: Bool { Self(URL(fileURLWithPath: path)) == self }
+    }
+    var calendar: Calendar?
+    var email: Mailbox?
+    var folders: [Folder] = []
+    var notifications = false
+    static func file(in support: URL) -> URL { support.appendingPathComponent("data/connection-scopes.json") }
+    static func load(in support: URL) -> Self {
+        (try? JSONDecoder().decode(Self.self, from: Data(contentsOf: file(in: support)))) ?? Self()
+    }
+    func save(in support: URL) throws {
+        let url = Self.file(in: support)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: url, options: .atomic)
+    }
+    static func message(selected: Bool, present: Bool, permission: FirstLaunchOutcome) -> String {
+        if permission == .denied { return "Access denied" }
+        if !selected { return "Disconnected" }
+        return permission != .connected ? "Access unavailable" : present ? "Connected" : "Selection unavailable"
+    }
+    @MainActor static func notify(in support: URL) async {
+        guard MacWorkspace.enabled, !NSApplication.shared.isActive, load(in: support).notifications,
+              await DaemonManager.shared.connectionScopeDatabase() != nil,
+              await FirstLaunchMac.permission(.notifications, request: false) == .connected else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Hearth"; content.body = "There’s an update in your chat."
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 }

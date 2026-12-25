@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from hearth_nb import important_dates
+from hearth_nb.connection_scopes import enabled as connection_scopes_enabled
 from hearth_nb.calendar_read import CalendarQuery, list_events_for_query, nb_calendar_read_enabled
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import to_thread_with_context
@@ -58,7 +59,7 @@ def _calendar(start: datetime, end: datetime) -> tuple[list[str] | None, str | N
 
     query = CalendarQuery(start, end, "today", free_check=False)
     apple = _read_source("Apple Calendar", lambda: list_events_for_query(query, include_google=False))
-    google_on = nb_google_connect_enabled()
+    google_on = not connection_scopes_enabled() and nb_google_connect_enabled()
     google = _read_source("Google Calendar", lambda: list_google_calendar_events(
         start=start, end=end, require_connection=True,
     )) if google_on else None
