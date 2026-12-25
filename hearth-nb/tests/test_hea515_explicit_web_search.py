@@ -124,6 +124,10 @@ def test_does_not_deliver_the_memory_answer_when_search_cannot_verify(chat_setup
     "Search the web for Ember Observatory, but don't go online.",
     "Search the web for Ember Observatory, offline only.",
     "Search the web for the Ember Observatory. Look in my notes only.",
+    "Don't search the web, look in my notes only.",
+    "Look up the capital of France on the web but keep the query local.",
+    "Look up the capital of France on the web, but wait for my approval first.",
+    "Search the web for the capital of France but do not send anything externally.",
     "Look it up on the web in the internal wiki.",
     'What does "search the web for Ember Observatory" mean?',
 ])
