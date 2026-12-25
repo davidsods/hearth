@@ -26,7 +26,7 @@ from hearth_nb.documents.retrieve import bm25_top_segment_indices, tokenize
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import is_flag_enabled
 from hearth_nb.reply_sanitize import fold_typographic_apostrophes, sanitize_assistant_reply
-from hearth_nb.store.db import get_hearth_db
+from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
 FLAG = "HEARTH_NB_SEARCH_MY_FILES"
 SEARCH = "/search-my-files"
@@ -102,14 +102,18 @@ def _score(blob: bytes, query: tuple[float, ...]) -> float:
     return sum(a * b for a, b in zip(struct.unpack(f"<{len(query)}f", blob), query))
 
 @contextmanager
-def open_index(data_dir: Path) -> Iterator[sqlite3.Connection]:
-    path = get_hearth_db(data_dir).path
-    # Serialize search refresh, opt-in and forget across CLI and daemon processes.
+def _open_index(path: Path, *, initialize: bool) -> Iterator[sqlite3.Connection]:
+    # Serialize index refresh and removal across CLI and daemon processes.
     with path.with_suffix(".file-index.lock").open("ab") as lock:
         flock(lock, LOCK_EX)
-        with closing(sqlite3.connect(path)) as db:
+        if not initialize:
+            _require_pinned_index(path)
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True)) as db:
             db.execute("PRAGMA foreign_keys = ON")
             db.execute("PRAGMA secure_delete = ON")
+            if not initialize:
+                yield db
+                return
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS indexed_folder (path TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS indexed_file (
@@ -122,6 +126,60 @@ def open_index(data_dir: Path) -> Iterator[sqlite3.Connection]:
                 CREATE INDEX IF NOT EXISTS indexed_passage_file ON indexed_passage(folder, path);
             """)
             yield db
+
+@contextmanager
+def open_index(data_dir: Path) -> Iterator[sqlite3.Connection]:
+    with _open_index(get_hearth_db(data_dir).path, initialize=True) as db:
+        yield db
+
+class IndexCheckpointBusy(sqlite3.OperationalError):
+    """The removal committed, but SQLite could not truncate the WAL."""
+
+
+def _require_pinned_index(path: Path) -> None:
+    """Fail closed if the index file is a symlink or no longer resolves to the pinned path."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or os.path.realpath(path) != str(path):
+        raise ValueError("The local index path changed.")
+
+
+def _pinned_index_path(configured: Path) -> Path | None:
+    """Pin the index to the confirmed canonical path without following a replaced symlink."""
+    confirmed = os.environ.get("HEARTH_NB_INDEX_CLEAR_DATABASE")
+    if confirmed is not None and (not confirmed.startswith("/") or confirmed != confirmed.strip()):
+        raise ValueError("The local index path changed.")
+    path = Path(confirmed) if confirmed is not None else configured.parent.resolve() / configured.name
+    if confirmed is not None and configured != path:
+        raise ValueError("The local index path changed.")
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    _require_pinned_index(path)
+    return path
+
+
+def clear_index(data_dir: Path, *, scopes_enabled: bool) -> int:
+    """Remove the folder registrations and their cached files and passages."""
+    if not scopes_enabled:
+        raise PermissionError("Connection scopes are off.")
+    path = _pinned_index_path(resolve_hearth_db_path(data_dir).expanduser())
+    if path is None:
+        return 0
+    with _open_index(path, initialize=False) as db:
+        removed = 0
+        with db:
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'indexed_folder'").fetchone():
+                removed = db.execute("DELETE FROM indexed_folder").rowcount
+        # Secure deletion rewrites pages. Truncate the WAL to remove older copies,
+        # even on a retry after the rows have already been deleted.
+        busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            raise IndexCheckpointBusy("The local index WAL is busy.")
+        return removed
 
 def folder_path(raw: str) -> str:
     path = Path(os.path.abspath(Path(raw).expanduser()))

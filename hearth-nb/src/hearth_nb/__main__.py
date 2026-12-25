@@ -24,11 +24,14 @@ def main() -> None:
 
     require_os_egress_sandbox_when_enforced()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
+        from hearth_nb.connection_scopes import enabled as connection_scopes_enabled
         from hearth_nb.store.backup import nb_backup_enabled
 
         parts = ["telegram", "status", "doctor", "keychain …", "--version"]
         if nb_backup_enabled():
             parts.extend(["backup", "restore"])
+        if connection_scopes_enabled():
+            parts.append("index-clear")
         parts.append("cutover …")
         print(f"usage: python -m hearth_nb [{'|'.join(parts)}]")
         raise SystemExit(0)
@@ -93,6 +96,31 @@ def main() -> None:
         from hearth_nb.backup_cli import run_backup_cli
 
         raise SystemExit(run_backup_cli(sys.argv[2:]))
+    if command == "index-clear":
+        import sqlite3
+
+        from hearth_nb.connection_scopes import enabled as connection_scopes_enabled
+
+        if not (scopes_enabled := connection_scopes_enabled()):
+            raise SystemExit("Connection scopes are off. Hearth's local index was left intact.")
+        if len(sys.argv) != 2:
+            raise SystemExit("usage: python -m hearth_nb index-clear")
+
+        from hearth_nb.documents.file_index import IndexCheckpointBusy, clear_index
+        from hearth_nb.settings import get_settings
+
+        try:
+            removed = clear_index(get_settings().data_dir, scopes_enabled=scopes_enabled)
+        except IndexCheckpointBusy:
+            raise SystemExit("Hearth's local index is busy. Try again to finish clearing cached contents.") from None
+        except (OSError, ValueError, sqlite3.Error):
+            raise SystemExit("Hearth couldn't clear its local index. Check access and try again.") from None
+        if removed:
+            folders = "folder" if removed == 1 else "folders"
+            print(f"Local index cleared. Removed cached file contents and index entries for {removed} {folders}.")
+        else:
+            print("Local index already clear. Nothing remained to remove.")
+        raise SystemExit(0)
     if command in {"index-folder", "search-my-files", "forget-folder"}:
         from hearth_nb.flags import is_flag_enabled
 

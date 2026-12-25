@@ -1136,6 +1136,33 @@ final class DaemonManager {
         return state[1]
     }
 
+    func clearLocalIndex(confirmedDatabase: String) async throws -> String {
+        guard let database = await connectionScopeDatabase(), database.hasPrefix("/"),
+              database == database.trimmingCharacters(in: .whitespacesAndNewlines),
+              database == confirmedDatabase else {
+            throw DaemonManagerError.bootstrapFailed("The connection scopes runtime changed.")
+        }
+        let (executable, arguments) = try nbCommand("index-clear")
+        var environment = [
+            "HEARTH_NB_CONNECTION_SCOPES": "1",
+            "HEARTH_NB_OS_EGRESS_ENFORCE": "1",
+            "HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE": "1",
+            "HEARTH_DATA_DIR": paths.dataDirectory.path,
+            "HEARTH_HEARTH_DB": database,
+            // Pin the confirmed canonical database; Python refuses a symlink or a changed resolution.
+            "HEARTH_NB_INDEX_CLEAR_DATABASE": database,
+            "PYTHONSAFEPATH": "1",
+            "PYTHONNOUSERSITE": "1",
+        ]
+        environment["HEARTH_RELEASE_ID"] = try nbRelease()?.id
+        // The helper needs only local files. If sandbox setup fails, it never starts.
+        let profile = "(version 1) (allow default) (deny network*)"
+        return try await runProcessCapture(executable: "/usr/bin/sandbox-exec",
+                                           arguments: ["-p", profile, executable.path] + arguments,
+                                           environment: environment, workingDirectory: paths.appSupportDirectory)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Wait until the LaunchAgent PID stays stable with no new stderr tracebacks.
     func waitForStableDaemon(
         minStableSeconds: TimeInterval = 10,

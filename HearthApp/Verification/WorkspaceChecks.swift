@@ -19,6 +19,10 @@ private struct Fixture: Decodable {
 
     @MainActor private static func runChecks() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments[0] == "index-clear" {
+            try await checkIndexClear(URL(fileURLWithPath: arguments[1]), sandboxAvailable: arguments[2] == "0")
+            return
+        }
         if arguments[0] == "first-launch" {
             await checkFirstLaunch(workspaceEnabled: arguments[1] == "on")
             return
@@ -40,6 +44,33 @@ private struct Fixture: Decodable {
             precondition(!chat.readable && chat.error != nil && !store.chats[0].canSend)
         default:
             fatalError("Unknown check")
+        }
+    }
+
+    @MainActor private static func checkIndexClear(_ support: URL, sandboxAvailable: Bool) async throws {
+        let defaults = UserDefaults(suiteName: "hearth-index-clear-check-\(UUID())")!
+        defaults.register(defaults: [HearthNbCutoverStore.userDefaultsKey: true, HearthEngineStore.userDefaultsKey: "nb"])
+        DaemonManager.preferences = defaults
+        let launchctl = FakeLaunchctlRunner()
+        launchctl.responses["gui/\(getuid())/com.hearth.nb"] = "pid = 42"
+        DaemonManager.launchctlRunner = launchctl
+        let paths = HearthPaths(support: support)
+        let manager = DaemonManager(paths: paths)
+        let marker = paths.dataDirectory.appendingPathComponent("connection-scopes-runtime.json")
+        let database = support.appendingPathComponent("verified.db").path
+        let invoked = support.appendingPathComponent("index-clear-invoked")
+
+        for state in [[], ["41", database], ["42", database + ".other"], ["42", database]] {
+            let verified = state == ["42", database]
+            try JSONEncoder().encode(state).write(to: marker)
+            do {
+                let result = try await manager.clearLocalIndex(confirmedDatabase: database)
+                precondition(verified && sandboxAvailable && result == "Local index cleared.")
+            } catch DaemonManagerError.bootstrapFailed(let detail) {
+                let expectedError = verified ? "sandbox_apply" : "The connection scopes runtime changed."
+                precondition(!(verified && sandboxAvailable) && detail.contains(expectedError))
+            }
+            precondition(FileManager.default.fileExists(atPath: invoked.path) == (verified && sandboxAvailable))
         }
     }
 

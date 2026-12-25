@@ -1,0 +1,16 @@
+name: hea516-index-clear-ui-cli
+cases:
+  - name: flag-off-keeps-index-byte-for-byte
+    inputs: {prompt: Clear the synthetic local index with connection scopes off.}
+    metadata: {source: HEA-516, index_clear_eval_fixture: {flag: "0"}}
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Connection scopes are off. Hearth's local index was left intact."}
+  - name: clear-index-only-and-repeat
+    inputs: {prompt: Clear the synthetic local index twice with connection scopes on.}
+    metadata: {source: HEA-516, index_clear_eval_fixture: {flag: "1"}}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            Local index cleared. Removed cached file contents and index entries for 1 folder.
+            Local index already clear. Nothing remained to remove.

@@ -3,6 +3,7 @@
 import json
 import os
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -117,6 +118,42 @@ def test_workspace_preserves_unreadable_v3_after_preview_cleanup(workspace_host,
 def test_first_launch_completion_hands_off_to_workspace(workspace_host, workspace_flag):
     _, binary, _ = workspace_host
     subprocess.run([str(binary), "first-launch", workspace_flag], check=True, timeout=25)
+
+
+@requires_swift
+@pytest.mark.parametrize("enforce_egress", ["0", "1"], ids=["enforcement-off", "enforcement-on"])
+def test_workspace_index_clear_requires_verified_runtime(workspace_host, tmp_path, enforce_egress):
+    _, binary, _ = workspace_host
+    (tmp_path / "data").mkdir()
+    python = tmp_path / "venv-nb/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        f"""#!/bin/sh
+: > index-clear-invoked
+exec {shlex.quote(sys.executable)} -I -B - "$@" <<'PY'
+import os, socket, sys
+from contextlib import suppress
+assert sys.argv[1:] == ["-m", "hearth_nb", "index-clear"]
+assert os.environ["HEARTH_HEARTH_DB"] == {str(tmp_path / "verified.db")!r}
+assert os.environ["HEARTH_NB_INDEX_CLEAR_DATABASE"] == {str(tmp_path / "verified.db")!r}
+for flag in ("CONNECTION_SCOPES", "OS_EGRESS_ENFORCE", "OS_EGRESS_SANDBOX_ACTIVE"):
+    assert os.environ["HEARTH_NB_" + flag] == "1"
+with suppress(PermissionError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.sendto(b"probe", ("127.0.0.1", 9))
+    raise SystemExit("index-clear helper could access the network")
+print("Local index cleared.")
+PY
+"""
+    )
+    python.chmod(0o700)
+    sandbox = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default)", "/usr/bin/true"],
+        capture_output=True, text=True, timeout=5,
+    )
+    subprocess.run(
+        [str(binary), "index-clear", str(tmp_path), str(sandbox.returncode)], check=True, timeout=25,
+        env=dict(os.environ, HEARTH_NB_OS_EGRESS_ENFORCE=enforce_egress),
+    )
 
 
 @requires_swift
