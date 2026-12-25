@@ -540,6 +540,20 @@ def test_hea376_quoted_negation_keeps_explicit_web_bypass(
     assert route.turn_intent == TurnIntent.WEB_RESEARCH
 
 
+@pytest.mark.parametrize("mode", ["hybrid", "ollama"])
+def test_hea390_chat_redirect_on_empty_router_result(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    classify = AsyncMock(return_value=None)
+    monkeypatch.setattr("hearth_nb.intent_router_ollama.classify_turn_intent_ollama", classify)
+    settings = SimpleNamespace(intent_router_mode=mode)
+    route = asyncio.run(resolve_turn_route(_HEA376_REDIRECT_TO_CHAT, settings))
+
+    classify.assert_awaited_once_with(_HEA376_REDIRECT_TO_CHAT, settings)
+    assert route.turn_intent == TurnIntent.QUESTION_NO_TOOLS
+    assert route.tool_profile == "none"
+
+
 def test_hea376_router_prompt_covers_narrowing_and_cancel() -> None:
     from hearth_nb.intent_router_ollama import router_prompt
 
