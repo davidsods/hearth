@@ -18,7 +18,7 @@ from hearth_nb.browser.backend import (
 )
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
-from hearth_nb_dev.eval.browser_route_fixture import BrowserActionRouteFixture, BrowserRouteFixture
+from hearth_nb_dev.eval.browser_route_fixture import BrowserActionRouteFixture, BrowserFormRouteFixture, BrowserRouteFixture
 
 _LOCAL: _LocalHttpFixture | None = None
 _REPLAY: tuple[BrowserActionRouteFixture, Mapping[str, Any]] | None = None
@@ -147,7 +147,9 @@ def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
         # HEA-285: multi-host https pages served by FakeBrowserBackend (no network).
         fixtures = {str(k): str(v) for k, v in fake_pages.items()}
         if isinstance(benchmark := meta.get("browser_fake_benchmark"), dict):
-            replay = BrowserActionRouteFixture(fixtures, benchmark.get("controls", {}))
+            fields = meta.get("browser_fake_form_fields")
+            replay = (BrowserFormRouteFixture(fixtures, fields) if isinstance(fields, dict)
+                      else BrowserActionRouteFixture(fixtures, benchmark.get("controls", {})))
             _REPLAY = replay, benchmark
             set_browser_backend_for_tests(replay)
         elif meta.get("browser_fake_route_iframes"):

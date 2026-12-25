@@ -47,8 +47,9 @@ from hearth_nb.browser.runtime import (
 from hearth_nb.browser.scope import PAGE_UNAVAILABLE, BrowserHostScope, navigation_url
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
-from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({
@@ -267,6 +268,9 @@ async def _execute_page_tool(
                 controls = PageControls(state.html).targets if scope.actions_enabled else []
                 if controls and hasattr(session, "live_control_states"):
                     controls = _with_live_control_states(controls, await session.live_control_states())
+            if nb_browser_form_controls_enabled() and isinstance(session, PlaywrightBrowserBackend):
+                form_controls = await session.capture_form_controls()
+                controls = [redact_secrets(scope.mask_filled(line)) for line in form_controls + controls]
             if targets := controls:
                 raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + "\n".join(targets[:8])
             body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))

@@ -28,6 +28,7 @@ from hearth_nb.tools.registry import offered_tool_names
 
 if TYPE_CHECKING:
     from hearth_nb.browser.evidence import PageObservation
+    from hearth_nb.browser.scope import BrowserHostScope
     from hearth_nb.goals import GoalSaveTool
 
 
@@ -169,21 +170,28 @@ class HearthIntegrityHook(AgentHook):
             )
         )
 
-    def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
+    def finalize_content(
+        self, context: AgentHookContext | None, content: str | None, *, browser_scope: BrowserHostScope | None = None
+    ) -> str | None:
         self._state.finalize_calls += 1
         response = getattr(context, "response", None)
         truncated = response is not None and getattr(response, "finish_reason", None) == "length"
         handoff = _secret_request_handoff(content, truncated=truncated)
         if not handoff and response is not None and getattr(response, "should_execute_tools", False):
             return content
-        scope = browser_host_scope()
+        scope = browser_scope or browser_host_scope()
+        incomplete = scope.incomplete_reply() if scope is not None and not handoff else ""
+        form_reply = bool(incomplete and scope and (scope.form_values or scope.form_problems))
+        if form_reply:
+            handoff = _secret_request_handoff(incomplete)
         if handoff:
             finalized = handoff
-        elif scope is not None and (incomplete := scope.incomplete_reply()):
+        elif incomplete and not form_reply:
             finalized = incomplete
-        elif self._goal_save_tool is not None:
+        elif self._goal_save_tool is not None and not incomplete:
             finalized = self.goal_save_reply()
         else:
+            content = incomplete or content
             if not content:
                 if not any(rec.status == "approval_required" for rec in self._state.tool_results):
                     return content
