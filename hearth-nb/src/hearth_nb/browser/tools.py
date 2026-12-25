@@ -40,6 +40,7 @@ from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.handoff import PageControls, navigation_barrier, page_barrier
 from hearth_nb.browser.runtime import (
     browser_host_scope,
+    signed_in_profile_turn_refusal,
     browser_session,
     set_browser_session,
 )
@@ -187,6 +188,8 @@ async def _execute_page_tool(
             return ToolResult(browser_disabled_message())
         if scheduled_run_active():
             return ToolResult.error("TOOL_ERROR: Browser tools require an interactive turn.")
+        if refusal := signed_in_profile_turn_refusal():
+            return ToolResult.error(refusal)
         if scope is None:
             return ToolResult("TOOL_ERROR: browser turn was not initialized")
         if scope.handoff:

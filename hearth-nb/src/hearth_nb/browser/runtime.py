@@ -25,12 +25,28 @@ class BrowserTurnContext:
     user_turn_text: str
 
 
+SIGNED_IN_OWNER_ONLY = (
+    "TOOL_ERROR: The signed-in Hearth browser is only available for your own typed message in your private chat."
+)
+
+
 def begin_browser_turn(
-    user_turn_text: str, *, page_observations: list[PageObservation] | None = None
+    user_turn_text: str, *, page_observations: list[PageObservation] | None = None,
+    owner_typed_private_turn: bool = False,
 ) -> None:
-    _BROWSER_SCOPE.set(
-        BrowserHostScope(user_turn_text=user_turn_text, page_observations=page_observations)
-    )
+    scope = BrowserHostScope(user_turn_text=user_turn_text, page_observations=page_observations)
+    scope.owner_typed_private_turn = owner_typed_private_turn
+    _BROWSER_SCOPE.set(scope)
+
+
+def signed_in_profile_turn_refusal() -> str:
+    """HEA-292: the signed-in profile serves only the owner's own typed private-chat turn."""
+    from hearth_nb.flags import nb_browser_signed_in_profile_enabled
+
+    if not nb_browser_signed_in_profile_enabled():
+        return ""
+    scope = browser_host_scope()
+    return "" if scope is not None and getattr(scope, "owner_typed_private_turn", False) else SIGNED_IN_OWNER_ONLY
 
 
 def browser_host_scope() -> BrowserHostScope | None:

@@ -353,6 +353,7 @@ class BrowserHostScope:
         self.edits: dict[_EditKey, bool] = {}
         self.handoff = ""
         self.signed_in_profile = False
+        self.owner_typed_private_turn = False
         self.failure = ""  # Edit verification failure.
         self.unresolved_open_failures: dict[str, str] = {}  # Normalized URL to safe display URL.
         self.unavailable_pages: set[str] = set()

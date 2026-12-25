@@ -526,7 +526,7 @@ def test_signed_in_hidden_markers_stay_out_of_links_controls_and_local_edits(hea
             monkeypatch.setattr(BrowserType, "launch_persistent_context", launch_with_fixture_trust)
 
             async def run():
-                begin_browser_turn(f"Use your browser to open {url} and read my account page.")
+                begin_browser_turn(f"Use your browser to open {url} and read my account page.", owner_typed_private_turn=True)
                 session = await backend.get_browser_backend()
                 set_browser_session(session)
                 outputs = {}
@@ -559,3 +559,105 @@ def test_signed_in_hidden_markers_stay_out_of_links_controls_and_local_edits(hea
     assert "Visible account page" in outputs["after_edit_text"]
     for name, output in outputs.items():
         assert not any(marker in output for marker in HIDDEN_MARKERS), (name, output)
+
+
+
+OWNER = "424242"
+SIGNED_IN_REFUSAL = "only available for your own typed message in your private chat"
+
+
+def _owner_gate_chat(monkeypatch, prompt, *, channel="telegram", chat_id=OWNER, user_id=OWNER, caption=False, model_user_text=None, flag_off=False):
+    from hearth_nb.browser.backend import FakeBrowserBackend
+    from hearth_nb.send_turn import media_caption_turn
+
+    monkeypatch.setenv("HEARTH_TELEGRAM_ALLOWED_CHAT_IDS", OWNER)
+    backend = FakeBrowserBackend(fixtures={"https://browser.example/orders": ORDERS_HTML})
+    backend.opened = []
+    original = backend.open_url
+
+    async def open_url(url, **kwargs):
+        backend.opened.append(url)
+        return await original(url, **kwargs)
+
+    backend.open_url = open_url
+    history = []
+
+    async def respond(self, messages, *args, **kwargs):
+        history.extend(messages)
+        if not any(message["role"] == "tool" for message in messages):
+            return LLMResponse(None, [ToolCallRequest("open", "browser_open", {"url": "https://browser.example/orders"})])
+        return LLMResponse("done")
+
+    async def run():
+        with media_caption_turn() if caption else nullcontext():
+            return await app.chat(
+                prompt, chat_id=chat_id, trace_channel=channel, user_id=user_id, model_user_text=model_user_text,
+                turn_route=TurnRoute(tool_profile="all", tool_allowlist=BROWSER_READ_INTENT_TOOLS),
+            )
+
+    with isolated_environment(Path(os.environ.get("HEARTH_DATA_DIR", "/tmp"))):
+        for flag in REQUIRED_FLAGS:
+            os.environ[flag] = "1"
+        if flag_off:
+            os.environ.pop(SIGNED_IN_FLAG, None)
+        os.environ["HEARTH_TELEGRAM_ALLOWED_CHAT_IDS"] = OWNER
+        reload_settings()
+        with (
+            mock_patch.object(backend_module, "_TEST_BACKEND", backend),
+            mock_patch.object(app.HearthOllamaProvider, "chat", respond),
+            mock_patch.object(app.HearthOllamaProvider, "chat_stream", respond),
+        ):
+            reply = asyncio.run(run())
+    tools = [message["content"] for message in history if message["role"] == "tool"]
+    return reply, "\n".join(map(str, tools)), backend.opened
+
+
+from contextlib import nullcontext
+from hearth_nb import app
+from hearth_nb.browser import backend as backend_module
+from hearth_nb.settings import reload_settings
+from hearth_nb.turn_policy import TurnRoute
+from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
+from nanobot.providers.base import LLMResponse, ToolCallRequest
+
+PROMPT = "Use your browser to open https://browser.example/orders and read my order status."
+
+
+@pytest.fixture
+def signed_in_flags(hearth_data, monkeypatch):
+    for flag in REQUIRED_FLAGS:
+        monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    return hearth_data
+
+
+@pytest.mark.parametrize("case", ["owner_telegram", "owner_local"])
+def test_signed_in_browser_allows_owner_typed_private_turn(signed_in_flags, monkeypatch, case):
+    kwargs = {} if case == "owner_telegram" else {"channel": "hearth-nb", "chat_id": "hearth-nb", "user_id": None}
+    _reply, tools, opened = _owner_gate_chat(monkeypatch, PROMPT, **kwargs)
+    assert SIGNED_IN_REFUSAL not in tools and opened, tools
+
+
+@pytest.mark.parametrize(
+    ("case", "kwargs"),
+    [
+        ("caption_or_forwarded", {"caption": True}),
+        ("group_chat", {"chat_id": "-100999", "user_id": OWNER}),
+        ("non_owner_sender", {"chat_id": "777", "user_id": "777"}),
+        ("non_owner_in_owner_chat", {"user_id": "777"}),
+        ("missing_sender", {"user_id": None}),
+        ("missing_chat", {"chat_id": ""}),
+        ("voice_or_media_text", {"model_user_text": PROMPT}),
+    ],
+)
+def test_signed_in_browser_refuses_non_owner_typed_private_turns(signed_in_flags, monkeypatch, case, kwargs):
+    _reply, tools, opened = _owner_gate_chat(monkeypatch, PROMPT, **kwargs)
+    assert SIGNED_IN_REFUSAL in tools, (case, tools)
+    assert opened == [] and ORDER not in tools
+
+
+@pytest.mark.parametrize("kwargs", [{"caption": True}, {"chat_id": "-100999"}, {"user_id": None}])
+def test_flag_off_ephemeral_browser_ignores_owner_gate(signed_in_flags, monkeypatch, kwargs):
+    _reply, tools, opened = _owner_gate_chat(monkeypatch, PROMPT, flag_off=True, **kwargs)
+    assert SIGNED_IN_REFUSAL not in tools and opened, tools
