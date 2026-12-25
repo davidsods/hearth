@@ -456,6 +456,8 @@ def redact_tool_call_args(name: str, args: Any) -> Any:
     ):
         return "[REDACTED]"
     redacted = {**fields, "value": "[REDACTED]"}
+    if isinstance(fields["target"], str) and fields["target"].startswith("label:"):
+        redacted["target"] = "[REDACTED]"
     return _to_json(redacted) if encoded else redacted
 
 

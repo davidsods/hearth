@@ -253,10 +253,8 @@ class AgentLoopHandler:
             await cleanup_agent_loop_turn(ctx, cancellation=cancellation)
 
         assert result is not None
-        if browser_scope and (incomplete := browser_scope.incomplete_reply()) and not state.finalized:
-            result.final_content = incomplete
-            if ctx.channel_deliveries is not None:
-                ctx.channel_deliveries.append(incomplete)
+        if not state.finalized and browser_scope and browser_scope.incomplete_reply():
+            result.final_content = integrity.finalize_content(None, None, browser_scope=browser_scope)
         goal_save_tool = ctx.handler_notes.get("goal_save_tool")
         if goal_save_tool is not None:
             # Iteration limits and provider errors can skip the finalization hook.

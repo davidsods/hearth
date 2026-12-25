@@ -1,0 +1,48 @@
+name: hea510-mac-debug-panel
+cases:
+  - name: hea510-trace-one-check-without-private-text
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-510
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        never_shown: ["SYNTHETIC-TITLE", "Work · Test", "Heads up", "SYNTHETIC-REASON"]
+        structured:
+          - {operation: create, check_time: "", meeting_before: "09:00"}
+        steps:
+          - {at: "2030-01-07T10:00", action: {action: say, text: "Heads-up if I start before 9"}, state: [proposed]}
+          - {at: "2030-01-07T10:01", action: {action: approve}, state: ["on"]}
+          - at: "2030-01-07T19:01"
+            permission: denied
+            state: ["on"]
+            note: "I couldn't check your calendar"
+            debug:
+              trace: [source denied]
+              checks: {Last result: denied, State: Enabled, Schedule: "Daily at 19:00"}
+              runtime: {Recent errors: "1 in the last day · last: source denied", Process: "Running · PID 4812"}
+              delivery: {Last update: None yet, Chat write: null, Notification: null}
+              model: {Last call: null, Tokens in / out: null}
+          - at: "2030-01-07T19:07"
+            meetings: {SYNTHETIC-TITLE: "2030-01-08T08:30"}
+            state: ["on"]
+            updates: &early ["Heads up: your first meeting tomorrow, “SYNTHETIC-TITLE”, starts at 8:30 AM."]
+            delivery:
+              chat: {outcome: saved, attempts: 1}
+              notification: {outcome: failed, attempts: 1, reason: macos_refused}
+            debug:
+              trace: [source denied, source read, decision early, update stored, chat saved, notification failed]
+              checks: {Last result: early, Retries in last run: 1, Next run: "2030-01-08 19:00", Time zone: America/New_York}
+              delivery: {Chat write: saved, Chat write failure: None, Notification: failed, Notification failure: macos_refused, Backlog: 0 not in chat yet}
+          - at: "2030-01-07T19:20"
+            state: ["on"]
+            updates: *early
+            delivery:
+              chat: {outcome: failed, attempts: 3, reason: SYNTHETIC-REASON}
+              notification: {outcome: posted, attempts: 1}
+            debug:
+              trace: [source denied, source read, decision early, update stored, chat failed, notification posted]
+              delivery: {Chat write: failed, Chat write retries: 2, Chat write failure: Reason not recorded, Notification: posted, Backlog: 1 not in chat yet}
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

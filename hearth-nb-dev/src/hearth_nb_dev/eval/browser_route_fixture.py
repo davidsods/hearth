@@ -114,3 +114,81 @@ class BrowserActionRouteFixture(BrowserRouteFixture):
     async def perform_action(self, kind, args, expected):
         self.dispatched.append((kind, args))
         return False
+
+
+class BrowserFormRouteFixture(BrowserActionRouteFixture):
+    """Replay native control state while production code validates the tool calls."""
+
+    def __init__(self, pages, fields):
+        super().__init__(pages, {})
+        self._inert = True
+        self.fields = fields
+        self.advanced = False
+        self._fixture_page.get_by_label = self._locator
+        self._fixture_page.get_by_role = lambda _role, *, name, exact: self._locator(name, exact=exact)
+        self._fixture_page.locator = lambda _selector: None
+
+    def _locator(self, label, *, exact):
+        assert exact
+        return _FormLocator(self, label)
+
+
+class _FormLocator:
+    """The fixture's visible native control as seen through the Playwright calls."""
+
+    def __init__(self, browser, label):
+        self.browser = browser
+        self.label = label
+        self.field = browser.fields.get(label, {})
+
+    def and_(self, visible):
+        return self
+
+    async def count(self):
+        return int(bool(self.field) and (not self.field.get("after_next") or self.browser.advanced))
+
+    async def evaluate(self, expression, *args, timeout):
+        from hearth_nb.browser.form_controls import _CONTROL_FACTS, _OPTIONS
+
+        kind = self.field["type"]
+        if expression == _CONTROL_FACTS:
+            tag = {"select-one": "select", "button": "button"}.get(kind, "input")
+            return {"tag": tag, "type": kind, "names": [self.label], "identity": kind,
+                    "shown": True, "disabled": False, "button": kind == "button", "form": "", "destination": "",
+                    "radioSiblings": self.field.get("radio_siblings", []),
+                    "popover": "extras" if kind == "button" else "", "show": kind == "button"}
+        if expression == _OPTIONS:
+            current = self.browser.edits.get(self.field["id"], self.field.get("initial"))
+            return [
+                {"index": index, "label": label, "selected": value == current, "available": True}
+                for index, (value, label) in enumerate(self.field["options"])
+            ]
+        if "cloneNode" in expression:
+            return True
+        if "querySelectorAll" in expression:
+            return not self.browser.advanced
+        if "popoverTargetElement" in expression:
+            return self.browser.advanced
+        raise AssertionError("Unexpected form fixture DOM read")
+
+    async def select_option(self, *, index, timeout):
+        self.browser.edits[self.field["id"]] = self.field["options"][index][0]
+
+    async def set_checked(self, checked, *, timeout):
+        self.browser.edits[self.field["id"]] = checked
+
+    async def check(self, *, timeout):
+        await self.set_checked(True, timeout=timeout)
+
+    async def is_checked(self, *, timeout):
+        return self.browser.edits.get(self.field["id"], self.field.get("initial", False))
+
+    async def fill(self, value, *, timeout):
+        self.browser.edits[self.field["id"]] = value
+
+    async def input_value(self, *, timeout):
+        return self.browser.edits.get(self.field["id"], self.field.get("initial", ""))
+
+    async def click(self, *, timeout):
+        assert self.field["type"] == "button"
+        self.browser.advanced = True

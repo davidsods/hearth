@@ -31,7 +31,7 @@ import shutil
 import signal
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -233,11 +233,14 @@ class _SecretLogFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
             record.msg = _scrub(record.msg, self._secrets)
-        if record.args:
-            record.args = tuple(
-                _scrub(arg, self._secrets) if isinstance(arg, str) else arg
-                for arg in record.args
-            )
+        def clean(arg: object) -> object:
+            return _scrub(arg, self._secrets) if isinstance(arg, str) else arg
+
+        # logging passes one dict through as is, for "%(name)s" messages.
+        if isinstance(record.args, Mapping):
+            record.args = {key: clean(value) for key, value in record.args.items()}
+        elif record.args:
+            record.args = tuple(clean(arg) for arg in record.args)
         if record.exc_info:
             record.exc_text = _scrub(
                 logging.Formatter().formatException(record.exc_info),
@@ -584,7 +587,7 @@ class HearthTelegramChannel(TelegramChannel):
     BOT_COMMANDS = [
         BotCommand("start", "Start Hearth"),
         BotCommand("help", "What Hearth can do"),
-        BotCommand("badreply", "Save last turn as eval draft (owner)"),
+        BotCommand("badreply", "Review last turn as an eval draft (owner)"),
         BotCommand("traces", "Recent turn traces (owner)"),
     ]
 
@@ -592,7 +595,7 @@ class HearthTelegramChannel(TelegramChannel):
         super().__init__(config, bus)
         self._settings = settings
         self._configured_allowed = tuple(settings.telegram_allowed_chat_ids)
-        self._pairing = TelegramPairing(settings.data_dir) if os.environ.get("HEARTH_NB_TELEGRAM_PAIRING") == "1" else None
+        self._pairing = TelegramPairing(settings.data_dir) if flag_env_value("HEARTH_NB_TELEGRAM_PAIRING") else None
         self._unrestricted = self._pairing is None and bool(settings.telegram_allow_unrestricted)
         self._background_preempted_updates: set[int] = set()
         self.send_progress = False

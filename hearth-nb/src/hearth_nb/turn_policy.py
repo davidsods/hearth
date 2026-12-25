@@ -252,7 +252,8 @@ def user_message_wants_browser_read_turn_no_url(text: str) -> bool:
     stripped = (text or "").strip()
     if not stripped or _BROWSER_READ_NEGATION.search(stripped):
         return False
-    if _BROWSER_READ_TURN.search(stripped):
+    from hearth_nb.browser.scope import browser_form_request
+    if _BROWSER_READ_TURN.search(stripped) or browser_form_request(stripped):
         return True
     cue = _BROWSER_USE_CUE.search(stripped)
     return cue is not None and (

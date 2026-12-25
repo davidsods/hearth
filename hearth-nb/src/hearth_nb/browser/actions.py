@@ -12,7 +12,7 @@ from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.browser.content import browser_display_url
 from hearth_nb.browser.handoff import ACTION_LINK, SUBMIT, control_barrier, manual_handoff, navigation_barrier, page_barrier
-from hearth_nb.flags import nb_browser_actions_enabled
+from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 
 if TYPE_CHECKING:
@@ -25,6 +25,8 @@ ACTION_REFUSAL = (
 )
 _TARGET_PATTERN = r"^#[A-Za-z][A-Za-z0-9_-]{0,63}$"
 _TARGET = re.compile(_TARGET_PATTERN)
+_CLICK_LABEL = re.compile(r"^label:(?:[Nn][Ee][Xx][Tt]|[Cc][Oo][Nn][Tt][Ii][Nn][Uu][Ee])$")
+_FILL_LABEL = r"^label:[^\r\n]{1,120}$"
 _MAX_VALUE = 2048
 _SENSITIVE_LINK = re.compile(
     r"submit|purchas|checkout|pay|buy|order|send|post|reply|share|delet|remov|"
@@ -122,7 +124,12 @@ def _validate_action_args(kind: ActionKind, args: dict[str, Any]) -> None:
         kind not in {"click", "fill", "submit"}
         or args.keys() != required
         or not isinstance(target, str)
-        or not _TARGET.fullmatch(target)
+        or not (_TARGET.fullmatch(target) or (
+            nb_browser_form_controls_enabled() and (
+                kind == "fill" and re.fullmatch(_FILL_LABEL, target) and _valid_value(target)
+                or kind == "click" and _CLICK_LABEL.fullmatch(target)
+            )
+        ))
         or (kind == "fill" and not _valid_value(value))
     ):
         raise ValueError("Invalid browser action arguments")
@@ -203,8 +210,12 @@ class _BrowserActionTool(Tool):
 
     @property
     def parameters(self) -> dict[str, Any]:
+        pattern, max_length = _TARGET_PATTERN, 65
+        if nb_browser_form_controls_enabled() and self.kind != "submit":
+            label_pattern = _FILL_LABEL if self.kind == "fill" else _CLICK_LABEL.pattern
+            pattern, max_length = f"(?:{pattern}|{label_pattern})", 126
         properties: dict[str, Any] = {
-            "target": {"type": "string", "pattern": _TARGET_PATTERN, "maxLength": 65},
+            "target": {"type": "string", "pattern": pattern, "maxLength": max_length},
         }
         if self.kind == "fill":
             properties["value"] = {"type": "string", "maxLength": _MAX_VALUE}
@@ -262,6 +273,21 @@ class _BrowserActionTool(Tool):
             handoff = scope.stop if scope else manual_handoff
             return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
         attrs = dict(element.attrs) if element else {}
+        if nb_browser_form_controls_enabled() and session is not None and scope and (
+            target.startswith("label:") or element and (
+                self.kind == "fill" and (element.tag == "select" or attrs.get("type", "").lower() in {"date", "radio", "checkbox"})
+                or self.kind == "click" and (
+                    element.tag == "button" or element.tag == "input" and attrs.get("type", "").lower() in {"button", "reset"}
+                )
+            )
+        ):
+            from hearth_nb.browser.form_controls import UNVERIFIED
+
+            try:
+                result = await session.perform_form_action(scope, self.kind, args)
+            except Exception:  # Browser failures can contain private field and page content.
+                result = scope.form_problem(target, UNVERIFIED, uncertain=True)
+            return ToolResult.error(result) if scope.handoff or result.startswith("TOOL_ERROR:") else ToolResult(result)
         if scope and scope.actions_enabled and scope.edit_target_named(self.kind):
             key = scope.local_edit_key(url, self.kind, target, args.get("value"))
             if key is None:
