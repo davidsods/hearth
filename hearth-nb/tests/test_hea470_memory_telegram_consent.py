@@ -444,3 +444,27 @@ def test_other_medication_intake_phrasings_are_screened(fixture, intake, caption
         assert not fixture.saved()
 
     asyncio.run(run())
+
+
+def test_memory_offer_is_not_sent_or_recorded_when_pairing_disconnects_mid_turn(fixture, monkeypatch):
+    async def run():
+        from hearth_nb.reminders.runtime import ReminderTurnContext
+
+        allowed = {"value": True}
+        monkeypatch.setattr(telegram, "pairing_allows", lambda _channel, _chat_id: allowed["value"])
+        app = fixture.channel._app
+        sent = AsyncMock(side_effect=app.bot.send_message)
+        app.bot.send_message = sent
+
+        async def wait_then_disconnect():
+            allowed["value"] = False
+            return app
+
+        monkeypatch.setattr(fixture.channel, "_wait_for_app", wait_then_disconnect)
+        origin = ReminderTurnContext("42", DIET, source_message_id="1")
+        await fixture.channel._send_memory_offer(origin, memory_learn.LearnedFact("diet", "vegetarian"))
+        sent.assert_not_called()
+        assert not memory_learn.telegram_offer_waiting(fixture.memory, "42")
+        assert fixture.messages[42] == []
+
+    asyncio.run(run())

@@ -612,6 +612,8 @@ class HearthTelegramChannel(TelegramChannel):
             app = await self._wait_for_app()
             if app is None:
                 return
+            if not pairing_allows(self, origin.chat_id):
+                return
             sent = await app.bot.send_message(chat_id=int(origin.chat_id), text=offer)
             delivered_id = getattr(sent, "message_id", None)
             if type(delivered_id) is int and delivered_id > int(origin.source_message_id or 0):
@@ -656,7 +658,6 @@ class HearthTelegramChannel(TelegramChannel):
             telegram_chat_id=origin.chat_id, caption=True,
         ):
             await self._send_memory_offer(origin, fact)
-
 
     @property
     def _allowed(self) -> tuple[int, ...]:
