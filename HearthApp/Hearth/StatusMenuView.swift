@@ -47,6 +47,11 @@ struct StatusMenuView: View {
 
             Divider()
 
+            if MacWorkspace.enabled, !appState.showOnboarding {
+                Button("Open Workspace") {
+                    NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
+                }
+            }
             let menuItems = StatusMenuModel.menuItems(daemonRunning: appState.daemonRunning)
             let primaryItems = menuItems.filter { $0.command != .quit }
             ForEach(primaryItems, id: \.command) { item in

@@ -11,7 +11,7 @@ struct HearthApp: App {
 
     var body: some Scene {
         Window("Welcome to Hearth", id: "onboarding") {
-            if FirstLaunch.isActive() { FirstLaunchView() }
+            if FirstLaunch.isActive() { FirstLaunchView().environmentObject(appState) }
             else { OnboardingView().environmentObject(appState) }
         }
         .defaultSize(width: 520, height: 560)
@@ -24,6 +24,14 @@ struct HearthApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1, height: 1)
         .defaultLaunchBehavior(.presented)
+
+        Window("Hearth Workspace", id: MacWorkspace.windowID) {
+            if MacWorkspace.enabled { MacWorkspace(store: WorkspaceChats()) }
+        }
+        .defaultSize(width: 920, height: 640)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
+        .defaultLaunchBehavior(appState.canOpenWorkspace ? .presented : .suppressed)
 
         Window("Hearth settings", id: "hearth-settings") {
             HearthSettingsView()

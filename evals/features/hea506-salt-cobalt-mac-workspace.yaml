@@ -1,0 +1,23 @@
+# The workspace pytest consumes these fixtures with the real Swift store and a synthetic reply.
+# The nb hermetic runner exercises the recorded reply contract without tools.
+name: hea506-salt-cobalt-mac-workspace
+cases:
+  - name: separate-chats-and-v3-history
+    inputs:
+      prompt: "Synthetic chat A"
+    metadata:
+      source: HEA-506
+      flag: hearth.macWorkspace.enabled
+      workspace_messages: ["Synthetic chat A", "Synthetic chat B", "Synthetic chat C"]
+      workspace_v3_history:
+        - {role: user, content: "Original synthetic question"}
+        - {role: assistant, content: "Original synthetic answer"}
+      workspace_reply_prefix: "Fixture reply to "
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Fixture reply to Synthetic chat A"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Fixture reply to Synthetic chat A"

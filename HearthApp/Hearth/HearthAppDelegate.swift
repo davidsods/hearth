@@ -25,6 +25,10 @@ final class HearthAppDelegate: NSObject, NSApplicationDelegate {
             Self.presentOnboarding()
             return true
         }
+        if MacWorkspace.enabled {
+            NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
+            return true
+        }
         HearthServices.statusBar.toggleStatusMenu()
         NSApp?.activate(ignoringOtherApps: true)
         return true
@@ -32,7 +36,7 @@ final class HearthAppDelegate: NSObject, NSApplicationDelegate {
 
     static func applyActivationPolicy(onboardingIncomplete: Bool) {
         guard let app = NSApp else { return }
-        app.setActivationPolicy(onboardingIncomplete ? .regular : .accessory)
+        app.setActivationPolicy(onboardingIncomplete || MacWorkspace.enabled ? .regular : .accessory)
     }
 
     static func presentOnboarding() {

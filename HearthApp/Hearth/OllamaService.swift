@@ -45,20 +45,29 @@ struct FirstLocalChatMessage: Codable {
 }
 enum FirstLocalChatHistory {
     private static let directory = HearthPaths.shared.appSupportDirectory
+    static func file(in directory: URL) -> URL { directory.appendingPathComponent("local-chat-v3.json") }
     static func load(from directory: URL = directory) -> [FirstLocalChatMessage] {
+        return (try? read(from: directory)) ?? []
+    }
+    static func read(from directory: URL) throws -> [FirstLocalChatMessage] {
         // The version 2 preview may have saved user credentials.
         unlink(directory.appendingPathComponent("local-chat-v2.json").path)
-        return (try? JSONDecoder().decode([FirstLocalChatMessage].self,
-            from: Data(contentsOf: directory.appendingPathComponent("local-chat-v3.json")))) ?? []
+        do {
+            let data = try Data(contentsOf: file(in: directory))
+            return try JSONDecoder().decode([FirstLocalChatMessage].self, from: data)
+        } catch CocoaError.fileReadNoSuchFile { return [] }
+    }
+    static func write(_ messages: [FirstLocalChatMessage], to directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(messages).write(to: file(in: directory), options: .atomic)
     }
     @MainActor static func save(
         user: String, reply: FirstLocalChatMessage, to directory: URL = directory,
         root: URL? = OllamaService.chatGuardRoot, python: URL = OllamaService.chatGuardPython
     ) async throws -> [FirstLocalChatMessage] {
         let safe = try await OllamaService.guardText(user, root: root, python: python)
-        let messages = load(from: directory) + [.init(role: "user", content: safe), safe == "[send request redacted]" ? .init(role: reply.role, content: "[send approval prompt redacted]") : reply]
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(messages).write(to: directory.appendingPathComponent("local-chat-v3.json"), options: .atomic)
+        let messages = try read(from: directory) + [.init(role: "user", content: safe), safe == "[send request redacted]" ? .init(role: reply.role, content: "[send approval prompt redacted]") : reply]
+        try write(messages, to: directory)
         return messages
     }
 }

@@ -69,6 +69,14 @@ final class AppState: ObservableObject {
         }
     }
 
+    var canOpenWorkspace: Bool { MacWorkspace.enabled && !showOnboarding }
+
+    func finishFirstLaunch(_ flow: FirstLaunchFlow) {
+        flow.finish {
+            if MacWorkspace.enabled { completeOnboarding() }
+        }
+    }
+
     func completeOnboarding() {
         UserDefaults.standard.set(true, forKey: OnboardingStore.completedKey)
         showOnboarding = false
