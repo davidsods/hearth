@@ -632,7 +632,8 @@ hearth_patch_ollama_env() {
   mkdir -p "$(dirname "${env_file}")"
   touch "${env_file}"
   python3 - "${env_file}" "${MODEL}" "${HEARTH_OLLAMA_NUM_CTX}" <<'PY'
-import pathlib, re, sys
+import fcntl, pathlib, re, sys
+_env_lock = open(sys.argv[1] + ".lock", "a"); fcntl.flock(_env_lock, fcntl.LOCK_EX)
 path, model, num_ctx = sys.argv[1:4]
 text = pathlib.Path(path).read_text(encoding="utf-8") if pathlib.Path(path).exists() else ""
 lines = text.splitlines()

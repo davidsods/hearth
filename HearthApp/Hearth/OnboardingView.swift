@@ -19,13 +19,33 @@ struct OnboardingView: View {
     @State private var didRunBootstrap = false
     @State private var preflight: MacPreflightReport?
     @State private var checkingOllama = false
-    @State private var didEditModel = false
     @State private var pullProgressLine: String?
     @State private var modelPullInFlight = false
 
+    private var pendingModelRestart: Bool {
+        OnboardingStore.modelRestart(at: .shared, enabled: MacPreflightService.qwenEnabled) != nil
+    }
+    private var validatedModel: String? { try? EnvConfigStore.validatedModel(config.ollamaModel) }
+    private var modelSelectionLocked: Bool {
+        pendingModelRestart || (!MacPreflightService.qwenEnabled && EnvConfigStore.configuredModel(
+            at: .shared, environment: ProcessInfo.processInfo.environment
+        ) != nil)
+    }
+    private var deferredDownload: Bool {
+        config.canDeferModelDownload(preflight: preflight, detection: detection)
+    }
+    private var currentPreflight: MacPreflightReport? {
+        guard let preflight, preflight.blocksHost || preflight.chosenModel == validatedModel else { return nil }
+        return preflight
+    }
     private var installBlocked: Bool {
-        guard let preflight else { return false }
-        return !preflight.canProceed
+        guard let report = currentPreflight, validatedModel != nil else { return true }
+        return !report.canProceed && !(report.headline == "Not enough free storage"
+            && (deferredDownload || detection.modelReady))
+    }
+    private var canFinishSetup: Bool {
+        detection.repoReady && detection.ollamaReachable && detection.telegramReady
+            && (detection.modelReady || deferredDownload) && !installBlocked
     }
 
     var body: some View {
@@ -42,7 +62,7 @@ struct OnboardingView: View {
             }
             .frame(maxHeight: 420)
 
-            if let err = appState.lastError {
+            if let err = validatedModel == nil ? EnvConfigStoreError.invalidModel.errorDescription : appState.lastError {
                 Text(err)
                     .font(.caption)
                     .foregroundStyle(.red)
@@ -54,7 +74,10 @@ struct OnboardingView: View {
         .padding(24)
         .task {
             await refreshOllamaSetup()
-            await runAutomaticFlowIfNeeded()
+            if canFinishSetup, !deferredDownload, !didRunBootstrap {
+                didRunBootstrap = true
+                await finishSetup()
+            }
         }
     }
 
@@ -63,7 +86,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Your Mac")
                 .font(.headline)
-            if let preflight {
+            if let preflight = currentPreflight {
                 Text(preflight.headline)
                     .font(.subheadline.bold())
                     .foregroundStyle(preflight.canProceed ? Color.primary : Color.red)
@@ -94,7 +117,7 @@ struct OnboardingView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Text("Checking whether this Mac can run Hearth…")
+                Text(checkingOllama ? "Checking whether this Mac can run Hearth…" : "Use Check again to verify the model.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -132,6 +155,7 @@ struct OnboardingView: View {
             if !bundled && (editRepo || !detection.repoReady) {
                 TextField("Path to hearth git checkout", text: repoPathBinding)
                     .textFieldStyle(.roundedBorder)
+                    .disabled(busy || checkingOllama)
                     .onChange(of: config.repoRootURL) { _, _ in
                         Task { await refreshDetection() }
                     }
@@ -155,18 +179,20 @@ struct OnboardingView: View {
             if editOllama || !detection.modelReady || installBlocked {
                 Button("Check again") {
                     Task {
-                        if MacPreflightService.checkAgainRunsPreflightAndPull() {
-                            await refreshOllamaSetup()
+                        let pull = MacPreflightService.checkAgainRunsPreflightAndPull()
+                        if pull || currentPreflight == nil {
+                            await refreshOllamaSetup(pull: pull)
                         } else {
                             await refreshDetection()
                         }
                     }
                 }
-                .disabled(checkingOllama)
+                .disabled(checkingOllama || busy || validatedModel == nil)
             }
             if editOllama || !detection.modelReady {
                 TextField("Model name", text: ollamaModelBinding)
                     .textFieldStyle(.roundedBorder)
+                    .disabled(busy || checkingOllama || modelSelectionLocked)
                     .onChange(of: config.ollamaModel) { _, _ in
                         Task { await refreshDetection() }
                     }
@@ -206,7 +232,11 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Ready to install")
                 .font(.headline)
-            if detection.readyToFinish {
+            if pendingModelRestart {
+                Label("Model restart pending", systemImage: "arrow.clockwise")
+            } else if deferredDownload {
+                Label("Model download deferred until storage is available", systemImage: "internaldrive")
+            } else if detection.readyToFinish {
                 Label("Daemon is already running", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
             } else {
@@ -223,29 +253,25 @@ struct OnboardingView: View {
     private var footerActions: some View {
         HStack {
             Spacer()
-            if detection.readyToFinish && !busy {
+            if detection.readyToFinish && !busy && !pendingModelRestart {
                 Button("Finish") {
-                    Task { await finishIfDaemonHealthy() }
+                    Task { await finishSetup() }
                 }
                 .keyboardShortcut(.defaultAction)
                 .accessibilityLabel("Finish")
                 .accessibilityIdentifier("onboarding.install.start")
             } else {
-                let installTitle = busy ? "Working…" : "Install & start"
+                let installTitle = busy ? "Working…" : pendingModelRestart ? "Retry restart"
+                    : (detection.venvReady || deferredDownload) ? "Finish" : "Install & start"
                 Button(installTitle) {
-                    busy = true
-                    Task {
-                        await appState.bootstrapAndStart(config: config)
-                        busy = false
-                        await refreshDetection()
-                    }
+                    Task { await finishSetup() }
                 }
-                .disabled(busy || checkingOllama || !detection.prerequisitesMet || installBlocked)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityLabel(installTitle)
                 .accessibilityIdentifier(busy ? "onboarding.install.working" : "onboarding.install.start")
             }
         }
+        .disabled(busy || checkingOllama || !canFinishSetup)
     }
 
     private func onboardingCheckRow(
@@ -273,31 +299,38 @@ struct OnboardingView: View {
     }
 
     private func refreshDetection() async {
-        detection = await OnboardingDetection.evaluate(config: config)
+        config.refreshModelSelection()
+        let checked = config
+        let result = await OnboardingDetection.evaluate(config: checked)
+        if checked.ollamaModel == config.ollamaModel, checked.repoRootURL == config.repoRootURL {
+            detection = result
+        }
     }
 
-    private func refreshOllamaSetup() async {
-        guard !checkingOllama else { return }
+    private func refreshOllamaSetup(pull: Bool = true) async {
+        guard !checkingOllama, !busy else { return }
+        config.refreshModelSelection()
+        guard let model = validatedModel else { return }
         checkingOllama = true
         defer { checkingOllama = false }
         pullProgressLine = nil
 
-        var working = config
-        OnboardingDetection.applyInstallState(&working)
         let selected = MacPreflightService.retryPreflightModel(
-            selectedModel: config.ollamaModel, userEdited: didEditModel
+            selectedModel: config.ollamaModel, userEdited: config.didEditModel || pendingModelRestart
         )
-        let report = await MacPreflightService.evaluate(
-            repoRoot: working.repoRootURL, selectedModel: selected
+        var report = await MacPreflightService.evaluate(
+            repoRoot: config.repoRootURL, selectedModel: selected
         )
-        if let report {
-            preflight = report
-            if report.canProceed, !report.chosenModel.isEmpty, !didEditModel {
-                config.ollamaModel = report.chosenModel
-            }
-        }
+        config.refreshModelSelection(preflight: report)
         await refreshDetection()
-        if let report { await pullChosenModelIfNeeded(preflight: report) }
+        if report == nil, OnboardingDetection.bundledLayoutValid(at: config.repoRootURL) {
+            let detected = detection
+            report = await Task.detached(priority: .utility) {
+                OnboardingStore.bundledPreflight(model: model, detection: detected)
+            }.value
+        }
+        preflight = report ?? preflight.flatMap { $0.blocksHost ? $0 : nil }
+        if pull, let report { await pullChosenModelIfNeeded(preflight: report) }
     }
 
     private func pullChosenModelIfNeeded(preflight: MacPreflightReport) async {
@@ -322,38 +355,26 @@ struct OnboardingView: View {
         await refreshDetection()
     }
 
-    private func runAutomaticFlowIfNeeded() async {
-        if detection.readyToFinish {
-            await finishIfDaemonHealthy()
-            return
-        }
-        guard detection.needsInstallBootstrap, !didRunBootstrap else { return }
-        didRunBootstrap = true
+    private func finishSetup() async {
+        guard !busy, !checkingOllama else { return }
         busy = true
+        defer { busy = false }
+        await refreshDetection()
+        guard canFinishSetup else { return }
         if config.telegramToken.isEmpty, let token = TelegramTokenStore.loadToken() {
             config.telegramToken = token
         }
-        await appState.bootstrapAndStart(config: config)
-        busy = false
+        await appState.finishSetup(
+            config: config, configurationReady: detection.envFileReady, deferredDownload: deferredDownload
+        )
         await refreshDetection()
-        if detection.readyToFinish {
-            await finishIfDaemonHealthy()
-        }
-    }
-
-    private func finishIfDaemonHealthy() async {
-        guard detection.readyToFinish else { return }
-        await appState.runDoctor()
-        if appState.hearthStatus.state == .working {
-            appState.completeOnboarding()
-        }
     }
 
     private var ollamaModelBinding: Binding<String> {
         Binding(
             get: { config.ollamaModel },
             set: {
-                didEditModel = true
+                config.didEditModel = true
                 config.ollamaModel = $0
             }
         )

@@ -14,6 +14,7 @@ final class AppState: ObservableObject {
     private var refreshTimer: Timer?
     private var statusRefreshInFlight = false
     private var didOfferSelfHeal = false
+    private var onboardingInFlight = false
 
     init() {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
@@ -228,7 +229,12 @@ final class AppState: ObservableObject {
         }
     }
 
-    func bootstrapAndStart(config: OnboardingStore) async {
+    func finishSetup(
+        config: OnboardingStore, configurationReady: Bool, deferredDownload: Bool
+    ) async {
+        guard !onboardingInFlight else { return }
+        onboardingInFlight = true
+        defer { onboardingInFlight = false }
         lastError = nil
         hearthStatus = HearthStatusSnapshot(
             state: .starting,
@@ -238,27 +244,23 @@ final class AppState: ObservableObject {
             crashLoop: false
         )
         do {
-            try await daemon.bootstrapEnvironment(repoRoot: config.repoRootURL)
-            try EnvConfigStore.shared.write(config: config)
-            try daemon.writeLaunchAgentPlist()
-            try await daemon.loadLaunchAgent()
-            try await daemon.waitForStableDaemon()
-            await runStatus(refreshOnly: false)
-            guard await daemon.isDaemonProcessRunning() else {
-                lastError = await daemon.humanDaemonFailureMessage()
-                hearthStatus = HearthStatusSnapshot(
-                    state: .needsAttention,
-                    summary: "Install finished but daemon is not running.",
-                    fixAction: "open_logs",
-                    fixLabel: "Open logs",
-                    crashLoop: false
-                )
-                return
-            }
-            guard hearthStatus.state == .working || hearthStatus.state == .starting else {
-                return
-            }
-            completeOnboarding()
+            let running = await daemon.isDaemonProcessRunning()
+            let ready = try await Self.runOnboardingSetup(
+                config: config, paths: paths, environment: ProcessInfo.processInfo.environment,
+                installed: daemon.environmentIsInstalled(HearthEngineConfig.current()),
+                configurationReady: configurationReady, running: running, deferredDownload: deferredDownload,
+                bootstrap: { try await daemon.bootstrapEnvironment(repoRoot: config.repoRootURL) },
+                unload: daemon.unloadLaunchAgent, load: daemon.loadLaunchAgent,
+                waitForStability: { try await daemon.waitForStableDaemon() },
+                checkHealth: {
+                    await runStatus(refreshOnly: false)
+                    guard daemonRunning else {
+                        throw DaemonManagerError.daemonUnstable(await daemon.humanDaemonFailureMessage())
+                    }
+                    return hearthStatus
+                }
+            )
+            if ready { completeOnboarding() }
         } catch {
             lastError = error.localizedDescription
             if lastError == nil || lastError?.isEmpty == true {
@@ -272,6 +274,62 @@ final class AppState: ObservableObject {
                 crashLoop: false
             )
         }
+    }
+
+    static func runOnboardingSetup(
+        config: OnboardingStore, paths: HearthPaths, environment: [String: String],
+        installed: Bool, configurationReady: Bool, running: Bool, deferredDownload: Bool,
+        qwenEnabled: Bool = MacPreflightService.qwenEnabled,
+        bootstrap: () async throws -> Void, unload: () async throws -> Void,
+        load: () async throws -> Void, waitForStability: () async throws -> Void,
+        checkHealth: () async throws -> HearthStatusSnapshot,
+        writeModelEnv: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+    ) async throws -> Bool {
+        let pending = OnboardingStore.modelRestart(at: paths, enabled: qwenEnabled)
+        var current = config
+        current.refreshModelSelection(paths: paths, environment: environment, qwenEnabled: qwenEnabled)
+        let model = try EnvConfigStore.validatedModel(current.ollamaModel)
+        guard !qwenEnabled || model == EnvConfigStore.normalizedModel(config.ollamaModel) else {
+            throw SetupError("The configured Ollama model changed. Check the selection and try again.")
+        }
+
+        let needsBootstrap = pending == nil && (!installed || !configurationReady)
+        guard pending == nil || installed else { throw SetupError("The Hearth installation needed to retry the model restart is missing.") }
+        var restart = pending != nil
+        if needsBootstrap {
+            try await bootstrap()
+            try EnvConfigStore(paths: paths).write(config: current)
+        } else if pending != .committed && ((qwenEnabled
+                    && EnvConfigStore.statusModel(at: paths, environment: [:]) != model) || (installed
+                    && EnvConfigStore.statusModel(at: paths, environment: environment) == nil && EnvConfigStore.configuredModel(at: paths, environment: environment) == model)) {
+            try OnboardingStore.replaceModel(model, at: paths, write: writeModelEnv)
+            restart = true
+        }
+
+        func checkSelectedModel() throws {
+            if EnvConfigStore.statusModel(at: paths, environment: environment) != model {
+                throw SetupError("The configured Ollama model changed. Check the selection and try again.")
+            }
+        }
+        try checkSelectedModel()
+        if (qwenEnabled || restart) && (restart || needsBootstrap) && running { try await unload() }
+        if restart || needsBootstrap || !running {
+            try await load()
+            try await waitForStability()
+        }
+
+        try checkSelectedModel()
+        let status = try await checkHealth()
+        try checkSelectedModel()
+        guard status.canFinishOnboarding(deferred: deferredDownload, enabled: qwenEnabled) else { return false }
+        if restart { try FileManager.default.removeItem(at: OnboardingStore.modelRestartMarker(at: paths)) }
+        return true
+    }
+
+
+    private struct SetupError: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
     }
 
     func stopDaemon() {

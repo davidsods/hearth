@@ -424,7 +424,7 @@ final class OnboardingModelTests: XCTestCase {
     }
 
 
-    func testCheckAgainRetriesPreflightAndPullOnlyWhenQwenFlagIsOn() throws {
+    func testCheckAgainOnlyPullsWhenQwenFlagIsOn() throws {
         XCTAssertTrue(MacPreflightService.checkAgainRunsPreflightAndPull(qwenEnabled: true))
         XCTAssertFalse(MacPreflightService.checkAgainRunsPreflightAndPull(qwenEnabled: false))
 
@@ -432,7 +432,8 @@ final class OnboardingModelTests: XCTestCase {
         let button = try XCTUnwrap(onboarding.range(of: "Button(\"Check again\")"))
         let action = String(onboarding[button.lowerBound...].prefix(420))
         XCTAssertTrue(action.contains("MacPreflightService.checkAgainRunsPreflightAndPull()"))
-        XCTAssertTrue(action.contains("await refreshOllamaSetup()"))
+        XCTAssertTrue(action.contains("if pull || currentPreflight == nil"))
+        XCTAssertTrue(action.contains("await refreshOllamaSetup(pull: pull)"))
         XCTAssertTrue(action.contains("await refreshDetection()"))
         let flagOff = try XCTUnwrap(action.range(of: "} else {"))
         XCTAssertTrue(action[flagOff.upperBound...].contains("await refreshDetection()"))
@@ -479,6 +480,337 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertNil(MacPreflightService.automaticPullModel(
             chosenModel: "evil.example/\(nanbeige)", selectedModel: "evil.example/\(nanbeige)"
         ))
+    }
+
+    @MainActor
+    func testFailedModelRestartPreservesInstalledConfigurationOnEveryRetry() async throws {
+        let paths = try temporaryPaths()
+        let marker = OnboardingStore.modelRestartMarker(at: paths)
+        let original = Data("# Keep this comment\r\nHEARTH_LOG_LEVEL=DEBUG\r\n\(modelKey)=\(nanbeige)\r\n".utf8)
+        try original.write(to: paths.envFile)
+        var config = makeStore(paths)
+        config.ollamaModel = qwen
+        config.didEditModel = true
+        var bytesBeforeUnload: Data?
+        var events: [String] = []
+
+        for running in [true, false, false] {
+            do {
+                _ = try await AppState.runOnboardingSetup(
+                    config: config, paths: paths, environment: [:], installed: true,
+                    configurationReady: running, running: running, deferredDownload: false, qwenEnabled: true,
+                    bootstrap: { XCTFail("An installed model restart used bootstrap") },
+                    unload: {
+                        events.append("unload")
+                        XCTAssertNotNil(OnboardingStore.modelRestart(at: paths, enabled: true))
+                        bytesBeforeUnload = try Data(contentsOf: paths.envFile)
+                    },
+                    load: {
+                        events.append("load")
+                        XCTAssertNotNil(OnboardingStore.modelRestart(at: paths, enabled: true))
+                        throw FixtureFailure.load
+                    },
+                    waitForStability: { XCTFail("A failed load cannot be stable") },
+                    checkHealth: { XCTFail("A failed load cannot be healthy"); return .unknown }
+                )
+                XCTFail("Expected simulated load failure")
+            } catch FixtureFailure.load {}
+            XCTAssertEqual(try Data(contentsOf: paths.envFile), bytesBeforeUnload)
+            XCTAssertNotNil(OnboardingStore.modelRestart(at: paths, enabled: true))
+        }
+        XCTAssertEqual(events, ["unload", "load", "load", "load"])
+        XCTAssertEqual(bytesBeforeUnload, original + Data("\(modelKey)=\(qwen)\n".utf8))
+
+        do {
+            _ = try await AppState.runOnboardingSetup(
+                config: config, paths: paths, environment: [:], installed: true,
+                configurationReady: false, running: false, deferredDownload: false, qwenEnabled: true,
+                bootstrap: { XCTFail("Recovery used bootstrap") },
+                unload: { XCTFail("The old daemon is already stopped") },
+                load: {}, waitForStability: { throw FixtureFailure.unstable },
+                checkHealth: { XCTFail("The replacement is still unstable"); return .unknown }
+            )
+            XCTFail("Expected simulated stability failure")
+        } catch FixtureFailure.unstable {}
+        XCTAssertNotNil(OnboardingStore.modelRestart(at: paths, enabled: true))
+        XCTAssertEqual(try Data(contentsOf: paths.envFile), bytesBeforeUnload)
+
+        let finished = try await AppState.runOnboardingSetup(
+            config: config, paths: paths, environment: [:], installed: true,
+            configurationReady: false, running: false, deferredDownload: false, qwenEnabled: true,
+            bootstrap: { XCTFail("Recovery used bootstrap") },
+            unload: { XCTFail("The old daemon is already stopped") },
+            load: { events.append("replacement loaded") },
+            waitForStability: {
+                events.append("replacement stable")
+                XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+            },
+            checkHealth: {
+                events.append("checked health")
+                XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: [:]), qwen)
+                return working
+            }
+        )
+        XCTAssertTrue(finished)
+        XCTAssertEqual(Array(events.suffix(3)), ["replacement loaded", "replacement stable", "checked health"])
+        XCTAssertNil(OnboardingStore.modelRestart(at: paths, enabled: true))
+        XCTAssertEqual(try Data(contentsOf: paths.envFile), bytesBeforeUnload)
+    }
+
+    @MainActor
+    func testFreshFlagOnSetupBootstrapsWithTheAutoSelectedQwenModel() async throws {
+        let paths = try temporaryPaths()
+        var config = makeStore(paths)
+        config.ollamaModel = MacPreflightService.recommendedModel(ramGib: 64, qwenEnabled: true)
+        let report = MacPreflightService.resolvingModel(
+            in: preflightReport(), preferredModel: config.ollamaModel, qwenEnabled: true,
+            legacyFreeDiskGib: { 100 }, qwenVolume: { .init(freeDiskGib: 100) }
+        )
+        config.refreshModelSelection(preflight: report, paths: paths, environment: [:], qwenEnabled: true)
+        XCTAssertFalse(config.didEditModel)
+        XCTAssertEqual(config.ollamaModel, qwen)
+        var events: [String] = []
+        let finished = try await AppState.runOnboardingSetup(
+            config: config, paths: paths, environment: [:], installed: false,
+            configurationReady: false, running: false, deferredDownload: false, qwenEnabled: true,
+            bootstrap: {
+                events.append("bootstrap")
+                XCTAssertFalse(FileManager.default.fileExists(atPath: paths.envFile.path))
+            },
+            unload: { XCTFail("A fresh install has no daemon to unload") },
+            load: { events.append("load") },
+            waitForStability: { events.append("stable") },
+            checkHealth: {
+                events.append("checked health")
+                XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: [:]), qwen)
+                return working
+            }
+        )
+        XCTAssertTrue(finished)
+        XCTAssertEqual(events, ["bootstrap", "load", "stable", "checked health"])
+        XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: [:]), qwen)
+    }
+
+    @MainActor
+    func testFlagOffWizardAndFinishKeepSavedQwenWhenNanbeigeIsAlsoAvailable() async throws {
+        let paths = try temporaryPaths()
+        let original = Data("\(modelKey)=\(qwen)\n".utf8)
+        try original.write(to: paths.envFile)
+        let env = [modelKey: nanbeige]
+        var config = makeStore(paths)
+        // The raw preflight suggestion is Nanbeige, which is installed alongside Qwen.
+        config.refreshModelSelection(preflight: preflightReport(), paths: paths, environment: env, qwenEnabled: false)
+        XCTAssertEqual(config.ollamaModel, qwen)
+        let installedModels = [nanbeige, qwen]
+        let available = await OnboardingDetection.isConfiguredModelAvailable(config) { installedModels.contains($0) }
+        XCTAssertTrue(available)
+        let finished = try await AppState.runOnboardingSetup(
+            config: config, paths: paths, environment: env, installed: true,
+            configurationReady: true, running: true, deferredDownload: false, qwenEnabled: false,
+            bootstrap: { XCTFail("Existing Qwen configuration used bootstrap") },
+            unload: { XCTFail("The model did not change") }, load: { XCTFail("The daemon is already running") },
+            waitForStability: { XCTFail("The daemon is already stable") },
+            checkHealth: {
+                XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: env), config.ollamaModel)
+                return working
+            }
+        )
+        XCTAssertTrue(finished)
+        XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: env), qwen)
+        XCTAssertEqual(try Data(contentsOf: paths.envFile), original)
+    }
+
+    @MainActor
+    func testExplicitChoiceReplacesEarlierAutomaticChoice() async throws {
+        let paths = try temporaryPaths()
+        try "\(modelKey)=\(qwen)\n".write(to: paths.envFile, atomically: true, encoding: .utf8)
+        var config = makeStore(paths)
+        config.refreshModelSelection(paths: paths, environment: [:])
+        XCTAssertEqual(config.ollamaModel, qwen)
+        config.didEditModel = true
+        config.ollamaModel = " \(nanbeige) "
+        var report = preflightReport()
+        report.chosenModel = qwen
+        config.refreshModelSelection(preflight: report, paths: paths, environment: [:], qwenEnabled: true)
+        let finished = try await AppState.runOnboardingSetup(
+            config: config, paths: paths, environment: [:], installed: true,
+            configurationReady: true, running: true, deferredDownload: false, qwenEnabled: true,
+            bootstrap: { XCTFail("Changing the model should only restart the daemon") },
+            unload: {}, load: {}, waitForStability: {},
+            checkHealth: {
+                XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: [:]), nanbeige)
+                return working
+            }
+        )
+        XCTAssertTrue(finished)
+        XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: [:]), nanbeige)
+    }
+
+    @MainActor
+    func testPendingRestartUsesTheNewerLegacyInstallerRollback() async throws {
+        let paths = try temporaryPaths()
+        try writeReceipt(model: qwen, paths: paths)
+        try Data().write(to: OnboardingStore.modelRestartMarker(at: paths))
+        let rollback = Data("# Legacy installer rollback\n\(modelKey)=\(nanbeige)\n".utf8)
+        try rollback.write(to: paths.envFile)
+        let env = [modelKey: qwen]
+        var config = makeStore(paths)
+        config.ollamaModel = qwen
+        config.didEditModel = true
+        config.refreshModelSelection(paths: paths, environment: env, qwenEnabled: true)
+        XCTAssertEqual(config.ollamaModel, nanbeige)
+        let finished = try await AppState.runOnboardingSetup(
+            config: config, paths: paths, environment: env, installed: true,
+            configurationReady: false, running: false, deferredDownload: false, qwenEnabled: true,
+            bootstrap: { XCTFail("A pending restart must keep the installer rollback") },
+            unload: { XCTFail("The daemon was already unloaded") }, load: {}, waitForStability: {},
+            checkHealth: {
+                XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: env), nanbeige)
+                return working
+            }
+        )
+        XCTAssertTrue(finished)
+        XCTAssertEqual(try Data(contentsOf: paths.envFile), rollback)
+        XCTAssertNil(OnboardingStore.modelRestart(at: paths, enabled: true))
+    }
+
+    @MainActor
+    func testLowDiskFinishDefersDownloadAndKeepsQwenSelected() async throws {
+        let paths = try temporaryPaths()
+        var config = makeStore(paths)
+        config.ollamaModel = qwen
+        let detection = OnboardingDetectionResult(
+            repoReady: true, ollamaReachable: true, modelReady: false, telegramReady: true,
+            venvReady: false, daemonHealthy: false, envFileReady: false
+        )
+        let report = OnboardingStore.bundledPreflight(
+            model: qwen, detection: detection, host: .init(supportsHearth: true, downloadSizeGib: 36),
+            qwenEnabled: true, ollamaCliInstalled: true,
+            qwenVolume: { .init(name: "Fixture SSD", freeDiskGib: 8) }
+        )
+        XCTAssertFalse(report.canProceed)
+        XCTAssertEqual(report.headline, "Not enough free storage")
+        XCTAssertTrue(report.message.contains("Fixture SSD"))
+        config.refreshModelSelection(preflight: report, paths: paths, environment: [:], qwenEnabled: true)
+        let deferred = config.canDeferModelDownload(preflight: report, detection: detection, enabled: true)
+        XCTAssertTrue(deferred)
+        let finished = try await AppState.runOnboardingSetup(
+            config: config, paths: paths, environment: [:], installed: false,
+            configurationReady: false, running: false, deferredDownload: deferred, qwenEnabled: true,
+            bootstrap: {}, unload: { XCTFail("A fresh install has no daemon to unload") }, load: {},
+            waitForStability: {},
+            checkHealth: {
+                XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: [:]), qwen)
+                return .init(state: .needsAttention, summary: "Selected model unavailable", fixAction: "none",
+                             fixLabel: "", crashLoop: false, onlyModelMissing: true)
+            }
+        )
+        XCTAssertTrue(finished)
+        XCTAssertEqual(config.ollamaModel, qwen)
+        XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: [:]), qwen)
+    }
+
+    private enum FixtureFailure: Error { case load, unstable }
+
+    private var working: HearthStatusSnapshot {
+        .init(state: .working, summary: "Working", fixAction: "none", fixLabel: "", crashLoop: false)
+    }
+
+    @MainActor
+    func testCommittedRestartCompletesAfterQwenFlagIsTurnedOff() async throws {
+        let paths = try temporaryPaths()
+        let original = Data("# Keep this comment\n\(modelKey)=\(nanbeige)\n".utf8)
+        try original.write(to: paths.envFile)
+        var config = makeStore(paths)
+        config.ollamaModel = qwen
+        config.didEditModel = true
+        do {
+            _ = try await AppState.runOnboardingSetup(
+                config: config, paths: paths, environment: [:], installed: true,
+                configurationReady: true, running: true, deferredDownload: false, qwenEnabled: true,
+                bootstrap: { XCTFail("Installed restart used bootstrap") }, unload: {},
+                load: { throw FixtureFailure.load }, waitForStability: {},
+                checkHealth: { XCTFail("Failed load"); return .unknown }
+            )
+            XCTFail("Expected simulated load failure")
+        } catch FixtureFailure.load {}
+        XCTAssertEqual(OnboardingStore.modelRestart(at: paths, enabled: false), .committed)
+
+        var events: [String] = []
+        config.refreshModelSelection(paths: paths, environment: [:], qwenEnabled: false)
+        let finished = try await AppState.runOnboardingSetup(
+            config: config, paths: paths, environment: [:], installed: true,
+            configurationReady: true, running: true, deferredDownload: false, qwenEnabled: false,
+            bootstrap: { XCTFail("Committed restart used bootstrap") },
+            unload: { events.append("unload") }, load: { events.append("load") },
+            waitForStability: { events.append("stability") },
+            checkHealth: { events.append("health"); return working }
+        )
+        XCTAssertTrue(finished)
+        XCTAssertEqual(events, ["unload", "load", "stability", "health"])
+        XCTAssertNil(OnboardingStore.modelRestart(at: paths, enabled: true))
+        XCTAssertEqual(try Data(contentsOf: paths.envFile), original + Data("\(modelKey)=\(qwen)\n".utf8))
+    }
+
+    @MainActor
+    func testFlagOffPersistsReceiptOnlyModelAndRestartsBeforeHealth() async throws {
+        let paths = try temporaryPaths()
+        let original = Data("# Preserve this comment\r\nHEARTH_LOG_LEVEL=DEBUG\r\n".utf8)
+        try original.write(to: paths.envFile)
+        try writeReceipt(model: nanbeige, paths: paths)
+        var config = makeStore(paths)
+        config.refreshModelSelection(paths: paths, environment: [:], qwenEnabled: false)
+        XCTAssertEqual(config.ollamaModel, nanbeige)
+        var events: [String] = []
+        let finished = try await AppState.runOnboardingSetup(
+            config: config, paths: paths, environment: [:], installed: true,
+            configurationReady: true, running: true, deferredDownload: false, qwenEnabled: false,
+            bootstrap: { XCTFail("Existing install used bootstrap") },
+            unload: { events.append("unload") }, load: { events.append("load") },
+            waitForStability: { events.append("stability") },
+            checkHealth: {
+                events.append("health")
+                XCTAssertEqual(EnvConfigStore.statusModel(at: paths, environment: [:]), self.nanbeige)
+                return working
+            }
+        )
+        XCTAssertTrue(finished)
+        XCTAssertEqual(events, ["unload", "load", "stability", "health"])
+        XCTAssertEqual(try Data(contentsOf: paths.envFile), original + Data("\(modelKey)=\(nanbeige)\n".utf8))
+    }
+
+    func testInstallerRollbackAtReplacementBoundaryIsPreservedBySharedLock() throws {
+        let paths = try temporaryPaths()
+        let original = Data("# Keep this comment\n\(modelKey)=\(nanbeige)\n".utf8)
+        try original.write(to: paths.envFile)
+        let rollback = Data("# Legacy installer rollback\n\(modelKey)=\(nanbeige)\n".utf8)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            try? OnboardingStore.replaceModel(self.qwen, at: paths) { data, url in
+                entered.signal()
+                release.wait()
+                try data.write(to: url, options: .atomic)
+            }
+            done.signal()
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        let installer = Process()
+        installer.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        installer.arguments = [
+            "-c",
+            "import fcntl, pathlib, sys\nlock = open(sys.argv[1] + '.lock', 'a'); fcntl.flock(lock, fcntl.LOCK_EX)\npathlib.Path(sys.argv[1]).write_bytes(sys.argv[2].encode())\n",
+            paths.envFile.path, String(decoding: rollback, as: UTF8.self),
+        ]
+        try installer.run()
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(installer.isRunning)
+        XCTAssertEqual(try Data(contentsOf: paths.envFile), original)
+        release.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        installer.waitUntilExit()
+        XCTAssertEqual(try Data(contentsOf: paths.envFile), rollback)
     }
 
     private func source(_ relative: String) throws -> String {
