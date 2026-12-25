@@ -2,7 +2,7 @@
 
 The bot token is read at runtime from the nb-test vault or ``~/.hearth/test-bot.env``
 and kept on the in-memory ``TelegramConfig`` only. This module never writes
-``~/.nanobot`` (nanobot's home is the hearth data dir) and never starts pairing
+``~/.nanobot`` (nanobot's home is the hearth data dir) and never starts nanobot pairing
 or the WebUI connect flow.
 
 Allow rules match ``hearth_daemon.config.Settings.telegram_chat_allowed``:
@@ -36,6 +36,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx
+from nanobot.bus.delivery import DeliveryRejectedError
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram import runtime as telegram_runtime
@@ -86,6 +87,7 @@ from hearth_nb.channels.telegram_commands import (
     build_telegram_help_reply,
     build_telegram_start_reply,
 )
+from hearth_nb.channels.telegram_pairing import CALLBACK_PREFIX, TelegramPairing, pairing_allows, private_user
 from hearth_nb.documents.classify import classify_document, fallback_filename, safe_display_name
 from hearth_nb.documents.draft import document_creation_enabled
 from hearth_nb.documents.files import make_download_dir, safe_file_key
@@ -294,6 +296,7 @@ _CALENDAR_CONFIRM_CHUNKS: contextvars.ContextVar[list[tuple[str, int | None, boo
     default=None,
 )
 _MEMORY_SUMMARY_IDS = contextvars.ContextVar("hearth_memory_summary_ids", default=None)
+_PROACTIVE_DELIVERY = contextvars.ContextVar("hearth_telegram_proactive_delivery", default=False)
 _MEETING_CHOICE_IDS: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
     "hearth_telegram_meeting_choice_ids", default=None,
 )
@@ -578,8 +581,9 @@ class HearthTelegramChannel(TelegramChannel):
     def __init__(self, config: TelegramConfig, bus: MessageBus, settings: HearthSettings) -> None:
         super().__init__(config, bus)
         self._settings = settings
-        self._allowed = tuple(settings.telegram_allowed_chat_ids)
-        self._unrestricted = bool(settings.telegram_allow_unrestricted)
+        self._configured_allowed = tuple(settings.telegram_allowed_chat_ids)
+        self._pairing = TelegramPairing(settings.data_dir) if os.environ.get("HEARTH_NB_TELEGRAM_PAIRING") == "1" else None
+        self._unrestricted = self._pairing is None and bool(settings.telegram_allow_unrestricted)
         self._background_preempted_updates: set[int] = set()
         self.send_progress = False
         self.send_tool_hints = False
@@ -588,7 +592,16 @@ class HearthTelegramChannel(TelegramChannel):
     def __repr__(self) -> str:
         return "HearthTelegramChannel(token=<redacted>, streaming=False)"
 
-    async def send(self, msg: OutboundMessage) -> None:
+    @property
+    def _allowed(self) -> tuple[int, ...]:
+        pairing = getattr(self, "_pairing", None)
+        return pairing.allowed_chat_ids() if pairing else self._configured_allowed
+
+    async def send(self, msg: OutboundMessage, *, proactive: bool = False) -> None:
+        if not pairing_allows(self, msg.chat_id):
+            if proactive:
+                raise DeliveryRejectedError("Telegram chat is disconnected")
+            return
         from hearth_nb.approval_prompt import telegram_outbound_is_literal_approval_confirm
         from hearth_nb.memory.bootstrap import Summary
         from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
@@ -626,6 +639,7 @@ class HearthTelegramChannel(TelegramChannel):
             )
         delivery_token = _SEND_CONFIRM_DELIVERY.set(delivery)
         summary_token = _MEMORY_SUMMARY_IDS.set(ids := [] if isinstance(msg.content, Summary) else None)
+        proactive_token = _PROACTIVE_DELIVERY.set(proactive)
         try:
             if delivery and delivery.sections:
                 for index, section in enumerate(delivery.sections):
@@ -635,6 +649,7 @@ class HearthTelegramChannel(TelegramChannel):
             if ids and type(ids[-1]) is int and ids[-1] > 0:
                 msg.content.review.message_id = str(ids[-1])
         finally:
+            _PROACTIVE_DELIVERY.reset(proactive_token)
             _MEMORY_SUMMARY_IDS.reset(summary_token)
             _LITERAL_SHORTCUT_CONFIRM.reset(token)
             _SEND_CONFIRM_DELIVERY.reset(delivery_token)
@@ -645,6 +660,8 @@ class HearthTelegramChannel(TelegramChannel):
         app = await self._wait_for_app()
         if app is None:
             raise RuntimeError("Telegram is unavailable for goal check-ins")
+        if not pairing_allows(self, chat_id):
+            raise BadRequest("Telegram chat is disconnected")
         try:
             await app.bot.send_message(chat_id=int(chat_id), text=body)
         except BadRequest:
@@ -657,6 +674,15 @@ class HearthTelegramChannel(TelegramChannel):
 
     async def _call_with_retry(self, fn, *args, **kwargs):
         """HEA-465: re-check the preview's approval before every send attempt."""
+        if "chat_id" in kwargs and getattr(self, "_pairing", None):
+            transport = fn
+
+            async def fn(*a, **kw):
+                if pairing_allows(self, kw["chat_id"]):
+                    return await transport(*a, **kw)
+                if _PROACTIVE_DELIVERY.get():
+                    raise DeliveryRejectedError("Telegram chat is disconnected")
+
         send_confirm = _SEND_CONFIRM_DELIVERY.get()
         preview_id = _PREVIEW_APPROVAL_ID.get()
         if send_confirm is not None and send_confirm.send_approval:
@@ -832,12 +858,24 @@ class HearthTelegramChannel(TelegramChannel):
     async def _send_pairing_code_if_private(self, *args: object, **kwargs: object) -> None:
         return
 
+    def _start_typing(self, chat_id: str) -> None:
+        if getattr(self, "_pairing", None) is None:
+            super()._start_typing(chat_id)
+
     async def stop(self) -> None:
         if preempted := getattr(self, "_background_preempted_updates", None):
             preempted.clear()
         await super().stop()
 
+    async def _teardown_app(self) -> None:
+        if self._pairing:
+            with contextlib.suppress(OSError):
+                self._pairing.clear_bot()
+        await super()._teardown_app()
+
     async def _start_app(self) -> None:
+        if self._pairing:
+            self._pairing.clear_bot()
         if self.config.mode != "webhook":
             await super()._start_app()
         else:
@@ -875,6 +913,8 @@ class HearthTelegramChannel(TelegramChannel):
             self._app.add_handler(MessageHandler(
                 filters.Regex(r"^/(?:search-my-files|forget-folder)(?:\s|$)"), self._on_message
             ))
+        if self._pairing and self._app is not None:
+            self._pairing.install(self._app)
 
     @prioritize_update
     async def _on_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -923,6 +963,8 @@ class HearthTelegramChannel(TelegramChannel):
         ):
             return
         label = str(query.data or "")
+        if label.startswith(CALLBACK_PREFIX):
+            return
         tapping_user = str(getattr(user, "id", None) or "")
         forwarded = _is_forwarded_message(message)
         if nb_confirm_buttons_enabled():
@@ -950,6 +992,8 @@ class HearthTelegramChannel(TelegramChannel):
                     if browser and matches_receipt:
                         proof = _TELEGRAM_CALLBACK_PROOF.set((str(chat_id), tapping_user, message_id, approval_id))
                 try:
+                    if not pairing_allows(self, chat_id):
+                        return
                     reply = gate.handle_approval_callback(
                         chat_id=str(chat_id), user_id=tapping_user, approved=approved, approval_id=approval_id,
                         message_id=message_id, telegram_forwarded=forwarded,
@@ -1221,9 +1265,7 @@ class HearthTelegramChannel(TelegramChannel):
             chat_id = getattr(chat, "id", None)
         if chat_id is None:
             return
-        if not telegram_chat_allowed(
-            int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
-        ):
+        if not self.is_allowed(str(chat_id)) or (getattr(self, "_pairing", None) and private_user(update) is None):
             logger.info("dropping telegram chat_id=%s", chat_id)
             return
         raw_text = getattr(message, "text", None) or ""
@@ -1654,12 +1696,12 @@ def build_telegram_channel(settings: HearthSettings, token: str) -> HearthTelegr
 
 
 def _goal_delivery_kwargs(channel: HearthTelegramChannel) -> dict[str, object]:
-    """Goal delivery wiring; empty (main-identical call) when goals are off."""
     from hearth_nb.flags import goals_enabled
 
-    if not goals_enabled():
-        return {}
-    return {"goal_delivery": lambda target, body: channel.send_goal_checkin(target, body)}
+    options: dict[str, object] = {"goal_delivery": channel.send_goal_checkin} if goals_enabled() else {}
+    if getattr(channel, "_pairing", None):
+        options["chat_allowed"] = channel.is_allowed
+    return options
 
 
 async def accept_telegram_update(channel: HearthTelegramChannel, update: object) -> None:
@@ -1703,6 +1745,8 @@ async def deliver_turn(
     priority = contextlib.AsyncExitStack()
     try:
         await priority.enter_async_context(foreground(getattr(settings, "data_dir", None)))
+        if not pairing_allows(channel, chat_id):
+            return
         await _deliver_turn_body(
             channel,
             settings,
@@ -1926,7 +1970,7 @@ async def _deliver_turn_body(
 
         async def _proactive_deliver(target_chat: str, body: str) -> None:
             await channel.send(
-                OutboundMessage(channel="telegram", chat_id=str(target_chat), content=body)
+                OutboundMessage(channel="telegram", chat_id=str(target_chat), content=body), proactive=True
             )
 
         await ensure_reminder_delivery(
@@ -2133,7 +2177,7 @@ async def run_telegram_bot() -> None:
 
     async def _telegram_deliver(chat_id: str, body: str) -> None:
         await channel.send(
-            OutboundMessage(channel="telegram", chat_id=str(chat_id), content=body)
+            OutboundMessage(channel="telegram", chat_id=str(chat_id), content=body), proactive=True
         )
 
     reminders = await ensure_reminder_delivery(

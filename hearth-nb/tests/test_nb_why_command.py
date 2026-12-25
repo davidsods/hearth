@@ -161,7 +161,7 @@ def test_hea111_number_only_turn_then_telegram_why(monkeypatch, tmp_path) -> Non
     monkeypatch.setattr(AgentLoopHandler, "handle", model)
     channel = object.__new__(HearthTelegramChannel)
     channel._settings = settings
-    channel._allowed = (111,)
+    channel._configured_allowed = (111,)
     channel._unrestricted = False
     message = SimpleNamespace(text="/why", reply_text=AsyncMock())
     update = SimpleNamespace(effective_message=message, effective_chat=SimpleNamespace(id=111))

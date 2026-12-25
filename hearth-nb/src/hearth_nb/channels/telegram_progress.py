@@ -16,6 +16,8 @@ import os
 import re
 from typing import Any
 
+from hearth_nb.channels.telegram_pairing import pairing_allows
+
 logger = logging.getLogger(__name__)
 
 HEARTH_NB_PROGRESS_ENABLED_ENV = "HEARTH_NB_PROGRESS_ENABLED"
@@ -89,7 +91,7 @@ class TelegramTurnProgress:
 
     def _bot(self) -> Any | None:
         app = getattr(self._channel, "_app", None)
-        if app is None:
+        if app is None or not pairing_allows(self._channel, self._chat_id):
             return None
         return getattr(app, "bot", None)
 

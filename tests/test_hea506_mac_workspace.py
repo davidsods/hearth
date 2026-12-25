@@ -114,6 +114,16 @@ def test_workspace_preserves_unreadable_v3_after_preview_cleanup(workspace_host,
 
 
 @requires_swift
+def test_telegram_link_preserves_native_first_launch_chats_and_checks(workspace_host, workspace_fixture):
+    _, binary, guards = workspace_host
+    fixture, history = workspace_fixture
+    subprocess.run(
+        [str(binary), "telegram-link", str(fixture), str(history), str(guards), sys.executable],
+        check=True, timeout=25,
+    )
+
+
+@requires_swift
 @pytest.mark.parametrize("workspace_flag", ["on", "off"])
 def test_first_launch_completion_hands_off_to_workspace(workspace_host, workspace_flag):
     _, binary, _ = workspace_host

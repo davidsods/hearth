@@ -177,6 +177,11 @@ def install_nb_mock_replay() -> None:
                 with TemporaryDirectory(dir=self.config.work_dir) as directory:
                     reply = run_index_clear_fixture(Path(directory), fixture)
                 return HearthEvalOutput(reply=reply)
+            if fixture := metadata.get("telegram_pairing_eval_fixture"):
+                from hearth_nb_dev.eval.telegram_pairing_fixture import run_pairing_fixture
+
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    return HearthEvalOutput(reply=await run_pairing_fixture(Path(directory), fixture, prompt))
             if fixture := metadata.get("follow_through_eval_fixture"):
                 from hearth_nb_dev.eval.follow_through_fixture import run_follow_through_fixture
 
@@ -306,7 +311,8 @@ def install_nb_engine_gap_overrides() -> None:
             config.engine == "nb"
             and config.test_model is not None
             and (meta.get("connection_scope_eval_fixture") or meta.get("index_clear_eval_fixture")
-                 or meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture") or (
+                 or meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture")
+                 or meta.get("telegram_pairing_eval_fixture") or (
                 meta.get("nb_recorded_reply") and meta.get("mock_reply") is not None
             ))
         ):

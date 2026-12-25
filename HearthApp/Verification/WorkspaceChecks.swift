@@ -31,6 +31,8 @@ private struct Fixture: Decodable {
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: config))
         let store = makeStore(fixture, arguments: arguments)
         switch arguments[0] {
+        case "telegram-link":
+            try await checkTelegramLink(store, fixture: fixture)
         case "seed":
             await seed(store, fixture: fixture)
             checkPalette()
@@ -45,6 +47,59 @@ private struct Fixture: Decodable {
         default:
             fatalError("Unknown check")
         }
+    }
+
+    @MainActor private static func checkTelegramLink(_ store: WorkspaceChats, fixture: Fixture) async throws {
+        let suite = "hearth-telegram-check-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let flow = FirstLaunchFlow(defaults: defaults)
+        await flow.prepare { _ in .ready("synthetic:model") }
+        flow.showConnections()
+        await flow.checkConnections { _, request in
+            precondition(!request)
+            return .pending
+        }
+        flow.finish { defaults.set(true, forKey: OnboardingStore.completedKey) }
+        let scopes = ConnectionScopes()
+        try scopes.save(in: store.support)
+        let scopeFile = ConnectionScopes.file(in: store.support)
+        let initialScopes = try Data(contentsOf: scopeFile)
+        let paths = HearthPaths(support: store.support)
+        let env = Data("HEARTH_OLLAMA_MODEL=synthetic:model\n".utf8)
+        try env.write(to: paths.envFile)
+        precondition(!TelegramConnection.enabled(in: store.support))
+        let link = TelegramLinkStore(support: store.support)
+        precondition(link.state == nil && flow.stage == .chat)
+        await seed(store, fixture: fixture)
+        let nativeChats = URL(fileURLWithPath: store.support.path).appendingPathComponent("workspace-chats")
+        let history = try store.chats.map { try Data(contentsOf: FirstLocalChatHistory.file(in: $0.id)) }
+
+        let bot = paths.dataDirectory.appendingPathComponent("telegram-link-bot.json")
+        try Data(#"{"botId":991111,"username":"synthetic_hearth_bot"}"#.utf8).write(to: bot)
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        try link.begin(target: " @Fixture_Owner ", now: now)
+        guard let pending = link.state, pending.target == "@fixture_owner" else { fatalError("Expected a pending link") }
+        let receiptURL = paths.dataDirectory.appendingPathComponent("telegram-link-receipt.json")
+        let receipt = TelegramLinkStore.Receipt(botId: pending.botId, requestId: pending.requestId, chatId: 711001)
+        precondition(link.verifiedChat(in: pending, now: now) == nil)
+        try JSONEncoder().encode(receipt).write(to: receiptURL)
+        do {
+            try link.approve(requestId: pending.requestId, now: now.addingTimeInterval(300))
+            fatalError("An expired request must be refused")
+        } catch { }
+        try link.approve(requestId: pending.requestId, now: now)
+        precondition(link.state?.chatId == receipt.chatId)
+        try link.disconnect()
+        precondition(link.state == nil && !FileManager.default.fileExists(atPath: receiptURL.path))
+
+        let finalScopes = try Data(contentsOf: scopeFile)
+        let finalEnv = try Data(contentsOf: paths.envFile)
+        let finalHistory = try store.chats.map { try Data(contentsOf: FirstLocalChatHistory.file(in: $0.id)) }
+        let directories = try FileManager.default.contentsOfDirectory(atPath: nativeChats.path)
+        precondition(initialScopes == finalScopes && env == finalEnv && finalHistory == history)
+        precondition(directories.count == fixture.messages.count)
+        precondition(defaults.bool(forKey: OnboardingStore.completedKey) && flow.stage == .chat && flow.outcomes.isEmpty)
     }
 
     @MainActor private static func checkIndexClear(_ support: URL, sandboxAvailable: Bool) async throws {
@@ -176,9 +231,11 @@ private struct Fixture: Decodable {
 // The bundle entry point uses the actual workspace view with isolated app support and reply.
 struct WorkspaceTestHost: App {
     @State private var store: WorkspaceChats
+    @State private var ready: Bool
 
     init() {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        _ready = State(initialValue: !arguments.dropFirst(5).contains("synthetic-first-launch"))
         let data = try! Data(contentsOf: URL(fileURLWithPath: arguments[1]))
         let fixture = try! JSONDecoder().decode(Fixture.self, from: data)
         _store = State(initialValue: makeStore(fixture, arguments: arguments))
@@ -186,9 +243,26 @@ struct WorkspaceTestHost: App {
 
     var body: some Scene {
         Window("Workspace Fixture", id: "fixture") {
-            MacWorkspace(store: store) { _, request in
-                precondition(!request)
-                return .pending
+            if ready {
+                MacWorkspace(store: store) { _, request in
+                    precondition(!request)
+                    return .pending
+                }
+            } else {
+                ProgressView().task {
+                    let suite = "hearth-workspace-ui-\(UUID())"
+                    let defaults = UserDefaults(suiteName: suite)!
+                    defer { defaults.removePersistentDomain(forName: suite) }
+                    let flow = FirstLaunchFlow(defaults: defaults)
+                    await flow.prepare { _ in .ready("synthetic:model") }
+                    flow.showConnections()
+                    await flow.checkConnections { _, request in
+                        precondition(!request)
+                        return .pending
+                    }
+                    flow.finish()
+                    ready = flow.stage == .chat
+                }
             }
         }
         .defaultSize(width: 920, height: 640)

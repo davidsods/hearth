@@ -535,21 +535,23 @@ async def ensure_reminder_delivery(
     deliver: Callable[[str, str], Awaitable[None]],
     *,
     goal_delivery: Callable[[str, str], Awaitable[None]] | None = None,
+    chat_allowed: Callable[[str], bool] | None = None,
 ) -> ReminderService | None:
     """Attach Telegram (or test) delivery and start cron for pending rows."""
     from hearth_nb.quiet_hours import ensure_quiet_gate
 
-    quiet = ensure_quiet_gate(settings, deliver)  # HEA-493; None when its flag is off
+    quiet = ensure_quiet_gate(settings, deliver, chat_allowed=chat_allowed)
     proactive = quiet.wrap(deliver) if quiet else deliver
     await follow_through.start_delivery(settings, goal_delivery)
     if goals_enabled():
         from hearth_nb.channels.telegram import telegram_chat_allowed
 
         async def deliver_goal(chat_id: str, body: str) -> None:
-            if not telegram_chat_allowed(
+            allowed = chat_allowed(chat_id) if chat_allowed else telegram_chat_allowed(
                 int(chat_id), allowed=settings.telegram_allowed_chat_ids,
                 unrestricted=settings.telegram_allow_unrestricted,
-            ):
+            )
+            if not allowed:
                 raise PermissionError("Goal check-in chat is unavailable")
             send = goal_delivery or deliver
             await (quiet.wrap(send) if quiet else send)(chat_id, body)
@@ -563,7 +565,7 @@ async def ensure_reminder_delivery(
     await ensure_watch_delivery(settings, proactive)  # HEA-88; no-op when its flag is off
     from hearth_nb.scheduled_tasks.service import ensure_scheduled_task_delivery
 
-    await ensure_scheduled_task_delivery(settings, proactive)  # HEA-336; no-op when flag off
+    await ensure_scheduled_task_delivery(settings, proactive, chat_allowed=chat_allowed)
     from hearth_nb.package_tracking import start_package_watch  # HEA-100, even with reminders off
 
     start_package_watch(settings, proactive)

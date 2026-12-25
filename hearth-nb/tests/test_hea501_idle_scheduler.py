@@ -638,7 +638,7 @@ def test_partial_channel_passes_background_control_text_through(monkeypatch, has
     channel = object.__new__(HearthTelegramChannel)
     if has_settings:
         channel._settings = SimpleNamespace()
-    channel._allowed = (11,)
+    channel._configured_allowed = (11,)
     channel._unrestricted = False
     channel._running = False
     channel._handle_message = AsyncMock()
