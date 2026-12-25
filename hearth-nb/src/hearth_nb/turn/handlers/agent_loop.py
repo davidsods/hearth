@@ -23,6 +23,8 @@ from hearth_nb.prompts.loader import (
     estimate_turn_prompt_tokens,
     log_turn_system_prompt,
 )
+from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+from hearth_nb.scheduled_tasks.read_first import ReadFirstRunner
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.tools.registry import offered_tool_names
 from hearth_nb.turn.completion import cleanup_agent_loop_turn
@@ -170,6 +172,8 @@ class AgentLoopHandler:
             runner = (
                 runner_type() if web_query is None else ExplicitWebSearchRunner(web_query, state)
             )
+            if web_query is None and scheduled_run_active():
+                runner = ReadFirstRunner(ctx.user_text, state)
             result = await runner.run(spec)
             if ctx.doc_view is not None and result.final_content:
                 from hearth_nb.documents.grounding import (
