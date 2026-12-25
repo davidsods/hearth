@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hearth_nb import nudge_sources, research_ollama
+from hearth_nb import nudge_sources, opportunities, research_ollama
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import default_user_timezone, get_reminder_service, nb_reminders_enabled, resolve_due_time
@@ -58,12 +58,17 @@ def enabled() -> bool:
     return flag_env_value(FLAG)
 
 
+def running() -> bool:
+    """Suggestions from ``opportunities`` are sent and answered here too, with or without nudges."""
+    return enabled() or opportunities.enabled()
+
+
 def _now() -> datetime:
     return datetime.fromtimestamp(clock(), ZoneInfo(default_user_timezone()))
 
 
 class NudgeStore:
-    """status: open (not said yet), sent, or done (answered or ignored). ``waiting`` is its number in the last message."""
+    """status: idea (kept by ``opportunities``), open (not said yet), sent, or done (answered or ignored). ``waiting`` is its number in the last message."""
 
     def __init__(self, data_dir: Path) -> None:
         self._db = get_hearth_db(data_dir)
@@ -129,6 +134,8 @@ class NudgeStore:
 
 def _reminder(item: dict, now: datetime) -> datetime | None:
     """When a reminder for this item would still help: the day before a renewal, the day itself, or tomorrow."""
+    if item["kind"] in opportunities.KINDS:
+        return opportunities.remind_at(item, now)
     tomorrow = (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
     if item["kind"] in {"reply", "promise"}:
         return tomorrow
@@ -153,6 +160,8 @@ def _step(item: dict, now: datetime) -> str:
 
 def _line(item: dict, now: datetime) -> str:
     data = json.loads(item["data"])
+    if item["kind"] in opportunities.KINDS:
+        return data["line"]
     if item["kind"] == "reply":
         sender = data["sender"].split("<")[0].strip(' "') or "Someone"
         return f"{sender} is still waiting for your answer to \"{data['subject']}\"."
@@ -165,6 +174,8 @@ def _line(item: dict, now: datetime) -> str:
 
 
 def _offer(item: dict, now: datetime) -> str:
+    if item["kind"] in opportunities.KINDS:
+        return opportunities.offer(item, now)
     step = _step(item, now)
     if step == "draft":
         return f"Want me to draft {'the return request' if item['kind'] == 'return' else 'a reply'}? Nothing is sent."
@@ -215,13 +226,16 @@ class NudgeService:
 
     async def tick(self) -> None:
         now = _now()
-        if now.timestamp() >= self._scan_due and not self.store.rows("SELECT 1 FROM nudges_off WHERE chat_id=?", (self.chat,)):
+        if enabled() and now.timestamp() >= self._scan_due and not self.store.rows("SELECT 1 FROM nudges_off WHERE chat_id=?", (self.chat,)):
             self._scan_due = now.timestamp() + _SCAN_S
             self.store.update(self.chat, *await nudge_sources.gather(self._settings, self.store, self.chat, now), now.timestamp())
         if now.hour not in _DAYTIME or self._held(now):
             return
         briefing = self._next_briefing(now)
-        items = [i for i in self.store.due(self.chat, now.timestamp()) if i["snoozed"] or briefing is None or briefing >= i["until_s"]]
+        items = [i for i in self.store.due(self.chat, now.timestamp())
+                 if (enabled() or i["kind"] in opportunities.KINDS) and (i["snoozed"] or briefing is None or briefing >= i["until_s"])]
+        if not items and opportunities.enabled():
+            items = opportunities.ready(self._settings.data_dir, self.chat, now)
         if not items:
             return
         self.store.mark_sent(self.chat, items, now.timestamp())  # first, so a crash can lose a nudge but never repeats it
@@ -229,7 +243,7 @@ class NudgeService:
             await self._deliver(self.chat, message(items, now))
         except Exception:
             for item in items:
-                self.store.write("UPDATE nudges SET status='open', waiting=0 WHERE chat_id=? AND key=?", (self.chat, item["key"]))
+                self.store.write("UPDATE nudges SET status=?, waiting=0, sent_s=0 WHERE chat_id=? AND key=?", (item["status"], self.chat, item["key"]))
             raise
 
     def _held(self, now: datetime) -> bool:
@@ -259,7 +273,7 @@ _SERVICE: NudgeService | None = None
 def ensure_nudges(settings: Any, deliver: Deliver) -> None:
     """Start the checks for the owner's private chat. No-op when the flag is off; never raises."""
     global _SERVICE
-    if not enabled() or _SERVICE is not None:
+    if not running() or _SERVICE is not None:
         return
     from hearth_nb.traces_cli import telegram_owner_chat_id
 
@@ -291,16 +305,18 @@ def stop_nudges() -> None:
 def turn_should_run(ctx: Any) -> bool:
     from hearth_nb.memory.bootstrap import private_owner_turn
 
-    if not enabled() or not private_owner_turn(ctx):
+    if not running() or not private_owner_turn(ctx):
         return False
     text = ctx.user_text or ""
-    return bool(_OFF.fullmatch(text) or _ON.fullmatch(text) or NudgeStore(ctx.settings.data_dir).waiting(str(ctx.chat_id), clock()))
+    return bool(opportunities.asked(text) or _OFF.fullmatch(text) or _ON.fullmatch(text) or NudgeStore(ctx.settings.data_dir).waiting(str(ctx.chat_id), clock()))
 
 
 async def handle_turn(ctx: Any) -> str | None:
     store, chat, now, text = NudgeStore(ctx.settings.data_dir), str(ctx.chat_id), _now(), " ".join((ctx.user_text or "").split())
     items = store.waiting(chat, now.timestamp())
     store.forget_question(chat)  # anything but an answer ends the question for good
+    if opportunities.asked(text):
+        return opportunities.answer(ctx.settings.data_dir, chat, text, now)
     if _OFF.fullmatch(text):
         store.write("INSERT OR IGNORE INTO nudges_off VALUES (?)", (chat,))
         return "OK. I won't bring up deadlines and loose ends any more. Say \"nudge me again\" if you change your mind."
@@ -332,6 +348,9 @@ async def handle_turn(ctx: Any) -> str | None:
         store.finish(item)
         return reply
     store.finish(item)
+    if item["kind"] in opportunities.KINDS:
+        opportunities.dismiss(ctx.settings.data_dir, chat, item["kind"])
+        return "OK. I won't suggest that kind of thing again."
     return "OK. I won't bring that up again."
 
 
@@ -368,6 +387,8 @@ async def _do(ctx: Any, item: dict, now: datetime) -> str:
     from hearth_nb.mail import needs_reply, order_drafts
     from hearth_nb.mail.drafts import draft_for_message
 
+    if item["kind"] in opportunities.KINDS and (reply := await opportunities.do(ctx, item, now)) is not None:
+        return reply
     data, step = json.loads(item["data"]), _step(item, now)
     if step == "draft" and item["kind"] == "return":
         return await to_thread_with_context(order_drafts.handle_order_draft, order_drafts.OrderDraftRequest("return", data["order_id"].upper()), tools=[])
