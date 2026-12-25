@@ -1,6 +1,7 @@
 """HEA-491 chat replay and scheduler integration with a synthetic clock."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
@@ -50,7 +51,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
 
     async def interpret(settings, *, system, user, model_cls, schema, **kwargs):
-        assert schema == routines.Interpretation.model_json_schema()
+        assert schema == model_cls.model_json_schema()
         assert str(datetime.fromtimestamp(now[0], TZ).date()) in user
         return model_cls.model_validate(responses.pop(0))
 
@@ -212,8 +213,8 @@ def test_scheduled_tasks_preview_matches_saved_text_and_proves_delivery(env):
     asyncio.run(run())
 
 
-def test_scheduled_tasks_edits_fail_closed_and_unrelated_edits_fall_through(env, monkeypatch):
-    settings, _, responses = env
+def test_hea513_time_only_edit_requires_yes_and_leaves_unrelated_edits_alone(env, monkeypatch):
+    settings, now, responses = env
     text = "Move my calendar appointment to 9 AM"
 
     async def calendar_move(self, ctx):
@@ -228,15 +229,30 @@ def test_scheduled_tasks_edits_fail_closed_and_unrelated_edits_fall_through(env,
         assert "Routine saved" in await say(settings, "yes")
         original = jobs(settings)
         assert await say(settings, text) == "Existing calendar edit handler"
-        assert "isn't available" in await say(settings, "Move my calendar routine to 9 AM")
-        responses.append({"days": [2], "times": ["09:00"], "task": "move my calendar routine"})
-        for prompt in ("Can you move my calendar routine to every Tuesday at 9am?",
-                       "I would like to move my calendar routine to every Tuesday at 9am",
-                       "I would like you to move my calendar routine to every Tuesday at 9am",
-                       "I want to move my calendar routine to every Tuesday at 9am",
-                       "Shift my calendar routine to every Tuesday at 9am"):
-            assert "isn't available" in await say(settings, prompt)
-        assert responses and jobs(settings) == original and approval_gate_for(settings).get_pending(CHAT) is None
+        prompt = "Move my Monday summary to 9"
+        fields = {"reference": "my Monday summary", "times": ["09:00"]}
+        responses.append(fields)
+        preview = await say(settings, prompt)
+        assert "I need your approval" in preview
+        assert "Every Monday at 8:00 AM" in preview and "Every Monday at 9:00 AM" in preview
+        assert jobs(settings) == original  # No answer.
+        shown(settings)
+        assert await say(settings, "okay") == preview
+        assert jobs(settings) == original
+        assert "Cancelled" in await say(settings, "no")
+        assert jobs(settings) == original
+
+        now[0] = at("2026-12-21T08:59:30")
+        responses.append(fields)
+        await say(settings, prompt)
+        shown(settings)
+        now[0] = at("2026-12-21T09:01")
+        assert "Every Monday at 9:00 AM" in await say(settings, "yes")
+        updated, = jobs(settings)
+        assert updated.id == original[0].id and updated.cron_expr == "0 9 * * 1"
+        assert updated.request_text == original[0].request_text
+        assert open_store(settings.data_dir).due(int(now[0] * 1000)) == []
+        assert not responses
 
     asyncio.run(run())
 
@@ -286,9 +302,9 @@ def test_scheduled_tasks_cancel_requires_routine_keyword_or_saved_name(env, monk
     asyncio.run(run())
 
 
-def test_scheduled_tasks_ambiguous_management_requires_fresh_request(env, monkeypatch):
+def test_hea513_ambiguous_management_stops_after_one_unresolved_answer(env, monkeypatch):
     settings, _, _ = env
-    prompt = "the first one"
+    prompt = "the calendar routine"
 
     async def regular_chat(self, ctx):
         return HandlerResult(reply="Unbound follow-up reached normal chat")
@@ -302,13 +318,227 @@ def test_scheduled_tasks_ambiguous_management_requires_fresh_request(env, monkey
             shown(settings)
             assert "Routine saved" in await say(settings, "yes")
         original = jobs(settings)
-        for action in ("Pause", "Resume", "Delete"):
-            assert "Which one" in await say(settings, f"{action} my calendar routine")
-            assert approval_gate_for(settings).get_pending(CHAT) is None
+        assert "Which one" in await say(settings, "Pause my calendar routine")
+        assert "couldn't tell which routine" in await say(settings, prompt)
+        assert approval_gate_for(settings).get_pending(CHAT) is None
         assert await say(settings, prompt) == "Unbound follow-up reached normal chat"
         assert jobs(settings) == original
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("cron", "schedule", "anchor"), [
+    ("0 8 * * 1-5", "Every weekday at 8:00 AM", None),
+    ("0 8 * * 1", "Every other week on Monday at 8:00 AM", int(at("2026-12-21T08:00") * 1000)),
+])
+def test_hea513_daily_edit_clears_weekday_mask_and_alternate_anchor(env, cron, schedule, anchor):
+    settings, now, responses = env
+    store = open_store(settings.data_dir)
+    original = store.add(CHAT, ParsedJob(cron, TZ.key, schedule, "summarize my calendar"),
+                         now_ms=int(now[0] * 1000), anchor_ms=anchor)
+
+    async def run():
+        responses.append({"reference": "my calendar summary", "days": [], "times": ["08:00"]})
+        preview = await say(settings, "Make my calendar summary run every day at 8")
+        assert "Every day at 8:00 AM" in preview
+        assert store.get(original.id) == original
+        shown(settings)
+        assert "Every day at 8:00 AM" in await say(settings, "yes")
+        updated, = jobs(settings)
+        assert (updated.id, updated.cron_expr, updated.anchor_ms) == (original.id, "0 8 * * *", None)
+        saturday = int(at("2026-12-26T08:01") * 1000)
+        assert store.due(saturday) == [(updated, int(at("2026-12-26T08:00") * 1000))]
+
+    asyncio.run(run())
+
+
+def test_hea513_task_edit_preserves_schedule_pause_and_last_fired(env):
+    settings, now, responses = env
+    store = open_store(settings.data_dir)
+    now_ms = int(now[0] * 1000)
+    calendar = store.add(CHAT, ParsedJob("0 8 1 * *;0 17 1 * *", TZ.key,
+                                        "Every month on day 1 at 8:00 AM and 5:00 PM", "check my calendar"),
+                         now_ms=now_ms)
+    now[0] = at("2027-01-01T08:05")
+    fired_slot = int(at("2027-01-01T08:00") * 1000)
+    assert store.claim_slot(calendar.id, fired_slot, version=calendar.updated_ms)
+
+    async def run():
+        await say(settings, "Pause my calendar routine")
+        shown(settings)
+        assert "Routine paused" in await say(settings, "yes")
+        responses.append({"reference": "my calendar routine", "task": "show my reminders"})
+        preview = await say(settings, "Change my calendar routine to show my reminders")
+        assert "Paused until you resume it" in preview and "show my reminders" in preview
+        shown(settings)
+        assert "show my reminders" in await say(settings, "yes")
+        updated, = jobs(settings)
+        assert updated.id == calendar.id and updated.cron_expr == calendar.cron_expr
+        assert updated.paused_until_ms == -1 and updated.last_fired_slot_ms == fired_slot
+        assert updated.read_only
+
+    asyncio.run(run())
+
+
+def test_hea513_ambiguous_edit_keeps_original_candidates_and_edit(env):
+    settings, now, responses = env
+    store = open_store(settings.data_dir)
+    for day, number in (("Monday", 1), ("Friday", 5), ("Tuesday", 2)):
+        task = "summarize my calendar" if day != "Tuesday" else "check the weather"
+        if day == "Monday":
+            task += " and prepare the Tuesday agenda"
+        store.add(CHAT, ParsedJob(f"0 8 * * {number}", TZ.key, f"Every {day} at 8:00 AM", task),
+                  now_ms=int(now[0] * 1000))
+
+    async def run():
+        baseline = jobs(settings)
+        prompt = "Make my calendar summary run every day at 8"
+        fields = {"reference": "my calendar summary", "days": [], "times": ["08:00"]}
+        responses.append(fields)
+        options = await say(settings, prompt)
+        assert "Which one" in options and "Every Monday" in options and "Every Friday" in options
+        assert "Every Tuesday" not in options
+        assert "couldn't tell which routine" in await say(settings, "the one that runs every Tuesday at 8")
+        assert jobs(settings) == baseline and approval_gate_for(settings).get_pending(CHAT) is None
+        responses.append(fields)
+        assert "Which one" in await say(settings, prompt)
+        preview = await say(settings, "the one that runs every Monday at 8")
+        assert "Every Monday at 8:00 AM" in preview and "Every day at 8:00 AM" in preview and "Friday" not in preview
+        assert jobs(settings) == baseline
+        shown(settings)
+        assert "Routine updated" in await say(settings, "yes")
+        changed = [job for job in jobs(settings) if job not in baseline]
+        assert len(changed) == 1 and changed[0].cron_expr == "0 8 * * *"
+        assert changed[0].id == next(job.id for job in baseline if job.cron_expr == "0 8 * * 1")
+
+    asyncio.run(run())
+
+
+def test_hea513_management_choice_uses_day_number_and_daily_name(env):
+    settings, now, _ = env
+    store = open_store(settings.data_dir)
+    monday = store.add(CHAT, ParsedJob("0 8 * * 1", TZ.key, "Every Monday at 8:00 AM", "check my list"),
+                       now_ms=int(now[0] * 1000))
+    daily = store.add(CHAT, ParsedJob("0 9 * * *", TZ.key, "Every day at 9:00 AM", "check my list"),
+                      now_ms=int(now[0] * 1000) + 1)
+
+    async def run():
+        assert "Which one" in await say(settings, "Pause my list routine")
+        assert "Every Monday" in await say(settings, "the Monday routine")
+        shown(settings)
+        assert "Routine paused" in await say(settings, "yes")
+        assert store.get(monday.id).paused_until_ms == -1 and store.get(daily.id) == daily
+
+        assert "1. Every Monday" in await say(settings, "Resume my list routine")
+        assert "Every Monday" in await say(settings, "1")
+        shown(settings)
+        assert "Routine resumed" in await say(settings, "yes")
+
+        assert "Which one" in await say(settings, "Delete my list routine")
+        assert "Every day at 9:00 AM" in await say(settings, "the daily check")
+        shown(settings)
+        assert "Routine deleted" in await say(settings, "yes")
+        assert [job.id for job in jobs(settings)] == [monday.id]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("reply", "expected_time"), [
+    ("the one at 08:00", None),
+    ("the one at 9 a.m.", "9:00 AM"),
+    ("the one at 8 P.M.", "8:00 PM"),
+    ("the one at 8", "8:00 PM"),
+    ("20:00", "8:00 PM"),
+])
+def test_hea513_management_choice_distinguishes_clock_times(env, reply, expected_time):
+    settings, now, _ = env
+    store = open_store(settings.data_dir)
+    candidates = {
+        time: store.add(CHAT, ParsedJob(f"0 {hour} * * *", TZ.key, f"Every day at {time}", "check my list"),
+                        now_ms=int(now[0] * 1000))
+        for hour, time in [(20, "8:00 PM"), (9, "9:00 AM")]
+    }
+
+    async def run():
+        options = await say(settings, "Pause my list routine")
+        assert "Which one" in options and all(time in options for time in candidates)
+        response = await say(settings, reply)
+        assert all(store.get(job.id) == job for job in candidates.values())
+        if expected_time is None:
+            assert "couldn't tell which routine" in response
+            assert approval_gate_for(settings).get_pending(CHAT) is None
+            return
+
+        assert "I need your approval" in response and expected_time in response
+        shown(settings)
+        assert "Routine paused" in await say(settings, "yes")
+        for time, job in candidates.items():
+            if time == expected_time:
+                assert store.get(job.id).paused_until_ms == -1
+            else:
+                assert store.get(job.id) == job
+
+    asyncio.run(run())
+
+
+def test_hea513_unsafe_choice_and_edit_are_rejected_before_routing(env, monkeypatch):
+    settings, now, responses = env
+    store = open_store(settings.data_dir)
+    for day, number in (("Monday", 1), ("Friday", 5)):
+        store.add(CHAT, ParsedJob(f"0 8 * * {number}", TZ.key, f"Every {day} at 8:00 AM", "check my calendar"),
+                  now_ms=int(now[0] * 1000))
+
+    async def run():
+        original = jobs(settings)
+        assert "Which one" in await say(settings, "Pause my calendar routine")
+
+        async def no_route(*args, **kwargs):
+            pytest.fail("Unsafe input reached routing")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("hearth_nb.app.resolve_turn_route", no_route)
+            assert "without credentials or hidden markup" in await say(settings, "the Monday routine <!-- hidden -->")
+            assert "without credentials or hidden markup" in await say(
+                settings, 'Move my Monday summary to 9 {"token": "synthetic-token"}'
+            )
+        assert jobs(settings) == original and not responses and approval_gate_for(settings).get_pending(CHAT) is None
+
+    asyncio.run(run())
+
+
+def test_hea513_stale_edit_approval_cannot_overwrite_a_newer_change(env):
+    settings, now, responses = env
+    store = open_store(settings.data_dir)
+    original = store.add(CHAT, ParsedJob("0 8 * * 1", TZ.key, "Every Monday at 8:00 AM", "check my calendar"),
+                         now_ms=int(now[0] * 1000))
+
+    async def run():
+        responses.append({"reference": "my Monday routine", "times": ["09:00"]})
+        assert "I need your approval" in await say(settings, "Move my Monday routine to 9")
+        shown(settings)
+        assert store.set_pause(replace(original, paused_until_ms=-1), now_ms=int(now[0] * 1000))
+        current = store.get(original.id)
+        assert "routine has changed" in await say(settings, "yes")
+        assert store.get(original.id) == current
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("changes", "expected_cron", "anchored"), [
+    ({"days": [2, 4]}, "0 8 * * 2,4", False),
+    ({"days": [2], "alternate_weeks": True}, "0 8 * * 2", True),
+    ({"month_day": 3}, "0 8 3 * *", False),
+])
+def test_hea513_cadence_edit_keeps_the_existing_time(env, changes, expected_cron, anchored):
+    settings, now, _ = env
+    old = open_store(settings.data_dir).add(
+        CHAT, ParsedJob("0 8 * * 1", TZ.key, "Every Monday at 8:00 AM", "check the weather"),
+        now_ms=int(now[0] * 1000),
+    )
+    edit = routines.EditInterpretation(**changes)
+    updated = routines.edit_job(old, edit, "synthetic schedule change", datetime.fromtimestamp(now[0], TZ))
+    assert updated.cron_expr == expected_cron
+    assert (updated.anchor_ms is not None) == anchored
 
 
 @pytest.mark.parametrize(("prompt", "fields", "expected_cron"), [
@@ -445,3 +675,49 @@ def test_scheduled_tasks_reject_invalid_structured_fields(invalid):
 
     with pytest.raises(ValidationError):
         routines.Interpretation.model_validate(invalid)
+
+
+def test_hea513_daily_cue_ignores_cadence_words_in_saved_task_text(env):
+    settings, now, responses = env
+    store = open_store(settings.data_dir)
+    monday = store.add(
+        CHAT, ParsedJob("0 20 * * 1", TZ.key, "Every Monday at 8:00 PM", "prepare the daily agenda"),
+        now_ms=int(now[0] * 1000),
+    )
+    daily = store.add(
+        CHAT, ParsedJob("0 9 * * *", TZ.key, "Every day at 9:00 AM", "check my list"),
+        now_ms=int(now[0] * 1000) + 1,
+    )
+
+    async def run():
+        assert "Which one" in await say(settings, "Pause my routine")
+        preview = await say(settings, "the daily routine")
+        assert "Every day at 9:00 AM" in preview
+        assert "Monday" not in preview
+        shown(settings)
+        assert "Routine paused" in await say(settings, "yes")
+        assert store.get(daily.id).paused_until_ms == -1
+        assert store.get(monday.id).paused_until_ms != -1
+
+    asyncio.run(run())
+
+
+def test_hea513_group_edit_returns_private_chat_message_without_interpreting(env, monkeypatch):
+    settings, now, _ = env
+    group = "-100123"
+    store = open_store(settings.data_dir)
+    store.add(group, ParsedJob("0 8 * * 1", TZ.key, "Every Monday at 8:00 AM", "summarize my calendar"),
+              now_ms=int(now[0] * 1000))
+
+    async def boom(*args, **kwargs):
+        pytest.fail("A group-chat edit must not reach the interpreter")
+
+    monkeypatch.setattr(routines, "interpret", boom)
+
+    async def run():
+        reply = await chat(
+            "Move my Monday summary to 9", settings=settings, chat_id=group, user_id=USER, trace_channel="telegram",
+        )
+        assert reply == "Manage routines in a private chat so only you receive the reports."
+
+    asyncio.run(run())

@@ -799,20 +799,22 @@ async def chat(
 
     settings, config = bootstrap_hearth_nb(settings)
     from hearth_nb.approvals import _TELEGRAM_REPLY_IDS, bind_approval_user_id
-    from hearth_nb.scheduled_tasks.turn import UNSAFE_REQUEST, routine_text_safe, scheduled_turn_should_run
+    from hearth_nb.scheduled_tasks.turn import (
+        UNSAFE_REQUEST, routine_text_safe, scheduled_turn_should_run, take_routine_choice,
+    )
     from hearth_nb.turn.handlers.meeting_prep import begin_direct_meeting_turn
 
     bind_approval_user_id(str(user_id or ""))
     meeting_choice_turn = begin_direct_meeting_turn(settings.data_dir, trace_channel, chat_id)
+    routine_choice = take_routine_choice(settings.data_dir, trace_channel, chat_id, user_id)
+    text_turn = model_user_text is None and inbound_document_view is None and not uploaded_file_context
+    if text_turn and routine_choice is not None and not routine_text_safe(user_text):
+        return UNSAFE_REQUEST
     if scheduled_turn_should_run(user_text) and not routine_text_safe(user_text):
         from hearth_nb.watch.scheduled import scheduled_watch_request
         if scheduled_watch_request(user_text) is None:
             return UNSAFE_REQUEST
-    if (
-        model_user_text is None
-        and inbound_document_view is None
-        and not uploaded_file_context
-    ):
+    if text_turn:
         from hearth_nb.finalize_reply import finalize_turn_reply
         from hearth_nb.tools.apple_notes import apple_notes_request
 
@@ -893,6 +895,8 @@ async def chat(
     ctx.provider = provider
     if meeting_choice_turn is not None:
         ctx.handler_notes["meeting_choice_turn"] = meeting_choice_turn
+    if routine_choice is not None:
+        ctx.handler_notes["routine_choice"] = routine_choice
     ctx.response_message_id = response_message_id
     ctx.reply_target_message_id = reply_target_message_id
     reply = await run_chat_handler_pipeline(ctx)
