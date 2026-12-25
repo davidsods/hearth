@@ -285,7 +285,11 @@ class _BrowserActionTool(Tool):
                         local_args = {**args, "value": value}
                     if await session.perform_local_action(self.kind, local_args, snapshot):
                         scope.note_local_action(key)
-                        return ToolResult(f"{scope.completed_actions[-1]}. No form was submitted.")
+                        state = ""
+                        if self.kind == "click" and hasattr(session, "visible_control_state"):
+                            with suppress(Exception):
+                                state = await session.visible_control_state(target)
+                        return ToolResult(f"{scope.completed_actions[-1]}. No form was submitted.{state}")
             scope.failure = "I could not verify the requested browser edit. Reopen the page and inspect its current controls."
             return ToolResult.error(f"TOOL_ERROR: {scope.failure}")
         if element is None or gate is None:

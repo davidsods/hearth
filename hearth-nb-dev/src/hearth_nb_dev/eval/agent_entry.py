@@ -602,6 +602,7 @@ def _turn_for_prompt(
         return None
     # The trace redacts recipient addresses. Match the stored representation
     # only in this draft fixture's chat, without changing the prompt sent to chat().
+    newest_in_turn = True
     if draft_chat_id is not None:
         expected_ref = chat_ref(draft_chat_id if ":" in draft_chat_id else f"hearth-nb:{draft_chat_id}")
         expected_message = runtime.redactor.text(prompt, MAX_MESSAGE_CHARS)
@@ -615,6 +616,11 @@ def _turn_for_prompt(
             return turn if message and message == expected_message else None
         if message == prompt or (message and prompt.startswith(message)):
             return turn
+        # HEA-416: a turn that offered browser_fill stores its user message redacted, so
+        # match this turn's newest trace by position. Redaction itself is unchanged.
+        if newest_in_turn and message == "[redacted browser fill]":
+            return turn
+        newest_in_turn = False
     return None
 
 

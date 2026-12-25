@@ -265,6 +265,8 @@ async def _execute_page_tool(
                 controls = await session.capture_visible_controls()  # Rendered controls only.
             else:
                 controls = PageControls(state.html).targets if scope.actions_enabled else []
+                if controls and hasattr(session, "live_control_states"):
+                    controls = _with_live_control_states(controls, await session.live_control_states())
             if targets := controls:
                 raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + "\n".join(targets[:8])
             body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))
@@ -310,6 +312,19 @@ async def _execute_page_tool(
     finally:
         if scope is not None:
             scope.page_observations.append(observation)
+
+
+def _with_live_control_states(controls: list[str], states: dict[str, str]) -> list[str]:
+    """HEA-416: replace markup checked/selected state with the live state of listed controls."""
+    updated = []
+    for line in controls:
+        for control_id, state in states.items():
+            marker = f"(use ID {control_id})"
+            if marker in line and line.startswith(("input checkbox ", "input radio ", "select ")):
+                line = line.split(marker, 1)[0] + marker + (f" {state}" if state else "")
+                break
+        updated.append(line)
+    return updated
 
 
 class BrowserOpenTool(Tool):

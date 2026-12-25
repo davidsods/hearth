@@ -95,6 +95,11 @@ class BrowserFixture(FakeBrowserBackend):
 
 @pytest.fixture(autouse=True)
 def flags(monkeypatch, tmp_path):
+    # HEA-416: Playwright finds Chromium under HOME, so pin the real cache before HOME moves.
+    if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
+        browsers = Path.home() / "Library/Caches/ms-playwright"
+        if browsers.is_dir():
+            monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(browsers))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
