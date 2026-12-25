@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -44,6 +45,20 @@ class DirectMeetingPosition:
 _direct_positions: OrderedDict[tuple[Path, str, str], DirectMeetingPosition] = OrderedDict()
 
 
+@dataclass
+class TelegramMeetingChoiceTurn:
+    """Share a choice prompt and its delivery receipt with the Telegram adapter."""
+
+    reply_to_message_id: int | None
+    prompt: str | None = None
+    delivered_message_ids: tuple[int, ...] = ()
+
+
+telegram_meeting_choice_turn: ContextVar[TelegramMeetingChoiceTurn | None] = ContextVar(
+    "telegram_meeting_choice_turn", default=None,
+)
+
+
 def begin_direct_meeting_turn(
     data_dir: Path, channel: str, chat_id: str,
 ) -> tuple[DirectMeetingPosition, DirectMeetingPosition | None] | None:
@@ -71,6 +86,7 @@ class _PendingChoice:
     prompt: str
     previous_message: str | None
     direct_position: DirectMeetingPosition | None
+    telegram_turn: TelegramMeetingChoiceTurn | None
 
 
 def _telegram_message_id(ctx: TurnContext) -> int | None:
@@ -105,7 +121,19 @@ class MeetingPrepHandler:
         if key is None or pending is None or pending.expires_at <= monotonic():
             return None
         if ctx.trace_channel == "telegram":
-            if (
+            if flag_env_value(CHOICE_DELIVERY_FLAG):
+                turn = telegram_meeting_choice_turn.get()
+                delivered = pending.telegram_turn
+                if turn is None or delivered is None or not delivered.delivered_message_ids:
+                    return None
+                target = turn.reply_to_message_id
+                if target is not None:
+                    if type(target) is int and target in delivered.delivered_message_ids:
+                        return pending
+                # Preserve immediate number-only replies using the real final chunk ID.
+                elif _telegram_message_id(ctx) == delivered.delivered_message_ids[-1] + 1:
+                    return pending
+            elif (
                 pending.telegram_reply_id is not None
                 and pending.telegram_reply_id == _telegram_message_id(ctx)
             ):
@@ -147,10 +175,13 @@ class MeetingPrepHandler:
         previous_message = None
         turn = ctx.handler_notes.get("meeting_choice_turn")
         direct_position = turn[0] if turn is not None else None
-        if message_id is not None:
+        telegram_turn = telegram_meeting_choice_turn.get() if message_id is not None else None
+        if telegram_turn is not None:
+            telegram_turn.prompt = reply
+        elif message_id is not None:
             from nanobot.channels.telegram import runtime as telegram_runtime
 
-            # Count chunks using the same splitter as the non-streaming transport.
+            # Keep the legacy prediction when receipt tracking is disabled.
             chunks = telegram_runtime._split_telegram_markdown(reply, telegram_runtime.TELEGRAM_MAX_MESSAGE_LEN)
             telegram_reply_id = message_id + len(chunks) + 1
         elif ctx.history is not None:
@@ -167,6 +198,7 @@ class MeetingPrepHandler:
             prompt=page_plaintext_from_tool_payload(redact_secrets(reply)),
             previous_message=previous_message,
             direct_position=direct_position,
+            telegram_turn=telegram_turn,
         )
 
     def match(self, ctx: TurnContext) -> bool:
@@ -190,6 +222,8 @@ class MeetingPrepHandler:
             ctx.trace_channel != "telegram"
             and (ctx.history is not None or "meeting_choice_turn" in ctx.handler_notes)
         )
+        if ctx.trace_channel == "telegram" and flag_env_value(CHOICE_DELIVERY_FLAG):
+            has_position = has_position and telegram_meeting_choice_turn.get() is not None
         remember = None
         selection = _CHOICE.fullmatch(ctx.user_text.strip())
         if selection is not None:

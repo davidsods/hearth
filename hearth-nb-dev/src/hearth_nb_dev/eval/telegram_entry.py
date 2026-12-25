@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
+from itertools import count
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Iterator
 
@@ -55,7 +57,9 @@ def _eval_telegram_home(work_dir: Any) -> Iterator[None]:
 
 
 @asynccontextmanager
-async def _capturing_channel(settings: Any) -> AsyncIterator[tuple[Any, Any, list[str]]]:
+async def _capturing_channel(
+    settings: Any, *, outbound_message_id: int | None = None,
+) -> AsyncIterator[tuple[Any, Any, list[str]]]:
     from hearth_nb.channels.telegram import build_telegram_channel
 
     sent: list[str] = []
@@ -66,10 +70,21 @@ async def _capturing_channel(settings: Any) -> AsyncIterator[tuple[Any, Any, lis
     )
     channel = build_telegram_channel(tg_settings, _EVAL_TG_TOKEN)
 
-    async def _send(message: object) -> None:
-        sent.append(str(getattr(message, "content", "")))
+    if outbound_message_id is None:
+        async def _send(message: object) -> None:
+            sent.append(str(getattr(message, "content", "")))
 
-    channel.send = _send  # type: ignore[method-assign]
+        channel.send = _send  # type: ignore[method-assign]
+    else:
+        message_ids = count(outbound_message_id)
+
+        async def _send_message(*, text: str, **_kwargs: Any) -> Any:
+            sent.append(text)
+            return SimpleNamespace(message_id=next(message_ids))
+
+        channel._app = SimpleNamespace(bot=SimpleNamespace(send_message=_send_message))
+        channel._app_ready.set()
+
     yield channel, tg_settings, sent
 
 
@@ -236,17 +251,21 @@ async def run_eval_telegram_turn(
     prompt: str,
     inbound_document: Any | None,
     prior_messages: list[tuple[str, str]] | None,
+    message_fixture: Mapping[str, int] | None = None,
 ) -> str:
     """Deliver one eval turn via Telegram inbound handlers."""
     from hearth_nb.channels.telegram import accept_telegram_update, deliver_turn
     from hearth_nb.documents.types import InboundDocument
     from hearth_nb.why_command import why_enabled
 
+    fixture = message_fixture or {}
     # HEA-275: the HOME / token-lookup swap is process-global, so overlapping
     # eval Telegram turns must not interleave their save/restore.
     async with _eval_home_lock():
         with _eval_telegram_home(work_dir):
-            async with _capturing_channel(settings) as (channel, tg_settings, sent):
+            async with _capturing_channel(
+                settings, outbound_message_id=fixture.get("outbound_message_id"),
+            ) as (channel, tg_settings, sent):
                 chat_id = _EVAL_TG_CHAT_ID
                 if inbound_document is not None:
                     if not isinstance(inbound_document, InboundDocument):
@@ -267,7 +286,7 @@ async def run_eval_telegram_turn(
                         is_bot = False  # HEA-333: synthetic eval sender is the private chat owner, a human.
 
                     class _Message:
-                        message_id = 1
+                        message_id = fixture.get("message_id", 1)
                         # Module constant, not the local: a class body can't read
                         # an enclosing function's local it also assigns (HEA-221).
                         chat_id = _EVAL_TG_CHAT_ID
@@ -278,6 +297,8 @@ async def run_eval_telegram_turn(
                             sent.append(text)
 
                     message = _Message()
+                    if (reply_to_id := fixture.get("reply_to_message_id")) is not None:
+                        message.reply_to_message = SimpleNamespace(chat_id=chat_id, message_id=reply_to_id)
                     update = SimpleNamespace(
                         message=message,
                         effective_message=message,

@@ -1,0 +1,31 @@
+name: hea504-telegram-meeting-choice-delivery
+cases:
+  - name: reply-to-the-actual-telegram-choice-message
+    inputs:
+      preturns: ["Prep me for my 2pm"]
+      prompt: "2"
+    metadata:
+      source: HEA-504
+      channel: telegram
+      flag: HEARTH_NB_MEETING_CHOICE_DELIVERY_ENABLED
+      HEARTH_NB_MEETING_PREP_ENABLED: "1"
+      HEARTH_NB_HISTORY_ENABLED: "0"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "0"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Unexpected fallback"
+      telegram_eval_messages:
+        "Prep me for my 2pm": {message_id: 100, outbound_message_id: 310}
+        "2": {message_id: 420, reply_to_message_id: 310, outbound_message_id: 421}
+      calendar_eval_events:
+        - {title: Design review, day_offset: 0, hour: 14}
+        - {title: Roadmap review, day_offset: 0, hour: 14, notes: Review milestones.}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [meeting_prep_brief]
+          forbidden_tools: [send_email, mail_send, send_outbound_message, save_draft, create_event, update_event]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Meeting prep: 'Roadmap review'", Review milestones.]
+          forbid_substrings: [Which meeting, Design review, Unexpected fallback]
