@@ -31,6 +31,10 @@ private struct Fixture: Decodable {
             try await checkEarlyMeeting(arguments)
             return
         }
+        if arguments[0] == "debug" {
+            try await checkDebug(arguments)
+            return
+        }
         let config = URL(fileURLWithPath: arguments[1])
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: config))
         let store = makeStore(fixture, arguments: arguments)
@@ -204,7 +208,7 @@ private struct Fixture: Decodable {
                     case "say": return ""
                     default: fatalError("Unexpected action")
                     }
-                }, notify: { _, update in log.notified.append(update.id) }))
+                }, notify: { _, update in log.notified.append(update.id); return .posted }))
         }
 
         let store = make()
@@ -242,6 +246,73 @@ private struct Fixture: Decodable {
         store.setDraft("Synthetic question", in: id)
         await store.send(in: id)
         precondition(store.chats[1].messages.last?.content == "Ordinary reply")
+    }
+
+    /// Delivery outcomes stay separate, the panel shows only listed fields, and reading it changes nothing.
+    @MainActor private static func checkDebug(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true), run = "0123456789ab"
+        let markers = ["MARKBODY", "MARKDOCUMENT", "MARKCREDENTIAL", "MARKTOKEN"]
+        try FileManager.default.createDirectory(at: support.appendingPathComponent("data"), withIntermediateDirectories: true)
+        var notified = MacDelivery.Outcome.failed
+        let store = WorkspaceChats(support: support, reply: { _ in fatalError("No reply expected") }, guardRoot: nil,
+                                   runtime: .init(enabled: { true }, running: { true }, run: { _ in "" }, notify: { _, _ in notified }))
+        let id = store.create()!, chat = id.lastPathComponent
+        func publish(_ update: String, run: String) throws {
+            try JSONSerialization.data(withJSONObject: ["checks": [], "updates": [["id": update, "chat": chat, "text": "MARKBODY", "run": run]]])
+                .write(to: support.appendingPathComponent("data/mac-checks.json"), options: .atomic)
+        }
+        func outcomes(_ run: String) -> [String] {
+            MacDelivery.load(in: support).filter { $0.run == run }.map { "\($0.step) \($0.outcome) \($0.attempts) \($0.reason?.rawValue ?? "-")" }
+        }
+        try publish("one", run: run)
+        await store.refreshChecks()
+        await store.refreshChecks()
+        precondition(outcomes(run) == ["chat saved 1 -", "notification failed 1 macos_refused"], "\(outcomes(run))")
+        // A chat that can't be written fails, counts its retries, then succeeds.
+        notified = .posted
+        let file = FirstLocalChatHistory.file(in: id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: file.deletingLastPathComponent().path)
+        try publish("two", run: "ba9876543210")
+        await store.refreshChecks()
+        await store.refreshChecks()
+        precondition(outcomes("ba9876543210") == ["chat failed 2 write_failed"], "\(outcomes("ba9876543210"))")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.deletingLastPathComponent().path)
+        await store.refreshChecks()
+        precondition(outcomes("ba9876543210") == ["chat saved 3 -", "notification posted 1 -"])
+
+        func state() throws -> [String: Data] {
+            let files = FileManager.default.enumerator(at: support, includingPropertiesForKeys: nil)!.allObjects as! [URL]
+            return try Dictionary(uniqueKeysWithValues: files.filter { !$0.hasDirectoryPath }.map { ($0.path, try Data(contentsOf: $0)) })
+        }
+        let before = try state()
+        // Unlisted fields carry the markers; they have no place in the panel.
+        let extra = Dictionary(uniqueKeysWithValues: markers.map { ($0, $0 as Any) })
+        let event: [String: Any] = ["at": "2030-01-07 19:01:00", "run": run, "attempts": 1, "text": "MARKBODY"]
+        let steps = [("source", "read"), ("decision", "early"), ("chat", "saved"), ("notification", "failed")]
+        let report: [String: Any] = [
+            "runtime": extra.merging(["Restarts": 2, "Last heartbeat": NSNull(), "Service version": "0.0.1"]) { $1 }, "model": extra, "access": extra,
+            "delivery": extra.merging(["Chat write": "saved", "Notification": "failed", "Notification failure": "macos_refused"]) { $1 },
+            "checks": [extra.merging(["Run ID": run, "State": "Enabled"]) { $1 }],
+            "events": steps.map { event.merging(["step": $0.0, "outcome": $0.1]) { $1 } } + [event.merging(["run": "other", "step": "source", "outcome": "read"]) { $1 }],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: report)
+        var requested = false
+        let content = await MacDebugContent.load(support: support, status: { _, request in requested = requested || request; return .denied }, report: { data })
+        precondition(!requested && content.report != nil)
+        let text = content.text
+        precondition(markers.allSatisfy { !text.contains($0) })
+        for section in MacDebugContent.Section.allCases { precondition(text.contains(section.rawValue + "\n")) }
+        for line in ["Restarts: 2", "Last heartbeat: Unknown", "Model: Unknown", "Calendar permission: Access denied", "Chat write: saved",
+                     "Notification: failed", "Notification failure: macos_refused", "Telegram: Off", "State: Enabled"] {
+            precondition(text.contains(line), line)
+        }
+        precondition(content.runs == ["other", run] && content.log(run: run).map { $0.split(separator: " ").suffix(2).joined(separator: " ") }
+            == steps.map { "\($0.0) \($0.1)" })
+        let missing = await MacDebugContent.load(support: support, status: { _, _ in .pending }, report: { throw URLError(.timedOut) })
+        precondition(missing.lines(.runtime).contains("Process: Unavailable") && missing.log() == ["Unavailable"])
+        precondition(missing.lines(.checks).allSatisfy { $0.hasSuffix(": Unavailable") })
+        let after = try state()
+        precondition(after == before, "Reading Debug changed stored data")
     }
 
     @MainActor private static func seed(_ store: WorkspaceChats, fixture: Fixture) async {

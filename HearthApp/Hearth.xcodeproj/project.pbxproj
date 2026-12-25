@@ -17,6 +17,7 @@
 		E51100000000000000000001 /* TelegramConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51100000000000000000002 /* TelegramConnection.swift */; };
 		E10000000000000000000096 /* WorkspaceChats.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000097 /* WorkspaceChats.swift */; };
 		E100000000000000000000A7 /* MacChecks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E100000000000000000000A8 /* MacChecks.swift */; };
+		E100000000000000000000A9 /* MacDebug.swift in Sources */ = {isa = PBXBuildFile; fileRef = E100000000000000000000AA /* MacDebug.swift */; };
 		E10000000000000000000007 /* OnboardingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000017 /* OnboardingStore.swift */; };
 		E10000000000000000000008 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000018 /* OnboardingView.swift */; };
 		E10000000000000000000009 /* StatusMenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000019 /* StatusMenuView.swift */; };
@@ -66,6 +67,7 @@
 		E51100000000000000000002 /* TelegramConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramConnection.swift; sourceTree = "<group>"; };
 		E10000000000000000000097 /* WorkspaceChats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceChats.swift; sourceTree = "<group>"; };
 		E100000000000000000000A8 /* MacChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacChecks.swift; sourceTree = "<group>"; };
+		E100000000000000000000AA /* MacDebug.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDebug.swift; sourceTree = "<group>"; };
 		E10000000000000000000017 /* OnboardingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingStore.swift; sourceTree = "<group>"; };
 		E10000000000000000000018 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		E10000000000000000000019 /* StatusMenuView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuView.swift; sourceTree = "<group>"; };
@@ -157,6 +159,7 @@
 				E51100000000000000000002 /* TelegramConnection.swift */,
 				E10000000000000000000097 /* WorkspaceChats.swift */,
 				E100000000000000000000A8 /* MacChecks.swift */,
+				E100000000000000000000AA /* MacDebug.swift */,
 				E1000000000000000000003E /* MacPreflightService.swift */,
 				E1000000000000000000004B /* HearthUninstallService.swift */,
 				E10000000000000000000071 /* HearthEngineStore.swift */,
@@ -367,6 +370,7 @@
 				E51100000000000000000001 /* TelegramConnection.swift in Sources */,
 				E10000000000000000000096 /* WorkspaceChats.swift in Sources */,
 				E100000000000000000000A7 /* MacChecks.swift in Sources */,
+				E100000000000000000000A9 /* MacDebug.swift in Sources */,
 				E1000000000000000000003F /* MacPreflightService.swift in Sources */,
 				E1000000000000000000004A /* HearthUninstallService.swift in Sources */,
 				E10000000000000000000007 /* OnboardingStore.swift in Sources */,
