@@ -1,0 +1,11 @@
+# Offline asset checks consumed by tests/test_hea11_mac_icon.py.
+name: hea11-mac-icon
+mark: Flame Keyhole
+master: docs/product-design/hearth-mac/flame-keyhole.html
+catalog: HearthApp/Hearth/Assets.xcassets/AppIcon.appiconset
+palette:
+  salt: "#F1F1F0"
+  cobalt: "#384BDF"
+  ink: "#222438"
+points: [16, 32, 128, 256, 512]
+scales: [1, 2]

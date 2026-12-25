@@ -1,0 +1,109 @@
+name: hea494-plain-english-web-watches
+cases:
+  - name: hea494-back-in-stock
+    inputs: {prompt: "Tell me when this is back in stock https://hearth-eval-watch.example/page"}
+    metadata:
+      source: HEA-494
+      flag: HEARTH_NB_PLAIN_WATCH_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      plain_watch:
+        page: "<main>Lamp. Out of stock.</main>"
+        structured: []
+        turns:
+          - {"say": "yes", "reply": ["Watching (#"], "saved": 1}
+          - {"page": "<main>Lamp. Out of stock.</main>"}
+          - {"page": "<main>Lamp. In stock. Add to cart</main>", "sent": [["coming back in stock"]]}
+          - {}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["coming back in stock", "only read the page", "yes"]
+          forbid_substrings: ["Watching (#"]
+  - name: hea494-price-drop
+    inputs: {prompt: "Let me know if the price drops under $100 https://hearth-eval-watch.example/page"}
+    metadata:
+      source: HEA-494
+      flag: HEARTH_NB_PLAIN_WATCH_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      plain_watch:
+        page: "<main>Lamp $120</main>"
+        structured: []
+        turns:
+          - {"say": "yes", "reply": ["Watching (#"], "saved": 1}
+          - {"page": "<main>Lamp $110</main>"}
+          - {"page": "<main>Lamp $90</main>", "sent": [["dropping below 100", "90"]]}
+          - {}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["the price dropping below 100", "only read the page", "yes"]
+          forbid_substrings: ["Watching (#"]
+  - name: hea494-tickets-on-sale-javascript-page
+    inputs: {prompt: "Ping me when tickets go on sale https://hearth-eval-watch.example/page"}
+    metadata:
+      source: HEA-494
+      flag: HEARTH_NB_PLAIN_WATCH_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      plain_watch:
+        page: "<main>Loading</main>"
+        rendered: "<main><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p>"
+        structured:
+          - {state: "false", why: "Not on sale yet."}
+          - {state: "false", why: "Not on sale yet."}
+          - {state: "true", why: "The page says tickets are on sale."}
+          - {state: "true", why: "Still on sale."}
+        turns:
+          - {"say": "yes", "reply": ["Watching (#"], "saved": 1}
+          - {}
+          - {"rendered": "<main><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>Tickets on sale now</p>", "sent": [["tickets go on sale", "says tickets are on sale"]]}
+          - {}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["this: \"tickets go on sale\"", "only read the page", "yes"]
+          forbid_substrings: ["Watching (#"]
+  - name: hea494-new-schedule
+    inputs: {prompt: "Tell me when the new schedule is posted at https://hearth-eval-watch.example/page"}
+    metadata:
+      source: HEA-494
+      flag: HEARTH_NB_PLAIN_WATCH_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      plain_watch:
+        page: "<main><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p>"
+        structured:
+          - {state: "false", why: "Only the winter programme."}
+          - {state: "false", why: "Same page."}
+          - {state: "true", why: "A spring schedule was added."}
+          - {state: "false", why: "Nothing newer."}
+        turns:
+          - {"say": "yes", "reply": ["Watching (#"], "saved": 1}
+          - {}
+          - {"page": "<main><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>The synthetic orchestra plays the winter programme in the town hall.</p><p>Spring schedule</p>", "sent": [["the new schedule is posted", "spring schedule was added"]]}
+          - {}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["this: \"the new schedule is posted\"", "only read the page", "yes"]
+          forbid_substrings: ["Watching (#"]
+  - name: hea494-sign-in-page
+    inputs: {prompt: "Ping me when tickets go on sale https://hearth-eval-watch.example/page"}
+    metadata:
+      source: HEA-494
+      flag: HEARTH_NB_PLAIN_WATCH_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      plain_watch:
+        page: "<main>Please sign in to continue</main>"
+        structured:
+          - {state: "blocked", why: "It asks to sign in."}
+        turns:
+          - {"say": "yes", "reply": ["asks for a sign-in", "did not create a watch"], "saved": 0}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["this: \"tickets go on sale\"", "only read the page", "yes"]
+          forbid_substrings: ["Watching (#"]
