@@ -71,6 +71,7 @@ def test_handler_order_pinned() -> None:
         "capabilities_help",
         "permission_check",
         "greeting",
+        "quiet_hours",
         "scheduled_tasks",
         "watch_early",
         "orders_early",
@@ -132,6 +133,9 @@ async def _exercise_handler(
     if handler_name == "recall_early":
         monkeypatch.setenv("HEARTH_NB_RECALL_ACROSS_SOURCES_ENABLED", "1")
         ctx.user_text = "Recall the kitchen remodel"
+    if handler_name == "quiet_hours":
+        monkeypatch.setenv("HEARTH_NB_QUIET_HOURS_ENABLED", "1")
+        ctx.user_text = "What are my quiet hours?"
     if handler_name == "scheduled_tasks":
         monkeypatch.setenv("HEARTH_NB_SCHEDULED_TASKS_ENABLED", "true")
         ctx.user_text = "what do I have scheduled?"

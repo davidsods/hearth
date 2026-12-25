@@ -19,6 +19,7 @@ from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 
 from hearth_nb import connection_scopes
 from hearth_nb.idle_scheduler import foreground
+from hearth_nb.quiet_hours import active_gate
 from hearth_nb.scheduled_tasks.store import ScheduledJob, SQLiteScheduledJobStore
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import resolve_hearth_db_path
@@ -70,35 +71,46 @@ class ScheduledTaskService:
             for job, slot_ms in self._store.due(int(self._clock() * 1000)):
                 if self._chat_allowed is not None and not self._chat_allowed(job.chat_id):
                     continue
+                quiet = active_gate()
+                if quiet is not None and not job.read_only and quiet.holding(job.chat_id):
+                    continue  # it may ask for approval, which must be seen first; it runs once quiet hours end
                 if not self._store.claim_slot(job.id, slot_ms, version=job.updated_ms):
                     continue
                 async with foreground(self._data_dir):
                     await self._fire(job)
 
     async def _fire(self, job: ScheduledJob) -> None:
+        quiet = active_gate()
         reasons: list[str] = []
         token = connection_scopes.paused.set(reasons)
         try:
             result = await asyncio.wait_for(self._runner(job), timeout=_RUN_TIMEOUT_S)
-            if reasons:
+            if reasons:  # before the news check: this notice must reach the user
                 if self._store.set_pause(replace(job, paused_until_ms=-1), now_ms=int(self._clock() * 1000)):
                     try:
                         await self._deliver(job.chat_id, redact_secrets(f"Scheduled check paused ({job.schedule_text}). {reasons[0]}"))
                     except Exception:  # noqa: BLE001 — already paused; do not fall through to the retry promise
                         logger.warning("scheduled task pause notice not delivered")
                 return
-            body = redact_secrets(result.reply).strip() or "(nothing to report)"
-            await self._deliver(job.chat_id, f"Scheduled ({job.schedule_text}):\n{body}")
+            body = redact_secrets(result.reply).strip()
+            if quiet is not None and not result.held_approval and not await quiet.has_news(job.id, job.request_text, body):
+                return
+            # An approval prompt is never held: it is marked as shown right after this send.
+            send = quiet.deliver if quiet is not None and result.held_approval else self._deliver
+            await send(job.chat_id, f"Scheduled ({job.schedule_text}):\n{body or '(nothing to report)'}")
+            if quiet is not None:
+                quiet.remember_report(job.id, body)
             if result.held_approval and self._confirm_shown is not None:
                 self._confirm_shown(job.chat_id)
         except Exception as exc:  # noqa: BLE001 — one failed job must not stop the others
             logger.warning("scheduled task failed: %s", type(exc).__name__)
+            notice = f"I couldn't run your scheduled task ({job.schedule_text}). It will run again at its next time."
             try:
-                await self._deliver(
-                    job.chat_id,
-                    f"I couldn't run your scheduled task ({job.schedule_text}). "
-                    "It will run again at its next time.",
-                )
+                if quiet is not None and quiet.is_repeat(job.id, notice):
+                    return
+                await self._deliver(job.chat_id, notice)
+                if quiet is not None:
+                    quiet.remember_report(job.id, notice)
             except Exception:  # noqa: BLE001
                 logger.warning("scheduled task failure notice not delivered")
         finally:
@@ -133,6 +145,22 @@ class ScheduledTaskService:
         await self.tick()
 
 
+def chat_allowed_for(settings: Any) -> Callable[[str], bool]:
+    from hearth_nb.channels.telegram import telegram_chat_allowed
+
+    def allowed(chat_id: str) -> bool:
+        try:
+            return telegram_chat_allowed(
+                int(chat_id),
+                allowed=settings.telegram_allowed_chat_ids,
+                unrestricted=settings.telegram_allow_unrestricted,
+            )
+        except ValueError:
+            return False
+
+    return allowed
+
+
 async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver) -> None:
     """Start the tick with Telegram delivery. No-op when the flag is off; never raises."""
     global _ACTIVE
@@ -141,7 +169,6 @@ async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver) -> Non
     if not scheduled_tasks_enabled() or _ACTIVE is not None:
         return
     try:
-        from hearth_nb.channels.telegram import telegram_chat_allowed
         from hearth_nb.channels.telegram_approvals import approval_gate_for
         from hearth_nb.scheduled_tasks.runner import run_scheduled_request
         from hearth_nb.tools.pool import build_hearth_tool_pool
@@ -156,22 +183,12 @@ async def ensure_scheduled_task_delivery(settings: Any, deliver: Deliver) -> Non
                 approval_gate=gate,
             )
 
-        def allowed(chat_id: str) -> bool:
-            try:
-                return telegram_chat_allowed(
-                    int(chat_id),
-                    allowed=settings.telegram_allowed_chat_ids,
-                    unrestricted=settings.telegram_allow_unrestricted,
-                )
-            except ValueError:
-                return False
-
         service = ScheduledTaskService(
             settings.data_dir,
             runner=runner,
             deliver=deliver,
             confirm_shown=gate.mark_confirm_shown,
-            chat_allowed=allowed,
+            chat_allowed=chat_allowed_for(settings),
         )
         await service.start()
         _ACTIVE = service

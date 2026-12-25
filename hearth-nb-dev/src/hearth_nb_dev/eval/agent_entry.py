@@ -28,6 +28,7 @@ from hearth_daemon.eval.models import HearthEvalOutput
 from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupported_eval_output
 
 from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
+from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
 from hearth_nb_dev.eval.scheduled_tasks_fixture import use_scheduled_tasks_eval_fixture
 
@@ -239,6 +240,7 @@ async def run_nb_full_agent_turn(
             doc_env,
             use_research_eval_fixture(research_fixture) as fixture,
             use_scheduled_tasks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as scheduled_tasks_fixture,
+            use_quiet_hours_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as replay_quiet_hours,
         ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
@@ -392,6 +394,8 @@ async def run_nb_full_agent_turn(
                 reply = await asyncio.wait_for(turn_call, timeout=case_timeout_sec)
                 if scheduled_tasks_fixture:
                     initial_pending = await replay_scheduled_tasks(nb_settings, gate, chat_id, reply, original_jobs)
+                if replay_quiet_hours:
+                    await replay_quiet_hours(nb_settings, gate, chat_id)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"

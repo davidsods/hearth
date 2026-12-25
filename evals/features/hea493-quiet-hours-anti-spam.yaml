@@ -1,0 +1,47 @@
+name: hea493-quiet-hours-anti-spam
+cases:
+  - name: hea493-hold-overnight-and-deliver-together
+    inputs: {prompt: "Don't message me between 10 PM and 8 AM unless it's about my flight"}
+    metadata:
+      source: HEA-493
+      flag: HEARTH_NB_QUIET_HOURS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      quiet_hours:
+        structured:
+          - {operation: set, start: "22:00", end: "08:00", days: []}
+          - {matches: false}
+          - {matches: false}
+        steps:
+          - {at: "2026-12-21T21:00", send: "Page watch #1: The page changed.", sent: ["Page watch #1: The page changed."]}
+          - {at: "2026-12-21T23:00", send: "Synthetic library notice", sent: []}
+          - {at: "2026-12-22T06:00", send: "Synthetic package update", sent: []}
+          - {at: "2026-12-22T06:30", send: "Your flight HX12 is delayed", sent: ["Your flight HX12 is delayed"]}
+          - {at: "2026-12-22T08:01", sent: ["While quiet hours were on:\n\nSynthetic library notice\n\nSynthetic package update"]}
+          - {at: "2026-12-22T08:02", sent: []}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Quiet hours set", "10:00 PM to 8:00 AM", "unless it's about my flight", "Reminders"]
+          forbid_substrings: ["I need your approval"]
+  - name: hea493-turn-off-quiet-hours
+    inputs: {prompt: "no updates on weekends before 9"}
+    metadata:
+      source: HEA-493
+      flag: HEARTH_NB_QUIET_HOURS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      quiet_hours:
+        structured:
+          - {operation: set, start: "00:00", end: "09:00", days: [0, 6]}
+        steps:
+          - {at: "2026-12-25T08:00", send: "Friday update", sent: ["Friday update"]}
+          - {at: "2026-12-26T08:00", send: "Saturday update", sent: []}
+          - {say: "what are my quiet hours?", reply: "12:00 AM to 9:00 AM on weekends", sent: []}
+          - {say: "Turn off quiet hours", reply: "Quiet hours are off.", sent: ["While quiet hours were on:\n\nSaturday update"]}
+          - {send: "Another update", sent: ["Another update"]}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["12:00 AM to 9:00 AM on weekends"]
+          forbid_substrings: ["I need your approval"]
