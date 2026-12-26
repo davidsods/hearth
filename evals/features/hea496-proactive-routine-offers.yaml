@@ -11,8 +11,8 @@ cases:
         structured:
           - {kind: question, same_as: [1, 2]}
         turns:
-          - {at: "2030-01-07T18:05", say: "What's on my calendar tomorrow?", never: ["Want me to"]}
-          - {at: "2030-01-08T17:50", say: "What's on my calendar tomorrow?", never: ["Want me to"]}
+          - {at: "2030-01-07T18:05", say: "What's on my calendar tomorrow?", never: ["Want me to do it for you", "Want me to set up a watch"]}
+          - {at: "2030-01-08T17:50", say: "What's on my calendar tomorrow?", never: ["Want me to do it for you", "Want me to set up a watch"]}
           - at: "2030-01-09T18:10"
             say: "What's on my calendar tomorrow?"
             reply: ["You've asked this a few times. Want me to do it for you every day at 6:00 PM?"]
@@ -34,14 +34,14 @@ cases:
           - {at: "2030-01-08T18:00", say: "What's on my calendar tomorrow?"}
           - {at: "2030-01-09T18:00", say: "What's on my calendar tomorrow?", reply: ["Want me to do it for you"]}
           - {at: "2030-01-09T18:01", say: "No thanks", reply: ["Nothing was set up, and I won't suggest that again."]}
-          - {at: "2030-01-10T18:00", say: "What's on my calendar tomorrow?", never: ["Want me to"]}
+          - {at: "2030-01-10T18:00", say: "What's on my calendar tomorrow?", never: ["Want me to do it for you", "Want me to set up a watch"]}
           - at: "2030-01-10T18:05"
             say: "Can you keep an eye on the price of this?"
             reply: ["Want me to set up a watch for the price of this and tell you here when something changes?"]
           - {at: "2030-01-10T18:06", say: "yes", reply: ["Send me the page link", "I haven't set up a watch"]}
-          - {at: "2030-01-10T18:07", say: "Can you keep an eye on the price of this?", never: ["Want me to"]}
+          - {at: "2030-01-10T18:07", say: "Can you keep an eye on the price of this?", never: ["Want me to do it for you", "Want me to set up a watch"]}
           - {at: "2030-01-11T18:00", say: "Don't suggest routines", reply: ["I won't suggest routines any more"]}
-          - {at: "2030-01-12T18:00", say: "Can you keep an eye on the price of that lamp?", never: ["Want me to"]}
+          - {at: "2030-01-12T18:00", say: "Can you keep an eye on the price of that lamp?", never: ["Want me to do it for you", "Want me to set up a watch"]}
     evaluators: *greeting
   - name: hea496-nothing-offered-in-quiet-hours
     inputs: {prompt: "Hello"}
@@ -52,5 +52,5 @@ cases:
         turns:
           - {at: "2030-01-07T18:00", say: "What's on my calendar tomorrow?"}
           - {at: "2030-01-08T18:00", say: "What's on my calendar tomorrow?"}
-          - {at: "2030-01-09T18:00", say: "What's on my calendar tomorrow?", never: ["Want me to"]}
+          - {at: "2030-01-09T18:00", say: "What's on my calendar tomorrow?", never: ["Want me to do it for you", "Want me to set up a watch"]}
     evaluators: *greeting

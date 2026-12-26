@@ -24,6 +24,7 @@ NOTHING = {"kind": "other", "same_as": [], "already_offered": False, "sensitive"
 class Chat:
     def __init__(self, data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.settings, self.now, self.asked, self.next = SimpleNamespace(data_dir=data), 0.0, [], None
+        self.traced = SimpleNamespace(tools_invoked=[])
         for module in (ro, routines):
             monkeypatch.setattr(module, "clock", lambda: self.now)
 
@@ -35,7 +36,8 @@ class Chat:
 
     def ctx(self, text: str, chat: str = "42") -> SimpleNamespace:
         return SimpleNamespace(settings=self.settings, user_text=text, model_user_text=None, chat_id=chat, user_id=chat, trace_channel="hearth-nb",
-                               prefetch_eligible=True, doc_view=None, file_context=None, approval_gate=None)
+                               prefetch_eligible=True, doc_view=None, file_context=None, approval_gate=None,
+                               traced=self.traced)
 
     def say(self, at: str, text: str = ASK, reply: str = "Here you go.", chat: str = "42", **judged) -> str:
         """The offer added to a reply, or the reply of an answer to one."""
@@ -142,6 +144,32 @@ def test_model_failure_and_open_questions_leave_the_reply_alone(chat):
     assert not chat.say("2030-01-09T18:00")
     assert not chat.say("2030-01-09T18:01", reply="Which calendar do you mean?", **REPEAT)
     assert chat.say("2030-01-09T18:02", kind="question", same_as=[3, 4])
+
+
+WATCH = {"kind": "keep_watch", "source": "web_page", "subject": "the price of this"}
+KEEP_EYE = "Can you keep an eye on the price of this?"
+CANT = "I can't monitor prices. What product would you like me to check?"
+
+
+def test_a_watch_offer_replaces_a_reply_that_only_asks_back(chat):
+    """HEA-529: otherwise the user hears that it can't be done, or gets two questions at once."""
+    offer = "I'm not watching this yet. Want me to set up a watch for the price of this and tell you here when something changes?"
+    assert chat.say("2030-01-07T18:00", KEEP_EYE, reply=CANT, **WATCH) == offer
+    assert "Send me the page link" in chat.say("2030-01-07T18:01", "yes")
+
+
+@pytest.mark.parametrize("traced", [None, SimpleNamespace(tools_invoked=["web_search"])])
+def test_an_answer_that_looked_something_up_is_never_replaced(chat, traced):
+    chat.traced = traced
+    assert not chat.say("2030-01-07T18:00", KEEP_EYE, reply="It's $40 now. Anything else?", **WATCH)
+    assert not chat.asked
+
+
+def test_only_a_watch_can_replace_a_question(chat):
+    text = "Can you check what's on my calendar tomorrow?"
+    chat.two_evenings(text)
+    assert not chat.say("2030-01-09T18:00", text, reply="Which calendar do you mean?", **REPEAT)
+    assert not chat.say("2030-01-09T18:01", KEEP_EYE, reply=CANT, **(WATCH | {"source": "none"}))
 
 
 def test_quiet_hours(chat):
