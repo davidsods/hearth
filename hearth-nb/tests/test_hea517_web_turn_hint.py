@@ -61,8 +61,10 @@ def test_no_hint_for_other_intents_missing_tool_or_captions(flag_on):
         assert web_turn_hint(ROUTE, "weather in SF tomorrow") is None
 
 
-def test_flag_defaults_off(monkeypatch):
+def test_flag_defaults_on_and_can_be_turned_off(monkeypatch):
     monkeypatch.delenv(FLAG, raising=False)
+    assert web_turn_hint(ROUTE, "weather in SF tomorrow") == WEB_TURN_HINT
+    monkeypatch.setenv(FLAG, "0")
     assert web_turn_hint(ROUTE, "weather in SF tomorrow") is None
 
 
@@ -106,7 +108,7 @@ def test_model_sees_the_hint_and_no_search_runs(chat_setup, monkeypatch):
 
 
 def test_model_sees_no_hint_with_the_flag_off(chat_setup, monkeypatch):
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, "0")
     run, provider, _ = chat_setup
     run("weather in SF tomorrow")
     assert WEB_TURN_HINT not in _last_user_text(provider)
