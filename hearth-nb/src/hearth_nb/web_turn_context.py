@@ -147,23 +147,21 @@ def _sources_from_successful_tool(
     content: str,
     sources: list[str],
     titles: dict[str, str],
-) -> bool:
-    """Record URLs for pages that were read. Returns True when the page was truncated."""
-    truncated = "[content shortened" in content.lower() or len(content) >= 31_500
+) -> None:
+    """Record URLs for pages that were read."""
     if name == "research_web_page":
         url = _leading_content_from_url(content)
         if url:
             _note_page_source(url=url, content=content, sources=sources, titles=titles)
-        return truncated
+        return
     if name == "search_web":
         for url in _content_from_urls_outside_nonce(content):
             _note_page_source(url=url, content=content, sources=sources, titles=titles)
         for url in _source_urls_outside_nonce(content):
             _note_page_source(url=url, content=content, sources=sources, titles=titles)
-        return truncated
+        return
     for match in _SOURCE_URL.finditer(content):
         _note_page_source(url=match.group(1).rstrip(".,);]"), content=content, sources=sources, titles=titles)
-    return truncated
 
 
 def _page_plaintext_from_tool_content(content: str) -> str:
@@ -386,8 +384,8 @@ def web_turn_context_from_tool_results(
             if "(empty page)" in low or content.strip() == PAGE_EMPTY_TOOL_ERROR:
                 research_failure = "empty"
             continue
-        if _sources_from_successful_tool(rec.name, content, source_urls, source_titles):
-            page_truncated = True
+        _sources_from_successful_tool(rec.name, content, source_urls, source_titles)
+        page_truncated |= rec.page_truncated
         plain = _page_plaintext_from_tool_content(content)
         if plain and plain != "(empty page)":
             plaintext_parts.append(plain)

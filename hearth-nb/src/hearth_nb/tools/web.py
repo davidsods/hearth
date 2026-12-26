@@ -7,7 +7,11 @@ from typing import Any
 from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import host_from_https_url
-from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload, turn_user_query_for_fetch
+from hearth_nb.fetch_relevance import (
+    FetchedPageToolResult,
+    prepare_fetched_page_tool_payload,
+    turn_user_query_for_fetch,
+)
 from hearth_nb.flags import flag_env_value
 from hearth_nb.web_grounding import (
     NOT_GROUNDED_TOOL_RESULT,
@@ -93,7 +97,8 @@ class SearchWebTool(Tool):
                     )
                     if not fetched.ok:
                         continue
-                    page = prepare_fetched_page_tool_payload(url, fetched.text)
+                    prepared = prepare_fetched_page_tool_payload(url, fetched.text, fetch_truncated=fetched.truncated)
+                    page = str(prepared)
                     if not page.startswith(f"Content from {url}:\n"):
                         continue
                     if not page_answers_query(
@@ -103,6 +108,7 @@ class SearchWebTool(Tool):
                         continue
 
                     remaining = _SEARCH_RESULT_CHAR_LIMIT - len(url_list) - 2
+                    truncated = prepared.truncated
                     if len(page) > remaining:
                         header, sep, fenced = page.partition("\n\n")
                         start, _, text_and_end = fenced.partition("\n")
@@ -113,7 +119,8 @@ class SearchWebTool(Tool):
                         if room <= 0:
                             continue
                         page = prefix + excerpt[:room].rstrip() + suffix
-                    return ToolResult(f"{url_list}\n\n{page}")
+                        truncated = True
+                    return FetchedPageToolResult(f"{url_list}\n\n{page}", truncated=truncated)
                 except Exception:  # noqa: BLE001 — optional read, keep the search results
                     continue
             # HEA-454: every page read was about something else; offer no URLs to cite.
@@ -148,7 +155,7 @@ class ResearchWebPageTool(Tool):
                 "research_web_page", (host,), lambda: fetch_https_page_result(url)
             )
             if fetched.ok:
-                return ToolResult(prepare_fetched_page_tool_payload(url, fetched.text))
+                return prepare_fetched_page_tool_payload(url, fetched.text, fetch_truncated=fetched.truncated)
         except Exception:  # noqa: BLE001 — user-facing tool error
             pass
         return ToolResult(page_fetch_failed_tool_message(url))

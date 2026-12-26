@@ -38,6 +38,7 @@ from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE, page_fetch_char_budg
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.secret_redaction import register_exact_secret, unregister_exact_secret
 from hearth_nb.tracing import get_tracing
+from hearth_nb.web_citations import PAGE_READ_NOTE
 
 _URL = "https://example.com"
 
@@ -125,6 +126,7 @@ def test_browser_cue_with_url_prefetches_open(turn_calls: TurnCalls) -> None:
     assert len(state.tool_results) == 1
     record = state.tool_results[0]
     assert (record.name, record.status, record.source) == ("browser_open", "ok", "browser_prefetch")
+    assert not record.page_truncated
     assert record.content in model_text
     assert state.page_observations == [
         PageObservation("browser_prefetch", _URL, _URL, "text", visible_char_count("Example Domain Other site")),
@@ -243,13 +245,17 @@ def test_telegram_voice_transcript_cannot_prefetch(turn_calls: TurnCalls, telegr
 
 def test_browser_prefetch_caps_page_with_balanced_nonce(turn_calls: TurnCalls, monkeypatch) -> None:
     monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "4096")
+    monkeypatch.setenv("HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
     set_browser_backend_for_tests(FakeBrowserBackend(fixtures={
         "example.com": "<p>Example Domain " + "more page words " * 700 + "</p>"
     }))
     state = TurnIntegrityState(user_text=_ROUND_TRIP_PROMPT)
-    asyncio.run(chat(_ROUND_TRIP_PROMPT, integrity_state=state))
+    reply = asyncio.run(chat(_ROUND_TRIP_PROMPT, integrity_state=state))
 
     block = prefetch._PAGE_BLOCK.search(state.tool_results[0].content)
+    assert state.tool_results[0].page_truncated
+    assert PAGE_READ_NOTE in reply
     assert block is not None
     assert block["body"].startswith("Example Domain")
     assert block["body"].endswith(FETCH_TRUNCATION_NOTE)

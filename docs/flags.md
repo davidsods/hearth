@@ -71,6 +71,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
 | `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE` | off | HEA-176 |  |
 | `HEARTH_NB_PACKAGE_TRACKING_ENABLED` | off | HEA-100 |  |
+| `HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED` | off | HEA-528 |  |
 | `HEARTH_NB_PAGE_SAVE_ENABLED` | off | HEA-428 |  |
 | `HEARTH_NB_PDF_FORMS_ENABLED` | off | HEA-236 |  |
 | `HEARTH_NB_PERMISSION_CHECK_ENABLED` | off | HEA-255 |  |

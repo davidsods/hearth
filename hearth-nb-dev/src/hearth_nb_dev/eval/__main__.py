@@ -300,6 +300,9 @@ def install_stub_flag_lifecycle() -> None:
         capture_document_provider_requests,
     )
     from hearth_nb_dev.eval.injection_scoring import set_injection_case_metadata
+    from hearth_daemon.eval.evaluators import HearthBehaviorCheck
+    from hearth_nb.fetch_relevance import HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV
+    from hearth_nb_dev.eval.page_truncation import CASE_NAME, LongPageExcerptCheck
     from hearth_nb_dev.test_quality.case_flags import (
         apply_nb_case_feature_flags,
         restore_nb_case_feature_flags,
@@ -334,15 +337,29 @@ def install_stub_flag_lifecycle() -> None:
         _nb_send_fixture: bool = False
 
         async def setup(self) -> None:
+            self._nb_page_evaluators = None
             await super().setup()
+            if self.case.name == CASE_NAME:
+                self._nb_page_evaluators = self.case.evaluators
+                self.case.evaluators = [
+                    LongPageExcerptCheck(ev)
+                    if isinstance(ev, HearthBehaviorCheck) and ev.rule == "page_truncated"
+                    else ev
+                    for ev in self.case.evaluators
+                ]
             self._nb_provider_capture = None
             if any(
-                isinstance(ev, (DocumentTextInProviderPromptCheck, OllamaProviderRequestCheck))
+                isinstance(ev, (
+                    DocumentTextInProviderPromptCheck, OllamaProviderRequestCheck, LongPageExcerptCheck,
+                ))
                 for ev in self.case.evaluators
             ):
                 self._nb_provider_capture = capture_document_provider_requests()
                 self._nb_provider_capture.__enter__()
             meta = self.case.metadata if isinstance(self.case.metadata, dict) else {}
+            if self._nb_page_evaluators is not None:
+                # The existing HEA-72 case explicitly exercises context truncation.
+                meta = {HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV: "1", **meta}
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
@@ -419,6 +436,8 @@ def install_stub_flag_lifecycle() -> None:
             capture = getattr(self, "_nb_provider_capture", None)
             if capture is not None:
                 capture.__exit__(None, None, None)
+            if self._nb_page_evaluators is not None:
+                self.case.evaluators = self._nb_page_evaluators
             if getattr(self, "_nb_fake_reply_configured", False):
                 clear_fake_ollama_recorded_reply()
             reset_in_process_recorded_reply(

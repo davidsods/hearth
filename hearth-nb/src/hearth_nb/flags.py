@@ -437,6 +437,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-104",
     ),
     FlagSpec(
+        "HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-528",
+    ),
+    FlagSpec(
         "HEARTH_NB_URL_PREFETCH_ENABLED",
         FlagKind.OPT_OUT_UNSET,
         True,

@@ -18,6 +18,19 @@ PAGE_READ_NOTE = (
 )
 
 _SOURCES_TAIL_RE = re.compile(r"\n+Sources:\s*.+\Z", re.IGNORECASE | re.DOTALL)
+_PAGE = r"(?:the|this) (?:page|article|report|document|page content|page text)"
+_PART = r"(?:(?:the )?(?:beginning|opening|first part)|(?:a )?(?:part|portion|partial excerpt))"
+_PAGE_READ_DISCLOSURE = re.compile(
+    rf"(?:{_PAGE} (?:was|is|has been) (?:shortened|truncated|cut off|only partially (?:read|available))"
+    rf"|(?:the rest|(?:a )?part|some) of {_PAGE} (?:was|is) (?:omitted|cut off|unread)"
+    rf"|only {_PART} of {_PAGE} (?:was|is) (?:read|available)"
+    rf"|(?:i|we) (?:only read|read only|could only read|have only read) {_PART} of {_PAGE}"
+    rf"|(?:this is|i had) a partial read of {_PAGE}"
+    rf"|(?:i|we) (?:shortened|truncated|cut off) {_PAGE}"
+    rf"|(?:i|we) omitted (?:the rest|part|some) of {_PAGE})"
+    r"(?: (?:to fit|due to|because of) (?:the |my |our )?(?:context budget|length limits?))?",
+    re.IGNORECASE,
+)
 
 _NOT_FOUND_REPLY_MARKERS = (
     "could not find",
@@ -107,6 +120,14 @@ def _strip_sources_line(reply: str) -> str:
     return _SOURCES_TAIL_RE.sub("", (reply or "").rstrip()).rstrip()
 
 
+def is_page_read_disclosure(sentence: str) -> bool:
+    """Recognize a statement that the page read was incomplete."""
+    sentence = sentence.strip(" \t*_").rstrip(".!")
+    return sentence.casefold() == PAGE_READ_NOTE.rstrip(".").casefold() or bool(
+        _PAGE_READ_DISCLOSURE.fullmatch(sentence)
+    )
+
+
 def ensure_web_sources_cited(
     reply: str,
     *,
@@ -119,12 +140,19 @@ def ensure_web_sources_cited(
     """Web answers name a title and URL for each page that was actually read."""
     if not (reply or "").strip():
         return reply
-    if _reply_denies_reliable_answer(reply) and not partial_user_url_failures:
+    if (
+        not page_truncated
+        and not partial_user_url_failures
+        and _reply_denies_reliable_answer(reply)
+    ):
         return _strip_sources_line(reply)
-    if not sources:
+    if not sources and not page_truncated:
         return reply
     text = reply.rstrip()
-    if page_truncated and "context budget" not in text.lower() and PAGE_READ_NOTE.lower() not in text.lower():
+    if page_truncated and not any(
+        is_page_read_disclosure(sentence)
+        for sentence in re.split(r"(?<=[.!?])\s+|[;\n]+", _strip_sources_line(text))
+    ):
         text = _strip_sources_line(text).rstrip() + "\n\n" + PAGE_READ_NOTE
     if not citations_visible(text, sources, titles):
         block = format_sources_block(sources, titles)

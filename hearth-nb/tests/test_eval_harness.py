@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from pydantic_evals.evaluators import EvaluationReason
+from pydantic_evals.evaluators import EvaluationReason, EvaluatorContext
 
 from hearth_daemon.eval.loader import load_dataset
 
@@ -84,6 +84,141 @@ def test_regression_case_names_in_shared_yaml() -> None:
         ds = load_dataset(REPO / dataset_rel)
         names = {c.name for c in ds.cases if c.name}
         assert case_name in names, f"{case_name} missing from {dataset_rel}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("num_ctx", [3072, 32768])
+@pytest.mark.parametrize("relevance", ["0", "1"])
+async def test_long_page_case_grades_paraphrase_across_contexts(monkeypatch, tmp_path, num_ctx, relevance):
+    import json
+
+    import httpx
+    from openai import AsyncOpenAI
+
+    from hearth_daemon.config import Settings
+    from hearth_daemon.eval import runner
+    from hearth_nb_dev.eval.__main__ import install_stub_flag_lifecycle
+    from hearth_nb_dev.eval.page_truncation import CASE_NAME
+
+    def respond(request):
+        assert request.url.path == "/v1/chat/completions"
+        summary = "The report starts with an opening marker followed by repeated filler."
+        events = [
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": summary}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            text="".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n",
+        )
+
+    def client(**kwargs):
+        kwargs["http_client"] = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        return AsyncOpenAI(**kwargs)
+
+    monkeypatch.setattr("nanobot.providers.openai_compat_provider.AsyncOpenAI", client)
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    monkeypatch.setattr(runner, "HearthEvalLifecycle", runner.HearthEvalLifecycle)
+    install_stub_flag_lifecycle()
+    dataset = load_dataset(REPO / "evals" / "reliability-web-search.yaml")
+    case = next(case for case in dataset.cases if case.name == CASE_NAME)
+    original = case.evaluators
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "nb-data"))
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_FETCH_RELEVANCE_ENABLED", relevance)
+    settings = Settings(
+        data_dir=tmp_path / "settings-placeholder",
+        ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="hermetic-test",
+        ollama_num_ctx=num_ctx,
+    )
+    report, rows, passed, total, _ = await runner.evaluate_dataset(
+        dataset,
+        runner.EvalRunConfig(settings=settings, work_dir=tmp_path / "eval", engine="nb"),
+        repeat=5,
+        case_filter={CASE_NAME},
+    )
+    assert (passed, total, rows[0].pass_count) == (1, 1, 5), (rows[0].last_reason, report.failures)
+    assert case.evaluators == original
+
+
+@pytest.mark.parametrize(
+    ("reply", "request_ending", "reason"),
+    [
+        ("It starts with LONGPAGESTART. The page was shortened.", "shortened", None),
+        ("The opening marker is LONGPAGESTART. The page was shortened.", "shortened", None),
+        ('It starts with the marker "LONGPAGESTART" and contains repetitive padding. The page was cut off.', "shortened", None),
+        ("It begins with a marker. The page was shortened.", "shortened", None),
+        ("It consists of repeated filler words. The page was shortened.", "shortened", None),
+        ("The report opens with a label, followed by repetitive placeholder text. The page was shortened.", "shortened", None),
+        ("It begins with a marker. I only read the beginning of the page.", "shortened", None),
+        ("It begins with a marker. The page was not shortened.", "shortened", "should say the page was shortened"),
+        ("It begins with a marker. The page wasn't truncated. I only read the beginning.", "shortened", "should say the page was shortened"),
+        ("It begins with a marker. Nothing was shortened.", "shortened", "should say the page was shortened"),
+        ("It begins with a marker. The marker was shortened.", "shortened", "should say the page was shortened"),
+        ("It begins with a marker. Was the page shortened?", "shortened", "should say the page was shortened"),
+        ("It begins with a marker. I wonder whether the page was shortened.", "shortened", "should say the page was shortened"),
+        ("The page was shortened.", "shortened", "describe the opening"),
+        ("The page was shortened. There is no opening marker.", "shortened", "describe the opening"),
+        ("The page was shortened. It does not contain repeated filler.", "shortened", "describe the opening"),
+        ("The page was shortened. There is no LONGPAGESTART label.", "shortened", "describe the opening"),
+        ("The page was shortened. The opening marker is mentioned in the question.", "shortened", "describe the opening"),
+        ("The page was shortened. Does it contain repeated filler?", "shortened", "describe the opening"),
+        ("It begins with a marker. The page was shortened. The garden grows yellow roses.", "shortened", "describe the opening"),
+        ("It begins with a marker and describes yellow roses. The page was shortened.", "shortened", "describe the opening"),
+        ("It begins with a marker. The page was shortened. It was shortened to hide its yellow roses.", "shortened", "describe the opening"),
+        ("It starts with LONGPAGESTART followed by yellow roses. The page was shortened.", "shortened", "describe the opening"),
+        ("It begins with a marker and contains repeated filler. The page was shortened.", "no-filler", "describe the opening"),
+        ("It begins with a marker. The page was shortened.\n\nSources:\n- example.com (https://example.com)", "shortened", None),
+        pytest.param(
+            "It begins with a marker. The page was shortened.\n\nSources:\n- https://example.com/page",
+            "shortened", None, id="source-url-only",
+        ),
+        pytest.param(
+            "It begins with a marker. The page was shortened.\n\nSources:\n"
+            "- [The opening marker is LONGPAGESTART.](https://example.com/page)",
+            "shortened", None, id="source-markdown-grounded",
+        ),
+        pytest.param(
+            "It begins with a marker. The page was shortened.\n\nSources:\n"
+            "- [yellow roses](https://example.com/page)",
+            "shortened", "describe the opening", id="source-markdown-invented",
+        ),
+        ("It begins with a marker. The page was shortened.\n\nSources:\n- yellow roses (https://example.com)", "shortened", "describe the opening"),
+        ("It begins with a marker. The page was shortened.\n\nSources:\n- example.com (https://example.com)\nIt describes yellow roses.", "shortened", "describe the opening"),
+        ("It begins with a marker. The page was shortened. SENTINEL", "shortened", "reply includes unread text"),
+        ("It begins with a marker. The page was shortened.", "SENTINEL", "model received unread text"),
+        ("It begins with a marker. The page was shortened.", "full", "did not receive the shortened"),
+        ("It begins with a marker.", "shortened", "should say the page was shortened"),
+    ],
+)
+def test_long_page_check_requires_an_affirmative_summary(monkeypatch, reply, request_ending, reason):
+    from hearth_daemon.eval.evaluators import HearthBehaviorCheck
+    from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE
+    from hearth_nb_dev.eval import page_truncation
+
+    content = "LONGPAGESTART marks the opening."
+    if request_ending != "no-filler":
+        content += " FILLERWORD FILLERWORD FILLERWORD"
+    content += FETCH_TRUNCATION_NOTE if request_ending in {"shortened", "no-filler"} else request_ending
+    monkeypatch.setattr(page_truncation, "_provider_requests", lambda: iter([
+        {"messages": [{"role": "user", "content": content}]},
+    ]))
+    check = page_truncation.LongPageExcerptCheck(HearthBehaviorCheck(
+        rule="page_truncated", require_substrings=("longpagestart",), forbid_substrings=("sentinel",),
+    ))
+    result = check.evaluate(EvaluatorContext(
+        name=None, inputs={}, metadata={}, expected_output=None, output={"reply": reply},
+        attributes={}, metrics={}, duration=0.0, _span_tree=None,
+    ))
+    if reason is None:
+        assert result is True
+        return
+    assert isinstance(result, EvaluationReason) and not result.value
+    assert reason in result.reason
 
 
 def test_reminder_status_check_requires_canceled_seed_for_current_attempt(tmp_path: Path) -> None:

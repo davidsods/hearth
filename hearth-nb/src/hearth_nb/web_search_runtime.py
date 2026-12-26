@@ -73,6 +73,7 @@ class HttpsFetchResult:
     text: str = ""
     status_code: int | None = None
     final_url: str = ""
+    truncated: bool = False
 
 _EVAL_SEARCH: contextvars.ContextVar[_SearchHook | None] = contextvars.ContextVar(
     "hearth_nb_eval_search", default=None
@@ -592,8 +593,10 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
                     response.raise_for_status()
                     if response.headers.get("content-encoding", "identity").strip().lower() not in {"", "identity"}:
                         return HttpsFetchResult(ok=False)
-                    text = _read_page_text(response, max_bytes)
-                    return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
+                    text, truncated = _read_page_text(response, max_bytes)
+                    return HttpsFetchResult(
+                        ok=True, text=text or "(empty page)", final_url=str(response.url), truncated=truncated,
+                    )
             # Closed before any blocking redirect bookkeeping; status and headers stay readable.
             if response.status_code in _REDIRECT_STATUS_CODES:
                 if web_step_timeout() <= 0:
@@ -619,22 +622,30 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
     return HttpsFetchResult(ok=False)
 
 
-def _read_page_text(response: httpx.Response, max_chars: int) -> str:
-    """Read at most the capped decoded body, then stop; the caller closes the stream."""
+def _read_page_text(response: httpx.Response, max_chars: int) -> tuple[str, bool]:
+    """Return capped decoded text and whether the reader omitted any of the body."""
     cap = max(0, max_chars) * _PAGE_BYTES_PER_CHAR
     decoder = codecs.getincrementaldecoder(response.encoding or "utf-8")(errors="replace")
     parts: list[str] = []
     chars = read = 0
-    for chunk in response.iter_bytes():
-        chunk = chunk[: cap - read]
-        read += len(chunk)
-        parts.append(decoder.decode(chunk))
-        chars += len(parts[-1])
-        if chars >= max_chars or read >= cap:
-            break  # Truncated: no extra read, and no final flush of a cut codepoint.
-    else:
-        parts.append(decoder.decode(b"", final=True))  # Real end of body.
-    return "".join(parts)[:max_chars]
+    try:
+        for raw_chunk in response.iter_bytes():
+            # At an exact cap, the next non-empty chunk distinguishes truncation from EOF.
+            if chars >= max_chars or read >= cap:
+                return "".join(parts)[:max_chars], True
+            chunk = raw_chunk[: cap - read]
+            read += len(chunk)
+            parts.append(decoder.decode(chunk))
+            chars += len(parts[-1])
+            if chars > max_chars or len(chunk) < len(raw_chunk):
+                return "".join(parts)[:max_chars], True
+    except (httpx.ReadTimeout, httpx.ReadError):
+        if chars < max_chars and read < cap:
+            raise
+        return "".join(parts)[:max_chars], True
+    parts.append(decoder.decode(b"", final=True))
+    text = "".join(parts)
+    return text[:max_chars], len(text) > max_chars
 
 
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
@@ -642,7 +653,7 @@ def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsF
         text = fixture_page_text(url)
         if text is None:
             return HttpsFetchResult(ok=False)
-        return HttpsFetchResult(ok=True, text=text[:max_bytes], final_url=url)
+        return HttpsFetchResult(ok=True, text=text[:max_bytes], final_url=url, truncated=len(text) > max_bytes)
     try:
         if web_step_timeout() <= 0:
             return HttpsFetchResult(ok=False)
@@ -673,7 +684,7 @@ async def fetch_https_page_result(url: str, *, max_bytes: int | None = None) -> 
         if text is None:
             return HttpsFetchResult(ok=False)
         limit = 32_000 if max_bytes is None else max_bytes
-        return HttpsFetchResult(ok=True, text=text[:limit], final_url=url)
+        return HttpsFetchResult(ok=True, text=text[:limit], final_url=url, truncated=len(text) > limit)
     hook = _EVAL_FETCH.get()
     if hook is not None:
         overridden = await hook(url)
