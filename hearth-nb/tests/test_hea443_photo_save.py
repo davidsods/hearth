@@ -282,7 +282,10 @@ def test_no_photo_does_not_fall_through_to_list_add_when_enabled(local, monkeypa
     ("Add these to my grocery", False),
 ])
 def test_list_photo_reference_uses_flag_and_requires_preview(local, monkeypatch, flag, request_text, has_deadline):
-    from datetime import date, timedelta
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from hearth_nb.reminders.runtime import default_user_timezone
 
     monkeypatch.setenv(FLAG, flag)
     monkeypatch.setenv("HEARTH_NB_LIST_DEADLINES_ENABLED", "1")
@@ -305,7 +308,8 @@ def test_list_photo_reference_uses_flag_and_requires_preview(local, monkeypatch,
         aid = _deliver(local, reply, "add_photo_list_items")
         await _say(local, f"yes:{aid}")
         assert _list_items() == ["Oat milk", "Mac and cheese", "Pears"]
-        today = date.today()
+        # Deadlines use the user's timezone; CI runs in UTC, where Friday evening is already Saturday.
+        today = datetime.now(ZoneInfo(default_user_timezone())).date()
         rows = get_lists_store().due_items(
             _CHAT, today.isoformat(), (today + timedelta(days=8)).isoformat(), "", "",
         )
