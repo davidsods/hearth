@@ -32,6 +32,7 @@ from hearth_nb.approvals_store import (
     ROUTINE_CHANGE_ACTION,
     SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS,
     SEND_APPROVAL_TTL_SECONDS,
+    SHEET_EXPORT_ACTION,
     ApprovalRow,
     ApprovalsStore,
     ApprovalStatus,
@@ -1043,6 +1044,8 @@ class ApprovalGate:
                     return "I can't save an Apple Notes approval right now."
                 if action_type == PHOTO_LIST_ADD_ACTION:
                     return "I can't save a list approval right now."
+                if action_type == SHEET_EXPORT_ACTION:
+                    return "I can't save an export approval right now. I did not write a file."
                 return "I can't save a calendar approval right now. I did not change your calendar."
             return self._persisted_request(
                 chat_id,
@@ -1235,7 +1238,7 @@ class ApprovalGate:
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
         elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION, ROUTINE_CHANGE_ACTION}:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
-        elif action_type == PHOTO_LIST_ADD_ACTION:
+        elif action_type in {PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION}:
             ttl_seconds = 300
         contact_approval_id = None
         if contact_draft:

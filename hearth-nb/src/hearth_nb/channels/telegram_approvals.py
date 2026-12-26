@@ -76,6 +76,8 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
         if gate._organize_store is not None:
             from hearth_nb.scheduled_tasks.routines import register_routine_executor
             register_routine_executor(gate, settings.data_dir)
+            from hearth_nb.sheet_analysis import register_export_executor
+            register_export_executor(gate, settings.data_dir)
         if gate._persisted:
             from hearth_nb.watch.scheduled import register_scheduled_watch_executor
 

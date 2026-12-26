@@ -42,6 +42,7 @@ from hearth_nb.turn.handlers.routine_manager import RoutineManagerHandler
 from hearth_nb.turn.handlers.routine_offers import RoutineOffersHandler
 from hearth_nb.turn.handlers.starter_routines import StarterRoutinesHandler
 from hearth_nb.turn.handlers.scheduled_tasks import ScheduledTasksHandler
+from hearth_nb.turn.handlers.sheet_analysis import SheetAnalysisHandler
 from hearth_nb.turn.handlers.skill import SkillEarlyHandler
 from hearth_nb.turn.handlers.send import SendHandler
 from hearth_nb.turn.handlers.spreadsheet import SpreadsheetHandler
@@ -74,6 +75,7 @@ _HANDLERS: tuple[Handler, ...] = (
     SpendingTotalsHandler(),
     MoneyAdminHandler(),
     PageSaveHandler(),
+    SheetAnalysisHandler(),
     PhotoSaveHandler(),
     GoogleConnectHandler(),
     GoogleMailHandler(),
