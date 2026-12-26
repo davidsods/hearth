@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -21,6 +22,13 @@ from hearth_nb.idle_scheduler import FLAG, IdleScheduler, foreground
 from hearth_nb.idle_scheduler.control import control_intent, control_reply
 from hearth_nb.idle_scheduler import power
 from hearth_nb.store.db import reset_hearth_db_connection_cache
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_webui(monkeypatch):
+    """An earlier failing test can load these while pytest formats it; the Telegram channel refuses them."""
+    for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
 
 
 class Clock:

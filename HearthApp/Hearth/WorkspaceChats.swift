@@ -158,13 +158,21 @@ final class WorkspaceChats {
         checks = Dictionary(latest.checks.map { ($0.chat, $0) }, uniquingKeysWith: { $1 })
         checksRunning = checks.isEmpty ? true : await runtime.running()
         for update in latest.updates {
-            guard let index = chats.firstIndex(where: { key($0.id) == update.chat }), chats[index].readable,
-                  let saved = try? FirstLocalChatHistory.read(from: chats[index].id),
-                  !saved.contains(where: { $0.update == update.id }) else { continue }
+            guard let index = chats.firstIndex(where: { key($0.id) == update.chat }) else { continue }
+            guard chats[index].readable, let saved = try? FirstLocalChatHistory.read(from: chats[index].id) else {
+                MacDelivery.record(.chat, .failed, reason: .chatUnreadable, run: update.run, in: support)
+                continue
+            }
+            guard !saved.contains(where: { $0.update == update.id }) else { continue }
             let messages = saved + [.init(role: "assistant", content: update.text, update: update.id)]
-            guard (try? FirstLocalChatHistory.write(messages, to: chats[index].id)) != nil else { continue }
+            guard (try? FirstLocalChatHistory.write(messages, to: chats[index].id)) != nil else {
+                MacDelivery.record(.chat, .failed, reason: .writeFailed, run: update.run, in: support)
+                continue
+            }
             chats[index].messages = messages
-            await runtime.notify(support, update)
+            MacDelivery.record(.chat, .saved, run: update.run, in: support)
+            let outcome = await runtime.notify(support, update)
+            MacDelivery.record(.notification, outcome, reason: outcome == .failed ? .macosRefused : nil, run: update.run, in: support)
         }
     }
 

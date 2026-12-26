@@ -46,3 +46,33 @@ cases:
               delivery: {Chat write: failed, Chat write retries: 2, Chat write failure: Reason not recorded, Notification: posted, Backlog: 1 not in chat yet}
     evaluators:
       - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}
+  - name: hea510-quiet-day-and-missed-run
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-510
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        never_shown: ["SYNTHETIC-TITLE", "Work · Test"]
+        structured:
+          - {operation: create, check_time: "20:00", meeting_before: "08:30"}
+        steps:
+          - {at: "2030-01-07T10:00", action: {action: say, text: "At 8 PM, tell me if I start before 8:30"}, state: [proposed]}
+          - {at: "2030-01-07T10:01", action: {action: approve}, state: ["on"]}
+          - at: "2030-01-07T20:01"
+            meetings: {SYNTHETIC-TITLE: "2030-01-08T11:00"}
+            state: ["on"]
+            debug:
+              trace: [source read, decision nothing_early]
+              checks: {Last result: nothing_early, Schedule: "Daily at 20:00", Condition: "First meeting next day starts before 08:30", Missed runs: 0}
+              delivery: {Last update: None yet, Backlog: 0 not in chat yet}
+          - at: "2030-01-09T09:00"
+            state: ["on"]
+            note: "I missed the check on Tuesday, January 8"
+            debug:
+              trace: [decision missed]
+              checks: {Last result: missed, Missed runs: 1, Next run: "2030-01-09 20:00"}
+              runtime: {Recent errors: "0 in the last day"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}
