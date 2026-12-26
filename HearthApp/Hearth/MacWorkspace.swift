@@ -202,6 +202,8 @@ struct MacWorkspace: View {
                         set: { store.setDraft($0, in: chat.id) }
                     ))
                     .textFieldStyle(.plain)
+                    // Reusing a field editor records chat navigation as an undoable text replacement.
+                    .id(chat.id)
                     .focused($composerFocused)
                     .onChange(of: chat.id, initial: true) { _, id in
                         if focusNewChat == id {
