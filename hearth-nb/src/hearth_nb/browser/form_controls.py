@@ -53,7 +53,7 @@ _MONTH_DAY = (
 _DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}\b|{_MONTH_DAY}(?:,? \d{{4}}\b)?)"
 _DATE_QUALIFIER = (
     r"(?:onwards?|until|through|starting(?: (?:on|from))?|from|since|between|around|about|approximately|"
-    r"(?:(?:on )?or )?(?:after|before)|(?:(?:or|and) )?(?:later|earlier))"
+    r"at the (?:earliest|latest)|(?:(?:on )?or )?(?:after|before)|(?:(?:or|and) )?(?:later|earlier))"
 )
 _SUMMARY_ESCAPE = str.maketrans({char: f"\\{char}" for char in r"\`*_[\]<>!"})
 
@@ -68,7 +68,7 @@ def _mentioned(text: str, phrase: str) -> bool:
 
 def _joined_choice(source: str, choice: str) -> bool:
     phrase = rf"(?<!\w){re.escape(choice)}(?!\w)"
-    join = r"""[ "'“”‘’,]*(?:\bor\b|/)[ "'“”‘’,]*"""
+    join = r"""[ "'“”‘’,()]*(?:\bor\b|/)[ "'“”‘’,()]*"""
     return bool(choice and re.search(rf"{join}{phrase}|{phrase}{join}", source))
 
 
@@ -91,7 +91,7 @@ def requested_date(value: str, source: str, label: str) -> str | None:
     # Keep qualifiers and ranges in the capture so neither can parse as a single date.
     dates = re.findall(rf"(?<![\w-]){field}(?: date)?(?: *[:=] *| (?:to |of |on |is )?)"
                        rf"((?:{_DATE_QUALIFIER} )?{_DATE}(?:[, /–-]+(?:or |and |to |through )?{_DATE})*"
-                       rf"(?:[ ,(–—-]+(?:{_DATE_QUALIFIER}|or)\b)?)(?![\w-])", _words(source))
+                       rf"(?:[ ,:(–—-]+(?:{_DATE_QUALIFIER}|or)\b)?)(?![\w-])", _words(source))
     iso = _iso_date(_words(value))
     return iso if iso and {_iso_date(date) for date in dates} == {iso} else None
 

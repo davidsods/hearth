@@ -27,6 +27,20 @@ struct MacWorkspace: View {
     @State private var destination: Destination?
     @State private var focusNewChat: URL?
     @FocusState private var composerFocused: Bool
+    @State private var composerAnchor = ComposerAnchor()
+
+    // Resolve the field editor in this workspace only, without a global event monitor.
+    private struct ComposerAnchor: NSViewRepresentable {
+        final class Reference { weak var view: NSView? }
+        let reference = Reference()
+
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            reference.view = view
+            return view
+        }
+        func updateNSView(_ view: NSView, context: Context) { reference.view = view }
+    }
     private let connectionStatus: FirstLaunchFlow.Permission
 
     init(store: WorkspaceChats, connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
@@ -41,6 +55,7 @@ struct MacWorkspace: View {
             detail.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 660, minHeight: 420)
+        .background(composerAnchor.allowsHitTesting(false).accessibilityHidden(true))
         .background(WorkspacePalette.salt)
         .foregroundStyle(WorkspacePalette.ink)
         .tint(WorkspacePalette.cobalt)
@@ -52,6 +67,25 @@ struct MacWorkspace: View {
         .onChange(of: store.target, initial: true) { _, target in
             if let target { destination = .chat(target.chat) }
         }
+    }
+
+    struct SidebarPosition: Equatable {
+        let index: Int
+        let total: Int
+
+        var marker: String { "\(index)/\(total)" }
+        func spokenTitle(_ title: String) -> String { "\(title), \(index) of \(total)" }
+    }
+
+    // Count oldest first so appending a namesake preserves the earlier rows’ numbers.
+    static func duplicatePositions(in chats: [WorkspaceChats.Chat]) -> [URL: SidebarPosition] {
+        var positions: [URL: SidebarPosition] = [:]
+        for group in Dictionary(grouping: chats, by: \.title).values where group.count > 1 {
+            for (offset, chat) in group.enumerated() {
+                positions[chat.id] = SidebarPosition(index: offset + 1, total: group.count)
+            }
+        }
+        return positions
     }
 
     private var rail: some View {
@@ -70,8 +104,9 @@ struct MacWorkspace: View {
             if let error = store.error { Text(error).font(.callout) }
             ScrollView {
                 VStack(spacing: 2) {
+                    let positions = Self.duplicatePositions(in: store.chats)
                     ForEach(store.chats.reversed()) { chat in
-                        row(chat.title, icon: "bubble", target: .chat(chat.id))
+                        row(chat.title, icon: "bubble", target: .chat(chat.id), position: positions[chat.id])
                     }
                 }
             }
@@ -90,22 +125,29 @@ struct MacWorkspace: View {
         .accessibilityIdentifier("workspace-sidebar")
     }
 
-    private func row(_ title: String, icon: String, target: Destination) -> some View {
+    private func row(_ title: String, icon: String, target: Destination, position: SidebarPosition? = nil) -> some View {
         let selected = destination == target
         return Button {
             destination = target
         } label: {
-            Label(title, systemImage: icon)
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                Label(title, systemImage: icon)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let position {
+                    Text(position.marker)
+                        .font(.caption.monospacedDigit())
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .foregroundStyle(selected ? WorkspacePalette.salt : WorkspacePalette.ink)
         .background(selected ? WorkspacePalette.cobalt : .clear, in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityLabel(title)
+        .accessibilityLabel(position?.spokenTitle(title) ?? title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -173,8 +215,11 @@ struct MacWorkspace: View {
                     TextField("Message Hearth", text: Binding(
                         get: { store.chats.first(where: { $0.id == chat.id })?.draft ?? "" },
                         set: { store.setDraft($0, in: chat.id) }
-                    ))
+                    ), axis: .vertical)
+                    .lineLimit(1...5)
                     .textFieldStyle(.plain)
+                    // Reusing a field editor records chat navigation as an undoable text replacement.
+                    .id(chat.id)
                     .focused($composerFocused)
                     .onChange(of: chat.id, initial: true) { _, id in
                         if focusNewChat == id {
@@ -183,6 +228,16 @@ struct MacWorkspace: View {
                         }
                     }
                     .disabled(chat.sending)
+                    .accessibilityHint("Shift-Return adds a new line. Return sends the message.")
+                    .onKeyPress(.return, phases: [.down, .repeat]) { press in
+                        guard press.modifiers.contains(.shift) else { return .ignored }
+                        // Keep selection, undo and the draft binding in the same native editor.
+                        if let editor = composerAnchor.reference.view?.window?.firstResponder as? NSTextView,
+                           editor.isFieldEditor {
+                            editor.insertText("\n", replacementRange: editor.selectedRange())
+                        }
+                        return .handled
+                    }
                     .onSubmit { send(chat.id) }
                     Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
                         .buttonStyle(.borderedProminent)
@@ -281,6 +336,10 @@ private struct WorkspaceConnections: View {
             ForEach(enforced ? [] : FirstLaunchConnection.allCases) { connection in
                 let label = outcomes[connection].map { $0 == .pending ? "Disconnected" : $0.rawValue } ?? "Checking…"
                 LabeledContent(connection.title, value: label)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(connection.title)
+                    .accessibilityValue(label)
+                    .accessibilityAddTraits(.isStaticText)
             }
             if !enforced && TelegramConnection.enabled(in: support) {
                 ScrollView { TelegramConnection(store: .init(support: support)) }
