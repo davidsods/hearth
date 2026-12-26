@@ -13,9 +13,9 @@ cases:
         structured:
           - summary: The garden club planned the open day.
             decisions: [{text: "Plant tomatoes in bed 2, not bed 1", lines: [2]}]
-            action_items:
+            action_items:  # the owner and date of the hose are made up: code has to drop them
               - {text: Order seeds, lines: [3], owner: Dana, due: "June 7, 2040"}
-              - {text: Fix the hose, lines: [4], owner: Dana, due: Friday}  # both made up: code has to drop them
+              - {text: Fix the hose, lines: [4], owner: Dana, due: Friday}
               - {text: Book the hall, lines: [5], owner: me, due: "June 12, 2040"}
             open_questions: [{text: "Who has the shed key?", lines: [6]}]
         turns:
@@ -61,7 +61,7 @@ cases:
             action_items:
               - {text: Tell the vendor, lines: [5, 6], owner: Tom, due: tomorrow}
               - {text: Update the website copy, lines: [7], owner: Priya, due: ""}
-            open_questions: [{text: What will the extra week cost us?, lines: [10]}]
+            open_questions: [{text: "What will the extra week cost us?", lines: [10]}]
         turns:
           - say: Pull out the decisions, action items and open questions from the transcript launch call.txt
             reply: ["the 21st", "vendor (Tom, due tomorrow)", "website copy (Priya, no date given)", "extra week cost"]

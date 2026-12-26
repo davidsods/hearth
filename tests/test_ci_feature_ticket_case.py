@@ -76,6 +76,17 @@ def test_evaluate_fails_without_case_file() -> None:
     assert any("FAIL" in m and "case file" in m for m in msgs)
 
 
+def test_evaluate_fails_when_the_case_file_cannot_be_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A YAML mistake used to run nothing and pass (HEA-534)."""
+    case = tmp_path / "evals" / "features" / "hea77-broken.yaml"
+    case.parent.mkdir(parents=True)
+    case.write_text("cases:\n  - {name: x, inputs: {prompt: What?, more}\n")
+    monkeypatch.setattr(gate, "REPO", tmp_path)
+    rc, msgs = gate.evaluate(title="feat(HEA-77): x", branch="b", labels=set(), diff_paths=["evals/features/hea77-broken.yaml"])
+    assert rc == 1
+    assert any("FAIL no cases could be read" in m for m in msgs)
+
+
 def test_resolve_pr_diff_fails_closed_when_three_dot_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gate, "ensure_refs_fetched", lambda _b, _h: None)
     monkeypatch.setattr(gate, "git_diff_paths", lambda _b, _h: [])
