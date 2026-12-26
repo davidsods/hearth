@@ -1,4 +1,4 @@
-"""Replay one Mac chat's early-meeting check: synthetic calendar, scripted model reads, fake clock (HEA-509, HEA-510)."""
+"""Replay one Mac chat's early-meeting check: synthetic calendar, scripted model reads, fake clock (HEA-505, HEA-509, HEA-510)."""
 
 import json
 import os
@@ -53,26 +53,33 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
     async def replay(settings):
         """Steps set the clock ``at``, then run one app ``action`` or the background service, then compare what the app shows.
 
+        ``chat`` names another chat, and ``update_chat`` is the only chat with an update. ``calendar: false`` is a skipped connection.
         ``delivery`` is what the app recorded after showing the newest update. ``debug`` compares the Debug panel's report: ``trace`` is
         the newest run in order, the rest are fields. None of ``never_shown`` may appear in it, and reading it may not change anything."""
         with mac_checks.CheckStore(settings.data_dir)._db.conn as conn:  # repeats share one data folder
             conn.execute("DELETE FROM mac_checks")
             conn.execute("DELETE FROM mac_check_updates")
             conn.execute("DELETE FROM mac_check_runs")
-        (settings.data_dir / mac_debug.DELIVERY).unlink(missing_ok=True)
+        for name in (mac_debug.DELIVERY, mac_checks.SNAPSHOT):
+            (settings.data_dir / name).unlink(missing_ok=True)
         for step in script["steps"]:
             now[0] = datetime.fromisoformat(step["at"]).replace(tzinfo=ZONE).timestamp()
             calendar_read.set_calendar_backend_for_tests(calendar(step))
+            scopes = {"calendar": {"id": "synthetic", "label": "Work · Test"} if step.get("calendar", True) else None}
+            (settings.data_dir / "connection-scopes.json").write_text(json.dumps(scopes))
             reply = ""
             if "action" in step:
-                reply = (await mac_checks.handle(settings, {"chat": CHAT, **step["action"]}))["reply"]
+                reply = (await mac_checks.handle(settings, {"chat": step.get("chat", CHAT), **step["action"]}))["reply"]
             else:
                 mac_checks.tick(settings)
                 mac_checks.tick(settings)
             assert all(phrase in reply for phrase in step.get("reply", ())), reply
-            shown = json.loads((settings.data_dir / mac_checks.SNAPSHOT).read_text())
+            file = settings.data_dir / mac_checks.SNAPSHOT
+            shown = json.loads(file.read_text()) if file.exists() else {"checks": [], "updates": []}
             assert [c["state"] for c in shown["checks"]] == step["state"], shown
             assert [u["text"] for u in shown["updates"]] == step.get("updates", []), shown
+            if "update_chat" in step:
+                assert {u["chat"] for u in shown["updates"]} == {step["update_chat"]}, shown
             note = "".join(c["note"] for c in shown["checks"])
             assert (step["note"] in note) if step.get("note") else not note, note
             if "delivery" in step:
@@ -83,7 +90,6 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
         assert not responses, "Unused structured responses"
 
     env = {"HEARTH_DATA_DIR": str(data_dir), "HEARTH_NB_MAC_CHECKS_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1"}
-    (data_dir / "connection-scopes.json").write_text(json.dumps({"calendar": {"id": "synthetic", "label": "Work · Test"}}))
     try:
         with (
             patch.dict(os.environ, env),
