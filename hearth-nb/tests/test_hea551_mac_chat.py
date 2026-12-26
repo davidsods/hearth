@@ -56,8 +56,14 @@ def mailbox(tmp_path, monkeypatch):
 
     def synthetic_jxa(argv, **kwargs):
         # Intercept before process creation. Exercise the real HEA-508 scope check.
-        assert argv[:5] == ["osascript", "-l", "JavaScript", "-e", runtime.SEARCH_MAIL_JXA]
-        payload = json.loads(argv[5])
+        assert argv[:4] == ["osascript", "-l", "JavaScript", "-e"]
+        if hasattr(runtime, "SEARCH_MAIL_STDIN_JXA"):  # HEA-551 private input, PR #732
+            assert argv[4:] == [runtime.SEARCH_MAIL_STDIN_JXA]
+            payload = json.loads(kwargs["input"])
+            assert payload["scoped"] is True
+        else:  # Original main at the design baseline
+            assert len(argv) == 6 and argv[4] == runtime.SEARCH_MAIL_JXA
+            payload = json.loads(argv[5])
         assert payload["scope"] == META["selection"]
         assert payload["query"] == "Juniper"
         state.reads.append(payload["scope"])
