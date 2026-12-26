@@ -181,6 +181,11 @@ struct MacWorkspace: View {
                         if chat.messages.isEmpty, store.checksEnabled {
                             Button(FirstLaunch.suggestion) { store.setDraft(FirstLaunch.suggestion, in: chat.id) }
                                 .disabled(chat.sending)
+                        } else if chat.messages.isEmpty, chat.readable, chat.draft.isEmpty,
+                                  !chat.sending, chat.sendIssue == nil, chat.error == nil {
+                            Text("Try asking “Why do leaves change color in autumn?”")
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
                             VStack(alignment: .leading, spacing: 5) {
