@@ -95,6 +95,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_SKILLS_ENABLED` | off | HEA-168 |  |
 | `HEARTH_NB_SKILL_TURN_ENABLED` | off | HEA-169 |  |
 | `HEARTH_NB_SPENDING_TOTALS_ENABLED` | off | HEA-257 |  |
+| `HEARTH_NB_STARTER_ROUTINES_ENABLED` | off | HEA-499 |  |
 | `HEARTH_NB_TAVILY_ENABLED` | off | HEA-179 |  |
 | `HEARTH_NB_TELEGRAM_PAIRING` | off | HEA-511 |  |
 | `HEARTH_NB_THREAD_HISTORY_ENABLED` | off | HEA-48 |  |
