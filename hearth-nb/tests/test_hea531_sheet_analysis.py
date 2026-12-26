@@ -100,6 +100,8 @@ def test_the_words_total_and_a_named_file_decide(local):
     ("which region had the highest single Revenue in orders.csv?", {"calculate": "max", "column": "Revenue", "group_by": "Region"}, ["Highest Revenue", "West: 5"]),
     ("average Revenue per region in orders.csv", {"calculate": "average", "column": "Revenue"}, ["Average Revenue by Region", "West: 5"]),
     ("how many units did we sell in orders.csv?", {"calculate": "count"}, ["Total Units: 6"]),
+    ("how many orders are over 3 Revenue in orders.csv?", {"calculate": "sum", "column": "Revenue", "conditions": [
+        {"column": "Revenue", "test": "above", "value": "3"}]}, ["Number of rows, where Revenue is above 3: 2"]),
     ("top 2 orders by revenue in orders.csv", {"column": "Revenue", "top": 2}, ["Top 2 by Revenue", "Row 2", "Row 4"]),
     ("top 1 region by revenue in orders.csv", {"column": "Revenue", "group_by": "Region"}, ["Top 1: Total Revenue by Region", "East: 7"]),
     ("Revenue each month in orders.csv", {"column": "Revenue"}, ["Jan 2026: 5", "Feb 2026: 7"]),

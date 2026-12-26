@@ -72,6 +72,8 @@ _PERIOD_GROUP = re.compile(r"\b(?:by|per|each|every)\s+(month|year)\b|\b(month|y
 _GROUPING = re.compile(r"\b(?:by|per|each|every|which|who|break|broken|breakdown|split|group\w*|top|most|least|highest|lowest|biggest|largest|smallest)\b", re.I)
 _OVER_TIME = re.compile(r"\b(?:month\w*|year\w*|annual\w*|chang\w+|trend\w*|over\s+time)\b", re.I)
 _OTHER_TASK = re.compile(r"(?:(?:please|can\s+you|could\s+you)\s+)*(?:remind|e-?mail|mail|text|message|schedule|book|every\s+\w+|each\s+\w+)\b", re.I)
+_COUNT_ROWS = re.compile(
+    r"\b(?:how\s+many|number\s+of|count\s+(?:of\s+)?(?:the\s+)?)\s*(?:rows?|lines?|entries|records?|items?|orders?|transactions?|purchases?|payments?|times)\b", re.I)
 _NEGATED = re.compile(r"\b(?:not|no|except|excluding|without|besides|other\s+than|apart\s+from|leave\s+out|ignor\w+)\b|n['’]t\b", re.I)
 _LIMIT = re.compile(
     r"\b(?:(?P<above>over|above|more\s+than|greater\s+than|bigger\s+than|higher\s+than)|(?P<below>under|below|less\s+than|fewer\s+than|lower\s+than)"
@@ -479,6 +481,8 @@ def _settle(plan: _Plan, question: str, last: _Plan | None, table: SheetTable) -
     grouped = bool(changes.get("group_by", plan.group_by).strip())
     if (counted := named("how many|number of")) and kinds[counted] == "number":
         changes |= {"calculate": "sum", "column": counted}  # "how many units" adds up Units
+    elif _COUNT_ROWS.search(question) and not _SAID_TOTAL.search(question):
+        changes |= {"calculate": "count", "column": ""}
     elif top := _TOP.search(question):
         changes["top"] = int(top[1] or top[2])
         if not grouped:
