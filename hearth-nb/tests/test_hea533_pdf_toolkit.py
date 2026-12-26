@@ -256,6 +256,39 @@ def test_sent_in_telegram(local, monkeypatch, sent):
     assert ("Saved and sent 2 PDFs" in done) == sent and ("failed" in done) != sent
 
 
+def test_a_redaction_i_could_not_fully_check_is_not_sent(local, monkeypatch):
+    """A scan shows words that no text search finds. The copy stays on the Mac and says which page to look at (HEA-533 review)."""
+    from PIL import Image, ImageDraw
+
+    from hearth_nb.documents import pdf_tools
+
+    scan = Image.new("RGB", (612, 792), "white")
+    ImageDraw.Draw(scan).text((60, 60), "SSN 123-45-6789", fill="black", font_size=40)
+    scan.save(local.tmp / "scan.pdf", resolution=72)
+    (local.folder / "mixed.pdf").write_bytes(pdf_tools.assemble([(local.folder / "lease.pdf", [0]), (local.tmp / "scan.pdf", None)]))
+    sent = []
+
+    async def send(chat_id, path):
+        sent.append(path)
+        return True
+
+    monkeypatch.setattr("hearth_nb.file_delivery.send_telegram_file", send)
+    plan = pdf_toolkit._plan(SimpleNamespace(settings=local.settings, trace_channel="telegram"), "redact SSNs from mixed.pdf", "redact")
+    asked = pdf_toolkit.approval_summary(plan)
+    assert plan["telegram"] is False and "Page 2 has little or no text" in asked and "I won't send it here" in asked and "send it here:" not in asked
+    pdf_toolkit.register_pdf_executor(local.gate, local.settings.data_dir)
+    done = local.gate._executors["save_pdf_copy"]({**plan, "_hearth_chat_id": _CHAT})
+    assert not sent and "may still show something private" in done and "Page 2" in done and _made(local) == {"mixed-redacted.pdf": ["", ""]}
+    import pypdfium2
+
+    [path] = (local.tmp / "data" / "files").rglob("*.pdf")
+    with pypdfium2.PdfDocument(path) as made:
+        shown = made[1].render(scale=1).to_pil().convert("L").crop((50, 50, 420, 120)).tobytes()
+    assert min(shown) < 80 and shown.count(255) > len(shown) / 3  # the scan's words are still readable, which is why it isn't sent
+    clean = pdf_toolkit._plan(SimpleNamespace(settings=local.settings, trace_channel="telegram"), "redact SSNs from lease.pdf", "redact")
+    assert clean["telegram"] is True and not clean["unchecked"]
+
+
 def test_page_count_and_details(local):
     reply = _say(local, "How many pages does lease.pdf have? how many pages")
     assert "lease.pdf has 4 pages." in reply and "8.5 x 11.0 in" in reply and "doesn't say who made it" in reply and local.gate.get_pending(_CHAT) is None

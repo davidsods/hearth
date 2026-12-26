@@ -181,7 +181,9 @@ def _plan(ctx: TurnContext, text: str, operation: str) -> str | dict[str, Any]:
             hidden = any(pdf_tools._matches(pdf_tools.plain_text(n), targets) for n in (stem, wanted))
             name = "redacted.pdf" if hidden else wanted or f"{stem}-redacted.pdf"
             payload |= {"outputs": [{"name": name, "pages": None}], "kinds": list(targets.kinds), "terms": list(targets.terms),
-                        "found": _found(targets, findings)}
+                        "found": _found(targets, findings), "unchecked": _blind_spots(findings)}
+            if payload["unchecked"]:
+                payload["telegram"] = False  # it may still show something private: the user looks first, on this Mac
             if targets.kinds and re.search(r"\w['’]s?\s+\w", rest):
                 payload["found"].append("That is every one in the file, not only one person's.")
         else:
@@ -450,6 +452,7 @@ def approval_summary(payload: dict[str, Any]) -> str:
                  *(f"{i}. {name} ({_count(source['pages'], 'page')})" for i, (name, source) in enumerate(zip(names, sources, strict=True), 1))]
     elif payload["operation"] == "redact":
         lines = [f"Black out this text from {names[0]} and save {outputs[0]['name']} {where}:", *payload["found"],
+                 *(["I won't send it here, because I couldn't check all of it. It stays on this Mac for you to look at."] if payload["unchecked"] else []),
                  "Every page of the new PDF will be a picture, so nothing hidden is left in it. Its text can't be selected or searched."]
     elif payload["operation"] == "split":
         lines = [f"Split {names[0]} into {len(outputs)} PDFs, saved {where.replace('send it', 'sent')}:",
@@ -517,6 +520,8 @@ def register_pdf_executor(gate: ApprovalGate, data_dir: Path) -> None:
             return "I couldn't save the PDF. Nothing was sent."
         names = paths[0].name if len(paths) == 1 else f"{len(paths)} PDFs ({paths[0].name} to {paths[-1].name})"
         after = " Look it over before you share it." if payload["operation"] == "redact" else ""
+        if payload.get("unchecked"):
+            after = " It may still show something private, so I didn't send it. " + " ".join(payload["unchecked"])
         if not payload["telegram"]:
             return f"Saved {names} in {folder}.{after}"
         from hearth_nb.file_delivery import send_telegram_file
