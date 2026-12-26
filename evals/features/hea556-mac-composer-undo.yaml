@@ -1,0 +1,21 @@
+# Native ComposerUndoChecks exercises keyboard actions on unsent drafts.
+# The recorded reply is only the seeded history for the first chat.
+name: hea556-mac-composer-undo
+cases:
+  - name: hea556-undo-across-chat-switches
+    inputs:
+      prompt: "Synthetic chat A"
+    metadata:
+      source: HEA-556
+      flag: hearth.macWorkspace.enabled
+      other: "Synthetic chat B"
+      first_draft: "red"
+      second_draft: "sky"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."
