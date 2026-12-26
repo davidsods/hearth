@@ -1,0 +1,51 @@
+# HEA-497: deadlines and loose ends come up once, with a next step that needs a yes. Synthetic mail, items and clock only.
+name: hea497-deadline-follow-through-nudges
+cases:
+  - name: hea497-return-window-closing
+    inputs: {prompt: "Hello"}
+    metadata: &meta
+      source: HEA-497
+      flag: HEARTH_NB_NUDGES_ENABLED
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      nudges:
+        start: "2030-01-05T09:00"
+        mail: &order
+          - {message_id: "<o1>", sender: "Northwind <orders@northwind.example>", subject: Order confirmation A-100, date: "2030-01-01T09:00:00-05:00", body: "Order ID: A-100\nReturn by: 2030-01-10\nTotal: $40.00"}
+        turns:
+          - {at: "2030-01-06T10:00"}
+          - {at: "2030-01-07T10:00", sent: [["Northwind order A-100", "January 10", "draft the return request"]]}
+          - {say: "yes", reply: ["Saved a draft", "not been sent"], drafts: 1}
+          - {at: "2030-01-08T10:00", restart: true, drafts: 1}
+    evaluators: &hello
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["return window"]}
+  - name: hea497-open-promise-without-a-time
+    inputs: {prompt: "Hello"}
+    metadata:
+      <<: *meta
+      nudges:
+        start: "2030-01-05T10:00"
+        open_items: [send Sam the lease]
+        turns:
+          - {at: "2030-01-05T10:00"}
+          - {at: "2030-01-08T10:30", sent: [["Still open: send Sam the lease", "Want me to remind you tomorrow"]]}
+          - {say: "yes please", reply: ["Reminder set"], reminders: 1}
+    evaluators: *hello
+  - name: hea497-later-ignore-quiet-hours-and-silence
+    inputs: {prompt: "Hello"}
+    metadata:
+      <<: *meta
+      nudges:
+        start: "2030-01-05T09:00"
+        mail: *order
+        quiet: {start: "09:00", end: "11:00"}
+        structured: [{action: later, item: 0, when: Wednesday}]
+        turns:
+          - {at: "2030-01-07T10:00"}
+          - {at: "2030-01-07T11:30", sent: [["Northwind order A-100"]]}
+          - {say: "remind me Wednesday", reply: ["again on Wednesday, January 9"]}
+          - {at: "2030-01-08T12:00"}
+          - {at: "2030-01-09T12:00", sent: [["Northwind order A-100"]]}
+          - {say: "ignore that", reply: ["won't bring that up again"]}
+          - {at: "2030-01-10T12:00"}
+    evaluators: *hello
