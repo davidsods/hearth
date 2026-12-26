@@ -19,6 +19,10 @@ private struct Fixture: Decodable {
 
     @MainActor private static func runChecks() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments[0] == "recovery" {
+            try await checkRecovery(arguments)
+            return
+        }
         if arguments[0] == "index-clear" {
             try await checkIndexClear(URL(fileURLWithPath: arguments[1]), sandboxAvailable: arguments[2] == "0")
             return
@@ -59,6 +63,64 @@ private struct Fixture: Decodable {
         default:
             fatalError("Unknown check")
         }
+    }
+
+    @MainActor private static func checkRecovery(_ arguments: [String]) async throws {
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
+        let support = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let root = URL(fileURLWithPath: arguments[3], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[4])
+        let prompt = fixture.messages[0], other = fixture.messages[1]
+        var localOnly = false
+        var delivered: [String] = []
+        let request: OllamaService.LocalRequest = { path, payload in
+            switch path {
+            case "show": return Data(#"{"model_info":{}}"#.utf8)
+            case "status":
+                precondition(payload == nil)
+                return try JSONEncoder().encode(["cloud": ["disabled": localOnly]])
+            case "chat":
+                precondition(localOnly)
+                let transcript = payload!["messages"] as! [[String: String]]
+                precondition(transcript.count == 2)
+                let question = transcript.last!["content"]!
+                delivered.append(question)
+                let response = question == prompt ? fixture.replyPrefix : "Other reply"
+                return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: response)])
+            default: fatalError("Unexpected request")
+            }
+        }
+        let store = WorkspaceChats(support: support, reply: { messages in
+            try await OllamaService.localReply(model: "fixture", messages: messages, request: request,
+                                               guardRoot: root, python: python)
+        }, guardRoot: root, python: python, runtime: .init(enabled: { false }))
+        let first = store.create()!, second = store.create()!
+        let draft = "  " + prompt + "  "
+        store.setDraft(draft, in: first)
+        await store.send(in: first)
+        precondition(delivered.isEmpty && store.chats[0].messages.isEmpty)
+        precondition(store.chats[0].draft == draft && store.chats[0].canSend)
+        precondition(store.chats[0].sendIssue == .localCheck)
+
+        localOnly = true
+        store.setDraft(other, in: second)
+        await store.send(in: second)
+        precondition(delivered == [other] && store.chats[1].messages.last?.content == "Other reply")
+        precondition(store.chats[0].sendIssue == .unsent && store.chats[0].draft == draft)
+        let history = try FirstLocalChatHistory.read(from: first)
+        precondition(history.isEmpty)
+        localOnly = false
+        await store.send(in: first)
+        precondition(store.chats[0].sendIssue == .localCheck && store.chats[0].draft == draft)
+        precondition(delivered == [other])
+        localOnly = true
+        await store.send(in: first)
+        precondition(delivered == [other, prompt])
+        precondition(store.chats[0].sendIssue == nil && store.chats[0].draft.isEmpty)
+        let saved = try FirstLocalChatHistory.read(from: first)
+        precondition(saved.map(\.role) == ["user", "assistant"])
+        precondition(saved.map(\.content) == [prompt, fixture.replyPrefix])
+        precondition(store.chats[1].messages.map(\.content) == [other, "Other reply"])
     }
 
     @MainActor private static func checkTelegramLink(_ store: WorkspaceChats, fixture: Fixture) async throws {
