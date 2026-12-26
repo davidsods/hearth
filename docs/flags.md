@@ -65,6 +65,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_MONEY_ADMIN_ENABLED` | off | HEA-232 |  |
 | `HEARTH_NB_NOTES_ENABLED` | off | HEA-149 |  |
 | `HEARTH_NB_NUDGES_ENABLED` | off | HEA-497 |  |
+| `HEARTH_NB_OPPORTUNITIES_ENABLED` | off | HEA-503 |  |
 | `HEARTH_NB_ORDERS_RETURNS_ENABLED` | off | HEA-237 |  |
 | `HEARTH_NB_ORGANIZE_FILES_ENABLED` | off | HEA-91 |  |
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |

@@ -33,6 +33,7 @@ from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
 from hearth_nb_dev.eval.event_triggers_fixture import use_event_triggers_eval_fixture
 from hearth_nb_dev.eval.page_save_fixture import use_page_save_eval_fixture
 from hearth_nb_dev.eval.nudges_fixture import use_nudges_eval_fixture
+from hearth_nb_dev.eval.opportunities_fixture import use_opportunities_eval_fixture
 from hearth_nb_dev.eval.plain_watch_fixture import use_plain_watch_eval_fixture
 from hearth_nb_dev.eval.routine_manager_fixture import use_routine_manager_eval_fixture
 from hearth_nb_dev.eval.mac_checks_fixture import use_mac_checks_eval_fixture
@@ -259,6 +260,7 @@ async def run_nb_full_agent_turn(
             use_starter_routines_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as starter_routines_fixture,
             use_routine_offers_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as routine_offers_fixture,
             use_nudges_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as nudges_fixture,
+            use_opportunities_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as replay_opportunities,
         ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
@@ -444,6 +446,8 @@ async def run_nb_full_agent_turn(
                     await routine_offers_fixture[1](nb_settings, gate, chat_id)
                 if nudges_fixture:
                     await nudges_fixture[1](nb_settings, gate, chat_id)
+                if replay_opportunities:
+                    await replay_opportunities(nb_settings, gate, chat_id)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"
