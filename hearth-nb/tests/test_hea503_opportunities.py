@@ -262,7 +262,8 @@ def test_a_user_message_stops_the_search_and_nothing_is_kept(home, monkeypatch):
 
         monkeypatch.setattr(opportunities.research_ollama, "ollama_json_chat", slow)
         lane = idle_scheduler.IdleScheduler(home.settings, cooldown=0, power=lambda: None)
-        lane.db.execute("DELETE FROM idle_jobs")
+        with lane.db:  # commit, or this open write holds the lock the search needs
+            lane.db.execute("DELETE FROM idle_jobs")
         opportunities.register(lane, home.settings)
         monkeypatch.setattr(idle_scheduler, "_ACTIVE", lane)
         await lane.tick()
