@@ -432,6 +432,14 @@ class BrowserHostScope:
     def edit_target_named(self, kind: str) -> bool:
         return any(action == kind for _, action, _, _ in self._local_actions)
 
+    def has_saved_detail_draft(self, url: str) -> bool:
+        """Whether the user named only supported saved-detail edits on this page."""
+        page = navigation_url(url)
+        return bool(self._saved_details) and not self._follow_intent and all(
+            request[0] == page and self._saved_details.get(request) in _SAVED_FILL_FIELDS
+            for request in self._local_actions
+        )
+
     def resolve_local_fill(self, key: _EditKey, value: str) -> str | None:
         """Resolve a user-named local detail after the page and control have been verified."""
         if not (detail := self._saved_details.get(key)):

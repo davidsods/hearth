@@ -60,6 +60,7 @@ class Waiting:
     sender: str
     subject: str
     ask: str
+    when_s: float = 0.0
 
 
 # chat_id -> (expires_at, items). In memory: a restart drops it and the user simply asks again.
@@ -131,7 +132,7 @@ def find_waiting() -> tuple[tuple[Waiting, ...], bool, MailListResult]:
             ask = "(it asks something, but the message contains instructions I won't repeat)"
         if not ask:
             continue
-        found.append(Waiting(row.message_id, _sanitize_field(row.sender), _sanitize_field(row.subject), ask))
+        found.append(Waiting(row.message_id, _sanitize_field(row.sender), _sanitize_field(row.subject), ask, _when(row)))
         if len(found) >= _MAX_LISTED:
             break
     return tuple(found), sent is not None, inbox

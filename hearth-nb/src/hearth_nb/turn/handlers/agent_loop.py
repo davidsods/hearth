@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 _log = logging.getLogger(__name__)
 
-from nanobot.agent.context_governance import ModelRequestState
+from nanobot.agent.context_governance import ContextWindowExceededError, ModelRequestState
 from nanobot.agent.hook import CompositeHook
 from nanobot.agent.runner import AgentRunResult, AgentRunSpec, AgentRunner
 from nanobot.providers.base import LLMResponse
@@ -41,6 +42,10 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
 
 
 class HearthAgentRunner(AgentRunner):
+    def __init__(self, entry_hint: str | None = None) -> None:
+        super().__init__()
+        self._entry_hint = entry_hint
+
     async def run(self, spec: AgentRunSpec) -> AgentRunResult:
         scope = browser_host_scope()
         if scope is not None:
@@ -59,7 +64,27 @@ class HearthAgentRunner(AgentRunner):
         scope = browser_host_scope()
         if scope is not None and scope.handoff:
             return LLMResponse(scope.handoff)
+        entry_hint, self._entry_hint = self._entry_hint, None
+        if entry_hint:
+            # The first reply may be retried before delivery, so defer streaming its text.
+            kwargs = {**kwargs, "on_content_delta": None, "on_thinking_delta": None}
         response = await super()._invoke_model(spec, state, kwargs, record_timing=record_timing)
+        if entry_hint and response.finish_reason == "stop" and not response.has_tool_calls:
+            messages = [*kwargs["messages"], {"role": "user", "content": (
+                f"No browser action has run yet. {entry_hint}"
+            )}]
+            try:
+                # Keep the reminder out of the durable transcript.
+                _, retry_kwargs = await self._prepare_model_request(
+                    spec, messages, tools=kwargs["tools"], request_state=state, transcript=None,
+                )
+            except ContextWindowExceededError:
+                response = replace(response, reasoning_content=None, thinking_blocks=None)
+            else:
+                kwargs = {**kwargs, **retry_kwargs}
+                response = await super()._invoke_model(spec, state, kwargs, record_timing=record_timing)
+            if response.finish_reason == "stop" and not response.has_tool_calls:
+                response = replace(response, content="I couldn't open the page in Hearth's browser.")
         # The prepared provider input excludes duplicates and offloaded results.
         if scope is not None and response.finish_reason != "error":
             scope.confirm_link_listings(kwargs["messages"])
@@ -90,8 +115,13 @@ class AgentLoopHandler:
         ctx.loop_token = loop_token
         hook = CompositeHook([integrity, tracing_hook])
         runner_type = AgentRunner
+        browser_entry = None
         if nb_browser_enabled() and not BROWSER_READ_INTENT_TOOLS.isdisjoint(registry.tool_names):
             runner_type = HearthAgentRunner
+            if web_query is None and not scheduled_run_active():
+                from hearth_nb.browser.prefetch import browser_model_entry
+
+                browser_entry = browser_model_entry(ctx)
         runtime = LLMRuntime.capture(
             ctx.provider,
             ctx.config.agents.defaults.model,
@@ -108,6 +138,8 @@ class AgentLoopHandler:
                     skill_loader.skill_runtime_for_data_dir(ctx.settings.data_dir)
                 )
             pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
+            if browser_entry and browser_entry.saved_detail_draft:
+                pref_store = None  # The fill tool resolves the named keys. The model only needs the keys.
             composed = compose_hearth_system_prompt(
                 ctx.settings,
                 offered_tool_names=wire_tools,
@@ -132,7 +164,7 @@ class AgentLoopHandler:
                 model_line = f"{model_line}\n\n{web_suffix}"
             messages.append({"role": "user", "content": model_line})
         else:
-            hint = web_turn_hint(ctx.turn_route, ctx.user_text)
+            hint = browser_entry.hint if browser_entry else web_turn_hint(ctx.turn_route, ctx.user_text)
             model_line = f"{user_message_for_model}\n\n{hint}" if hint else user_message_for_model
             messages.append({"role": "user", "content": model_line})
         # Context budget uses estimate_turn_prompt_tokens (hearth_nb.prompts.loader). The
@@ -172,11 +204,14 @@ class AgentLoopHandler:
                     replay = replay_text_messages(ctx.prior_messages or (), system_prompt=composed)
             if replay:
                 messages[1:1] = replay
-            runner = (
-                runner_type() if web_query is None else ExplicitWebSearchRunner(web_query, state)
-            )
-            if web_query is None and scheduled_run_active():
+            if web_query is not None:
+                runner = ExplicitWebSearchRunner(web_query, state)
+            elif browser_entry:
+                runner = HearthAgentRunner(browser_entry.hint)
+            elif scheduled_run_active():
                 runner = ReadFirstRunner(ctx.user_text, state)
+            else:
+                runner = runner_type()
             result = await runner.run(spec)
             if ctx.doc_view is not None and result.final_content:
                 from hearth_nb.documents.grounding import (
