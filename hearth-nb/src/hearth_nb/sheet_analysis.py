@@ -122,6 +122,14 @@ class _Session:
     plan: _Plan | None = None
     sheet: str = ""
     result: Answer | None = None
+    asked: str = ""  # the question waiting for the user to pick one of these sheets
+    sheets: tuple[str, ...] = ()
+
+
+class _WhichSheet(SheetError):
+    def __init__(self, tables: list[SheetTable]) -> None:
+        self.sheets = tuple(t.sheet for t in tables)
+        super().__init__(f"{tables[0].filename} has {len(tables)} sheets: {names(self.sheets)}. Which one should I use?")
 
 
 _SESSIONS: dict[tuple[str, str], _Session] = {}
@@ -197,12 +205,16 @@ def should_run(ctx: TurnContext) -> bool:
         return work or bool(_session(_key(ctx)) and _EXPORT.search(text))
     if (session := _session(_key(ctx))) is None:
         return False
+    if _picks_a_sheet(session, text):
+        return True
     return work or bool(_EXPORT.search(text)) or (session.turns == 0 and len(text) <= 80 and bool(_SHORT_FOLLOW_UP.match(text)))
 
 
 async def handle_turn(ctx: TurnContext) -> str | None:
     key, text = _key(ctx), ctx.user_text.strip()
     session = _session(key)
+    if session and _picks_a_sheet(session, text) and not _FILE.search(text):
+        text = f"{session.asked} ({text})"
     try:
         if session and session.result and _EXPORT.search(text) and not _FILE.search(_TO_CSV.sub("", text)) and not _asks_new(text):
             reply = _propose_export(ctx, session.result, session)
@@ -228,7 +240,11 @@ async def _answer_question(ctx: TurnContext, text: str, session: _Session | None
     follow_up = session is not None and session.sources == sources
     fresh = bool(_FILE.search(text))  # a question that names its file stands on its own
     last = session if follow_up and not fresh else None
-    picked = [_pick_sheet(tables, text, session.sheet if follow_up and session else "") for tables in books]
+    try:
+        picked = [_pick_sheet(tables, text, session.sheet if follow_up and session else "") for tables in books]
+    except _WhichSheet as exc:
+        _remember(_key(ctx), _Session(sources, time.time(), asked=text, sheets=exc.sheets))
+        raise
     question = _without_files(_TO_CSV.sub("", text) if _asks_new(text) else text, sources)
     if len(picked) == 2 and _COMPARE.search(question) and not _NUMBER_WORK.search(question):
         result, plan = await asyncio.to_thread(sheet_math.compare, picked[0], picked[1]), None
@@ -263,7 +279,7 @@ async def _load(ctx: TurnContext, text: str, session: _Session | None) -> tuple[
             raise
         stored = None  # the question is about another file
     if len(mentioned) > 2:
-        raise SheetError("I can compare two files at a time. Which two do you mean?")
+        raise SheetError("I can compare two files at a time. Ask again with just two.")
     if mentioned:
         sources = []
         for name in mentioned:
@@ -280,7 +296,7 @@ async def _load(ctx: TurnContext, text: str, session: _Session | None) -> tuple[
     else:
         return None
     if len(set(sources)) != len(sources):
-        raise SheetError("Those are the same file. Which other file should I compare it with?")
+        raise SheetError("Those are the same file. Ask again with two different ones.")
     books = []
     for source in sources:
         if source.path:
@@ -366,7 +382,12 @@ def _pick_sheet(tables: list[SheetTable], text: str, last: str) -> SheetTable:
     named = named or [t for t in tables if t.sheet == last]
     if len(named) == 1:
         return named[0]
-    raise SheetError(f"{tables[0].filename} has {len(tables)} sheets: {names(t.sheet for t in tables)}. Which one should I use?")
+    raise _WhichSheet(tables)
+
+
+def _picks_a_sheet(session: _Session, text: str) -> bool:
+    return bool(session.asked) and len(text) <= 80 and any(
+        re.search(rf"(?<!\w){re.escape(sheet.casefold())}(?!\w)", text.casefold()) for sheet in session.sheets)
 
 
 def _without_files(text: str, sources: tuple[_Source, ...]) -> str:
@@ -557,7 +578,7 @@ def _check(plan: _Plan, question: str, earlier: str, table: SheetTable) -> Query
     if column is None and plan.calculate in ("sum", "average", "min", "max"):
         numeric = [i for i in range(len(table.headers)) if sheet_math.column_kind(table, i) == "number"]
         if len(numeric) != 1:
-            raise SheetError(f"Which column should I use? {table.label} has: {names(table.headers, 20)}.")
+            raise SheetError(f"I wasn't sure which column to use. Ask again and name one: {names(table.headers, 20)}.")
         column = numeric[0]
     filters: dict[tuple[int, str], Filter] = {}
     for condition in plan.conditions:
@@ -592,16 +613,16 @@ def _check_condition(condition: _Condition, question: str, said: str, table: She
         if (number := parse_number(value)) is None or number not in _amounts(said):
             numbers = [m[0] for m in _AMOUNT.finditer(question)]
             if len(numbers) != 1:
-                raise SheetError(f"Which number should I use for {table.headers[column]}?")
+                raise SheetError(f"I wasn't sure which number is the limit for {table.headers[column]}. Ask again with just that one.")
             value = str(max(_amounts(question)))  # the only number the user gave; "2k" is 2000
         return Filter(column, condition.test, (value,))
     if not value:
-        raise SheetError(f"What should I look for in {table.headers[column]}?")
+        raise SheetError(f"I wasn't sure what to look for in {table.headers[column]}. Ask again and name the value.")
     if condition.test == "in_period":
         if not sheet_math.valid_period(value):
             raise SheetError(f"I couldn't tell which dates you mean by {value}.")
         if not _period_was_said(value, said):
-            raise SheetError("Which dates do you mean? Give me a month or a year.")
+            raise SheetError("I wasn't sure which dates you mean. Ask again with a month or a year.")
     else:
         if not (_count_term_pattern(value).search(said.casefold()) or value.casefold() in said.casefold()):
             raise SheetError(f"You didn't mention \"{value}\", so I didn't use it.")
@@ -645,13 +666,13 @@ def _check_nothing_missed(question: str, table: SheetTable, query: Query) -> Non
     if dated and not periods:
         for word in [m[1] for m in _MONTH_WORD.finditer(question)] + _YEAR.findall(question):
             if word.casefold() not in used:
-                raise SheetError(f"I wasn't sure how to use \"{word}\". Which dates should I include?")
+                raise SheetError(f"I wasn't sure how to use \"{word}\". Ask again with the months or years to include.")
     limits = {parse_number(v) for f in query.filters for v in f.values}
     for limit in _written_limits(question, table):
         if parse_number(limit.value) not in limits:
-            raise SheetError(f"Which column should be {limit.test.replace('_', ' ')} {limit.value}? {table.label} has: {names(table.headers, 20)}.")
-    for header, value in _unused_values(question, table, used, table.headers[query.group] if query.group is not None else ""):
-        raise SheetError(f"I wasn't sure how to use \"{value}\". Should I only include rows where {header} is {value}?")
+            raise SheetError(f"I wasn't sure which column should be {limit.test.replace('_', ' ')} {limit.value}. Ask again and name one: {names(table.headers, 20)}.")
+    for _, value in _unused_values(question, table, used, table.headers[query.group] if query.group is not None else ""):
+        raise SheetError(f"I wasn't sure how to use \"{value}\". Ask again and say \"only {value}\" or \"everything except {value}\".")
 
 
 def _unused_values(question: str, table: SheetTable, used: str, group: str) -> list[tuple[str, str]]:
@@ -681,7 +702,7 @@ def _same_columns(query: Query, planned: SheetTable, table: SheetTable) -> Query
 def _side_by_side(answers: list[Answer], tables: list[SheetTable], query: Query) -> Answer:
     """The same calculation on two files, with the difference worked out from the exact numbers."""
     if query.op == "rows" or not all(a.table for a in answers):
-        raise SheetError("I can compare totals, averages or counts between two files. What should I compare?")
+        raise SheetError("I can compare totals, averages or counts between two files. Ask again with one of those.")
     unit = _shared_unit(tables, query)
     grouped = query.group is not None
     old, new = ({(row[0] if grouped else ""): row[1 if grouped else 0] for row in a.table[1:]} for a in answers)

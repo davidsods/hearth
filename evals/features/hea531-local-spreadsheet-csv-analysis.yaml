@@ -48,6 +48,7 @@ cases:
           feb.csv: "SKU,Item,Price\nA1,Pears,5.00\nA2,Plums,8.25\nA4,Limes,1.00\n"
         turns:
           - {say: "total Cost in budget.xlsx", reply: ["2 sheets", Plan, Actual, "Which one"]}
+          - {say: "Actual", plans: [{column: Cost}], reply: ["11.50", "sheet Actual"]}
           - {say: "total Cost in the Actual sheet of budget.xlsx", plans: [{column: Cost}], reply: ["11.50", "sheet Actual", "2 of 2 rows"]}
           - {say: "Compare jan.csv and feb.csv", reply: ["1 changed, 1 added, 1 removed", "A2: Price 6.00 → 8.25", "Added: A4", "Removed: A3"]}
           - {say: "How did the total Price change between jan.csv and feb.csv?", plans: [{column: Price}], reply: ["18 → 14.25 (down 3.75)"]}
