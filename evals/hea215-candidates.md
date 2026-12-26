@@ -4,6 +4,9 @@
 Qualification is **unscored**. No score, stability claim, baseline or new gate
 follows from this file. All rows are for local synthetic evaluation only.
 
+Refrozen since: `prep-next-meeting` (HEA-66). Its meeting moved from 5 PM today to 9 AM tomorrow,
+because the case failed whenever it ran after 5 PM. Its evaluators are unchanged.
+
 | Static nb disposition | Distinct scenarios |
 | --- | ---: |
 | Supported by preflight | 137 |
