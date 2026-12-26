@@ -54,6 +54,25 @@ struct MacWorkspace: View {
         }
     }
 
+    struct SidebarPosition: Equatable {
+        let index: Int
+        let total: Int
+
+        var marker: String { "\(index)/\(total)" }
+        func spokenTitle(_ title: String) -> String { "\(title), \(index) of \(total)" }
+    }
+
+    // Count oldest first so appending a namesake preserves the earlier rows’ numbers.
+    static func duplicatePositions(in chats: [WorkspaceChats.Chat]) -> [URL: SidebarPosition] {
+        var positions: [URL: SidebarPosition] = [:]
+        for group in Dictionary(grouping: chats, by: \.title).values where group.count > 1 {
+            for (offset, chat) in group.enumerated() {
+                positions[chat.id] = SidebarPosition(index: offset + 1, total: group.count)
+            }
+        }
+        return positions
+    }
+
     private var rail: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label {
@@ -70,8 +89,9 @@ struct MacWorkspace: View {
             if let error = store.error { Text(error).font(.callout) }
             ScrollView {
                 VStack(spacing: 2) {
+                    let positions = Self.duplicatePositions(in: store.chats)
                     ForEach(store.chats.reversed()) { chat in
-                        row(chat.title, icon: "bubble", target: .chat(chat.id))
+                        row(chat.title, icon: "bubble", target: .chat(chat.id), position: positions[chat.id])
                     }
                 }
             }
@@ -90,22 +110,29 @@ struct MacWorkspace: View {
         .accessibilityIdentifier("workspace-sidebar")
     }
 
-    private func row(_ title: String, icon: String, target: Destination) -> some View {
+    private func row(_ title: String, icon: String, target: Destination, position: SidebarPosition? = nil) -> some View {
         let selected = destination == target
         return Button {
             destination = target
         } label: {
-            Label(title, systemImage: icon)
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                Label(title, systemImage: icon)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let position {
+                    Text(position.marker)
+                        .font(.caption.monospacedDigit())
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .foregroundStyle(selected ? WorkspacePalette.salt : WorkspacePalette.ink)
         .background(selected ? WorkspacePalette.cobalt : .clear, in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityLabel(title)
+        .accessibilityLabel(position?.spokenTitle(title) ?? title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
