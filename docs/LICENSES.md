@@ -61,6 +61,7 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | trafilatura | 2.4.0 | Apache-2.0 | PyPI | Apache notice. Only article extractor (HEA-72). |
 | simpleeval | 1.0.8 | MIT | PyPI / GitHub `pyproject.toml` | MIT notice. Arithmetic only; no functions or names passed in (HEA-79). |
 | Pint | 0.24.4 | BSD-3-Clause | PyPI / upstream LICENSE | BSD notice. Transitive flexparser (BSD-3-Clause), flexcache (BSD), platformdirs (MIT). |
+| pypdfium2 (hearth-nb) | 5.15.2 | BSD-3-Clause OR Apache-2.0, bundles PDFium (BSD-3-Clause / Apache-2.0) | wheel METADATA (2026-12-26) | BSD and Apache notices; the wheel ships the notices of PDFium's own parts. FreeType is used under its FTL option. Not PyMuPDF (AGPL). |
 | pypdf | 7.2.0 | BSD-3-Clause | PyPI `License-Expression` (2026-12-04) | BSD notice. PDF text only. Not PyMuPDF (AGPL). |
 | python-docx | 1.2.0 | MIT | PyPI `License-Expression` (2026-12-04) | MIT notice. Word (.docx) text. Pulls lxml (BSD-3-Clause) and typing_extensions (PSF-2.0). |
 | opentelemetry-sdk | 1.45.3 | Apache-2.0 | wheel METADATA (`License-Expression`) | Apache-2.0 notice; used for local-only turn tracing (HEA-77), no network exporter. Already a transitive of pydantic-ai; now a direct pin. |

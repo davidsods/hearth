@@ -1,0 +1,54 @@
+# HEA-533: merge, split, inspect and redact PDFs in an allowed folder, after a yes. Synthetic files only.
+# Code reads these requests, so a recorded run and a real-model run must give the same replies and files.
+name: hea533-local-pdf-toolkit
+cases:
+  - name: hea533-count-merge-and-extract
+    inputs: {prompt: "Hello"}
+    metadata: &meta
+      source: HEA-533
+      flag: HEARTH_NB_PDF_TOOLKIT_ENABLED
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      pdf_toolkit:
+        files: &files
+          lease.pdf: ["Sample lease\nTenant Jane Example, SSN 123-45-6789", "Call (212) 555-0142 or jane@sample.com", "Rent is $1,200.00"]
+          house rules.pdf: ["Quiet after 10 pm"]
+        turns:
+          - {say: "How many pages are in lease.pdf?", reply: ["lease.pdf has 3 pages"]}
+          - {say: "Merge house rules.pdf and lease.pdf", reply: ["need your approval", "1. house rules.pdf (1 page)", "2. lease.pdf (3 pages)"]}
+          - say: "yes"
+            reply: ["Saved house rules-merged"]
+            saved: [["Quiet after 10 pm", "Sample lease\nTenant Jane Example, SSN 123-45-6789", "Call (212) 555-0142 or jane@sample.com", "Rent is $1,200.00"]]
+          - {say: "Extract pages 2-3 from lease.pdf", reply: ["Save pages 2-3 of lease.pdf", "will have 2 pages"]}
+          - {say: "no", reply: []}
+          - {say: "Split lease.pdf after page 1", reply: ["into 2 PDFs", "lease-page-1.pdf (1 page)", "lease-pages-2-3.pdf (2 pages)"]}
+          - say: "yes"
+            reply: ["Saved 2 PDFs"]
+            saved: [["Sample lease\nTenant Jane Example, SSN 123-45-6789"], ["Call (212) 555-0142 or jane@sample.com", "Rent is $1,200.00"]]
+    evaluators: &hello
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}
+  - name: hea533-redaction-leaves-no-text
+    inputs: {prompt: "Hello"}
+    metadata:
+      <<: *meta
+      pdf_toolkit:
+        files: *files
+        turns:
+          - say: "Redact SSNs, phone numbers, emails and \"Jane Example\" from lease.pdf"
+            reply: ["need your approval", "1 Social Security number", "1 phone number", "1 email address", "On pages 1-2 of 3", "Every page of the new PDF will be a picture"]
+            never: ["123-45-6789", "555-0142", "jane@sample.com"]
+          - {say: "yes", reply: ["Saved lease-redacted", "Look it over"], never: ["123-45-6789", "555-0142", "jane@sample.com", "Jane Example"], saved: [["", "", ""]]}
+    evaluators: *hello
+  - name: hea533-asks-or-refuses
+    inputs: {prompt: "Hello"}
+    metadata:
+      <<: *meta
+      pdf_toolkit:
+        files: *files
+        turns:
+          - {say: "Merge {outside} and lease.pdf", reply: ["outside the folders you allowed"]}
+          - {say: "Redact SSNs from private.pdf", reply: ["couldn't find a file called private.pdf"]}
+          - {say: "Redact names from lease.pdf", reply: ["wasn't sure what to redact", "exact words you put in quotes"]}
+          - {say: "Redact card numbers from lease.pdf", reply: ["didn't find account or card numbers"]}
+          - {say: "Extract pages 2-9 from lease.pdf", reply: ["has 3 pages"]}
+    evaluators: *hello
