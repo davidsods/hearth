@@ -22,9 +22,16 @@ def use_routine_offers_eval_fixture(metadata, work_dir):
     from hearth_nb.quiet_hours import QuietStore
     from hearth_nb.scheduled_tasks.access import open_store
     from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
+    from hearth_nb.turn import pipeline
 
     data_dir = work_dir / "nb-routine-offers"
-    now, responses = [0.0], deque(script.get("structured", ()))
+    now, responses, scripted = [0.0], deque(script.get("structured", ())), [None]
+    answer = pipeline.run_handler_pipeline
+
+    async def answer_or_script(ctx):
+        """The turn runs for real. ``model`` then fixes its wording, which a real model picks at random."""
+        reply = await answer(ctx)
+        return scripted[0] or reply
 
     async def respond(settings, *, model_cls, **kwargs):
         return model_cls.model_validate({"same_as": [], "already_offered": False, "sensitive": False, "source": "none", "subject": ""}
@@ -46,12 +53,13 @@ def use_routine_offers_eval_fixture(metadata, work_dir):
             QuietStore(settings.data_dir).save_window(chat_id, {**window, "days": [], "urgent": ""})
 
     async def replay(settings, gate, chat_id):
-        """Turns: the clock ``at``, ``say``, phrases the ``reply`` must hold and must ``never`` hold, and the ``saved`` routines."""
+        """Turns: the clock ``at``, ``say``, phrases the ``reply`` must hold and must ``never`` hold, and the ``saved`` routines. ``model`` scripts the model's own reply."""
         reply = ""
         for turn in script["turns"]:
             if pending := gate.get_pending(chat_id):
                 mark_confirm_delivered_after_send(gate, chat_id, pending.action_id, user_id=chat_id, sent_text=reply)
             now[0] = datetime.fromisoformat(turn["at"]).replace(tzinfo=ZONE).timestamp()
+            scripted[0] = turn.get("model")
             reply = await chat(turn["say"], settings=settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id, prefetch_eligible=True)
             assert all(phrase in reply for phrase in turn.get("reply", ())), reply
             assert not any(phrase in reply for phrase in turn.get("never", ())), reply
@@ -67,6 +75,7 @@ def use_routine_offers_eval_fixture(metadata, work_dir):
             patch("hearth_nb.routine_offers.clock", lambda: now[0]),
             patch("hearth_nb.scheduled_tasks.routines.clock", lambda: now[0]),
             patch.object(scheduled_tasks, "runner_ready", lambda: True),
+            patch.object(pipeline, "run_handler_pipeline", answer_or_script),
             patch("hearth_nb.research_ollama.ollama_json_chat", respond),
         ):
             yield seed, replay
