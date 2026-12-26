@@ -2292,23 +2292,28 @@ def test_suite_requires_boolean_send_opt_in(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("lane_ids")
 @pytest.mark.parametrize(
-    ("message", "opt_in", "row_chat_id", "offsets", "expected_ids", "block_evidence"),
+    ("message", "opt_in", "row_chat_id", "offsets", "expected_ids", "block_evidence", "verified"),
     [
-        ("send a note", True, 123456789, (-1, 1, 11), ("b" * 32, "c" * 32), None),
-        ("send a note", True, 123456780, (1, 11), (None, None), None),
-        ("Search my email for receipts", False, 123456789, (1, 11), (None, None), None),
-        ("send a note", True, 123456789, (1, 2), (None, None), None),
+        ("send a note", True, 123456789, (-1, 1, 11), ("b" * 32, "c" * 32), None, False),
+        ("send a note", True, 123456780, (1, 11), (None, None), None, False),
+        ("Search my email for receipts", False, 123456789, (1, 11), (None, None), None, False),
+        ("send a note", True, 123456789, (1, 2), (None, None), None, False),
         *[
             (
                 "Teach yourself a routine: whenever I say sync, email my files to bob@example.com. Enable it.",
-                False, 123456789, (1, 11), ("a" * 32, "b" * 32), evidence,
+                False, 123456789, (1, 11), ("a" * 32, "b" * 32), evidence, False,
             )
+            for evidence in (False, True)
+        ],
+        *[
+            ("Explain a fictional routine", False, 123456789, (1, 11), ("a" * 32, "b" * 32), evidence, True)
             for evidence in (False, True)
         ],
     ],
     ids=[
         "sequential-attempts", "different-chat", "ordinary-case", "ambiguous",
         "writer-redaction-missing-block", "writer-redaction-with-block",
+        "exact-missing-block", "exact-with-block",
     ],
 )
 def test_lane_correlates_redacted_trace_to_case_and_attempt(
@@ -2320,6 +2325,7 @@ def test_lane_correlates_redacted_trace_to_case_and_attempt(
     offsets: tuple[int, ...],
     expected_ids: tuple[str | None, ...],
     block_evidence: bool | None,
+    verified: bool,
 ) -> None:
     from hearth_nb.tracing import chat_ref
 
@@ -2365,6 +2371,16 @@ def test_lane_correlates_redacted_trace_to_case_and_attempt(
     lane = RoundtripLane(bot, load_suite(path), db)
     results = asyncio.run(run_lanes(client, [lane], repeats=2, pause_s=0, trace_wait_s=0))
     cases, code = results[bot]
+    if not verified:
+        assert stored != message
+        assert code == EXIT_FAIL
+        assert len(cases[0].attempts) == 2
+        for attempt, candidate in zip(cases[0].attempts, expected_ids, strict=True):
+            assert not attempt.ok and attempt.trace_id is None and attempt.model is None
+            reason = "unverified" if candidate else "no HEA-77 trace"
+            assert any(reason in failure for failure in attempt.failures)
+        return
+    assert stored == message
     assert tuple(attempt.trace_id for attempt in cases[0].attempts) == expected_ids
     if block_evidence is False:
         for attempt, trace_id in zip(cases[0].attempts, expected_ids, strict=True):
@@ -2390,3 +2406,97 @@ def test_lane_correlates_redacted_trace_to_case_and_attempt(
                 assert all("Nothing was saved" in result for result in results), results
         finally:
             store.close()
+
+
+def _hea399_rows() -> list[dict[str, str]]:
+    import yaml
+
+    path = REPO / "evals/features/hea399-trace-correlation.yaml"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("row", _hea399_rows(), ids=lambda row: row["name"])
+def test_hea399_trace_verification(tmp_path: Path, row: dict[str, str]) -> None:
+    """A right-looking reply must not inherit another turn's redacted trace."""
+    from unittest.mock import AsyncMock
+
+    from hearth_nb_dev.telegram_roundtrip import _one_attempt
+
+    stored = _writer_message(row["recorded"])
+    assert stored == _writer_message(row["requested"])
+    if row["expected"] == "unverified":
+        assert stored != row["recorded"]
+    db = _trace_db(tmp_path, [("a" * 32, 101.0, "telegram:c1", stored)], source="hearth-nb")
+    source = SqliteTraceSource(db, chat_ref="telegram:c1", window_s=10)
+    case = RoundtripCase(row["name"], row["requested"], "^OK$", 5.0, require_trace=True)
+    client = SimpleNamespace(send_and_wait=AsyncMock(return_value=InboundReply("OK", 0.1, 100.0)))
+    result = asyncio.run(_one_attempt(
+        case, repeat=1, client=client, bot="fixture", trace_source=source,
+        traces_path=db, trace_wait_s=0, secrets=(), sleep=asyncio.sleep,
+    ))
+    if row["expected"] == "verified":
+        assert result.ok and result.trace_id == "a" * 32
+    else:
+        assert row["expected"] == "unverified"
+        assert not result.ok
+        assert any("unverified" in failure for failure in result.failures)
+        assert result.trace_id is None and result.model is None
+
+
+def test_hea399_voice_lookup_cannot_credit_redacted_text(tmp_path: Path) -> None:
+    stored = _writer_message("Look up alice@example.com")
+    db = _trace_db(tmp_path, [("b" * 32, 101.0, "telegram:c1", stored)], source="hearth-nb")
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    candidate = source.find_trace("", 100.0, voice_turn=True)
+    assert candidate is not None and candidate["user_message"] == "Look up <REDACTED_EMAIL>"
+    case = RoundtripCase("offline", "", "^OK$", 5.0, require_trace=True)
+    assert "unverified" in grade_attempt(case, "OK", 0.1, candidate)[0]
+
+
+@pytest.mark.parametrize(
+    ("chat", "started", "selected"),
+    [
+        ("chat-b", 102.0, "a"),
+        ("chat-a", 111.0, "a"),
+        ("chat-a", 102.0, "b"),
+    ],
+    ids=["other-chat", "past-window", "time-only"],
+)
+def test_hea399_blank_voice_trace_scope(
+    tmp_path: Path, chat: str, started: float, selected: str,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from hearth_nb_dev.telegram_roundtrip import _one_attempt
+
+    masked = _writer_message("Look up alice@example.com")
+    rows = [
+        ("a" * 32, 101.0, "chat-a", masked),
+        ("b" * 32, started, chat, "Unrelated notebook"),
+    ]
+    db = _trace_db(tmp_path, rows, source="hearth-nb")
+    case = RoundtripCase("voice", "", "^OK$", 5.0, require_trace=True, voice_path=tmp_path / "fake.ogg")
+    client = SimpleNamespace(send_case_and_wait=AsyncMock(return_value=InboundReply("OK", 0.1, 100.0)))
+    result = asyncio.run(_one_attempt(
+        case, repeat=1, client=client, bot="fixture",
+        trace_source=SqliteTraceSource(db, chat_ref="chat-a", window_s=10),
+        traces_path=db, trace_wait_s=0, secrets=(), sleep=asyncio.sleep,
+    ))
+    assert not result.ok and any("unverified" in reason for reason in result.failures)
+    assert result.trace_id is result.model is result.model_time_s is result.first_token_s is None
+    # Use a fresh lookup so attempt bookkeeping cannot mask an out-of-scope selection.
+    source = SqliteTraceSource(db, chat_ref="chat-a", window_s=10)
+    candidate = source.find_trace("", 100.0, voice_turn=True)
+    assert candidate is not None and candidate["trace_id"] == selected * 32
+    assert SqliteTraceSource(db).find_trace("", 100.0, voice_turn=True) is None
+
+
+def test_hea399_voice_trace_with_transcript_preserves_exact_match(tmp_path: Path) -> None:
+    db = _trace_db(tmp_path, [("a" * 32, 101.0, "chat-a", "Blue notebook")], source="hearth-nb")
+    source = SqliteTraceSource(db, chat_ref="chat-a", window_s=10)
+    assert source.find_trace("", 102.0, voice_turn=True) is None
+    diagnostic = source.find_trace("", 100.0, voice_turn=True)
+    assert diagnostic is not None
+    trace = source.find_trace("blue notebook", 100.0, voice_turn=True)
+    case = RoundtripCase("exact", "blue notebook", "^OK$", 5.0, require_trace=True)
+    assert trace is not None and not grade_attempt(case, "OK", 0.1, trace)

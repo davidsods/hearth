@@ -725,7 +725,10 @@ def grade_attempt(
 ) -> list[str]:
     """Plain-language failures for one reply. Empty means the attempt passed."""
     failures: list[str] = []
-    if case.needs_trace and trace is None:
+    if trace is not None and trace.get("_unverified_correlation"):
+        failures.append("unverified: trace has no exact turn correlation")
+        trace = None
+    elif case.needs_trace and trace is None:
         where = f" (looked in {traces_path})" if traces_path else ""
         failures.append(f"no HEA-77 trace for this turn{where}. Is HEARTH_TRACING on?")
     elif trace is not None:
@@ -1276,7 +1279,15 @@ def _sole_unused(rows: list[tuple[float, str]], used: set[str]) -> str | None:
 
 
 class SqliteTraceSource:
-    """Read-only lookup of HEA-77 turns by user message and send time."""
+    """Read-only candidate lookup. A redacted candidate is not proof of a turn."""
+
+    @staticmethod
+    def _candidate(trace: dict[str, Any] | None, *, unverified: bool) -> dict[str, Any] | None:
+        # HEA-399: a lone collision is indistinguishable from the requested row.
+        # Keep the diagnostic lookup, but never persist or grade this as an exact hit.
+        if trace is not None and unverified:
+            return {**trace, "_unverified_correlation": True}
+        return trace
 
     def __init__(
         self,
@@ -1341,13 +1352,17 @@ class SqliteTraceSource:
             turns = store.recent_turns(80)
             want_cmp = want.casefold() if voice_turn and want else ""
             if voice_turn and not want:
+                if not self.chat_ref:
+                    return None
                 voice_rows: list[tuple[float, str]] = []
                 for turn in turns:
+                    if turn.get("chat_ref") != self.chat_ref:
+                        continue
                     stored = (turn.get("user_message") or "").strip()
                     if not stored or _is_send_placeholder(turn):
                         continue
                     started = float(turn.get("started_at") or 0)
-                    if started < not_before - 2.0:
+                    if not not_before <= started <= not_before + self.window_s:
                         continue
                     trace_id = str(turn.get("trace_id") or "")
                     if not trace_id or trace_id in self._used:
@@ -1355,8 +1370,9 @@ class SqliteTraceSource:
                     voice_rows.append((started, trace_id))
                 if voice_rows:
                     _, chosen = max(voice_rows, key=lambda row: row[0])
-                    self._used.add(chosen)
-                    return store.full_trace(chosen)
+                    # Timing alone cannot identify a voice turn. Leave the row
+                    # available for a later exact lookup and withhold grading credit.
+                    return self._candidate(store.full_trace(chosen), unverified=True)
                 return None
             # HEA-265: without a chat_ref the word-based placeholder match cannot be
             # scoped to a chat, so it is disabled; redacted sends then need expect_send
@@ -1412,9 +1428,7 @@ class SqliteTraceSource:
             if exact_rows:
                 chosen = min(exact_rows)[1]
             elif redacted_rows:
-                # Pattern redaction can erase the difference between two messages
-                # (alice@ vs bob@, code=404 vs code=500). Accept a redacted row only
-                # when it is the single candidate in this chat and send window.
+                # A unique diagnostic candidate still lacks exact turn evidence.
                 chosen = _sole_unused(redacted_rows, self._used)
             matches: list[tuple[bool, float, str]] = []
             if chosen is not None:
@@ -1431,10 +1445,9 @@ class SqliteTraceSource:
                     )
             if not matches:
                 return None
-            # Exact text wins; redacted and placeholder rows count only when unambiguous.
-            _, _, chosen = min(matches)
+            redacted_only, _, chosen = min(matches)
             self._used.add(chosen)
-            return store.full_trace(chosen)
+            return self._candidate(store.full_trace(chosen), unverified=redacted_only)
         finally:
             store.close()
 
@@ -2272,7 +2285,7 @@ async def _one_attempt(
     trace_id = None
     model_time_s: float | None = None
     first_token_s: float | None = None
-    if isinstance(trace, dict):
+    if isinstance(trace, dict) and not trace.get("_unverified_correlation"):
         trace_id = str(trace.get("trace_id") or "") or None
         raw_model = trace.get("model")
         model = str(raw_model) if raw_model else None
