@@ -56,7 +56,11 @@ class Ollama:
         })["embeddings"]
 
     def quote(self, query: str, passages: Sequence[Passage], model: str) -> dict:
-        if model not in {"gpt-oss:20b", "llama3.2", "llama3.2:latest", "llama3.2:3b", "llama3.2:1b"}:
+        # Pin reviewed local tags here so a future default change cannot expand this list.
+        if model not in {
+            "qwen4:35b-a3b", "nanbeige/Nanbeige4.3-3B:q6_k",
+            "gpt-oss:20b", "llama3.2", "llama3.2:latest", "llama3.2:3b", "llama3.2:1b",
+        }:
             raise ValueError("A supported local model is required")
         return json.loads(self._post("/api/chat", {
             "model": model, "stream": False, "options": {"temperature": 0},
