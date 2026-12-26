@@ -19,6 +19,7 @@ from hearth_nb.mail.jxa import (
     LIST_RECENT_JXA,
     READ_MESSAGE_JXA,
     SEARCH_MAIL_JXA,
+    SEARCH_MAIL_STDIN_JXA,
     assert_jxa_scripts_readonly,
 )
 from hearth_nb.mail.runtime import (
@@ -82,7 +83,7 @@ def _reset_mail() -> None:
 
 def test_jxa_scripts_have_no_write_verbs() -> None:
     assert_jxa_scripts_readonly()
-    for source in (LIST_RECENT_JXA, SEARCH_MAIL_JXA):
+    for source in (LIST_RECENT_JXA, SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA):
         assert "content()" not in source
         assert "send(" not in source.lower()
         assert "delete" not in source.lower()
@@ -101,6 +102,7 @@ def test_jxa_guard_rejects_disallowed_read_status_write() -> None:
     with pytest.raises(RuntimeError, match="readStatus"):
         from hearth_nb.mail import jxa as jxa_mod
 
+        scripts = jxa_mod._JXA_SCRIPTS
         original = jxa_mod.READ_MESSAGE_JXA
         try:
             jxa_mod.READ_MESSAGE_JXA = evil
@@ -108,11 +110,7 @@ def test_jxa_guard_rejects_disallowed_read_status_write() -> None:
             assert_jxa_scripts_readonly()
         finally:
             jxa_mod.READ_MESSAGE_JXA = original
-            jxa_mod._JXA_SCRIPTS = (
-                jxa_mod.LIST_RECENT_JXA,
-                original,
-                jxa_mod.SEARCH_MAIL_JXA,
-            )
+            jxa_mod._JXA_SCRIPTS = scripts
 
 
 def test_reject_forbidden_mail_tools() -> None:
@@ -129,7 +127,7 @@ def test_injection_safe_json_argv_not_in_script_source() -> None:
     assert json.loads(argv_json)["query"] == evil
 
 
-def test_osascript_invocation_passes_json_argv_only(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_osascript_search_passes_json_on_stdin_only(monkeypatch: pytest.MonkeyPatch) -> None:
     from hearth_nb.mail.runtime import OsascriptMailBackend
 
     monkeypatch.setattr("hearth_nb.mail.runtime.sys.platform", "darwin")
@@ -144,8 +142,8 @@ def test_osascript_invocation_passes_json_argv_only(monkeypatch: pytest.MonkeyPa
     assert cmd[1] == "-l"
     assert cmd[2] == "JavaScript"
     assert cmd[3] == "-e"
-    assert cmd[4] is SEARCH_MAIL_JXA
-    assert json.loads(cmd[5])["query"] == evil
+    assert len(cmd) == 5 and cmd[4] is SEARCH_MAIL_STDIN_JXA
+    assert json.loads(kwargs["input"])["query"] == evil
     assert evil not in cmd[4]
     assert kwargs.get("shell") is False
 

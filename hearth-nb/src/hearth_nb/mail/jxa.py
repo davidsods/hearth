@@ -1,4 +1,4 @@
-"""Static JXA scripts for Mail.app (HEA-58). User input is JSON in argv only."""
+"""Static JXA scripts for Mail.app (HEA-58). Search terms arrive on stdin."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ function* allMailboxes(Mail, strict) {
 }
 """
 
-# Read-only Mail.app access. Arguments arrive as argv[0] JSON; never interpolate user text here.
+# Read-only Mail.app access. Never interpolate user text into script source.
 LIST_RECENT_JXA = SELECTED_MAILBOX_JXA + r"""
 function run(argv) {
   var input = JSON.parse(argv[0]);
@@ -132,9 +132,7 @@ function run(argv) {
 }
 """
 
-SEARCH_MAIL_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
-function run(argv) {
-  var input = JSON.parse(argv[0]);
+_SEARCH_BODY = r"""
   var senderNeedle = (input.sender || '').toLowerCase();
   var subjectNeedle = (input.subject || '').toLowerCase();
   var queryNeedle = (input.query || '').toLowerCase();
@@ -230,7 +228,37 @@ function run(argv) {
 }
 """
 
-_JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA)
+# Preserve the existing script for recall and draft lookup.
+SEARCH_MAIL_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
+function run(argv) {
+  var input = JSON.parse(argv[0]);""" + _SEARCH_BODY
+
+# HEA-551: only the read-only search adapter uses this entry. Parse and validate
+# before constructing Application. A damaged scope must never widen a search.
+SEARCH_MAIL_STDIN_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
+function readSearchInput() {
+  ObjC.import('Foundation');
+  var bytes = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  return ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding));
+}
+function validSearch(input) {
+  if (!input || !['sender', 'subject', 'query'].every(k => typeof input[k] === 'string') ||
+      !Number.isSafeInteger(input.limit) || !Number.isSafeInteger(input.since_hours) ||
+      input.raw_source !== undefined) return false;
+  if (input.scoped === false) return input.scope === undefined;
+  var scope = input.scope;
+  return input.scoped === true && scope && typeof scope.account === 'string' && scope.account.length &&
+    Array.isArray(scope.path) && scope.path.length &&
+    scope.path.every(part => typeof part === 'string' && part.length);
+}
+function run(argv) {
+  var input;
+  try {
+    if (!argv.length) input = JSON.parse(readSearchInput());
+  } catch (_) {}
+  if (!validSearch(input)) return JSON.stringify({error: 'invalid_search_input'});""" + _SEARCH_BODY
+
+_JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA)
 
 _WRITE_VERB = re.compile(
     r"\b(?:send|delete|move|setFlagged)\b",
