@@ -1,0 +1,20 @@
+# FirstLaunchChecks exercises the status transition. The recorded case covers the post-recovery reply only.
+name: hea552-mac-local-readiness
+cases:
+  - name: hea552-retry-after-local-only-repair
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-552
+      flag: hearth.firstLaunch.enabled
+      cloud_enabled: {cloud: {disabled: false}}
+      local_only: {cloud: {disabled: true}}
+      unknown_message: "Hearth couldn’t verify that Ollama’s cloud features are off. Check that Ollama is running and up to date, then try again."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"
