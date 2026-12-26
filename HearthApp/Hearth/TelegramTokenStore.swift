@@ -9,8 +9,8 @@ enum TelegramTokenStore {
             .appendingPathComponent(preserveRelative)
     }
 
-    static func vaultTokenURL() -> URL {
-        HearthPaths.shared.appSupportDirectory
+    static func vaultTokenURL(paths: HearthPaths = .shared) -> URL {
+        paths.appSupportDirectory
             .appendingPathComponent("secrets/telegram-bot-token")
     }
 
@@ -22,6 +22,17 @@ enum TelegramTokenStore {
             return fromFile
         }
         return readTokenFromEnv()
+    }
+
+    /// Installer copies are read before .env, so an older one must not outlive a token the user just entered.
+    static func replaceSavedCopy(with token: String, paths: HearthPaths) throws {
+        let vault = vaultTokenURL(paths: paths)
+        guard let copy = readTokenFile(vault) ?? readTokenFile(preservedTokenURL()), copy != token else { return }
+        try FileManager.default.createDirectory(
+            at: vault.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        try "\(token)\n".write(to: vault, atomically: true, encoding: .utf8)
+        try EnvConfigStore.makePrivate(vault)
     }
 
     static func isConfigured() -> Bool {

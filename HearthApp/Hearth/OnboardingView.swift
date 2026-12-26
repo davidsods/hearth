@@ -202,28 +202,33 @@ struct OnboardingView: View {
 
     private var telegramSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            let masked = TelegramTokenStore.connectedStatusLine()
-            let detail = masked ?? "BotFather token for Telegram channel"
+            let detail = config.telegramProblem ?? (config.didEditTelegram
+                ? "Ready to connect" : TelegramTokenStore.connectedStatusLine() ?? "Ready to connect")
             onboardingCheckRow(
                 title: "Telegram",
                 detail: detail,
                 complete: detection.telegramReady,
                 editAction: { editTelegram.toggle() }
             )
-            if editTelegram || !detection.telegramReady {
+            // Keep the fields open while someone types. A partly typed chat ID already looks complete.
+            if editTelegram || config.didEditTelegram || !detection.telegramReady {
                 if config.devTestInstall {
                     Text("Paste only if you do not have a preserved token.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                SecureField("BotFather token", text: $config.telegramToken)
+                Text("In Telegram, message @BotFather and send /newbot to get a token. Message @userinfobot to see your chat ID.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                SecureField("BotFather token", text: telegramBinding(\.telegramToken))
                     .textFieldStyle(.roundedBorder)
-                    .onChange(of: config.telegramToken) { _, _ in
-                        Task { await refreshDetection() }
-                    }
-                TextField("Allowed chat IDs (comma-separated)", text: $config.allowedChatIds)
+                    .disabled(busy)
+                TextField("Allowed chat IDs (comma-separated)", text: telegramBinding(\.allowedChatIds))
                     .textFieldStyle(.roundedBorder)
-                Toggle("Allow any chat (local dogfooding only)", isOn: $config.allowUnrestricted)
+                    .disabled(busy)
+                Toggle("Allow any chat (local dogfooding only)", isOn: telegramBinding(\.allowUnrestricted))
+                    .disabled(busy)
             }
         }
     }
@@ -304,6 +309,8 @@ struct OnboardingView: View {
         let result = await OnboardingDetection.evaluate(config: checked)
         if checked.ollamaModel == config.ollamaModel, checked.repoRootURL == config.repoRootURL {
             detection = result
+            // The fields may have changed while the other checks ran.
+            detection.telegramReady = config.telegramProblem == nil
         }
     }
 
@@ -376,6 +383,17 @@ struct OnboardingView: View {
             set: {
                 config.didEditModel = true
                 config.ollamaModel = $0
+            }
+        )
+    }
+
+    private func telegramBinding<Value>(_ field: WritableKeyPath<OnboardingStore, Value>) -> Binding<Value> {
+        Binding(
+            get: { config[keyPath: field] },
+            set: {
+                config.didEditTelegram = true
+                config[keyPath: field] = $0
+                detection.telegramReady = config.telegramProblem == nil
             }
         )
     }

@@ -45,7 +45,8 @@ enum OnboardingDetection {
         let repoOK = daemonLayoutValid(at: config.repoRootURL)
         let reachable = await OllamaService.isReachable()
         let modelOK = reachable ? await isConfiguredModelAvailable(config) : false
-        let telegramOK = TelegramTokenStore.isConfigured()
+        // Typed settings count. They are saved by the install step this enables.
+        let telegramOK = config.telegramProblem == nil
         let venvOK = DaemonManager.shared.environmentIsInstalled(HearthEngineConfig.current())
         let daemonUp = await DaemonManager.shared.isDaemonProcessRunning()
         let statusModel = EnvConfigStore.statusModel(at: paths, environment: ProcessInfo.processInfo.environment)
