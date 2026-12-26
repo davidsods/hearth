@@ -127,7 +127,7 @@ class HearthIntegrityHook(AgentHook):
         research_url = _research_url_for_tool(name, params)
         record = classify_tool_result(
             name,
-            text,
+            result if isinstance(result, str) else text,
             outcome="success",
             source="nanobot",
             research_url=research_url,

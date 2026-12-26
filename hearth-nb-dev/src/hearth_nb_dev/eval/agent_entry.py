@@ -574,6 +574,7 @@ async def _search_fixture(
     research_pages: Mapping[str, Mapping[str, str]] | None = None,
 ) -> str:
     import hearth_daemon.tools.web_search as web_search
+    from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
 
     fn = web_search.search_web_urls
     # Only the harness stub is safe. The real search_web_urls opens a socket.
@@ -588,7 +589,7 @@ async def _search_fixture(
     for url in urls[:max_results]:
         page = _fetch_fixture(runtime, url, research_pages=research_pages)
         if page.ok:
-            chunks.append(f"\n{page.text}")
+            chunks.append(f"\n{prepare_fetched_page_tool_payload(url, page.text)}")
     return "\n".join(chunks)
 
 
@@ -599,7 +600,7 @@ def _fetch_fixture(
     research_pages: Mapping[str, Mapping[str, str]] | None = None,
 ) -> HttpsFetchResult:
     import hearth_daemon.tools.web_research as web_research
-    from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
     from hearth_nb.web_search_runtime import HttpsFetchResult
 
     for host, status in (getattr(runtime, "_fetch_fail_hosts", None) or {}).items():
@@ -608,14 +609,14 @@ def _fetch_fixture(
     if research_pages is not None:
         if url not in research_pages:
             return HttpsFetchResult(ok=False, text=_NO_FIXTURE_FETCH)
-        page = prepare_fetched_page_tool_payload(url, research_pages[url]["html"])
+        page = adopt_research_page_for_tool(url, research_pages[url]["html"])
         return HttpsFetchResult(ok=not _is_fetch_failure(page), text=page)
     fixtures = _stub_cell(web_research.fetch_page_text, "fixtures")
     if isinstance(fixtures, dict):
         for key, html in fixtures.items():
             if key and str(key) in url:
                 body = str(html or "").strip() or "(empty page)"
-                page = prepare_fetched_page_tool_payload(url, body)
+                page = adopt_research_page_for_tool(url, body)
                 return HttpsFetchResult(ok=not _is_fetch_failure(page), text=page)
     return HttpsFetchResult(ok=False, text=_NO_FIXTURE_FETCH)
 

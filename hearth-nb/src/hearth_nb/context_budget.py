@@ -61,7 +61,3 @@ def page_fetch_token_budget(num_ctx: int) -> int:
 
 def page_fetch_char_budget(num_ctx: int) -> int:
     return estimated_tokens_to_chars(page_fetch_token_budget(num_ctx))
-
-
-def fetched_page_was_truncated(text: str) -> bool:
-    return "content shortened to fit the context budget" in (text or "").lower()

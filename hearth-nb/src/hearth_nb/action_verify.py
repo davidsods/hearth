@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
+from hearth_nb.fetch_relevance import FetchedPageToolResult
 from hearth_nb.flags import nb_semantic_preference_routing_enabled
 from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
 from hearth_nb.lists.runtime import LIST_TOOL_NAMES, user_message_requests_list_action
@@ -274,6 +275,7 @@ class ToolResultRecord:
     source: str = "pydantic"
     cause: str = ""
     research_url: str = ""
+    page_truncated: bool = False
 
 
 def _catalog_real(name: str) -> bool:
@@ -497,6 +499,7 @@ def classify_tool_result(
     research_url: str = "",
 ) -> ToolResultRecord:
     """Map a tool return to ok / error / skipped / approval_required. Never raises."""
+    page_truncated = isinstance(content, FetchedPageToolResult) and content.truncated
     text = (content or "").strip()
     low = text.lower()
     url = (research_url or "").strip()
@@ -551,6 +554,7 @@ def classify_tool_result(
             outcome=outcome,
             source=source,
             research_url=url,
+            page_truncated=page_truncated,
         )
     if name == "search_web" and low.startswith("search results:\n"):
         low = re.sub(
@@ -608,7 +612,13 @@ def classify_tool_result(
             research_url=url,
         )
     return ToolResultRecord(
-        name, text, "ok", outcome=outcome, source=source, research_url=url
+        name,
+        text,
+        "ok",
+        outcome=outcome,
+        source=source,
+        research_url=url,
+        page_truncated=page_truncated,
     )
 
 

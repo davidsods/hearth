@@ -169,12 +169,14 @@ class ApprovalGatedTool(Tool):
         return inner_kw
 
     async def _run_inner(self, **kwargs: Any) -> str:
+        from hearth_nb.fetch_relevance import FetchedPageToolResult
+
         kwargs = dict(kwargs)
         self._inject_server_hearth_kwargs(kwargs)
         out = self._inner.execute(**self._kwargs_for_inner(kwargs))
         if inspect.isawaitable(out):
             out = await out
-        return str(out)
+        return out if isinstance(out, FetchedPageToolResult) else str(out)
 
     def _run_after_yes(self, payload: dict[str, Any]) -> str:
         if self._inner.name == "run_shortcut":
@@ -209,7 +211,8 @@ class ApprovalGatedTool(Tool):
         await notify_telegram_tool_start(self._inner.name)
         impact = self._impact_for(kwargs)
         if impact is None:
-            return ToolResult(await self._run_inner(**kwargs))
+            result = await self._run_inner(**kwargs)
+            return result if isinstance(result, ToolResult) else ToolResult(result)
         if self._inner.name in {"create_event", "update_event"}:
             from hearth_nb.calendar_write import (
                 calendar_gated_preapproval,

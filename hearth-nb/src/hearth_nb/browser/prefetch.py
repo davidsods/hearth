@@ -181,23 +181,23 @@ def _remaining_prompt_chars(ctx: TurnContext) -> int:
     return estimated_tokens_to_chars(min(input_budget, effective_turn_budget_tokens(num_ctx)) - used)
 
 
-def _cap_page_result(result: str, num_ctx: int, max_chars: int) -> tuple[str, int | None] | None:
-    """Return the displayed result and visible page characters, if it contains a page block."""
+def _cap_page_result(result: str, num_ctx: int, max_chars: int) -> tuple[str, int | None, bool] | None:
+    """Return the display, visible page character count, and whether the page was cut."""
     block = _PAGE_BLOCK.search(result)
     if block is None:
-        return (result, None) if len(result) <= max_chars else None
+        return (result, None, False) if len(result) <= max_chars else None
     body = block["body"]
     # Exclude generated notices even when the excerpt ends partway through one.
     page_text = body.removesuffix(FETCH_TRUNCATION_NOTE).removesuffix(BROWSER_TRUNCATION_MARKER)
     overhead = len(result) - len(body)
     budget = min(page_fetch_char_budget(num_ctx), max_chars - overhead)
     if len(body) <= budget:
-        return result, visible_char_count(page_text)
+        return result, visible_char_count(page_text), False
     room = budget - len(FETCH_TRUNCATION_NOTE)
     if room <= 0 or not (excerpt := body[:room].rstrip()):
         return None
     display = result[:block.start("body")] + excerpt + FETCH_TRUNCATION_NOTE + result[block.end("body"):]
-    return display, visible_char_count(page_text[:len(excerpt)])
+    return display, visible_char_count(page_text[:len(excerpt)]), True
 
 
 async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
@@ -245,13 +245,14 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
         result = f"Opened {safe_target}\n\n{body}"
     capped = _cap_page_result(result, ctx.settings.ollama_num_ctx, result_budget)
     shown = capped is not None
+    truncated = False
     if capped is None:
         observation = replace(
             observation, outcome="filtered" if filtered else "not_shown", text_chars=0
         )
         result = "TOOL_ERROR: browser page result did not fit the turn context."
     else:
-        result, text_chars = capped
+        result, text_chars, truncated = capped
         if text_chars is not None:
             outcome = "text" if text_chars else ("filtered" if filtered else "not_shown")
             observation = replace(observation, outcome=outcome, text_chars=text_chars)
@@ -267,7 +268,7 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
         result=result,
         duration_ms=(time.perf_counter() - started) * 1000,
     )
-    ctx.state.tool_results.append(record)
+    ctx.state.tool_results.append(replace(record, page_truncated=truncated))
     if not shown:
         return None
 
