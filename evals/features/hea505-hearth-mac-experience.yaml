@@ -1,0 +1,39 @@
+# HEA-505: first launch to first proactive update, with synthetic data only.
+# tests/test_hea506_mac_workspace.py runs the same story through the Mac app's own code and the real check service.
+name: hea505-hearth-mac-experience
+cases:
+  - name: hea505-skip-connections-then-first-update-in-the-same-chat
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-505
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        structured:
+          - {operation: none, check_time: "", meeting_before: ""}
+          - &ask {operation: create, check_time: "", meeting_before: "09:00"}
+          - *ask
+        steps:
+          # Another chat first, so the update has somewhere wrong to go. It stays ordinary chat.
+          - {at: "2030-01-07T09:00", chat: other-chat, calendar: false, action: {action: say, text: "Hello"}, state: []}
+          # Every connection was skipped, so nothing is set up and Hearth says what it needs.
+          - at: "2030-01-07T09:05"
+            calendar: false
+            action: {action: say, text: "Give me a heads-up the night before if my first meeting starts before 9 AM."}
+            reply: ["Choose a calendar for Hearth in Connections", "Nothing is turned on yet"]
+            state: []
+          - at: "2030-01-07T09:10"
+            action: {action: say, text: "Give me a heads-up the night before if my first meeting starts before 9 AM."}
+            reply: ["Work · Test", "every day at 7:00 PM", "starts before 9:00 AM", "It's off until you turn it on"]
+            state: [proposed]
+          # Not approved yet, so the evening passes without a check.
+          - {at: "2030-01-07T19:01", meetings: {Standup: "2030-01-08T08:30"}, state: [proposed]}
+          - {at: "2030-01-08T09:00", action: {action: approve}, reply: ["It's on. First check: today at 7:00 PM"], state: ["on"]}
+          - at: "2030-01-08T19:01"
+            meetings: {Standup: "2030-01-09T08:30"}
+            state: ["on"]
+            updates: ["Heads up: your first meeting tomorrow, “Standup”, starts at 8:30 AM."]
+            update_chat: synthetic-chat
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

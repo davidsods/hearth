@@ -31,6 +31,10 @@ private struct Fixture: Decodable {
             try await checkEarlyMeeting(arguments)
             return
         }
+        if arguments[0] == "experience" {
+            try await checkExperience(arguments)
+            return
+        }
         if arguments[0] == "debug" {
             try await checkDebug(arguments)
             return
@@ -246,6 +250,78 @@ private struct Fixture: Decodable {
         store.setDraft("Synthetic question", in: id)
         await store.send(in: id)
         precondition(store.chats[1].messages.last?.content == "Ordinary reply")
+    }
+
+    /// HEA-505: first launch, skip every connection, ask in chat, choose a calendar, approve, and get the update in that chat.
+    /// The checks come from the real service (`mac_experience_driver.py`); only the model, calendar and clock are synthetic.
+    @MainActor private static func checkExperience(_ arguments: [String]) async throws {
+        struct Reply: Decodable { let reply: String }
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true), python = URL(fileURLWithPath: arguments[3])
+        let defaults = UserDefaults.standard
+        defer { defaults.removePersistentDomain(forName: Bundle.main.bundleIdentifier!) }
+        defaults.register(defaults: [FirstLaunch.flag: true, MacWorkspace.flag: true])
+        let state = AppState(), flow = FirstLaunchFlow()
+        await flow.prepare { _ in .ready("synthetic:model") }
+        flow.showConnections()
+        await flow.checkConnections { _, request in
+            precondition(!request, "Skipping must not ask macOS for access")
+            return .pending
+        }
+        state.finishFirstLaunch(flow)
+        precondition(state.canOpenWorkspace && FirstLaunchConnection.allCases.allSatisfy { flow.outcome($0) == .pending })
+        precondition(!TelegramConnection.enabled(in: support))
+
+        let data = support.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        try ConnectionScopes().save(in: support)
+        let environment = ProcessInfo.processInfo.environment.merging([
+            "HEARTH_DATA_DIR": data.path, "HEARTH_NB_MAC_CHECKS_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1",
+        ]) { $1 }
+        var at = "2030-01-07T10:00", notified: [String] = []
+        func service(_ payload: [String: String]) async throws -> String {
+            let line = try await MacChecks.output(
+                executable: python, arguments: ["-m", "hearth_nb_dev.eval.mac_experience_driver"], environment: environment,
+                directory: support, input: JSONEncoder().encode(payload.merging(["at": at]) { $1 }))
+            return try JSONDecoder().decode(Reply.self, from: line).reply
+        }
+        let store = WorkspaceChats(
+            support: support, reply: { _ in .init(role: "assistant", content: "Ordinary reply") },
+            guardRoot: URL(fileURLWithPath: arguments[2], isDirectory: true), python: python,
+            runtime: .init(enabled: { true }, running: { true }, run: service, notify: { _, update in notified.append(update.chat); return .posted }))
+        let other = store.create()!, id = store.create()!
+        func say(_ text: String, in chat: URL) async -> String {
+            store.setDraft(text, in: chat)
+            await store.send(in: chat)
+            return store.chats.first { $0.id == chat }!.messages.last!.content
+        }
+        let ordinary = await say("Synthetic hello", in: other)
+        precondition(ordinary == "Ordinary reply")
+        let skipped = await say(FirstLaunch.suggestion, in: id)
+        precondition(skipped.contains("Choose a calendar") && store.check(in: id) == nil, skipped)
+
+        var scopes = ConnectionScopes.load(in: support)
+        scopes.calendar = .init(id: "synthetic", label: "Work · Test")
+        try scopes.save(in: support)
+        let card = await say(FirstLaunch.suggestion, in: id)
+        precondition(card.contains("Work · Test") && store.check(in: id)?.state == .proposed, card)
+        // Nothing runs before the person turns it on.
+        at = "2030-01-07T19:01"
+        _ = try await service(["action": "tick"])
+        await store.refreshChecks()
+        precondition(store.chats.first { $0.id == id }!.messages.last?.content == card && notified.isEmpty)
+        at = "2030-01-07T18:00"
+        await store.act(.approve, in: id)
+        precondition(store.check(in: id)?.state == .on && store.check(in: id)?.next == "today at 7:00 PM")
+
+        at = "2030-01-07T19:01"
+        for _ in 0..<2 {
+            _ = try await service(["action": "tick"])
+            await store.refreshChecks()
+        }
+        let heard = store.chats.first { $0.id == id }!.messages.map(\.content).filter { $0.hasPrefix("Heads up") }
+        precondition(heard == ["Heads up: your first meeting tomorrow, “Synthetic standup”, starts at 8:30 AM."], "\(heard)")
+        precondition(notified == [id.lastPathComponent] && store.check(in: other) == nil)
+        precondition(store.chats.first { $0.id == other }!.messages.count == 2)
     }
 
     /// Delivery outcomes stay separate, the panel shows only listed fields, and reading it changes nothing.

@@ -31,6 +31,12 @@ Set `HEARTH_FILE_SEARCH_ROOTS` to comma-separated paths to scope search (recomme
 | `list_calendar_events` | No (read) | Calendar permission |
 | `create_calendar_event` | **outbound** when `attendees` present; solo events write to stub immediately | Calendar permission |
 
+### What macOS can and can't limit (HEA-505)
+
+- **Calendar:** macOS offers write-only access or [full access](https://developer.apple.com/documentation/eventkit/ekauthorizationstatus/fullaccess) to events. We found no per-calendar or per-account permission. Reading events needs full access.
+- **Mail:** Hearth reads Mail through Apple Events. The [Automation setting](https://support.apple.com/guide/mac-help/mchl07817563/mac) lets one app control another app. We found no per-account or per-mailbox permission.
+- **What Hearth does:** the user picks one calendar and one mailbox in Connections, and Hearth's own code reads only those (HEA-508). The app says this in Connections. Never tell a user that macOS enforces that choice.
+
 ## Reminders (EventKit)
 
 | Tool | Approval | macOS |

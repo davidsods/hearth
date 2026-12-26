@@ -138,6 +138,15 @@ def test_early_meeting_check_lives_in_its_own_chat(workspace_host, tmp_path):
 
 
 @requires_swift
+def test_first_launch_to_first_update_in_the_same_chat(workspace_host, tmp_path):
+    """HEA-505: the app and the real check service together, with every connection skipped and no Telegram."""
+    _, binary, guards = workspace_host
+    roots = ("hearth-nb/src", "hearth-nb-dev/src", "src")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(str(ROOT / root) for root in roots))
+    subprocess.run([str(binary), "experience", str(tmp_path), str(guards), sys.executable], check=True, timeout=90, env=env)
+
+
+@requires_swift
 def test_debug_panel_shows_listed_fields_and_only_reads(workspace_host, tmp_path):
     """HEA-510: separate delivery outcomes, unknown markers, one run's trace, and no private text."""
     _, binary, _ = workspace_host
