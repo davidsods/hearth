@@ -12,7 +12,7 @@ import pytest
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.browser.actions import BrowserClickTool, BrowserFillTool
 from hearth_nb.browser.backend import BrowserPageState, PlaywrightBrowserBackend
-from hearth_nb.browser.form_controls import NEED_YEAR, UNKNOWN_OPTION, UNVERIFIED, requested_date
+from hearth_nb.browser.form_controls import NEED_YEAR, UNKNOWN_OPTION, UNVERIFIED, _joined_choice, requested_date
 from hearth_nb.browser.handoff import SECRET_REQUEST_HANDOFF
 from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, close_browser_turn_session, set_browser_session
 from hearth_nb.browser.tools import BrowserOpenTool, BrowserReadTool
@@ -41,6 +41,10 @@ def form_flag(monkeypatch):
     ("2027-03-03", "Check-in March 3, 2027 or March 6, 2027.", None),
     ("2027-03-03", "Check-in March 3, 2027 or later.", None),
     ("2027-03-03", "Check-in March 3, 2027 onward.", None),
+    ("2027-03-03", "Check-in March 3, 2027: onward", None),
+    ("2027-03-03", "Check-in March 3, 2027 at the earliest", None),
+    ("2027-03-03", "Check-in 2027-03-03 at the latest.", None),
+    ("2027-03-03", "Check-in March 3, 2027 at noon.", "2027-03-03"),
     ("2027-03-03", "Check-in March 3, 2027, or earlier.", None),
     ("2027-03-03", "Check-in March 3, 2027 through checkout.", None),
     ("2027-03-03", "Check-in March 3, 2027 approximately.", None),
@@ -149,6 +153,8 @@ def test_checkbox_changes_require_user_grounding(instruction, value, expected, c
 @pytest.mark.parametrize(("dates", "value"), [
     ("Check-in March 3, 2027 and checkout March 6, 2027.", "2027-03-06"),
     ("Check-in March 3, 2027 onward", "2027-03-03"),
+    ("Check-in March 3, 2027: onward", "2027-03-03"),
+    ("Check-in March 3, 2027 at the earliest", "2027-03-03"),
 ])
 def test_unconfirmed_check_in_requests_clarification(monkeypatch, dates, value):
     url = "https://browser.example/stay"
@@ -164,10 +170,16 @@ def test_unconfirmed_check_in_requests_clarification(monkeypatch, dates, value):
     assert deliveries == [reply]
 
 
+@pytest.mark.parametrize("choice", ["2 adults", "king room"])
+def test_parenthetical_note_is_not_an_alternative(choice):
+    assert not _joined_choice(f"{choice} (confirmed)", choice)
+
+
 @pytest.mark.parametrize(("choice", "alternatives"), [
     ("2 adults or 3 adults", [["three", "3 adults"]]),
     ("2 adults, possibly 3 adults", [["three", "3 adults"]]),
     ("2 adults or 4 adults", []),
+    ("2 adults (or 4 adults)", []),
     ("4 adults/2 adults", []),
 ])
 def test_ambiguous_adult_choice_leaves_select_unchanged(monkeypatch, choice, alternatives):
@@ -185,7 +197,9 @@ def test_ambiguous_adult_choice_leaves_select_unchanged(monkeypatch, choice, alt
     assert deliveries == [reply]
 
 
-@pytest.mark.parametrize("choice", ["King room or another room", "Queen room, possibly King room"])
+@pytest.mark.parametrize("choice", [
+    "King room or another room", "Queen room, possibly King room", "King room (or another room)",
+])
 def test_ambiguous_room_choice_leaves_radio_unchanged(monkeypatch, choice):
     url = "https://browser.example/stay"
     browser = BrowserFormRouteFixture({url: '<label><input type="radio">King room</label>'}, {
