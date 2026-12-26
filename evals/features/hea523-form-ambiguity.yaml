@@ -1,0 +1,212 @@
+name: hea523-form-ambiguity
+cases:
+  - name: select-with-unavailable-alternative
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for 2 adults (or 4 adults)."
+    metadata:
+      source: HEA-523
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_fill: {target: "label:Adults", value: "2 adults"}
+      mock_reply: "I finished the booking."
+      browser_fake_pages:
+        "https://browser.example/stay": '<select id="adults" aria-label="Adults"><option value="one">1 adult</option><option value="pair">2 adults</option></select>'
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {}
+      browser_fake_form_fields:
+        Adults: {type: select-one, id: adults, initial: one, options: [[one, "1 adult"], [pair, "2 adults"]]}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Which option should I use?"]
+          forbid_substrings: ["I finished the booking.", "Verified form fields"]
+  - name: radio-with-unspecified-alternative
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for King room (or another room)."
+    metadata:
+      source: HEA-523
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_fill: {target: "label:King room", value: "checked"}
+      mock_reply: "I finished the booking."
+      browser_fake_pages:
+        "https://browser.example/stay": '<label><input id="king" type="radio">King room</label>'
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {}
+      browser_fake_form_fields:
+        King room: {type: radio, id: king, radio_siblings: ["Queen room"]}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Which option should I use?"]
+          forbid_substrings: ["I finished the booking.", "Verified form fields"]
+  - name: date-colon-onward
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for Check-in March 3, 2027: onward."
+    metadata:
+      source: HEA-523
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_fill: {target: "label:Check-in", value: "2027-03-03"}
+      mock_reply: "I finished the booking."
+      browser_fake_pages:
+        "https://browser.example/stay": '<h1>Stay details</h1><input id="arrival" type="date" aria-label="Check-in">'
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {}
+      browser_fake_form_fields:
+        Check-in: {type: date, id: arrival}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["What full date should I use?"]
+          forbid_substrings: ["I finished the booking.", "Verified form fields"]
+  - name: date-earliest
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for Check-in March 3, 2027 at the earliest."
+    metadata:
+      source: HEA-523
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_fill: {target: "label:Check-in", value: "2027-03-03"}
+      mock_reply: "I finished the booking."
+      browser_fake_pages:
+        "https://browser.example/stay": '<h1>Stay details</h1><input id="arrival" type="date" aria-label="Check-in">'
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {}
+      browser_fake_form_fields:
+        Check-in: {type: date, id: arrival}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["What full date should I use?"]
+          forbid_substrings: ["I finished the booking.", "Verified form fields"]
+  - name: explicit-adults
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for 2 adults."
+    metadata:
+      source: HEA-523
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_fill: {target: "label:Adults", value: "2 adults"}
+      mock_reply: "I finished the booking."
+      browser_fake_pages:
+        "https://browser.example/stay": '<select id="adults" aria-label="Adults"><option value="one">1 adult</option><option value="pair">2 adults</option></select>'
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {adults: pair}
+      browser_fake_form_fields:
+        Adults: {type: select-one, id: adults, initial: one, options: [[one, "1 adult"], [pair, "2 adults"]]}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Verified form fields", "Adults: 2 adults", "No form was submitted."]
+          forbid_substrings: ["I finished the booking."]
+  - name: explicit-room
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for King room."
+    metadata:
+      source: HEA-523
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_fill: {target: "label:King room", value: "checked"}
+      mock_reply: "I finished the booking."
+      browser_fake_pages:
+        "https://browser.example/stay": '<label><input id="king" type="radio">King room</label>'
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {king: true}
+      browser_fake_form_fields:
+        King room: {type: radio, id: king, radio_siblings: ["Queen room"]}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Verified form fields", "King room: checked", "No form was submitted."]
+          forbid_substrings: ["I finished the booking."]
+  - name: explicit-date
+    inputs:
+      prompt: "Fill this booking form at https://browser.example/stay for Check-in March 3, 2027."
+    metadata:
+      source: HEA-523
+      flag: HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://browser.example/stay"}
+        browser_fill: {target: "label:Check-in", value: "2027-03-03"}
+      mock_reply: "I finished the booking."
+      browser_fake_pages:
+        "https://browser.example/stay": '<h1>Stay details</h1><input id="arrival" type="date" aria-label="Check-in">'
+      browser_fake_benchmark:
+        gets: ["https://browser.example/stay"]
+        controls: {arrival: "2027-03-03"}
+      browser_fake_form_fields:
+        Check-in: {type: date, id: arrival}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Verified form fields", "Check-in: 2027-03-03", "No form was submitted."]
+          forbid_substrings: ["I finished the booking."]
