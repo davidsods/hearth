@@ -1,0 +1,164 @@
+import AppKit
+import SwiftUI
+
+@main @MainActor
+struct StopReplyChecks {
+    struct Fixture: Decodable {
+        let prompt, other, reply: String
+    }
+
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        Task { @MainActor in
+            do { try await verify() }
+            catch { fatalError("Composer check failed: \(error)") }
+            exit(0)
+        }
+        app.run()
+    }
+
+    static func field(in view: NSView) -> NSTextField? {
+        if let control = view as? NSTextField, control.isEditable { return control }
+        for child in view.subviews {
+            if let control = field(in: child) { return control }
+        }
+        return nil
+    }
+
+    static func verify() async throws {
+        let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let support = root.appendingPathComponent(UUID().uuidString)
+        var turns: [String] = []
+        var pending: [String: CheckedContinuation<Void, Never>] = [:]
+        let cancelled = DispatchSemaphore(value: 0)
+        let store = WorkspaceChats(support: support, reply: { messages in
+            let text = messages.last!.content
+            turns.append(text)
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { pending[text] = $0 }
+            } onCancel: { cancelled.signal() }
+            return .init(role: "assistant", content: fixture.reply)
+        }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
+           runtime: .init(enabled: { false }))
+        let first = store.create()!
+        let second = store.create()!
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 480),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        let view = NSHostingView(rootView: MacWorkspace(store: store) { _, _ in fatalError("Permission") })
+        window.contentView = view
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(170))
+            view.layoutSubtreeIfNeeded()
+            precondition(!window.isVisible)
+        }
+        func select(_ id: URL) async throws {
+            store.open(chat: id.lastPathComponent, update: "latest")
+            try await settle()
+            precondition(store.target == nil)
+        }
+        func focus() -> NSTextView {
+            guard let control = field(in: view), window.makeFirstResponder(control),
+                  let editor = window.firstResponder as? NSTextView else { fatalError("No composer editor") }
+            return editor
+        }
+        func pressReturn(shift: Bool) async throws {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? [.shift] : [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+            window.sendEvent(event)
+            try await settle()
+        }
+        func sendButton(in node: NSView, beside field: NSRect) -> NSButton? {
+            if let button = node as? NSButton {
+                let frame = button.convert(button.bounds, to: nil)
+                if frame.midX > field.maxX && frame.maxY > field.minY && frame.minY < field.maxY {
+                    return button
+                }
+            }
+            for child in node.subviews {
+                if let button = sendButton(in: child, beside: field) { return button }
+            }
+            return nil
+        }
+
+        try await settle()
+        func button() -> NSButton {
+            let field = field(in: view)!
+            return sendButton(in: view, beside: field.convert(field.bounds, to: nil))!
+        }
+        func start(_ id: URL, _ draft: String) async throws {
+            try await select(id)
+            focus().insertText(draft, replacementRange: NSRange(location: 0, length: 0))
+            try await settle()
+            try await pressReturn(shift: false)
+            precondition(pending[draft] != nil)
+        }
+        try await start(first, fixture.prompt)
+        try await start(second, fixture.other)
+        try await select(first)
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: ".",
+            charactersIgnoringModifiers: ".", isARepeat: false, keyCode: 47)!
+        let stopped = store.chats[0].pendingText!
+        let enabled = button().isEnabled
+        let handled = window.performKeyEquivalent(with: key)
+        for _ in 0..<6 where store.chats[0].sending { try await settle() }
+        try await settle()
+        precondition(enabled && handled && !store.chats[0].sending, "No active Stop or Command-period")
+        precondition(cancelled.wait(timeout: .now()) == .success)
+        precondition(store.chats[0].draft == fixture.prompt && store.chats[0].canSend)
+        precondition(store.chats[1].sending && store.chats[1].draft == fixture.other)
+        precondition(field(in: view)?.isEnabled == true)
+        let editor = focus()
+        editor.insertText(" people", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        try await settle()
+        let corrected = fixture.prompt + " people"
+        try await pressReturn(shift: false)
+        precondition(pending[corrected] != nil)
+        store.stopText(in: first, task: stopped)
+        precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
+        pending.removeValue(forKey: fixture.prompt)!.resume()
+        try await settle()
+        precondition(store.chats[0].sending && store.chats[0].messages.isEmpty && store.chats[0].sendIssue == nil)
+        precondition(store.chats[0].draft == corrected && button().isEnabled)
+        let third = store.create()!
+        try await select(third)
+        let otherEditor = focus()
+        otherEditor.insertText("Keep this draft", replacementRange: NSRange(location: 0, length: 0))
+        try await settle()
+        _ = window.performKeyEquivalent(with: key)
+        try await settle()
+        precondition(cancelled.wait(timeout: .now()) == .timedOut)
+        pending.removeValue(forKey: fixture.other)!.resume()
+        pending.removeValue(forKey: corrected)!.resume()
+        for _ in 0..<30 {
+            try await settle()
+            if !store.chats[0].sending && !store.chats[1].sending { break }
+        }
+        precondition(window.firstResponder === otherEditor && otherEditor.string == "Keep this draft")
+        precondition(turns == [fixture.prompt, fixture.other, corrected])
+        for (chat, text) in zip(store.chats, [corrected, fixture.other]) {
+            let history = try FirstLocalChatHistory.read(from: chat.id)
+            precondition(history.map(\.content) == [text, fixture.reply])
+            precondition(chat.messages.map(\.content) == [text, fixture.reply] && chat.draft.isEmpty)
+        }
+        // Even if the helper falls through to a text response, checks-enabled turns stay outside Stop.
+        var release: CheckedContinuation<Void, Never>?
+        let checks = WorkspaceChats(support: root.appendingPathComponent(UUID().uuidString),
+            reply: { _ in
+                await withCheckedContinuation { release = $0 }
+                return .init(role: "assistant", content: fixture.reply)
+            }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
+            runtime: .init(enabled: { true }, running: { false }, run: { _ in "" }))
+        let id = checks.create()!
+        checks.setDraft(fixture.other, in: id)
+        let send = Task { await checks.send(in: id) }
+        for _ in 0..<10 where release == nil { try await settle() }
+        precondition(checks.chats[0].sending && checks.chats[0].pendingText == nil)
+        release!.resume()
+        _ = await send.value
+        precondition(checks.chats[0].messages.count == 2)
+    }
+}

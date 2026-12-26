@@ -667,10 +667,23 @@ struct MacWorkspace: View {
                         return .handled
                     }
                     .onSubmit { send(chat.id) }
-                    Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(WorkspacePalette.cobalt)
-                        .disabled(!chat.canSend)
+                    if let task = chat.pendingText {
+                        Button("Stop waiting") {
+                            guard destination == .chat(chat.id) else { return }
+                            store.stopText(in: chat.id, task: task)
+                            composerFocused = true
+                        }
+                        .keyboardShortcut(".", modifiers: .command)
+                        // Rebind the keyboard action when switching between two pending replies.
+                        .id(task)
+                        .help("Discard this reply and edit your message. The model may keep running.")
+                        .accessibilityHint("Discards this reply and restores editing. The model may keep running.")
+                    } else {
+                        Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(WorkspacePalette.cobalt)
+                            .disabled(!chat.canSend)
+                    }
                 }
                 .padding(10)
                 .background(WorkspacePalette.slate, in: RoundedRectangle(cornerRadius: 9))
@@ -784,7 +797,7 @@ struct MacWorkspace: View {
 
     private func send(_ id: URL) {
         Task {
-            await store.send(in: id)
+            guard await store.send(in: id) else { return }
             if destination == .chat(id) { composerFocused = true }
         }
     }
