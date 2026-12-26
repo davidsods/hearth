@@ -1,0 +1,18 @@
+# ConnectionsAXChecks tests the native hierarchy. The recorded reply seeds the chat for re-entry.
+name: hea555-mac-connections-ax
+cases:
+  - name: hea555-independent-connection-statuses
+    inputs:
+      prompt: "Synthetic chat for Connections"
+    metadata:
+      source: HEA-555
+      flag: hearth.macWorkspace.enabled
+      mixed: ["Connected", "Access denied", "Disconnected", "Couldn’t connect"]
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."
