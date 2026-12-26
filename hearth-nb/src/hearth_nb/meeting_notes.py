@@ -545,7 +545,11 @@ def _held(lines: list[str]) -> date | None:
     """The date written in the first few lines, which "Friday" in the notes counts from."""
     now = datetime.now(ZoneInfo(default_user_timezone()))
     for line in lines[:4]:
-        if (match := _WRITTEN_DAY.search(line)) and (line is lines[0] or re.match(r"\W*(?:date|when|meeting|held)\b", line, re.I) or len(line) <= 40):
+        if not (match := _WRITTEN_DAY.search(line)):
+            continue
+        alone = not re.search(r"[^\W\d_]", _WEEKDAY.sub("", line[:match.start()] + line[match.end():]))
+        heading = line is lines[0] and not re.search(r"\b(?:by|before|due|until|for|on|from)\s+(?:the\s+)?$", line[:match.start()], re.I)
+        if alone or heading or re.match(r"\W*(?:date|when|held)\b", line, re.I):
             try:
                 day = _date(match[0], now)
             except _Ask:

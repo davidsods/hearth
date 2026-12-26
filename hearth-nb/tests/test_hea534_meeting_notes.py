@@ -378,6 +378,14 @@ def test_due_dates(monkeypatch, words, held, due):
     assert (got and got.isoformat()[:16]) == due and bool(note or due or not words)
 
 
+@pytest.mark.parametrize("top, day", [
+    ("Garden planning, May 6, 2030", date(2030, 5, 6)), ("Planning\nMonday, May 6, 2030", date(2030, 5, 6)), ("Planning\nDate: 2030-05-06", date(2030, 5, 6)),
+    ("Planning\n- Dana to order seeds by June 7, 2030", None), ("Order seeds by June 7, 2030", None), ("Planning\nTrip is June 7, 2030", None)])
+def test_date_of_the_meeting(monkeypatch, top, day):
+    monkeypatch.setenv("HEARTH_USER_TIMEZONE", "America/New_York")
+    assert meeting_notes._held(top.splitlines()) == day
+
+
 @pytest.mark.parametrize("text, wanted", [
     ("Can you turn this transcript into action items?", True), ("Here are my notes from the meeting", True), ("Notes from standup, please clean up", True),
     ("What was decided?", True), ("Summarize this article:", False), ("Remind me to send the meeting notes", False), ("How do I write good meeting minutes?", False),
