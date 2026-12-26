@@ -264,6 +264,15 @@ def test_only_the_users_own_promises_count(home):
     assert len(home.ideas()) == 1
 
 
+def test_nanbeige_does_not_judge_promises(home):
+    home.settings.ollama_model = "nanbeige/Nanbeige4.3-3B:q6_k"
+    home.calendar(*CLASH)
+    home.note("I promised Dana the holiday photos")
+    home.promised = [1]
+    home.look()
+    assert [key.split(":")[0] for key in home.ideas()] == ["conflict"]
+
+
 def test_runs_on_the_idle_lane_and_shares_it(home):
     home.now = datetime.fromisoformat(NOW).replace(tzinfo=TZ).timestamp()
     home.calendar(*CLASH)

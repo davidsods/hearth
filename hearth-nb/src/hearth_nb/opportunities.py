@@ -231,8 +231,10 @@ async def _from_notes(settings: Any, now: datetime) -> list[_Idea]:
     from hearth_nb.memory.bootstrap import _source_text
     from hearth_nb.notebook.flags import nb_notes_enabled
     from hearth_nb.notebook.store import list_active_notes
+    from hearth_nb.ollama_defaults import is_nanbeige_model
 
-    if not nb_notes_enabled():
+    # Nanbeige brought up kept promises and other people's in every real-model run, so on it only the calendar counts.
+    if not nb_notes_enabled() or is_nanbeige_model(settings.ollama_model):
         return []
     notes = [(text, note) for note in list_active_notes(hearth_db_store(settings.data_dir))
              if (text := " ".join(_source_text(note.body).split())) and len(text) <= 160][:_MAX_NOTES]
