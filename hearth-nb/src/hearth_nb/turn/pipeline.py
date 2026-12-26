@@ -30,6 +30,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "routine_offers",
         "routine_manager",
         "sheet_analysis_early",
+        "pdf_toolkit_early",
         "quiet_hours",
         "scheduled_tasks",
         "event_triggers",
@@ -154,6 +155,9 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         # A question that names a spreadsheet is about that file, not about lists, orders or spending mail.
         if (early := await _run_matched_handler(ctx, by_name["sheet_analysis_early"])) is not None:
+            return early
+
+        if (early := await _run_matched_handler(ctx, by_name["pdf_toolkit_early"])) is not None:
             return early
 
         if (early := await _run_matched_handler(ctx, by_name["quiet_hours"])) is not None:

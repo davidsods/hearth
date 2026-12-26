@@ -32,6 +32,7 @@ from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
 from hearth_nb_dev.eval.event_triggers_fixture import use_event_triggers_eval_fixture
 from hearth_nb_dev.eval.page_save_fixture import use_page_save_eval_fixture
+from hearth_nb_dev.eval.pdf_toolkit_fixture import use_pdf_toolkit_eval_fixture
 from hearth_nb_dev.eval.sheet_analysis_fixture import use_sheet_analysis_eval_fixture
 from hearth_nb_dev.eval.nudges_fixture import use_nudges_eval_fixture
 from hearth_nb_dev.eval.opportunities_fixture import use_opportunities_eval_fixture
@@ -132,6 +133,18 @@ def _seed_meeting_prep_eval_notebook(data_dir: Path, meta: Mapping[str, Any]) ->
         notes=[str(note) for note in notes] if isinstance(notes, list) else None,
         people=[row for row in people if isinstance(row, dict)] if isinstance(people, list) else None,
     )
+
+
+@contextmanager
+def _local_file_fixtures(meta):
+    """Fixtures that work on local files, as one ``with`` item: Python allows 20 nested blocks, and the runner is at the limit."""
+    with use_sheet_analysis_eval_fixture(meta) as sheets, use_pdf_toolkit_eval_fixture(meta) as pdfs:
+
+        async def replay(settings, gate, chat_id):
+            for one in filter(None, (sheets, pdfs)):
+                await one(settings, gate, chat_id)
+
+        yield replay
 
 
 @contextmanager
@@ -257,7 +270,7 @@ async def run_nb_full_agent_turn(
             use_mac_checks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as mac_checks_replay,
             use_event_triggers_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as event_triggers_fixture,
             use_page_save_eval_fixture(meta) as replay_page_save,
-            use_sheet_analysis_eval_fixture(meta) as replay_sheet_analysis,
+            _local_file_fixtures(meta) as replay_local_files,
             use_plain_watch_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as plain_watch_fixture,
             use_starter_routines_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as starter_routines_fixture,
             use_routine_offers_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as routine_offers_fixture,
@@ -440,8 +453,7 @@ async def run_nb_full_agent_turn(
                     await event_triggers_fixture[1](nb_settings, gate, chat_id)
                 if replay_page_save:
                     await replay_page_save(nb_settings, gate, chat_id)
-                if replay_sheet_analysis:
-                    await replay_sheet_analysis(nb_settings, gate, chat_id)
+                await replay_local_files(nb_settings, gate, chat_id)
                 if plain_watch_fixture:
                     await plain_watch_fixture[1](nb_settings, gate, chat_id)
                 if starter_routines_fixture:

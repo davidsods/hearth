@@ -308,12 +308,12 @@ async def _load(ctx: TurnContext, text: str, session: _Session | None) -> tuple[
     return tuple(sources), books
 
 
-def _named_files(text: str) -> list[str]:
+def _named_files(text: str, file: re.Pattern[str] = _FILE, quoted_file: re.Pattern[str] = _QUOTED_FILE) -> list[str]:
     """File names in the message. A name with spaces is matched to the files that are really there."""
-    quoted = [m[1] for m in _QUOTED_FILE.finditer(text)]
-    rest = _QUOTED_FILE.sub(" ", text)
+    quoted = [m[1] for m in quoted_file.finditer(text)]
+    rest = quoted_file.sub(" ", text)
     found, start, roots = quoted, 0, _roots()
-    for match in _FILE.finditer(rest):
+    for match in file.finditer(rest):
         name = match[0].lstrip("([")
         if "/" not in name and not name.startswith("~"):
             there = {

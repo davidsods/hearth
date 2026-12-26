@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Sequence
 
-from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION
+from hearth_nb.approvals_store import APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, PDF_TOOLKIT_ACTION, PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION
 
 if TYPE_CHECKING:
     from hearth_nb.action_verify import ToolResultRecord
@@ -89,6 +89,10 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
         from hearth_nb.sheet_analysis import export_summary
 
         return export_summary(kwargs)
+    if tool_name == PDF_TOOLKIT_ACTION:
+        from hearth_nb.pdf_toolkit import approval_summary
+
+        return approval_summary(kwargs)
     if tool_name == APPLE_NOTES_WRITE_ACTION:
         from hearth_nb.tools.apple_notes_write import notes_write_summary
 
