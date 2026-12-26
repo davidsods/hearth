@@ -12,6 +12,7 @@ import pytest
 from hearth_nb import idle_scheduler, nudges, opportunities
 from hearth_nb.calendar_read import CalendarEvent, FakeCalendarBackend, reset_calendar_backend_for_tests, set_calendar_backend_for_tests
 from hearth_nb.document_memory import hearth_db_store
+from hearth_nb.mail.runtime import FakeMailBackend, reset_mail_backend_for_tests, set_mail_backend_for_tests
 from hearth_nb.notebook.store import save_note
 from hearth_nb.quiet_hours import QuietStore
 from hearth_nb.reminders import runtime as reminders
@@ -110,9 +111,11 @@ def home(tmp_path, monkeypatch):
     reminders.reset_reminder_service_for_tests()
     made = Home(tmp_path, monkeypatch)
     made.calendar()
+    set_mail_backend_for_tests(FakeMailBackend())  # a meeting brief searches mail, so never the real Mail app
     yield made
     nudges._SERVICE = None
     reset_calendar_backend_for_tests()
+    reset_mail_backend_for_tests()
     reminders.reset_reminder_service_for_tests()
     drop_hearth_db_handle(resolve_hearth_db_path(tmp_path))
 

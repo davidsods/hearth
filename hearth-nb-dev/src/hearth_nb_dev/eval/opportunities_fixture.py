@@ -21,6 +21,7 @@ def use_opportunities_eval_fixture(metadata, work_dir):
     from hearth_nb import calendar_read, nudges, opportunities
     from hearth_nb.app import chat
     from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.mail import runtime as mail
     from hearth_nb.notebook.store import save_note
     from hearth_nb.quiet_hours import QuietStore
     from hearth_nb.reminders import runtime as reminders
@@ -84,6 +85,7 @@ def use_opportunities_eval_fixture(metadata, work_dir):
     env = {"HEARTH_DATA_DIR": str(work_dir / "nb-opportunities"), "HEARTH_USER_TIMEZONE": ZONE.key}
     env |= {f"HEARTH_NB_{name}_ENABLED": "1" for name in ("CALENDAR_READ", "NOTES", "REMINDERS", "MEETING_PREP", "QUIET_HOURS")}
     calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend([event(row) for row in script.get("calendar", ())]))
+    mail.set_mail_backend_for_tests(mail.FakeMailBackend())  # a meeting brief searches mail, so never the real Mail app
     reminders.reset_reminder_service_for_tests()
     try:
         with (
@@ -96,4 +98,5 @@ def use_opportunities_eval_fixture(metadata, work_dir):
             yield replay
     finally:
         calendar_read.reset_calendar_backend_for_tests()
+        mail.reset_mail_backend_for_tests()
         reminders.reset_reminder_service_for_tests()
