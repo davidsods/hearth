@@ -336,6 +336,10 @@ private struct WorkspaceConnections: View {
             ForEach(enforced ? [] : FirstLaunchConnection.allCases) { connection in
                 let label = outcomes[connection].map { $0 == .pending ? "Disconnected" : $0.rawValue } ?? "Checking…"
                 LabeledContent(connection.title, value: label)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(connection.title)
+                    .accessibilityValue(label)
+                    .accessibilityAddTraits(.isStaticText)
             }
             if !enforced && TelegramConnection.enabled(in: support) {
                 ScrollView { TelegramConnection(store: .init(support: support)) }
