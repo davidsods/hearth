@@ -1,0 +1,20 @@
+# ComposerReturnChecks tests native keys and the send control. The recorded case covers the reply only.
+name: hea554-mac-composer-return
+cases:
+  - name: hea554-two-line-draft
+    inputs:
+      prompt: |-
+        Synthetic chat A
+        Second line
+    metadata:
+      source: HEA-554
+      flag: hearth.macWorkspace.enabled
+      other: "Synthetic chat B"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

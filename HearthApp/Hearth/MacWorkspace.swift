@@ -27,6 +27,20 @@ struct MacWorkspace: View {
     @State private var destination: Destination?
     @State private var focusNewChat: URL?
     @FocusState private var composerFocused: Bool
+    @State private var composerAnchor = ComposerAnchor()
+
+    // Resolve the field editor in this workspace only, without a global event monitor.
+    private struct ComposerAnchor: NSViewRepresentable {
+        final class Reference { weak var view: NSView? }
+        let reference = Reference()
+
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            reference.view = view
+            return view
+        }
+        func updateNSView(_ view: NSView, context: Context) { reference.view = view }
+    }
     private let connectionStatus: FirstLaunchFlow.Permission
 
     init(store: WorkspaceChats, connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
@@ -41,6 +55,7 @@ struct MacWorkspace: View {
             detail.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 660, minHeight: 420)
+        .background(composerAnchor.allowsHitTesting(false).accessibilityHidden(true))
         .background(WorkspacePalette.salt)
         .foregroundStyle(WorkspacePalette.ink)
         .tint(WorkspacePalette.cobalt)
@@ -200,7 +215,8 @@ struct MacWorkspace: View {
                     TextField("Message Hearth", text: Binding(
                         get: { store.chats.first(where: { $0.id == chat.id })?.draft ?? "" },
                         set: { store.setDraft($0, in: chat.id) }
-                    ))
+                    ), axis: .vertical)
+                    .lineLimit(1...5)
                     .textFieldStyle(.plain)
                     // Reusing a field editor records chat navigation as an undoable text replacement.
                     .id(chat.id)
@@ -212,6 +228,16 @@ struct MacWorkspace: View {
                         }
                     }
                     .disabled(chat.sending)
+                    .accessibilityHint("Shift-Return adds a new line. Return sends the message.")
+                    .onKeyPress(.return, phases: [.down, .repeat]) { press in
+                        guard press.modifiers.contains(.shift) else { return .ignored }
+                        // Keep selection, undo and the draft binding in the same native editor.
+                        if let editor = composerAnchor.reference.view?.window?.firstResponder as? NSTextView,
+                           editor.isFieldEditor {
+                            editor.insertText("\n", replacementRange: editor.selectedRange())
+                        }
+                        return .handled
+                    }
                     .onSubmit { send(chat.id) }
                     Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
                         .buttonStyle(.borderedProminent)
