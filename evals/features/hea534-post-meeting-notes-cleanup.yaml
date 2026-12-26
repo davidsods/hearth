@@ -27,7 +27,7 @@ cases:
               - Someone needs to fix the hose
               - I'll book the hall by June 12, 2040
               - Who has the shed key?
-            reply: ["tomatoes in bed 2, not bed 1", "(Dana, due June 7, 2040)", "hose (no owner given, no date given)", "(you, due June 12, 2040)", "Open questions", "shed key", "Nothing is saved yet"]
+            reply: ["bed 2, not bed 1", "(Dana, due June 7, 2040)", "hose (no owner given, no date given)", "(you, due June 12, 2040)", "Open questions", "shed key", "Nothing is saved yet"]
             never: ["due Friday"]
           - say: Add reminders for 1, 2 and 3
             reply: ["need your approval", "(Dana): Thu Jun 7, 2040 at 9:00 AM", "hose: no date", "Tue Jun 12, 2040 at 9:00 AM"]

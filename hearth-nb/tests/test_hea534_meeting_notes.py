@@ -341,6 +341,12 @@ def test_a_turned_down_idea_is_not_shown_as_a_question():
     assert _check(text, _found(decisions=[_point("Never hire a photographer in 2031", 1, 2)])).decisions == ()
 
 
+def test_a_reply_on_its_own_belongs_to_the_line_it_answers():
+    text = "Maya: Move the launch to the 21st.\nMaya: Tom, can you tell the vendor?\nTom: Sure, I'll do that tomorrow.\nPriya: I'll check about Monday."
+    found = _check(text, _found(actions=[_task("Tell the vendor about the moved launch", "Tom", "", 3), _task("Check about Monday", "Priya", "", 4)]))
+    assert found.actions == (meeting_notes.Action("Tell the vendor about the moved launch", "Tom", "tomorrow"), meeting_notes.Action("Check about Monday", "Priya"))
+
+
 def test_work_that_follows_from_an_unanswered_question():
     text = "Maya: What will the extra week cost us?\nTom: No idea yet. We need numbers from finance first.\nMaya: Okay."
     found = _check(text, _found(actions=[_task("Get numbers from finance on the extra week", "", "", 1, 2), _task("Study the extra week cost in depth with Zed", "", "", 1)]))

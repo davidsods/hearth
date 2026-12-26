@@ -105,6 +105,9 @@ _SAID_TIME = re.compile(r"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?|noon|mid
 _TAKES_ON = re.compile(r"I(?:['’]ll|\s+will|\s+need\s+to|\s+have\s+to|\s+must|['’]m\s+going\s+to)\s", re.I)
 _STATED_DUE = re.compile(rf"\b(?:by|before|due(?:\s+(?:by|on))?)\s+(?P<day>{_NEAR_DAY.pattern}|{_WRITTEN_DAY.pattern})", re.I)
 
+_TAKEN_ON_FOR = re.compile(
+    rf"\bI(?:['’]ll|\s+will|\s+can)\s[^.?!]*?(?<!about)(?<!from)(?<!for)(?<!since)(?<!until)(?<!the)(?<!and)(?<!or)\s(?:on\s+)?(?P<day>{_NEAR_DAY.pattern}|{_WRITTEN_DAY.pattern})\s*[.!]?$", re.I)
+
 
 class _Point(BaseModel):
     """Every field is required: the model leaves out fields that have a default."""
@@ -382,6 +385,11 @@ def _plain(line: str) -> str:
 def _place(point: _Point, lines: list[str], transcript: bool) -> list[int]:
     """The lines a point comes from (from 0): the ones the model gave, or the line that fits best when those don't fit."""
     cited = sorted({n - 1 for n in point.lines if 0 < n <= len(lines)})
+    if transcript and len(cited) == 1 and cited[0]:  # "Sure, I'll do that" answers the line before
+        asked = max(range(max(0, cited[0] - 2), cited[0]), key=lambda n: (_share(point.text, set(_words(lines[n]))), n))
+        if _share(point.text, set(_words(lines[asked]))) > _share(point.text, set(_words(lines[cited[0]]))):
+            cited = [asked, cited[0]]
+            point.lines = [n + 1 for n in cited]
     known = {word for n in cited for word in _words(lines[n])}
     if not cited or _share(point.text, known) < 0.34:
         best = max(range(len(lines)), key=lambda n: _share(point.text, set(_words(lines[n]))))
@@ -444,10 +452,12 @@ def _check(lines: list[str], found: list[_Found]) -> Meeting:
             return None  # a question on its own doesn't say what was decided or has to be done
         return (_tidy(_plain(lines[best])), at, best) if _share(point.text, set(_words(lines[best]))) >= 0.3 else None
 
-    decisions, questions, actions = [], [], []
+    decisions: list[tuple[int, str]] = []
+    questions: list[tuple[int, str]] = []
+    actions: list[tuple[int, Action]] = []
     for part in found:
-        decisions += [made[0] for point in part.decisions if (made := grounded(point))]
-        questions += [made[0] for point in part.open_questions if (made := grounded(point, question=True))]
+        decisions += [(made[2], made[0]) for point in part.decisions if (made := grounded(point))]
+        questions += [(made[2], made[0]) for point in part.open_questions if (made := grounded(point, question=True))]
         for task in part.action_items:
             if made := grounded(task):
                 text, at, best = made
@@ -456,14 +466,17 @@ def _check(lines: list[str], found: list[_Found]) -> Meeting:
                 if not owner and _TAKES_ON.match(own):  # the line says it plainly, and the model left it out
                     owner = speakers[best] if transcript and speakers[best] else "You"
                 due = _due(task.due, "\n".join(lines[n] for n in at))
-                if not due and len(stated := {match["day"] for match in _STATED_DUE.finditer(own)}) == 1:
-                    due = _due(stated.pop(), own)
-                actions.append(Action(_as_task(text), owner, due))
+                stated = {match["day"] for match in _STATED_DUE.finditer(own)}
+                if owner:  # "Sure, I'll do that tomorrow."
+                    stated |= {match["day"] for n in at if n + 1 in task.lines and speakers[n] in (owner, "") and (match := _TAKEN_ON_FOR.search(lines[n]))}
+                if not due and len(stated) == 1:
+                    due = _due(stated.pop(), "\n".join(lines[n] for n in at))
+                actions.append((best, Action(_as_task(text), owner, due)))
     summary = " ".join(
         sentence for part in found for sentence in re.split(r"(?<=[.!?])\s+", " ".join(part.summary.split()))
         if sentence and _summary_fits(sentence, lines, everything))
     kept: dict[str, Action] = {}
-    for action in actions:
+    for _, action in sorted(actions, key=lambda one: one[0]):  # in the order of the notes
         same = next((key for key in kept if _same(key, action.task) and {kept[key].owner, action.owner} - {""} in ({action.owner}, {kept[key].owner}, set())), None)
         if same is None:
             kept[action.task] = action
@@ -485,9 +498,9 @@ def _same(one: str, other: str) -> bool:
     return bool(a and b) and re.findall(r"\d+", one) == re.findall(r"\d+", other) and len(a & b) / len(a | b) >= 0.8
 
 
-def _unique(texts: list[str]) -> tuple[str, ...]:
+def _unique(found: list[tuple[int, str]]) -> tuple[str, ...]:
     kept: list[str] = []
-    for text in texts:
+    for _, text in sorted(found, key=lambda one: one[0]):
         if not any(_same(text, other) or _flat(text) == _flat(other) for other in kept):
             kept.append(text)
     return tuple(kept)
