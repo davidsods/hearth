@@ -180,12 +180,21 @@ def test_draft_without_an_address_has_none(local):
     assert "To: (empty" in _say(local, "draft a follow-up email to Dana")
 
 
+def test_what_cannot_be_shown_exactly_is_not_proposed(local, monkeypatch):
+    _garden(local)
+    monkeypatch.setattr("hearth_nb.reply_sanitize.sanitize_assistant_reply", lambda text: text.replace("Dana", ""))
+    assert "can't be shown to you exactly" in _say(local, "Add reminders for 1") and not local.gate.has_pending(_CHAT)
+
+
 def test_which_reminders(local):
     _garden(local)
     assert "numbered 1 to 3" in _say(local, "Add reminders for 2 and 7")
     mine = _say(local, "remind me about my action items")
     assert "Book the hall" in mine and "Order seeds" not in mine
     _confirm(local, mine, "no")
+    both = _say(local, "Could you add reminders for number 1 and number 3?")
+    assert "Order seeds" in both and "Book the hall" in both and "hose" not in both
+    _confirm(local, both, "no")
     danas = _say(local, "add reminders for Dana's items")
     assert "Order seeds" in danas and "hose" not in danas
     _confirm(local, danas, "no")
@@ -293,6 +302,29 @@ def test_speaker_who_takes_it_on_is_the_owner():
     assert [(action.owner, action.due) for action in found.actions] == [("Tom", "tomorrow"), ("Priya", ""), ("", "")]
 
 
+def test_a_name_label_in_plain_notes_is_the_owner():
+    found = _check("Roof quotes came in\nPaul: check the insurance\nDues stay the same\nI need to email the parents before Thursday",
+                   _found(actions=[_task("Check the insurance", "Paul", "", 2), _task("Email the parents", "me", "Thursday", 4)]))
+    assert found.actions == (meeting_notes.Action("Check the insurance", "Paul"), meeting_notes.Action("Email the parents", "You", "before Thursday"))
+
+
+def test_plainly_stated_owner_and_date_are_kept_when_the_model_leaves_them_out():
+    text = "I need to email the parents before Thursday\nWe book the hall for the June 12 open day\nLee can paint the fence by June 3 or by June 9"
+    found = _check(text, _found(actions=[_task("Email the parents", "", "", 1), _task("Book the hall", "", "", 2), _task("Paint the fence", "Lee", "", 3)]))
+    assert [(action.owner, action.due) for action in found.actions] == [("You", "before Thursday"), ("", ""), ("Lee", "")]
+    spoken = _check("Kim: The printer broke.\nLee: Again?\nKim: I'll call the shop.", _found(actions=[_task("Call the shop", "", "", 3)]))
+    assert spoken.actions[0].owner == "Kim"
+
+
+def test_a_not_in_another_clause_does_not_change_the_wording():
+    assert _check("Tom: I'd rather move it to the 21st, QA isn't done.\nLunch", _found(decisions=[_point("Move it to the 21st", 1)])).decisions == ("Move it to the 21st",)
+
+
+def test_a_no_in_the_next_line_does_not_change_the_wording():
+    text = "Maya: Tom, can you tell the vendor?\nTom: Sure, I'll do that tomorrow.\nMaya: And the budget?\nTom: No idea yet."
+    assert _check(text, _found(actions=[_task("Tell the vendor", "Tom", "tomorrow", 1, 2)])).actions == (meeting_notes.Action("Tell the vendor", "Tom", "tomorrow"),)
+
+
 @pytest.mark.parametrize("text, line, shown", [
     ("Move the launch to the 28th", "Let's move the launch to the 21st", "Let's move the launch to the 21st"),
     ("Hire a photographer", "Agreed not to hire a photographer", "Agreed not to hire a photographer"),
@@ -300,6 +332,19 @@ def test_speaker_who_takes_it_on_is_the_owner():
 ])
 def test_changed_meaning_falls_back_to_the_notes(text, line, shown):
     assert _check(f"{line}\nThe weather was nice\nLunch was late", _found(decisions=[_point(text, 1)])).decisions == (shown,)
+
+
+def test_a_turned_down_idea_is_not_shown_as_a_question():
+    text = "Priya: Should we also hire a photographer?\nMaya: No, let's skip that.\nTom: Fine."
+    assert _check(text, _found(decisions=[_point("Do not hire a photographer", 1, 2)])).decisions == ("Do not hire a photographer",)
+    assert _check(text, _found(decisions=[_point("Don't hire a photographer", 2)])).decisions == ("Don't hire a photographer",)
+    assert _check(text, _found(decisions=[_point("Never hire a photographer in 2031", 1, 2)])).decisions == ()
+
+
+def test_a_number_from_the_lines_before():
+    text = "Maya: Let's move the launch to the 21st.\nPriya: Works for me.\nMaya: Tom, can you tell the vendor?\nTom: Sure, I'll do that."
+    assert _check(text, _found(actions=[_task("Tell the vendor about the 21st", "Tom", "", 3, 4)])).actions[0].task == "Tell the vendor about the 21st"
+    assert _check(text, _found(actions=[_task("Tell the vendor about the 28th", "Tom", "", 3, 4)])).actions[0].task == "Tell the vendor"
 
 
 def test_points_that_are_not_in_the_notes_are_dropped():
@@ -314,7 +359,7 @@ def test_repeated_points_are_merged():
 
 @pytest.mark.parametrize("words, held, due", [
     ("Friday", None, "2030-05-10T09:00"), ("Friday", date(2030, 5, 3), None), ("Friday", date(2030, 5, 6), "2030-05-10T09:00"), ("Friday, June 14", None, "2030-06-14T09:00"), ("June 12", None, "2030-06-12T09:00"), ("today", None, "2030-05-08T17:00"),
-    ("next week", None, None), ("next Friday", None, None), ("5/6", None, None), ("May 1, 2030", None, None), ("ASAP", None, None), ("", None, None)])
+    ("before Friday", None, "2030-05-09T09:00"), ("before June 12", None, "2030-06-11T09:00"), ("next week", None, None), ("next Friday", None, None), ("5/6", None, None), ("May 1, 2030", None, None), ("ASAP", None, None), ("", None, None)])
 def test_due_dates(monkeypatch, words, held, due):
     monkeypatch.setenv("HEARTH_USER_TIMEZONE", "America/New_York")
     got, note = meeting_notes._due_at(words, held, _NOW)

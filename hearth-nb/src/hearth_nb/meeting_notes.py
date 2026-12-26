@@ -12,7 +12,7 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, time as day_time
+from datetime import date, datetime, time as day_time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -78,6 +78,7 @@ _WHEN_WORD = re.compile(
 _DAY_WORD = re.compile(r"\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|june|july|august|september|october|november|december|"
                        r"today|tonight|tomorrow|yesterday)\b", re.I)
 _NEGATIVE = re.compile(r"\b(?:not|no|never|nobody|none|without|cannot|against|cancel\w*|reject\w*|declin\w*|drop\w*|skip\w*|stop\w*|postpon\w*|instead)\b|n['’]t\b", re.I)
+_REFUSED = re.compile(r"\b(?:not|no|never|nobody|none|without|cannot|against|cancel\w*|reject\w*|declin\w*)\b|n['’]t\b", re.I)
 _CANNOT = r"\W+(?:\w+\W+)?(?:can['’]?t|cannot|won['’]?t|is\s+out|is\s+away|isn['’]?t|is\s+not|not|will\s+not|doesn['’]?t)\b"
 _SMALL = frozenset("""the and for with that this from have has had will was were are our you your they them their its his her who what when where which about into
 onto over under than then also some any all but not can could should would shall may might must need needs let lets get got make made just""".split())
@@ -92,13 +93,17 @@ _TO_MAIL = re.compile(
 _MAIL_ABOUT = re.compile(r"\bfollow[- ]?up\b|\brecap\b|\bteam\b|\bevery(?:one|body)\b|\battendees\b|" + _IT, re.I)
 _OTHER_SUBJECT = re.compile(r"\babout\s+(?!(?:the|this|that|our|my|today['’]?s|these|those)?\s*(?:meeting|call|notes|action|decisions|it\b|this\b|that\b|stand-?up|sync|them\b))", re.I)
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_NUMBERS = re.compile(r"(?:\b(?:for|items?|numbers?|nos?\.?|tasks?|about|add)\s+|#)(?P<list>#?\d{1,2}(?:(?:\s*(?:,\s*and|,|and|&|-|–|to|through)\s*)#?\d{1,2})*)(?!\s*(?:[ap]\.?m\b|:\d|/|o['’]clock|st\b|nd\b|rd\b|th\b|days?|weeks?|hours?|minutes?|\d))", re.I)
+_NUMBERS = re.compile(r"(?:\b(?:for|items?|numbers?|nos?\.?|tasks?|about|add)\s+|#)(?P<list>#?\d{1,2}(?:(?:\s*(?:,\s*and|,|and|&|-|–|to|through)\s*)(?:(?:items?|numbers?|nos?\.?|tasks?)\s+|#)?\d{1,2})*)(?!\s*(?:[ap]\.?m\b|:\d|/|o['’]clock|st\b|nd\b|rd\b|th\b|days?|weeks?|hours?|minutes?|\d))", re.I)
 _WRITTEN_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _WRITTEN_DAY = re.compile(
     rf"\b(?:\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?|{_WRITTEN_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?"
     rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_WRITTEN_MONTH}(?:,?\s+\d{{4}})?)\b", re.I)
 _NEAR_DAY = re.compile(r"\b(?:today|tomorrow|(?:(?:this|next)\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.I)
 _SAID_TIME = re.compile(r"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?|noon|midnight)(?=\W|$)", re.I)
+
+
+_TAKES_ON = re.compile(r"I(?:['’]ll|\s+will|\s+need\s+to|\s+have\s+to|\s+must|['’]m\s+going\s+to)\s", re.I)
+_STATED_DUE = re.compile(rf"\b(?:by|before|due(?:\s+(?:by|on))?)\s+(?P<day>{_NEAR_DAY.pattern}|{_WRITTEN_DAY.pattern})", re.I)
 
 
 class _Point(BaseModel):
@@ -387,18 +392,20 @@ def _place(point: _Point, lines: list[str], transcript: bool) -> list[int]:
     return cited
 
 
-def _fits(text: str, source: str, everything: set[str]) -> bool:
-    """False when the text says something its lines don't: a number, day, name or the opposite."""
+def _fits(text: str, source: str, own: str, cited: str, nearby: str, everything: set[str]) -> bool:
+    """False when the text says something its lines don't: a number, day, name or the opposite.
+
+    A number may come from the lines around when its own lines have none: "tell the vendor" about "the 21st".
+    """
     flat = _flat(source)
     if _share(text, set(_words(source))) < 0.6:
         return False
-    if any(number not in re.findall(r"\d+", flat) for number in re.findall(r"\d+", _flat(text))):
+    numbers = set(re.findall(r"\d+", flat)) or set(re.findall(r"\d+", _flat(nearby)))
+    if not set(re.findall(r"\d+", _flat(text))) <= numbers:
         return False
     if any(_flat(day[0]) not in flat for day in _DAY_WORD.finditer(text)):
         return False
-    if bool(_NEGATIVE.search(source)) and not _NEGATIVE.search(text) and len(source) < 160:
-        return False
-    if _NEGATIVE.search(text) and not _NEGATIVE.search(source):
+    if _REFUSED.search(text) and not _NEGATIVE.search(cited) or _NEGATIVE.search(own) and not _NEGATIVE.search(text) and len(own) < 160:
         return False
     names = re.findall(r"(?<=[^.!?:]\s)[A-Z][\w'’-]+", text) + re.findall(r"^([A-Z][\w'’-]+)\s+(?:will|to|should|\w+s)\b", text)
     return all(_flat(name) in everything or re.sub(r"['’]s$", "", _flat(name)) in everything for name in names)
@@ -409,30 +416,49 @@ def _tidy(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+def _as_task(text: str) -> str:
+    """The work in words taken from a transcript: "Tom, can you tell the vendor?" becomes "Tell the vendor"."""
+    asked = re.sub(r"^(?:[A-Z][\w'’-]+,\s+)?(?:can|could|will|would)\s+you\s+(?:please\s+)?(?=\w)", "", text)
+    said = re.sub(r"^(?:(?:sure|ok|okay|yes|yep|great),?\s+)?I(?:['’]ll|\s+will|\s+can|\s+need\s+to|['’]m\s+going\s+to)\s+(?=\w)", "", asked, flags=re.I)
+    return _tidy(said.rstrip("?") if asked != text else said)
+
+
 def _check(lines: list[str], found: list[_Found]) -> Meeting:
     speakers = [_speaker(line) for line in lines]
-    transcript = sum(map(bool, speakers)) >= 3
+    transcript = sum(map(bool, speakers)) >= max(3, len(lines) / 2)
     everything = {word for line in lines for word in re.findall(r"[\w'’-]+", _flat(line))} | {w for line in lines for w in re.findall(r"[^\W_]+", _flat(line))}
 
-    def grounded(point: _Point, keep: str = "") -> tuple[str, list[int]] | None:
+    def grounded(point: _Point, *, decision: bool = False) -> tuple[str, list[int], int] | None:
         at = _place(point, lines, transcript)
         if not at or not point.text.strip():
             return None
-        source = "\n".join(lines[n] for n in at)
-        if _fits(point.text, source, everything):
-            return _tidy(point.text), at
+        # In a transcript, "No, let's skip that" gets its meaning from the line or two before it.
+        source = "\n".join(lines[n] for n in sorted({*at, *(range(max(0, at[0] - 2), at[0]) if transcript else ())}))
         cited = [n for n in at if n + 1 in point.lines] or at[:1]
         best = max(cited, key=lambda n: _share(point.text, set(_words(lines[n]))))
-        return (_tidy(_plain(lines[best])), at) if _share(point.text, set(_words(lines[best]))) >= 0.3 else None
+        nearby = "\n".join(lines[max(0, at[0] - 5):at[-1] + 1])
+        own = max(re.split(r"[,;.!?]\s+", _plain(lines[best])), key=lambda clause: _share(point.text, set(_words(clause))))
+        if _fits(point.text, source, own, "\n".join(lines[n] for n in cited), nearby, everything):
+            return _tidy(point.text), at, best
+        if decision and lines[best].rstrip().endswith("?"):
+            return None  # a question on its own would not say what was decided
+        return (_tidy(_plain(lines[best])), at, best) if _share(point.text, set(_words(lines[best]))) >= 0.3 else None
 
     decisions, questions, actions = [], [], []
     for part in found:
-        decisions += [made[0] for point in part.decisions if (made := grounded(point))]
+        decisions += [made[0] for point in part.decisions if (made := grounded(point, decision=True))]
         questions += [made[0] for point in part.open_questions if (made := grounded(point))]
         for task in part.action_items:
             if made := grounded(task):
-                text, at = made
-                actions.append(Action(text, _owner(task.owner, [lines[n] for n in at], [speakers[n] for n in at]), _due(task.due, "\n".join(lines[n] for n in at))))
+                text, at, best = made
+                own = _plain(lines[best]) if transcript else _BULLET.sub("", lines[best])
+                owner = _owner(task.owner, [lines[n] for n in at], [speakers[n] for n in at], transcript)
+                if not owner and _TAKES_ON.match(own):  # the line says it plainly, and the model left it out
+                    owner = speakers[best] if transcript and speakers[best] else "You"
+                due = _due(task.due, "\n".join(lines[n] for n in at))
+                if not due and len(stated := {match["day"] for match in _STATED_DUE.finditer(own)}) == 1:
+                    due = _due(stated.pop(), own)
+                actions.append(Action(_as_task(text), owner, due))
     summary = " ".join(
         sentence for part in found for sentence in re.split(r"(?<=[.!?])\s+", " ".join(part.summary.split()))
         if sentence and _summary_fits(sentence, lines, everything))
@@ -467,8 +493,8 @@ def _unique(texts: list[str]) -> tuple[str, ...]:
     return tuple(kept)
 
 
-def _owner(name: str, lines: list[str], speakers: list[str]) -> str:
-    """The owner, only when the lines name them or they are the speaker who says "I"."""
+def _owner(name: str, lines: list[str], speakers: list[str], transcript: bool) -> str:
+    """The owner, only when the lines name them or they are the speaker who says "I". In plain notes "Paul: call the bank" names him too."""
     name = " ".join(name.split()).strip(" .,:;")
     said = _flat(name)
     if not said or said in _NOBODY:
@@ -476,7 +502,7 @@ def _owner(name: str, lines: list[str], speakers: list[str]) -> str:
     first_person = [speaker for line, speaker in zip(lines, speakers, strict=True) if _FIRST_PERSON.search(line)]
     if said in _ME:
         return next((speaker or "You" for speaker in first_person), "")
-    there = _flat("\n".join(_plain(line) if speaker else line for line, speaker in zip(lines, speakers, strict=True)))
+    there = _flat("\n".join(_plain(line) if speaker and transcript else line for line, speaker in zip(lines, speakers, strict=True)))
     takers = _flat(" ".join(speaker for line, speaker in zip(lines, speakers, strict=True)
                             if speaker and (_FIRST_PERSON.search(line) or re.search(r"\b(?:sure|yes|yep|yeah|ok|okay|will\s+do|on\s+it|got\s+it|happy\s+to|no\s+problem)\b", line, re.I))))
     named = [word for word in name.split() if re.search(rf"(?<!\w){re.escape(_flat(word))}(?!\w)", f"{there}\n{takers}")]
@@ -489,10 +515,11 @@ def _owner(name: str, lines: list[str], speakers: list[str]) -> str:
 
 def _due(words: str, source: str) -> str:
     """The due date, only in words its lines really use."""
-    words = re.sub(r"^(?:due|by|on|before|no\s+later\s+than)\s+(?=\S)", "", " ".join(words.split()).strip(" .,;()"), flags=re.I)
+    words = re.sub(r"^(?:(?:due|by|on|before|no\s+later\s+than)\s+)+(?=\S)", "", " ".join(words.split()).strip(" .,;()"), flags=re.I)
     if not words or not _WHEN_WORD.search(words):
         return ""
-    return words if re.search(rf"(?<!\w){re.escape(_flat(words))}(?!\w)", _flat(source)) else ""
+    found = re.search(rf"(?<!\w)(before\s+)?{re.escape(_flat(words))}(?!\w)", _flat(source))
+    return "" if found is None else f"before {words}" if found[1] else words
 
 
 def _title(lines: list[str], speakers: list[str]) -> str:
@@ -564,7 +591,7 @@ def _reply(meeting: Meeting, sections: tuple[str, ...]) -> str:
         parts.append("\n".join(["Open questions", *(f"- {text}" for text in meeting.questions or ("None in these notes",))]))
     if meeting.cut:
         parts.append(f"These notes are long, so I only went through the first {_MAX_CHARS:,} characters.")
-    if offers := _offers(meeting):
+    if (meeting.decisions or meeting.actions or meeting.questions) and (offers := _offers(meeting)):
         parts.append(f"Nothing is saved yet. I can {offers}. I'll show you what I'd write first.")
     return "\n\n".join(parts)
 
@@ -648,7 +675,7 @@ def _chosen(meeting: Meeting, text: str) -> list[Action]:
     actions = meeting.actions
     if match := _NUMBERS.search(text):
         numbers: list[int] = []
-        for first, last in re.findall(r"(\d+)(?:\s*(?:-|–|to|through)\s*#?(\d+))?", match["list"]):
+        for first, last in re.findall(r"(\d+)(?:\s*(?:-|–|to|through)\s*(?:[a-z.]+\s+|#)?(\d+))?", match["list"], re.I):
             numbers += range(int(first), int(last or first) + 1)
         if any(not 1 <= n <= len(actions) for n in numbers) or not numbers:
             raise _Ask(f"The action items are numbered 1 to {len(actions)}. Which ones do you mean?" if len(actions) > 1 else "There is only one action item. Should I add a reminder for number 1?")
@@ -699,9 +726,14 @@ def _due_at(words: str, held: date | None, now: datetime) -> tuple[datetime | No
             day = None  # "next Friday" can be either of two days
         if day == base.date() and _WEEKDAY.fullmatch(match[0]):
             day = None  # "Friday", said on a Friday: that day, or a week later?
+    before = bool(re.match(r"before\b", words, re.I))
+    if day and before:
+        day -= timedelta(days=1)
     if day is None:
         return None, f"“{words}” isn't one exact day, so that reminder has no date."
     how = f"I counted “{match[0]}” from {f'the date in the notes, {held:%B} {held.day}, {held.year}' if held else 'today'}." if not written else ""
+    if before:
+        how = f"{how} For “{words}” I used the day before.".strip()
     due = datetime.combine(day, day_time(9), tzinfo=now.tzinfo)
     if due <= now:
         if day == now.date() and now.hour < 16:
@@ -724,9 +756,12 @@ async def _to_mail(ctx: TurnContext, meeting: Meeting, text: str) -> str:
 def _propose(ctx: TurnContext, payload: dict[str, Any]) -> str:
     from hearth_nb.approval_prompt import approval_summary_for_gated_tool
     from hearth_nb.approvals import _approval_prompt_text
+    from hearth_nb.reply_sanitize import fold_typographic_apostrophes, sanitize_assistant_reply
     from hearth_nb.tools.apple_notes_write import notes_approval_fits
 
     summary = approval_summary_for_gated_tool(MEETING_FOLLOW_UP_ACTION, payload)
+    if fold_typographic_apostrophes(sanitize_assistant_reply(summary)) != fold_typographic_apostrophes(summary):
+        return "Something in those notes can't be shown to you exactly as it would be written, so I haven't asked to save it."
     if not notes_approval_fits(_approval_prompt_text(ImpactTag.OUTBOUND, summary, replaced_summary=None, approval_id="x" * 32)):
         less = "Tell me fewer numbers at a time." if payload["kind"] == "reminders" else "Ask for less at a time, such as “draft an email with just the action items”."
         return f"That is too long to show you in one message, so I haven't asked to save it. {less}"
