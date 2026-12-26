@@ -121,6 +121,10 @@ def test_a_match_is_painted_over_on_any_page_layout(tmp_path, page):
     "BT /F1 14 Tf 0 1 -1 0 100 100 Tm (jqy@sample.com) Tj ET",
     "BT /F1 60 Tf 0.6 0 0 1 20 200 Tm (jqy@sample.com) Tj ET",
     "BT /F1 14 Tf 8 Tc 20 200 Td (jqy@sample.com) Tj ET",
+    "BT /F1 14 Tf 20 200 Td (jqy@sample.com) Tj 0.4 0 Td (jqy@sample.com) Tj ET",
+    "BT /F1 14 Tf 20 200 Td (jqy@sample.com) Tj 2 -2 Td (jqy@sample.com) Tj ET",
+    "BT /F1 14 Tf 20 200 Td (j) Tj 10.9 0 Td (y@sample.com) Tj -7.8 0 Td (q) Tj ET",
+    "q 2 0 0.8 1.5 30 20 cm BT /F1 10 Tf 1 Tr 10 50 Td (jqy@sample.com) Tj ET Q",
 ])
 def test_turned_large_and_spaced_text(tmp_path, drawn):
     assert_covered(tmp_path, [(30, 450, "Contact")], [drawn], Targets(kinds=("email",)))
@@ -200,3 +204,40 @@ def test_no_match_and_too_many_pages_make_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(pdf_tools, "MAX_REDACT_PAGES", 1)
     with pytest.raises(PdfToolError, match="up to 1"):
         redact(source, Targets(kinds=("ssn",)))
+
+
+def test_text_inside_an_embedded_object(tmp_path):
+    source = make_pdf(tmp_path / "a.pdf", [[(20, 400, "Lease"), "q 1 0 0 1 40 60 cm /Fm0 Do Q"]])
+    writer = PdfWriter(clone_from=str(source))
+    form = StreamObject()
+    form.set_data(b"BT /F1 14 Tf 10 20 Td (123-45-6789) Tj ET")
+    resources = writer.pages[0]["/Resources"]
+    form.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Form"),
+                 NameObject("/BBox"): ArrayObject([NumberObject(n) for n in (0, 0, 200, 60)]),
+                 NameObject("/Resources"): DictionaryObject({NameObject("/Font"): resources["/Font"]})})
+    resources[NameObject("/XObject")] = DictionaryObject({NameObject("/Fm0"): writer._add_object(form)})
+    writer.write(str(source))
+    data, findings = redact(source, Targets(kinds=("ssn",)))
+    assert findings.counts == {"ssn": 1}
+    before, after = (picture(d).crop((90, 820, 280, 850)) for d in (source.read_bytes(), data))
+    assert min(before.tobytes()) < 60 and max(after.crop((20, 5, 160, 20)).tobytes()) < 60
+
+
+def test_a_page_built_to_be_slow_is_stopped_or_quick(tmp_path, monkeypatch):
+    import time
+
+    started = time.monotonic()
+    for text in ("a" * 100_000, "account " + " " * 20_000, "1" * 100_000, "Aa.-" * 25_000):
+        pdf_tools._matches(text, Targets(kinds=tuple(pdf_tools.KINDS), terms=("a b c", "1234567")))
+    assert time.monotonic() - started < 20
+    monkeypatch.setattr(pdf_tools, "MAX_PAGE_CHARS", 3)
+    with pytest.raises(PdfToolError, match="far more text"):
+        scan(make_pdf(tmp_path / "a.pdf", [[(20, 400, "plain")]]), Targets(kinds=("ssn",)))
+
+
+def test_letters_drawn_out_of_order_and_columns(tmp_path):
+    shuffled = [(20 + 9 * i, 400, char) for i, char in sorted(enumerate("123-45-6789"), key=lambda pair: pair[0] % 3)]
+    source = make_pdf(tmp_path / "a.pdf", [[*shuffled, (20, 300, "Account number"), (20, 280, "Balance"), (300, 300, "55-1234"), (300, 280, "17.20")]])
+    assert scan(source, Targets(kinds=("ssn", "account"))).counts == {"ssn": 1, "account": 1}
+    data, _ = redact(source, Targets(kinds=("ssn", "account")))
+    assert max(picture(data).crop((44, 192, 230, 206)).tobytes()) < 60

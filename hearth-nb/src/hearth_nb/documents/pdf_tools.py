@@ -22,6 +22,7 @@ from typing import Any
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_PAGES = 2000
 MAX_REDACT_PAGES = 100
+MAX_PAGE_CHARS = 200_000
 _DPI, _MAX_SIDE_PX = 200, 5000
 _LOCK = threading.Lock()  # PDFium is not thread-safe
 _WAIT_S = 60
@@ -40,7 +41,7 @@ _PATTERNS = {
         re.compile(r"\b(?:account|acct|a/c|card|routing|iban|sort\s+code|member|policy)\b\.?\s*(?:(?:number|num|no|id|ending(?:\s+in)?)\b\.?\s*)?"
                    r"[#:]*\s*(?P<value>(?=(?:[A-Z*•-]*\d){3})[A-Z0-9*•]+(?:-[A-Z0-9*•]+)*)", re.I),
     ),
-    "email": (re.compile(r"[\w.+%'-]+\s?@\s?[\w-]+(?:\.[\w-]+)+"),),
+    "email": (re.compile(r"[\w.+%'-]{1,64}\s?@\s?[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}"),),
     "phone": (re.compile(r"(?<![\d.-])(?:\+?\d{1,3}[-\s.]{0,2})?(?:\(\d{3}\)|\d{3})[-\s.]{0,2}\d{3}[-\s.]{0,2}\d{4}(?!\d)"),
               re.compile(r"\+\d(?:[-\s.()]{0,2}\d){7,14}(?!\d)")),
 }
@@ -213,10 +214,16 @@ def _find(page: Any, number: int, targets: Targets, findings: Findings) -> list[
             findings.unreadable.append(number)
         elif any(True for _ in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE])):
             findings.pictures.append(number)
-        boxes = []
-        for start, end, label in _matches(text, targets, findings.seen):
-            findings.counts[label] += 1
-            boxes += _boxes(textpage, list(dict.fromkeys(places[start:end])), text[start:end], number)
+        boxes, covered = [], set()
+        # Twice: in the order the file draws the text, then in the order it is seen on the page.
+        for searched, sources in ((text, places), _as_seen(textpage, text, places)):
+            for start, end, label in _matches(searched, targets, findings.seen):
+                indexes = [i for i in dict.fromkeys(sources[start:end]) if i >= 0]
+                if covered.issuperset(indexes):
+                    continue
+                findings.counts[label] += covered.isdisjoint(indexes)
+                covered.update(indexes)
+                boxes += _boxes(textpage, indexes, searched[start:end], number)
         if boxes:
             findings.on_pages.append(number)
         return boxes
@@ -229,6 +236,8 @@ def _page_text(textpage: Any) -> tuple[str, list[int], int, int]:
     import pypdfium2.raw as raw
 
     text, places, broken, letters = [], [], 0, 0
+    if textpage.count_chars() > MAX_PAGE_CHARS:
+        raise PdfToolError("One page has far more text than a normal page, so I stopped.")
     for index in range(textpage.count_chars()):
         code = raw.FPDFText_GetUnicode(textpage, index)
         broken += raw.FPDFText_HasUnicodeMapError(textpage, index) == 1 or code in (0, 0xFFFD) or 0xE000 <= code <= 0xF8FF
@@ -237,6 +246,33 @@ def _page_text(textpage: Any) -> tuple[str, list[int], int, int]:
             places.append(index)
             letters += not char.isspace()
     return "".join(text), places, broken, letters
+
+
+def _as_seen(textpage: Any, text: str, places: list[int]) -> tuple[str, list[int]]:
+    """The same letters line by line and left to right. Some files draw them in another order."""
+    letters = []
+    for char, index in zip(text, places, strict=True):
+        if not char.isspace():
+            left, bottom, right, top = textpage.get_charbox(index, loose=True)
+            letters.append(((bottom + top) / 2, left, right, max(top - bottom, 0.1), char, index))
+    letters.sort(key=lambda letter: -letter[0])
+    lines: list[list[Any]] = []
+    for letter in letters:
+        if lines and lines[-1][0][0] - letter[0] < min(lines[-1][0][3], letter[3]) / 2:
+            lines[-1].append(letter)
+        else:
+            lines.append([letter])
+    seen, sources = [], []
+    for line in lines:
+        end = None
+        for _, left, right, height, char, index in sorted(line, key=lambda letter: letter[1]):
+            gap = 0 if end is None or left - end < height / 5 else 1 if left - end < height else 4  # 4: another column
+            seen += [*(" " * gap), char]
+            sources += [*([-1] * gap), index]
+            end = right
+        seen.append("\n")
+        sources.append(-1)
+    return "".join(seen), sources
 
 
 def _plain(code: int) -> str:
