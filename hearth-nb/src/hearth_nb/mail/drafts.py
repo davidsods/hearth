@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from hearth_nb import connection_scopes
 from hearth_nb.approvals import current_approval_user_id
 from hearth_nb.documents.sanitize import sanitize_document_text
-from hearth_nb.mail.draft_jxa import SAVE_DRAFT_JXA, assert_draft_jxa_never_transmits
+from hearth_nb.mail.draft_jxa import SAVE_DRAFT_JXA, SAVE_NEW_DRAFT_JXA, assert_draft_jxa_never_transmits
 from hearth_nb.mail.jxa import SEARCH_MAIL_JXA
 from hearth_nb.mail.runtime import (
     MailListResult,
@@ -298,6 +298,22 @@ def save_verified_reply(row: MailMessageRow, recipient: str, body: str) -> str:
         return _failure(error)
     if not result.get("draft_id"):
         return _failure("unavailable")
+    return "Saved a draft in Mail. It has not been sent. Review it in Mail Drafts."
+
+
+def save_new_draft(to: list[str], subject: str, body: str) -> str:
+    """Save an approved new message in Mail for the person to look over. Nothing here can transmit it (HEA-534)."""
+    backend = _backend()
+    with _LOCK:
+        if isinstance(backend, OsascriptMailBackend):
+            result = _run_jxa(SAVE_NEW_DRAFT_JXA, {"to": to, "subject": subject, "body": body})
+        else:
+            result = backend.save_new_draft(to=to, subject=subject, body=body)  # type: ignore[attr-defined]
+    error = result.get("error") or ("" if result.get("draft_id") else "unavailable")
+    if error in {"recipient_mismatch", "content_not_set"}:
+        return "Mail didn't take the draft as I wrote it, so no draft was saved."
+    if error:
+        return _failure(error)
     return "Saved a draft in Mail. It has not been sent. Review it in Mail Drafts."
 
 

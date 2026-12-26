@@ -80,6 +80,8 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             register_export_executor(gate, settings.data_dir)
             from hearth_nb.pdf_toolkit import register_pdf_executor
             register_pdf_executor(gate, settings.data_dir)
+            from hearth_nb.meeting_notes import register_follow_up_executor
+            register_follow_up_executor(gate)
         if gate._persisted:
             from hearth_nb.watch.scheduled import register_scheduled_watch_executor
 

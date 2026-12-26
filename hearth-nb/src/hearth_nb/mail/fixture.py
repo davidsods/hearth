@@ -332,6 +332,14 @@ class FixtureMailBackend:
         _write_outbox(self._outbox_path, outbox)
         return {"draft_id": draft_id}
 
+    def save_new_draft(self, *, to: list[str], subject: str, body: str) -> dict[str, Any]:
+        outbox = _read_outbox(self._outbox_path)
+        draft_id = uuid4().hex
+        outbox["drafts"][draft_id] = {"to": to, "subject": subject, "body": body}
+        _write_outbox(self._outbox_path, outbox)
+        return {"draft_id": draft_id}
+
+
 _SEND_LIKE = re.compile(r"(send|transmit|deliver|outgoing)", re.IGNORECASE)
 
 
