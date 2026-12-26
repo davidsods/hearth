@@ -1,5 +1,5 @@
 # HEA-529: qwen4 sometimes answers "keep an eye on this" with "I can't… which product?". The watch offer takes that reply's place.
-name: hea529-watch-offer-after-question
+name: hea529-watch-offer-question-reply
 cases:
   - name: hea529-watch-offer-replaces-a-reply-that-asks-back
     inputs: {prompt: "Hello"}
