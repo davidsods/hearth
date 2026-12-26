@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from hearth_nb import page_save
-from hearth_nb import starter_routines
+from hearth_nb import page_save, routine_offers, starter_routines
 from hearth_nb.memory_learn import remember_offer
 from hearth_nb.memory import bootstrap
 from hearth_nb.memory.knowledge_crawl import contacts_memory_access
@@ -27,6 +26,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "permission_check",
         "greeting",
         "starter_routines",
+        "routine_offers",
         "routine_manager",
         "quiet_hours",
         "scheduled_tasks",
@@ -126,6 +126,9 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
             return early
 
         if (early := await _run_matched_handler(ctx, by_name["starter_routines"])) is not None:
+            return early
+
+        if (early := await _run_matched_handler(ctx, by_name["routine_offers"])) is not None:
             return early
 
         if (early := await _run_matched_handler(ctx, by_name["routine_manager"])) is not None:
@@ -249,6 +252,7 @@ async def run_chat_handler_pipeline(
     try:
         bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
         starter_allowed = starter_routines.eligible(ctx)  # checked here because the turn's context is gone afterwards
+        offer_allowed = routine_offers.eligible(ctx)
         if bootstrap.eligible(ctx) and (answer := await bootstrap.reply(ctx)) is not None:
             return answer
         origin = get_reminder_turn_context()
@@ -263,8 +267,10 @@ async def run_chat_handler_pipeline(
         if type(reply) is str and not (ctx.approval_gate and ctx.approval_gate.has_pending(ctx.chat_id)):
             if bootstrap_allowed and (added := await bootstrap.reply(ctx, prefix=reply)):
                 return added
-            if starter_allowed:
-                return await starter_routines.offer(ctx, reply)
+            if starter_allowed and (added := await starter_routines.offer(ctx, reply)) != reply:
+                return added
+            if offer_allowed:
+                return await routine_offers.offer(ctx, reply)
         return reply
     except asyncio.CancelledError as exc:
         cancellation = exc
