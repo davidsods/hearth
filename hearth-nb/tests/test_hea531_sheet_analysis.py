@@ -168,8 +168,8 @@ def test_limits_the_user_did_not_give_are_not_used(local):
 
 
 def test_a_limit_the_plan_dropped_is_not_ignored(local):
-    assert "Total Amount, where Category is fun: 12.50" in _say(local, "total Amount for fun in spending.csv", _TOTAL)
-    assert "Should I only include rows where Category is fun?" in _say(local, "total Amount without fun in spending.csv", _TOTAL, _TOTAL)
+    assert "Total Amount, where Category is Fun: 12.50" in _say(local, "total Amount for fun in spending.csv", _TOTAL)
+    assert "Should I only include rows where Category is Fun?" in _say(local, "total Amount without fun in spending.csv", _TOTAL, _TOTAL)
     assert "where Date is in Feb: 12.50" in _say(local, "total Amount for February in spending.csv", _TOTAL)
     reply = _say(local, "total Amount since February in spending.csv", _TOTAL, _TOTAL)
     assert "wasn't sure how to use" in reply and "12.80" not in reply

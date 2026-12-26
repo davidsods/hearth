@@ -656,9 +656,10 @@ def _unused_values(question: str, table: SheetTable, used: str, group: str) -> l
     for i, header in enumerate(table.headers):
         if header == group or sheet_math.column_kind(table, i) != "text":
             continue
-        for value in {row[i].casefold() for row in table.rows if len(row[i]) > 2} - _SMALL_WORDS:
+        spelled = {row[i].casefold(): row[i] for row in table.rows if len(row[i]) > 2}
+        for value in spelled.keys() - _SMALL_WORDS:
             if value in low and value not in used and re.search(rf"(?<!\w){re.escape(value)}(?!\w)", low) and not _WORK.fullmatch(value):
-                found.append((header, value))
+                found.append((header, spelled[value]))
     return found
 
 
