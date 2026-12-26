@@ -145,7 +145,8 @@ def _step(item: dict, now: datetime) -> str:
 def _line(item: dict, now: datetime) -> str:
     data = json.loads(item["data"])
     if item["kind"] == "reply":
-        return f"{data['sender'].split('<')[0].strip(' \"') or 'Someone'} is still waiting for your answer to \"{data['subject']}\"."
+        sender = data["sender"].split("<")[0].strip(' "') or "Someone"
+        return f"{sender} is still waiting for your answer to \"{data['subject']}\"."
     if item["kind"] == "promise":
         return f"Still open: {data['name']}."
     day = date.fromisoformat(data["day"])
