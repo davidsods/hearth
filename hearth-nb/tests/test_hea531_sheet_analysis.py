@@ -79,7 +79,41 @@ def test_total_names_the_file_and_row_count(local):
 def test_follow_up_keeps_the_file(local):
     _say(local, "total Amount by Category in spending.csv", _BY_CATEGORY)
     reply = _say(local, "what about January?", {**_BY_CATEGORY, "conditions": [{"column": "Date", "test": "in_period", "value": "2026-01"}]})
-    assert "Groceries: 0.30" in reply and "Fun" not in reply and "Earlier question" in local.asked[-1]
+    assert "Groceries: 0.30" in reply and "Fun" not in reply and "Plan for the last one" in local.asked[-1]
+
+
+def test_short_follow_up_keeps_what_the_model_drops(local):
+    groceries = [{"column": "Category", "test": "is", "value": "Groceries"}]
+    january = [{"column": "Date", "test": "in_period", "value": "01"}]
+    _say(local, "total Amount by Category for Groceries in spending.csv", {**_BY_CATEGORY, "conditions": groceries})
+    reply = _say(local, "what about January?", {**_TOTAL, "conditions": january})
+    assert "Total Amount by Category, where Category is Groceries and Date is in Jan" in reply and "Groceries: 0.30" in reply
+
+
+def test_the_words_total_and_a_named_file_decide(local):
+    assert "Total Amount: 12.80" in _say(local, "total Amount in spending.csv", {**_TOTAL, "calculate": "average", "about_the_file": False})
+    assert "Average Amount: 4.27" in _say(local, "average Amount in spending.csv", _TOTAL)
+
+
+@pytest.mark.parametrize(("question", "plan", "expected"), [
+    ("which region had the highest Revenue in orders.csv?", {"calculate": "max", "column": "Revenue", "group_by": "Region"}, ["Total Revenue by Region", "East: 7"]),
+    ("which region had the highest single Revenue in orders.csv?", {"calculate": "max", "column": "Revenue", "group_by": "Region"}, ["Highest Revenue", "West: 5"]),
+    ("average Revenue per region in orders.csv", {"calculate": "average", "column": "Revenue"}, ["Average Revenue by Region", "West: 5"]),
+    ("how many units did we sell in orders.csv?", {"calculate": "count"}, ["Total Units: 6"]),
+    ("top 2 orders by revenue in orders.csv", {"column": "Revenue", "top": 2}, ["Top 2 by Revenue", "Row 2", "Row 4"]),
+    ("top 1 region by revenue in orders.csv", {"column": "Revenue", "group_by": "Region"}, ["Top 1: Total Revenue by Region", "East: 7"]),
+    ("Revenue each month in orders.csv", {"column": "Revenue"}, ["Jan 2026: 5", "Feb 2026: 7"]),
+])
+def test_plain_wording_decides_whatever_the_model_planned(local, question, plan, expected):
+    (local.folder / "orders.csv").write_text("Day,Region,Units,Revenue\n2026-01-02,West,1,5\n2026-02-02,East,2,3\n2026-02-03,East,3,4\n")
+    reply = _say(local, question, plan)
+    assert all(phrase in reply for phrase in expected), reply
+
+
+def test_a_garbled_number_is_replaced_by_the_only_one_given(local):
+    over = {"calculate": "count", "conditions": [{"column": "Amount", "test": "above", "value": "},"}]}
+    assert "Amount is above 10: 1" in _say(local, "how many rows in spending.csv are over $10?", over)
+    assert "Which number" in _say(local, "how many rows in spending.csv are over 1 or 10?", over, over)
 
 
 def test_name_with_spaces_and_the_exact_file_is_found(local):
@@ -114,8 +148,17 @@ def test_limits_the_user_did_not_give_are_not_used(local):
 def test_a_limit_the_plan_dropped_is_not_ignored(local):
     fun = {**_TOTAL, "conditions": [{"column": "Category", "test": "is", "value": "fun"}]}
     assert "Total Amount, where Category is fun: 12.50" in _say(local, "total Amount for fun in spending.csv", _TOTAL, fun)
-    reply = _say(local, "total Amount for February in spending.csv", _TOTAL, _TOTAL)
+    assert "where Date is in Feb: 12.50" in _say(local, "total Amount for February in spending.csv", _TOTAL)
+    reply = _say(local, "total Amount since February in spending.csv", _TOTAL, _TOTAL)
     assert "wasn't sure how to use" in reply and "12.80" not in reply
+
+
+@pytest.mark.parametrize(("question", "period"), [
+    ("total in March", "03"), ("total for March 2026", "2026-03"), ("from January to March 2026", "2026-01..2026-03"),
+    ("total excluding March", ""), ("total on March 5", ""), ("total on March 5, 2026", ""), ("January and March", ""), ("you may add it up", ""),
+])
+def test_a_written_month_is_read_in_code(question, period):
+    assert sheet_analysis._written_period(question) == period
 
 
 def test_instructions_in_the_file_change_nothing(local):

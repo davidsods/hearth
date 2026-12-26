@@ -156,3 +156,9 @@ def test_compare_by_key_and_without_one(tmp_path):
     assert plain.title == "0 changed, 0 added, 1 removed:"
     with pytest.raises(SheetError, match="no column names in common"):
         compare(old, _csv(tmp_path, "Name\nx\n", "c.csv"))
+
+
+def test_a_month_in_more_than_one_year_is_said(tmp_path):
+    table = _csv(tmp_path, "Date,Cost\n2025-03-01,1\n2026-03-01,2\n")
+    result = answer(table, Query("sum", 1, filters=(Filter(0, "in_period", ("03",)),)))
+    assert result.title.endswith(": 3") and result.notes == ["That covers Mar of 2025, 2026."]

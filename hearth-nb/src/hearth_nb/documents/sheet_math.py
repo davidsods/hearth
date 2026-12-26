@@ -324,7 +324,11 @@ def _filter_rows(table: SheetTable, item: Filter, notes: list[str]) -> set[int]:
         if note:
             notes.append(note)
         _report_unread(table, item.column, [i for i, d in enumerate(days) if d is None and cells[i]], "a date", notes)
-        return {i for i, d in enumerate(days) if d and any(_in_period(d, v) for v in item.values)}
+        kept = {i for i, d in enumerate(days) if d and any(_in_period(d, v) for v in item.values)}
+        years = sorted({days[i].year for i in kept})
+        if len(years) > 1 and any(len(v) == 2 for v in item.values):
+            notes.append(f"That covers {names(map(_say_period, item.values))} of {names(map(str, years))}.")
+        return kept
     limit = parse_number(item.values[0])
     if limit is None:
         raise SheetError(f"I couldn't read \"{item.values[0]}\" as a number.")
@@ -440,13 +444,15 @@ def _answer(table: SheetTable, query: Query, max_lines: int) -> Answer:
         return Answer(f"{word} {header}{where}: {show(overall, unit)}", lines, source, _unique(notes),
                       [[f"{word} {header}"], [overall]])
 
-    group_header, groups = table.headers[query.group], {}
+    group_header, groups, shortened = table.headers[query.group], {}, False
     if query.group_as == "value":
         for i in rows:
             cell = table.rows[i][query.group] or "(blank)"
             groups.setdefault(cell.casefold(), (cell, []))[1].append(i)
         found = [(label, value_of(members)) for label, members in groups.values()]
         found.sort(key=lambda pair: (pair[1] if query.op == "min" else -pair[1], pair[0].casefold()))
+        shortened = bool(query.limit and query.limit < len(found))
+        found = found[:query.limit or None]
     else:
         days, note = column_dates(table, query.group)
         if note:
@@ -476,9 +482,10 @@ def _answer(table: SheetTable, query: Query, max_lines: int) -> Answer:
         out[0].append("Change")
     if len(lines) > max_lines:
         lines = lines[:max_lines] + [f"and {len(found) - max_lines} more"]
-    if query.op in ("sum", "count") and len(found) > 1:
+    if query.op in ("sum", "count") and len(found) > 1 and not shortened:
         lines.append(f"All together: {show(overall, unit)}")
-    return Answer(f"{word} {header} by {group_header}{where}:", lines, source, _unique(notes), out)
+    top = f"Top {len(found)}: " if shortened else ""
+    return Answer(f"{top}{word} {header} by {group_header}{where}:", lines, source, _unique(notes), out)
 
 
 def _unique(notes: list[str]) -> list[str]:
