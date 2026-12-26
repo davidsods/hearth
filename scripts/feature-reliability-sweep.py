@@ -82,7 +82,7 @@ def classify(path: Path) -> str | None:
 
 
 def scripted_replies(path: Path) -> set[str]:
-    """Cases that replay a fixed model reply, so they check Hearth's code and not the model."""
+    """Cases written with a fixed model reply. Some steps bypass it, so the model may still answer a few."""
     cases = yaml.safe_load(path.read_text(encoding="utf-8"))["cases"]
     return {case["name"] for case in cases
             if (meta := case.get("metadata") or {}).get("nb_recorded_reply") and meta.get("mock_reply") is not None}
