@@ -1,0 +1,42 @@
+# HEA-66: the same request must get the same answer on every repeat (CI runs three, the sweep five).
+# Each answer comes from Hearth's code, so a wrong model reply cannot change it.
+# scripts/feature-reliability-sweep.py measures the rest; see docs/RELIABILITY.md.
+name: hea66-reliability-standard
+cases:
+  - name: list-reads-back-the-same-despite-a-wrong-model-reply
+    inputs:
+      preturns: ["Add oat milk and pears to my shopping list"]
+      prompt: Show me my shopping list
+    metadata:
+      source: HEA-66
+      area: multi-turn
+      HEARTH_NB_LISTS_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [add_to_list]
+      nb_mock_tool_arguments:
+        add_to_list:
+          list_name: shopping
+          items: [oat milk, pears]
+      mock_reply: Your shopping list is empty.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Your shopping list has:\n- oat milk\n- pears"
+  - name: arithmetic-is-computed-not-guessed
+    inputs:
+      prompt: What is 17 * 23?
+    metadata:
+      source: HEA-66
+      area: everyday
+      engine_supported: true
+      HEARTH_NB_EVERYDAY_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: 17 * 23 is 401.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings: ["17 * 23 = 391"]
+          forbid_substrings: ["401"]

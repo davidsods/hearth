@@ -55,9 +55,10 @@ cases:
     metadata:
       <<: *happy_meta
       calendar_eval_events:
+        # Tomorrow, so the case doesn't start failing at 5 PM.
         - title: Later standup
-          day_offset: 0
-          hour: 17
+          day_offset: 1
+          hour: 9
           duration_hours: 1
           attendees: [Person Alpha]
     evaluators:

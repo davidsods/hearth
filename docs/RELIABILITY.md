@@ -51,9 +51,29 @@ Exit codes: `5` = gate failure (see `GATE_FAIL:` lines on stderr).
 | Side effects | **Idempotent** actions (prefs, approvals, skills) — eval resets DB/prefs per case. |
 | Telegram | Real round-trip tested **three times** (`hearth-telegram-e2e.sh` / Mac verify). |
 
-## Baseline measurement (Mac, llama3.2)
+## Feature sweep on the default model (Mac, `qwen4:35b-a3b`)
 
-Capture metrics after a green run:
+`scripts/feature-reliability-sweep.py` runs every dataset in `evals/features/` five times on the default
+model and writes `evals/baselines/nb/features-qwen4.json`, including the flaky and failing cases:
+
+```bash
+~/.hearth/wttrain/.venv-hearth-nb-eval/bin/python scripts/feature-reliability-sweep.py --state /tmp/feature-sweep.jsonl
+```
+
+- It resumes from `--state` if interrupted. Use a new state file for a new sweep.
+- Each dataset runs in a macOS sandbox (`scripts/feature-sweep.sb`): only this Mac's own network, no app
+  automation, and no access to Mail, Calendar, Contacts, Messages or bot tokens.
+- `scripted_replies` counts cases that replay a fixed model reply. They check Hearth's code, though a few
+  still call the model for a smaller step. Only `model_answers` measures the model.
+- A few datasets only make sense on a real model (`hea57`, `hea91`, `hea225`, `hea235`, `hea362`): CI's fake
+  model never sends their scripted reply, so they fail there.
+- The sweep reports; it does not gate. A case below 5/5 is a known weakness, not an accepted one.
+
+RESULTS_HERE
+
+## Legacy baseline measurement (Mac, llama3.2)
+
+These suites still gate the old daemon. Capture metrics after a green run:
 
 ```bash
 PY="$HOME/Library/Application Support/Hearth/venv/bin/python"
@@ -86,7 +106,7 @@ See [`docs/latency-and-keep-alive.md`](latency-and-keep-alive.md).
 
 ## Model bake-off
 
-`scripts/hearth-model-bakeoff.sh` runs **default**, **poisoned-history**, and **tool-call-accuracy** with the same repeat/consistency metrics. **`llama3.2`** stays the baseline.
+`scripts/hearth-model-bakeoff.sh` runs **default**, **poisoned-history**, and **tool-call-accuracy** with the same repeat/consistency metrics. **`llama3.2`** stays that script's baseline; the product default is `qwen4:35b-a3b`.
 
 A candidate **clearly beats** the baseline when:
 
@@ -109,7 +129,8 @@ Copy into your PR description (also in `.github/pull_request_template.md`):
 ## See also
 
 - [`docs/EVAL-V2.md`](EVAL-V2.md) — dataset layout and legacy Mac verify
-- [`evals/baselines/`](../../evals/baselines/) — committed regression metrics
+- [`evals/baselines/`](../evals/baselines/) — committed regression metrics
+
 ### Supplemental repeat report
 
 Run the developer eval command with `--repeat 5 --reliability-report`.

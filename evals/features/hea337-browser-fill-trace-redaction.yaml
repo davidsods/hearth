@@ -17,8 +17,8 @@ cases:
         browser_fill: {target: '#example', value: 'example fill value'}
       mock_reply: The browser action requires confirmation. No action was run.
     evaluators:
-      # The read-only route discards the model's fill call.
-      - ExpectedToolsCheck: {expected_tools: [browser_open]}
+      # Since HEA-416 a multi-step request passes the fill call on to the browser action checks.
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_fill]}
       - HearthBehaviorCheck:
           rule: exact
           exact_text: The browser action requires confirmation. No action was run.
