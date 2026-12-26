@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from hearth_nb import page_save, routine_offers, starter_routines
+from hearth_nb import page_save, routine_offers, sheet_analysis, starter_routines
 from hearth_nb.memory_learn import remember_offer
 from hearth_nb.memory import bootstrap
 from hearth_nb.memory.knowledge_crawl import contacts_memory_access
@@ -29,6 +29,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "starter_routines",
         "routine_offers",
         "routine_manager",
+        "sheet_analysis_early",
         "quiet_hours",
         "scheduled_tasks",
         "event_triggers",
@@ -151,6 +152,10 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         if (early := await _run_matched_handler(ctx, by_name["page_save"])) is not None:
             return early
 
+        # A question that names a spreadsheet is about that file, not about lists, orders or spending mail.
+        if (early := await _run_matched_handler(ctx, by_name["sheet_analysis_early"])) is not None:
+            return early
+
         if (early := await _run_matched_handler(ctx, by_name["quiet_hours"])) is not None:
             return early
 
@@ -262,6 +267,7 @@ async def run_chat_handler_pipeline(
         origin = get_reminder_turn_context()
         reply = await run_handler_pipeline(ctx)
         page_save.remember_turn(ctx)
+        sheet_analysis.remember_turn(ctx)
         setup = ctx.pref_setup
         if setup and setup.store and setup.offer and reply == ctx.handler_notes.get("memory_offer_reply"):
             remember_offer(
