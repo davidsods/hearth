@@ -63,6 +63,10 @@ _MSG_DENIED = (
     "Calendar access isn't granted yet. Open System Settings → Privacy & Security → "
     "Calendars and allow Hearth, then ask again."
 )
+_MSG_GOOGLE_ONLY = (
+    "This is only your Google Calendar. To include your Mac calendar, open System Settings → "
+    "Privacy & Security → Calendars and allow Hearth."
+)
 CALENDAR_DAY_UNRESOLVED_MSG = "which day do you mean?"
 _MONTHS = {
     "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
@@ -601,9 +605,9 @@ def list_events_for_query(
                 merged = tuple(sorted(result.events + extra, key=lambda e: e.start_local))
                 perm = result.permission
                 detail = result.detail
-                if merged and perm == "unavailable":
+                if merged and perm != "granted":
+                    detail = _MSG_GOOGLE_ONLY if perm == "denied" else None
                     perm = "granted"
-                    detail = None
                 return CalendarListResult(merged, perm, detail)
             if isinstance(extra, str) and (require_complete or not result.events):
                 return CalendarListResult((), "unavailable", extra)
@@ -650,4 +654,6 @@ def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> s
                 lines.append(f"  {label}: {value}")
         if ev.attendees:
             lines.append(f"  attendees: {', '.join(ev.attendees)}")
+    if result.detail:
+        lines.append(result.detail)
     return "\n".join(lines)
