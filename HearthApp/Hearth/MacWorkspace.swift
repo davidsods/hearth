@@ -162,6 +162,12 @@ struct MacWorkspace: View {
             .id(chat.id)
             if let check = store.check(in: chat.id) { checkCard(check, in: chat) }
             if let error = chat.error { Text(error).font(.callout).padding(.bottom, 8) }
+            if !chat.sending, let issue = chat.sendIssue {
+                Label(issue.rawValue, systemImage: "info.circle")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 8)
+            }
             if chat.readable {
                 HStack {
                     TextField("Message Hearth", text: Binding(

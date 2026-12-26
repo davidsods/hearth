@@ -98,6 +98,23 @@ def test_workspace_reopens_separate_v3_chats_and_matches_palette(workspace_host,
 
 
 @requires_swift
+def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    dataset = ROOT / "evals/features/hea550-mac-chat-recovery.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    fixture = tmp_path / "recovery.json"
+    fixture.write_text(json.dumps({
+        "messages": [case["inputs"]["prompt"], case["metadata"]["other_chat"]],
+        "replyPrefix": case["metadata"]["mock_reply"],
+        "history": [],
+    }))
+    subprocess.run([
+        str(binary), "recovery", str(fixture), str(tmp_path / "profile"), str(guards), sys.executable,
+    ], check=True, timeout=30, env={"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+                                   "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
+
+
+@requires_swift
 def test_workspace_preserves_unreadable_v3_after_preview_cleanup(workspace_host, workspace_fixture):
     _, binary, guards = workspace_host
     fixture, history = workspace_fixture
