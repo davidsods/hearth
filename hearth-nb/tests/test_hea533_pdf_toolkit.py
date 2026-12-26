@@ -127,7 +127,8 @@ def test_pages(local, text, expected):
     ("redact names from lease.pdf", "wasn't sure what to redact for \"names\""),
     ("redact SSNs and birthdays from lease.pdf", "birthdays"),
     ("redact all personal information in lease.pdf", "wasn't sure what to redact"),
-    ("redact Jane's phone number from lease.pdf", "wasn't sure"),
+    ("redact Jane's birthday from lease.pdf", "wasn't sure"),
+    ("redact SSNs before I send it and birthdays from lease.pdf", "birthdays"),
     ("redact everything except the rent in lease.pdf", "leave in"),
     ("redact the SSN on page 1 of lease.pdf", "whole PDF"),
     ("redact card numbers from lease.pdf", "didn't find account or card numbers in lease.pdf"),
@@ -166,13 +167,22 @@ def test_redaction_leaves_no_text(local):
     ("redact \x00: social security numbers, bank account numbers", ("ssn", "account"), ()),
     ("In \x00, redact account and routing numbers", ("account",), ()),
     ("Remove \"rent is due\" from \x00", (), ("rent is due",)),
+    ("Get rid of the phone number in \x00", ("phone",), ()),
     ("Can you redact the name Jane Example from \x00?", (), ("Jane Example",)),
     ("redact SSN 123-45-6789 in \x00", (), ("123-45-6789",)),
+    ("black out the tenant's social security number in \x00", ("ssn",), ()),
+    ("redact Jane Example's phone number and email from \x00", ("phone", "email"), ()),
+    ("Please redact any phone numbers in \x00 before I send it", ("phone",), ()),
+    ("take \"Sample lease\" out of \x00", (), ("Sample lease",)),
     ("redact Bank of Sample's name and jane@sample.com from \x00", (), ("jane@sample.com", "Bank of Sample")),
 ])
 def test_what_to_redact(rest, kinds, terms):
     targets = pdf_toolkit._targets(rest)
     assert targets.kinds == kinds and set(targets.terms) == set(terms)
+
+
+def test_one_persons_number_means_all_of_them_and_says_so(local):
+    assert "every one in the file" in _say(local, "redact Jane's phone number from lease.pdf")
 
 
 def test_a_long_number_is_not_repeated_and_a_telling_file_name_is_dropped(local):
@@ -230,13 +240,13 @@ def test_sent_in_telegram(local, monkeypatch, sent):
 
 def test_page_count_and_details(local):
     reply = _say(local, "How many pages does lease.pdf have? how many pages")
-    assert "lease.pdf has 4 pages." in reply and "8.5 x 11.0 in" in reply and local.gate.get_pending(_CHAT) is None
+    assert "lease.pdf has 4 pages." in reply and "8.5 x 11.0 in" in reply and "doesn't say who made it" in reply and local.gate.get_pending(_CHAT) is None
 
 
 @pytest.mark.parametrize("text", [
     "Summarize lease.pdf", "What does page 2 of lease.pdf say?", "Remind me to merge lease.pdf and rules.pdf tomorrow", "Extract the total from lease.pdf",
     "don't merge lease.pdf and rules.pdf", "Fill out this pdf", "split the bill with Sam", "compare lease.pdf and rules.pdf", "remove milk from my list",
-    "email lease.pdf to Sam",
+    "email lease.pdf to Sam", "How do people usually redact a PDF safely?", "What's the best way to merge PDFs?",
 ])
 def test_leaves_other_turns_alone(local, text):
     ctx = SimpleNamespace(user_text=text, user_id=_USER, chat_id=_CHAT, handler_notes={}, settings=local.settings)

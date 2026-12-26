@@ -44,7 +44,7 @@ _ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", 
 _COUNTS = {word: n for n, word in enumerate(("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), 1)}
 _PAGE_WORDS = rf"(?:(?:out|only|just|the|me|a\s+copy\s+of|and|last|\d+(?:st|nd|rd|th)?|{'|'.join((*_ORDINALS, *_COUNTS))})[\s,]+)*pages?\b"
 _REDACT = re.compile(r"\b(?:redact(?:ed|ing|ion)?|black(?:ed)?[\s-]+out|blank\s+out|censor|cover\s+up|mask)\b", re.I)
-_SCRUB = re.compile(r"\b(?:remove|delete|strip|scrub|hide|erase|take\s+out)\b", re.I)
+_SCRUB = re.compile(r"\b(?:remove|delete|strip|scrub|hide|erase|get\s+rid\s+of|take(?=\b.*\bout\b))\b", re.I)
 _MERGE = re.compile(r"\b(?:merge|combine|join|concatenate|stitch|append|put\b.*\btogether)\b", re.I)
 _ADD_TO = re.compile(r"\b(?:append|add|insert)\b.*\.pdf\W+(?:in)?to\b.*\.pdf", re.I)
 _SPLIT = re.compile(r"\b(?:split|break\s+up|break|separate|divide)\b", re.I)
@@ -54,6 +54,8 @@ _INSPECT = re.compile(
     r"\b(?:how\s+many\s+pages|page\s+count|number\s+of\s+pages|how\s+long\s+is|metadata|properties|who\s+(?:wrote|made|created|is\s+the\s+author)"
     r"|author\s+of|when\s+was\b.*\b(?:created|made|modified))\b", re.I)
 _NOT_NOW = re.compile(r"\b(?:don['’]?t|do\s+not|never|without)\s+(?:\w+\s+){0,2}(?:merg|combin|join|split|redact|extract|remov|delet)", re.I)
+_GENERAL_QUESTION = re.compile(r"(?:how|what|why|when|which|who|should|is|are|do|does)\b", re.I)
+_WHY = re.compile(r"\s*\b(?:before|so(?:\s+that)?|because|since|when|if|as)\s+(?:i|we|you|it|they|he|she)\b.*$", re.I)
 _LEFT_OUT = re.compile(r"\b(?:except|excluding|besides|other\s+than|apart\s+from|but\s+not|not|rest|odd|even|keep)\b|n['’]t\b", re.I)
 
 _KIND_WORDS = {
@@ -62,6 +64,7 @@ _KIND_WORDS = {
     "email": r"e-?mails?(?:\s+address(?:es)?)?",
     "phone": r"(?:(?:tele)?phones?|cell(?:\s*phones?)?|mobiles?)(?:\s+(?:numbers?|nos?\.?|#s?))?",
 }
+_OWNER = re.compile(r"^(?:[\w-]+\s+){0,2}[\w-]+['’]s?\s+(?=\S)", re.I)
 _FILLER = frozenset("""the a an all any every each my our your his her their its please of mentions mention instances instance occurrences occurrence word words
 text phrase string name number out for me us from in on inside within both also then it that those these this copy version file pdf document
 everywhere wherever appears appear shown entire whole save new make create can could you would i want need to with is are be and so""".split())
@@ -88,6 +91,8 @@ def _operation(text: str) -> str | None:
     if _NOT_NOW.search(text) or _OTHER_TASK.match(text):
         return None
     files = len(_FILE.findall(text))
+    if not files and _GENERAL_QUESTION.match(text):
+        return None
     if _REDACT.search(text):
         return "redact"
     if _DROP.search(text):
@@ -173,6 +178,8 @@ def _plan(ctx: TurnContext, text: str, operation: str) -> str:
             name = "redacted.pdf" if hidden else wanted or f"{stem}-redacted.pdf"
             payload |= {"outputs": [{"name": name, "pages": None}], "kinds": list(targets.kinds), "terms": list(targets.terms),
                         "found": _found(targets, findings)}
+            if targets.kinds and re.search(r"\w['’]s?\s+\w", rest):
+                payload["found"].append("That is every one in the file, not only one person's.")
         else:
             payload["outputs"] = _page_outputs(rest, operation, stem, infos[0].pages, wanted)
     return _propose(ctx, payload)
@@ -238,6 +245,8 @@ def _describe(path: Path, info: pdf_tools.PdfInfo) -> str:
             if date := re.match(r"D:(\d{4})(\d{2})(\d{2})", value):
                 value = "-".join(date.groups())
             lines.append(f"- {label}: {value}")
+    if not any(info.metadata.get(key) for key in ("Author", "Creator", "CreationDate")):
+        lines.append("- The file doesn't say who made it or when.")
     return "\n".join(lines)
 
 
@@ -347,16 +356,18 @@ def _targets(rest: str) -> Targets:
     verb = _REDACT.search(rest) or _SCRUB.search(rest)
     kinds, terms = [], list(quoted)
     for chunk in re.split(r"[,;:\x00]|\s(?:and|or|plus|as\s+well\s+as)\s|\s[&+]\s", rest[verb.end():] if verb else rest):
-        words = chunk.strip(" .!?()").split()
+        words = _WHY.sub("", chunk).strip(" .!?()").split()
         while words and words[0].casefold() in _FILLER:
             words.pop(0)
+        if kind := _kind(" ".join(words)):
+            kinds.append(kind)
+            continue
         while words and re.sub(r"['’]s$", "", words[-1]).casefold() in _FILLER:
             words.pop()
         if not words:
             continue
         said = " ".join(words)
-        kind = next((k for k, pattern in _KIND_WORDS.items() if re.fullmatch(pattern, said, re.I)), None)
-        if kind:
+        if kind := _kind(said):
             kinds.append(kind)
             continue
         for pattern in _KIND_WORDS.values():  # "SSN 123-45-6789" and "email jane@sample.com" name one value
@@ -372,6 +383,12 @@ def _targets(rest: str) -> Targets:
     if len(terms) > 20:
         raise PdfToolError("I can redact up to 20 words or phrases at a time.")
     return Targets(tuple(dict.fromkeys(kinds)), tuple(terms))
+
+
+def _kind(said: str) -> str | None:
+    """ "the tenant's phone number" means every phone number: the file doesn't say whose is whose. The confirm message says so."""
+    said = _OWNER.sub("", said)
+    return next((k for k, pattern in _KIND_WORDS.items() if re.fullmatch(pattern, said, re.I)), None)
 
 
 def _label(target: str, plural: bool = True) -> str:
