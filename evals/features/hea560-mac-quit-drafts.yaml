@@ -1,0 +1,20 @@
+# The recorded answer seeds saved history. QuitDraftChecks exercises normal native termination.
+name: hea560-mac-quit-drafts
+cases:
+  - name: hea560-unsent-and-failed
+    inputs:
+      prompt: "Plan a lunar garden"
+    metadata:
+      source: HEA-560
+      flag: hearth.macWorkspace.enabled
+      other: "Design a star map"
+      unsent: "Add twelve blue tulips"
+      failed: "Mark the amber comet"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Start with a sheltered greenhouse."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Start with a sheltered greenhouse."
