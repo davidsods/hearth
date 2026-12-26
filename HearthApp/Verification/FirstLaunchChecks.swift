@@ -12,8 +12,49 @@ struct FirstLaunchChecks {
     struct Fixture: Decodable {
         let prompt: String
         let failure: String
+        let cloudEnabledStatus: String
+        let localOnlyStatus: String
+        let unknownStatusMessage: String
         let progress: String
         let outcomes: [String]
+    }
+
+    @MainActor
+    static func checkReadiness(_ fixture: Fixture, defaults: UserDefaults, alreadyLocal: Bool) async {
+        let flow = FirstLaunchFlow(defaults: defaults)
+        var checks = 0, preparations = 0
+        func attempt(_ response: String?, expecting expected: FirstLaunchFlow.Runtime) async {
+            let previousChecks = checks
+            await flow.prepare { _ in
+                let status = await OllamaService.cloudStatus { path, payload in
+                    require(path == "status" && payload == nil, "Only a status check is allowed.")
+                    checks += 1
+                    guard let response else { throw URLError(.badServerResponse) }
+                    return Data(response.utf8)
+                }
+                return await FirstLaunchMac.checkReadiness(status) {
+                    preparations += 1
+                    return .ready("synthetic:model")
+                }
+            }
+            require(checks == previousChecks + 1, "Try Again must request fresh status.")
+            require(flow.runtime == expected && !flow.working, "Wrong recovery state.")
+            flow.showConnections()
+            if case .ready = expected {
+                require(flow.stage == .connections && preparations == 1, "Local setup did not resume.")
+            } else {
+                require(flow.stage == .welcome && preparations == 0, "Unverified service advanced setup.")
+            }
+        }
+        if alreadyLocal {
+            await attempt(fixture.localOnlyStatus, expecting: .ready("synthetic:model"))
+            return
+        }
+        for missing in [nil, "{}", "invalid", #"{"cloud":{"disabled":"true"}}"#, #"{"cloud":{"disabled":1}}"#] {
+            await attempt(missing, expecting: .failed(fixture.unknownStatusMessage))
+        }
+        await attempt(fixture.cloudEnabledStatus, expecting: .cloudEnabled)
+        await attempt(fixture.localOnlyStatus, expecting: .ready("synthetic:model"))
     }
 
     @MainActor
@@ -29,6 +70,8 @@ struct FirstLaunchChecks {
         require(!FirstLaunch.isActive(in: defaults), "A legacy install should keep its existing entry point.")
         defaults.removeObject(forKey: OnboardingStore.completedKey)
 
+        await checkReadiness(fixture, defaults: defaults, alreadyLocal: true)
+        await checkReadiness(fixture, defaults: defaults, alreadyLocal: false)
         let expected: [String: FirstLaunchOutcome] = [
             "connected": .connected, "denied": .denied, "skipped": .skipped, "failed": .failed
         ]

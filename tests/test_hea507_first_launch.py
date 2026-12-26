@@ -18,7 +18,11 @@ def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
     app = ROOT / "HearthApp/Hearth"
     case = yaml.safe_load((ROOT / "evals/features/hea507-mac-first-launch-connections.yaml").read_text())["cases"][0]
     metadata = case["metadata"]
+    readiness = yaml.safe_load((ROOT / "evals/features/hea552-mac-local-readiness.yaml").read_text())["cases"][0]
     fixture = {
+        "cloudEnabledStatus": json.dumps(readiness["metadata"]["cloud_enabled"]),
+        "localOnlyStatus": json.dumps(readiness["metadata"]["local_only"]),
+        "unknownStatusMessage": readiness["metadata"]["unknown_message"],
         "prompt": case["inputs"]["prompt"],
         "failure": metadata["runtime_failure"],
         "progress": metadata["runtime_progress"],
@@ -56,6 +60,7 @@ def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
         (
             candidate
             for candidate in (
+                sys.executable if sys.version_info >= (3, 11) else None,
                 "/Applications/Hearth.app/Contents/Resources/hearth-nb/python-arm64/bin/python3",
                 shutil.which("python3.13"),
                 shutil.which("python3.12"),
