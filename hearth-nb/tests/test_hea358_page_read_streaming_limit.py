@@ -113,55 +113,57 @@ def test_multibyte_page_still_fills_character_cap(monkeypatch: pytest.MonkeyPatc
     assert body.closed.is_set()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("extra", ["", "Unread tail."], ids=["exact-cap", "past-cap"])
 @pytest.mark.parametrize("prefetch", [False, True], ids=["model-tool", "prefetch"])
 @pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
-async def test_https_cap_drives_disclosure_with_context_truncation_off(
+def test_https_cap_drives_disclosure_with_context_truncation_off(
     monkeypatch: pytest.MonkeyPatch, extra: str, prefetch: bool, chunked: bool,
 ) -> None:
-    from hearth_nb.action_verify import classify_tool_result
-    from hearth_nb.finalize_reply import finalize_turn_reply
-    from hearth_nb.integrity_hook import TurnIntegrityState
-    from hearth_nb.url_prefetch import url_prefetch_user_message
-    from hearth_nb.web_citations import PAGE_READ_NOTE
+    async def _run() -> None:
+        from hearth_nb.action_verify import classify_tool_result
+        from hearth_nb.finalize_reply import finalize_turn_reply
+        from hearth_nb.integrity_hook import TurnIntegrityState
+        from hearth_nb.url_prefetch import url_prefetch_user_message
+        from hearth_nb.web_citations import PAGE_READ_NOTE
 
-    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED", "0")
-    monkeypatch.setenv("HEARTH_NB_FETCH_RELEVANCE_ENABLED", "0")
-    opening = "The garden grows yellow roses."
-    body = opening.ljust(32_000, "x")
+        monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED", "0")
+        monkeypatch.setenv("HEARTH_NB_FETCH_RELEVANCE_ENABLED", "0")
+        opening = "The garden grows yellow roses."
+        body = opening.ljust(32_000, "x")
 
-    def handler(request):
-        if chunked:
-            return httpx.Response(
-                200, headers={"Transfer-Encoding": "chunked"},
-                stream=_ChunkedBody(body[:16_000].encode(), body[16_000:].encode(), b"", extra.encode()),
-            )
-        return httpx.Response(200, text=body + extra)
+        def handler(request):
+            if chunked:
+                return httpx.Response(
+                    200, headers={"Transfer-Encoding": "chunked"},
+                    stream=_ChunkedBody(body[:16_000].encode(), body[16_000:].encode(), b"", extra.encode()),
+                )
+            return httpx.Response(200, text=body + extra)
 
-    _mock_client(monkeypatch, handler)
-    prompt = f"Summarize {START}"
-    tool = ResearchWebPageTool()
-    state = TurnIntegrityState(user_text=prompt)
-    if prefetch:
-        assert await url_prefetch_user_message(
-            prompt, tool_profile="all", web_research_enabled=True, integrity_state=state,
-            research_tool=tool,
-        ) is not None
-    else:
-        result = await tool.execute(START)
-        state.tool_results.append(classify_tool_result(tool.name, result))
+        _mock_client(monkeypatch, handler)
+        prompt = f"Summarize {START}"
+        tool = ResearchWebPageTool()
+        state = TurnIntegrityState(user_text=prompt)
+        if prefetch:
+            assert await url_prefetch_user_message(
+                prompt, tool_profile="all", web_research_enabled=True, integrity_state=state,
+                research_tool=tool,
+            ) is not None
+        else:
+            result = await tool.execute(START)
+            state.tool_results.append(classify_tool_result(tool.name, result))
 
-    record, = state.tool_results
-    assert record.status == "ok"
-    assert body in record.content
-    assert "Unread tail." not in record.content
-    assert record.page_truncated is bool(extra)
-    reply = finalize_turn_reply(prompt, opening, tool_results=state.tool_results)
-    assert (PAGE_READ_NOTE in reply) is bool(extra)
+        record, = state.tool_results
+        assert record.status == "ok"
+        assert body in record.content
+        assert "Unread tail." not in record.content
+        assert record.page_truncated is bool(extra)
+        reply = finalize_turn_reply(prompt, opening, tool_results=state.tool_results)
+        assert (PAGE_READ_NOTE in reply) is bool(extra)
+
+    asyncio.run(_run())
 
 
 @pytest.mark.parametrize("read_error", [httpx.ReadTimeout, httpx.ReadError])

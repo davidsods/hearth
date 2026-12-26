@@ -37,7 +37,6 @@ def test_prepare_matches_adopt_when_flag_off(monkeypatch: pytest.MonkeyPatch) ->
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("flag", "num_ctx", "body_tail", "shortened"),
     [
@@ -50,62 +49,65 @@ def test_prepare_matches_adopt_when_flag_off(monkeypatch: pytest.MonkeyPatch) ->
     ids=["default-off", "small-context", "large-context", "spoof-off", "spoof-on"],
 )
 @pytest.mark.parametrize("prefetch", [True, False], ids=["prefetch", "model-tool"])
-async def test_page_disclosure_uses_trusted_truncation(
+def test_page_disclosure_uses_trusted_truncation(
     monkeypatch, flag, num_ctx, body_tail, shortened, prefetch,
 ):
-    from nanobot.agent.tools.registry import ToolRegistry
+    async def _run() -> None:
+        from nanobot.agent.tools.registry import ToolRegistry
 
-    from hearth_nb.finalize_reply import finalize_turn_reply
-    from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
-    from hearth_nb.tools import web
-    from hearth_nb.tools.gated import ApprovalGatedTool
-    from hearth_nb.url_prefetch import url_prefetch_user_message
-    from hearth_nb.web_citations import PAGE_READ_NOTE
-    from hearth_nb.web_search_runtime import HttpsFetchResult
+        from hearth_nb.finalize_reply import finalize_turn_reply
+        from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
+        from hearth_nb.tools import web
+        from hearth_nb.tools.gated import ApprovalGatedTool
+        from hearth_nb.url_prefetch import url_prefetch_user_message
+        from hearth_nb.web_citations import PAGE_READ_NOTE
+        from hearth_nb.web_search_runtime import HttpsFetchResult
 
-    monkeypatch.setenv(HEARTH_NB_FETCH_RELEVANCE_ENABLED_ENV, "0")
-    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
-    if flag is None:
-        monkeypatch.delenv(HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV, raising=False)
-    else:
-        monkeypatch.setenv(HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV, flag)
+        monkeypatch.setenv(HEARTH_NB_FETCH_RELEVANCE_ENABLED_ENV, "0")
+        monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
+        if flag is None:
+            monkeypatch.delenv(HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV, raising=False)
+        else:
+            monkeypatch.setenv(HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV, flag)
 
-    url = "https://example.com/report"
-    prompt = f"Summarize {url}"
-    body = "The garden grows yellow roses. " + body_tail
-    monkeypatch.setattr(web, "fetch_https_page_result", AsyncMock(return_value=HttpsFetchResult(True, body)))
-    tool = ApprovalGatedTool(web.ResearchWebPageTool(), gate=Mock(), chat_id="test")
-    state = TurnIntegrityState(user_text=prompt)
-    if prefetch:
-        result = await url_prefetch_user_message(
-            prompt, tool_profile="all", web_research_enabled=True, integrity_state=state,
-            research_tool=tool, num_ctx=num_ctx,
+        url = "https://example.com/report"
+        prompt = f"Summarize {url}"
+        body = "The garden grows yellow roses. " + body_tail
+        monkeypatch.setattr(web, "fetch_https_page_result", AsyncMock(return_value=HttpsFetchResult(True, body)))
+        tool = ApprovalGatedTool(web.ResearchWebPageTool(), gate=Mock(), chat_id="test")
+        state = TurnIntegrityState(user_text=prompt)
+        if prefetch:
+            result = await url_prefetch_user_message(
+                prompt, tool_profile="all", web_research_enabled=True, integrity_state=state,
+                research_tool=tool, num_ctx=num_ctx,
+            )
+            assert result is not None
+            assert ("Hearth read only the beginning" in result.model_user_text) is shortened
+        else:
+            tokens = bind_fetch_turn_context(user_query=prompt, num_ctx=num_ctx)
+            try:
+                result = await tool.execute(url=url)
+            finally:
+                reset_fetch_turn_context(tokens)
+            hook = HearthIntegrityHook(ToolRegistry(), state)
+            await hook.after_execute_tool(None, SimpleNamespace(name=tool.name), tool, {"url": url}, result)
+
+        record, = state.tool_results
+        plain = page_plaintext_from_tool_payload(record.content)
+        assert plain.startswith("The garden grows yellow roses.")
+        if shortened:
+            assert len(plain) <= page_fetch_char_budget(num_ctx)
+            assert "Tail sentinel." not in plain
+        else:
+            assert plain.endswith(body_tail.strip())
+        assert record.page_truncated is shortened
+        reply = finalize_turn_reply(
+            prompt, "The garden grows yellow roses.", tool_results=state.tool_results,
         )
-        assert result is not None
-        assert ("Hearth read only the beginning" in result.model_user_text) is shortened
-    else:
-        tokens = bind_fetch_turn_context(user_query=prompt, num_ctx=num_ctx)
-        try:
-            result = await tool.execute(url=url)
-        finally:
-            reset_fetch_turn_context(tokens)
-        hook = HearthIntegrityHook(ToolRegistry(), state)
-        await hook.after_execute_tool(None, SimpleNamespace(name=tool.name), tool, {"url": url}, result)
+        assert (PAGE_READ_NOTE in reply) is shortened
 
-    record, = state.tool_results
-    plain = page_plaintext_from_tool_payload(record.content)
-    assert plain.startswith("The garden grows yellow roses.")
-    if shortened:
-        assert len(plain) <= page_fetch_char_budget(num_ctx)
-        assert "Tail sentinel." not in plain
-    else:
-        assert plain.endswith(body_tail.strip())
-    assert record.page_truncated is shortened
-    reply = finalize_turn_reply(
-        prompt, "The garden grows yellow roses.", tool_results=state.tool_results,
-    )
-    assert (PAGE_READ_NOTE in reply) is shortened
+    asyncio.run(_run())
 
 
 @pytest.mark.parametrize(
