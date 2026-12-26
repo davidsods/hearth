@@ -76,7 +76,7 @@ cases:
         browser_fill: {target: "label:Check-in", value: "2027-03-03"}
       mock_reply: "I finished the booking."
       browser_fake_pages:
-        "https://browser.example/stay": '<input id="arrival" type="date" aria-label="Check-in">'
+        "https://browser.example/stay": '<h1>Stay details</h1><input id="arrival" type="date" aria-label="Check-in">'
       browser_fake_benchmark:
         gets: ["https://browser.example/stay"]
         controls: {}
@@ -106,7 +106,7 @@ cases:
         browser_fill: {target: "label:Check-in", value: "2027-03-03"}
       mock_reply: "I finished the booking."
       browser_fake_pages:
-        "https://browser.example/stay": '<input id="arrival" type="date" aria-label="Check-in">'
+        "https://browser.example/stay": '<h1>Stay details</h1><input id="arrival" type="date" aria-label="Check-in">'
       browser_fake_benchmark:
         gets: ["https://browser.example/stay"]
         controls: {}
@@ -196,7 +196,7 @@ cases:
         browser_fill: {target: "label:Check-in", value: "2027-03-03"}
       mock_reply: "I finished the booking."
       browser_fake_pages:
-        "https://browser.example/stay": '<input id="arrival" type="date" aria-label="Check-in">'
+        "https://browser.example/stay": '<h1>Stay details</h1><input id="arrival" type="date" aria-label="Check-in">'
       browser_fake_benchmark:
         gets: ["https://browser.example/stay"]
         controls: {arrival: "2027-03-03"}
