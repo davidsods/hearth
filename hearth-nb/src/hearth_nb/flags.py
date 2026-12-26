@@ -107,6 +107,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_BROWSER_ACTIONS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-289"),
     FlagSpec("HEARTH_NB_BROWSER_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-227"),
     FlagSpec("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-426"),
+    FlagSpec("HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-524"),
     FlagSpec("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-292"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-459"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-434"),
@@ -369,7 +370,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_NUDGES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-497"),
     FlagSpec("HEARTH_NB_ROUTINE_OFFERS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-496"),
     FlagSpec("HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-515"),
-    FlagSpec("HEARTH_NB_WEB_TURN_HINT_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-517"),
+    FlagSpec(
+        "HEARTH_NB_WEB_TURN_HINT_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-517",
+        default_on_approval="PR #725 (Product: David Sotir)",
+    ),
     FlagSpec("HEARTH_NB_SEARCH_READS_PAGE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-191"),
     FlagSpec(
         "HEARTH_NB_SEND_ENABLED",
