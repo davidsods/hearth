@@ -1,0 +1,18 @@
+# SidebarChecks exercises the native UI. The recorded case verifies only the synthetic reply.
+name: hea553-mac-sidebar
+cases:
+  - name: hea553-duplicate-chat-titles
+    inputs:
+      prompt: "Please name the color of the clear daytime sky."
+    metadata:
+      source: HEA-553
+      flag: hearth.macWorkspace.enabled
+      unique_title: "Weekend plans"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Blue."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Blue."
