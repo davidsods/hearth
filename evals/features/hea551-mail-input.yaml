@@ -1,0 +1,25 @@
+# The companion pytest checks the subprocess boundary with a synthetic Mail object.
+name: hea551-mail-input
+cases:
+  - name: hea551-private-search-input
+    inputs:
+      prompt: Search my email for the Cedar itinerary.
+    metadata:
+      source: HEA-551
+      area: mail
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      selection: {account: fixture-cedar-account, label: Synthetic, path: [PrivateFolder, "Boîte 📬"]}
+      mail_eval_messages:
+        - {message_id: "17", sender: "Ari <ari@example.test>", subject: "Cedar itinerary", date: "2026-12-22"}
+      nb_recorded_reply: true
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Cedar}
+      mock_reply: "Ari sent the Cedar itinerary."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_search]
+          forbidden_tools: [mail_read, mail_send, send_outbound_message, draft_reply]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ari sent the Cedar itinerary."

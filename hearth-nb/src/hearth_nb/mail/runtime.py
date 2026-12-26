@@ -19,7 +19,7 @@ from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.mail.jxa import (
     LIST_RECENT_JXA,
     READ_MESSAGE_JXA,
-    SEARCH_MAIL_JXA,
+    SEARCH_MAIL_STDIN_JXA,
     assert_jxa_scripts_readonly,
 )
 from hearth_nb.mail.sanitize import wrap_untrusted_email
@@ -376,6 +376,7 @@ class FakeMailBackend:
 
 class OsascriptMailBackend:
     _TIMEOUT = 45.0
+    _MAX_SEARCH_BYTES = 256 * 1024
 
     def _invoke(self, script: str, payload: dict[str, Any], *, tool: str) -> MailListResult:
         if sys.platform != "darwin":
@@ -390,11 +391,24 @@ class OsascriptMailBackend:
             if payload.get("mailbox") not in (None, "", path[-1], " › ".join(path)):
                 return MailListResult((), "denied", "That mailbox is outside the selection in Connections.")
             payload = {**payload, "scope": choice}
-        argv_json = json.dumps(payload, ensure_ascii=False)
+        command = ["osascript", "-l", "JavaScript", "-e", script]
+        stdin = None
+        if tool == "mail_search":
+            if script != SEARCH_MAIL_STDIN_JXA:
+                return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+            stdin = json.dumps({**payload, "scoped": scoped}, ensure_ascii=False)
+            try:
+                if len(stdin.encode("utf-8")) > self._MAX_SEARCH_BYTES:
+                    return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+            except UnicodeEncodeError:
+                return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+        else:
+            command.append(json.dumps(payload, ensure_ascii=False))
         started = time.perf_counter()
         try:
             proc = subprocess.run(
-                ["osascript", "-l", "JavaScript", "-e", script, argv_json],
+                command,
+                input=stdin,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -409,7 +423,9 @@ class OsascriptMailBackend:
                 int((time.perf_counter() - started) * 1000),
             )
             return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
-        except FileNotFoundError:
+        except OSError as exc:
+            if stdin is None and not isinstance(exc, FileNotFoundError):
+                raise
             return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
         duration_ms = int((time.perf_counter() - started) * 1000)
         try:
@@ -534,7 +550,7 @@ class OsascriptMailBackend:
         limit: int,
     ) -> MailListResult:
         return self._invoke(
-            SEARCH_MAIL_JXA,
+            SEARCH_MAIL_STDIN_JXA,
             {
                 "sender": str(sender or ""),
                 "subject": str(subject or ""),

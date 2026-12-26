@@ -54,7 +54,7 @@ def synthetic_mail(monkeypatch):
     access = {"allowed": True, "missing": False}
     stub = """
     function Application() {
-      const fixture = JSON.parse(process.argv[3]);
+      const fixture = JSON.parse(process.argv[2]);
       if (!fixture.access.allowed) throw new Error('Not authorized (-1743)');
       function messages(id) {
         return [{id: () => id, sender: () => 'Synthetic', subject: () => 'Receipt',
@@ -75,13 +75,17 @@ def synthetic_mail(monkeypatch):
         get mailboxes() { throw new Error('Unscoped mailbox access'); }
       };
     }
-    console.log(run([process.argv[2]]));
+    function readSearchInput() { return require('fs').readFileSync(0, 'utf8'); }
+    console.log(run(process.argv[1] === 'pipe' ? [] : [readSearchInput()]));
     """
 
     def invoke(args, **kwargs):
         assert args[:4] == ["osascript", "-l", "JavaScript", "-e"]
         fixture = dict(accounts=DATA["accounts"], paths=DATA["mailbox_paths"], access=access)
-        return real_run([node, "-", args[5], json.dumps(fixture)], input=args[4] + stub, **kwargs)
+        mode = "pipe" if len(args) == 5 else "argv"
+        if mode == "argv":
+            kwargs["input"] = args[5]
+        return real_run([node, "-e", args[4] + stub, mode, json.dumps(fixture)], **kwargs)
 
     monkeypatch.setattr(runtime.subprocess, "run", invoke)
     return access
