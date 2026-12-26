@@ -1,0 +1,9 @@
+# Offline browser_open failure messages and existing manual stops.
+name: hea425-browser-blocked-pages
+cases:
+  - {id: forbidden, status: 403, reason: "Access denied (HTTP 403). Stop here."}
+  - {id: missing, status: 404, reason: "Page not found (HTTP 404). Check the address."}
+  - {id: server, status: 500, reason: "Server error (HTTP 500). Try again later."}
+  - {id: timeout, reason: "The page timed out. Try again later."}
+  - {id: captcha, status: 403, html: '<iframe title="CAPTCHA"></iframe>', stop: "Complete the CAPTCHA on the website."}
+  - {id: login, status: 200, redirect: "https://library.example/login", stop: "Sign in on the website."}
