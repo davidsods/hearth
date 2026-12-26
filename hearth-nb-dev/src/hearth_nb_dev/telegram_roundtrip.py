@@ -725,8 +725,8 @@ def grade_attempt(
 ) -> list[str]:
     """Plain-language failures for one reply. Empty means the attempt passed."""
     failures: list[str] = []
-    if trace is not None and trace.get("_unverified_redaction"):
-        failures.append("unverified: redacted trace has no exact turn correlation")
+    if trace is not None and trace.get("_unverified_correlation"):
+        failures.append("unverified: trace has no exact turn correlation")
         trace = None
     elif case.needs_trace and trace is None:
         where = f" (looked in {traces_path})" if traces_path else ""
@@ -1282,11 +1282,11 @@ class SqliteTraceSource:
     """Read-only candidate lookup. A redacted candidate is not proof of a turn."""
 
     @staticmethod
-    def _candidate(trace: dict[str, Any] | None, *, redacted: bool) -> dict[str, Any] | None:
+    def _candidate(trace: dict[str, Any] | None, *, unverified: bool) -> dict[str, Any] | None:
         # HEA-399: a lone collision is indistinguishable from the requested row.
         # Keep the diagnostic lookup, but never persist or grade this as an exact hit.
-        if trace is not None and redacted:
-            return {**trace, "_unverified_redaction": True}
+        if trace is not None and unverified:
+            return {**trace, "_unverified_correlation": True}
         return trace
 
     def __init__(
@@ -1352,13 +1352,17 @@ class SqliteTraceSource:
             turns = store.recent_turns(80)
             want_cmp = want.casefold() if voice_turn and want else ""
             if voice_turn and not want:
+                if not self.chat_ref:
+                    return None
                 voice_rows: list[tuple[float, str]] = []
                 for turn in turns:
+                    if turn.get("chat_ref") != self.chat_ref:
+                        continue
                     stored = (turn.get("user_message") or "").strip()
                     if not stored or _is_send_placeholder(turn):
                         continue
                     started = float(turn.get("started_at") or 0)
-                    if started < not_before - 2.0:
+                    if not not_before <= started <= not_before + self.window_s:
                         continue
                     trace_id = str(turn.get("trace_id") or "")
                     if not trace_id or trace_id in self._used:
@@ -1366,10 +1370,9 @@ class SqliteTraceSource:
                     voice_rows.append((started, trace_id))
                 if voice_rows:
                     _, chosen = max(voice_rows, key=lambda row: row[0])
-                    self._used.add(chosen)
-                    trace = store.full_trace(chosen)
-                    masked = bool(trace and _TRACE_REDACTION_PLACEHOLDER.search(trace.get("user_message") or ""))
-                    return self._candidate(trace, redacted=masked)
+                    # Timing alone cannot identify a voice turn. Leave the row
+                    # available for a later exact lookup and withhold grading credit.
+                    return self._candidate(store.full_trace(chosen), unverified=True)
                 return None
             # HEA-265: without a chat_ref the word-based placeholder match cannot be
             # scoped to a chat, so it is disabled; redacted sends then need expect_send
@@ -1444,7 +1447,7 @@ class SqliteTraceSource:
                 return None
             redacted_only, _, chosen = min(matches)
             self._used.add(chosen)
-            return self._candidate(store.full_trace(chosen), redacted=redacted_only)
+            return self._candidate(store.full_trace(chosen), unverified=redacted_only)
         finally:
             store.close()
 
@@ -2282,7 +2285,7 @@ async def _one_attempt(
     trace_id = None
     model_time_s: float | None = None
     first_token_s: float | None = None
-    if isinstance(trace, dict) and not trace.get("_unverified_redaction"):
+    if isinstance(trace, dict) and not trace.get("_unverified_correlation"):
         trace_id = str(trace.get("trace_id") or "") or None
         raw_model = trace.get("model")
         model = str(raw_model) if raw_model else None

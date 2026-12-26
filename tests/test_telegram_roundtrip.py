@@ -2451,3 +2451,52 @@ def test_hea399_voice_lookup_cannot_credit_redacted_text(tmp_path: Path) -> None
     assert candidate is not None and candidate["user_message"] == "Look up <REDACTED_EMAIL>"
     case = RoundtripCase("offline", "", "^OK$", 5.0, require_trace=True)
     assert "unverified" in grade_attempt(case, "OK", 0.1, candidate)[0]
+
+
+@pytest.mark.parametrize(
+    ("chat", "started", "selected"),
+    [
+        ("chat-b", 102.0, "a"),
+        ("chat-a", 111.0, "a"),
+        ("chat-a", 102.0, "b"),
+    ],
+    ids=["other-chat", "past-window", "time-only"],
+)
+def test_hea399_blank_voice_trace_scope(
+    tmp_path: Path, chat: str, started: float, selected: str,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from hearth_nb_dev.telegram_roundtrip import _one_attempt
+
+    masked = _writer_message("Look up alice@example.com")
+    rows = [
+        ("a" * 32, 101.0, "chat-a", masked),
+        ("b" * 32, started, chat, "Unrelated notebook"),
+    ]
+    db = _trace_db(tmp_path, rows, source="hearth-nb")
+    case = RoundtripCase("voice", "", "^OK$", 5.0, require_trace=True, voice_path=tmp_path / "fake.ogg")
+    client = SimpleNamespace(send_case_and_wait=AsyncMock(return_value=InboundReply("OK", 0.1, 100.0)))
+    result = asyncio.run(_one_attempt(
+        case, repeat=1, client=client, bot="fixture",
+        trace_source=SqliteTraceSource(db, chat_ref="chat-a", window_s=10),
+        traces_path=db, trace_wait_s=0, secrets=(), sleep=asyncio.sleep,
+    ))
+    assert not result.ok and any("unverified" in reason for reason in result.failures)
+    assert result.trace_id is result.model is result.model_time_s is result.first_token_s is None
+    # Use a fresh lookup so attempt bookkeeping cannot mask an out-of-scope selection.
+    source = SqliteTraceSource(db, chat_ref="chat-a", window_s=10)
+    candidate = source.find_trace("", 100.0, voice_turn=True)
+    assert candidate is not None and candidate["trace_id"] == selected * 32
+    assert SqliteTraceSource(db).find_trace("", 100.0, voice_turn=True) is None
+
+
+def test_hea399_voice_trace_with_transcript_preserves_exact_match(tmp_path: Path) -> None:
+    db = _trace_db(tmp_path, [("a" * 32, 101.0, "chat-a", "Blue notebook")], source="hearth-nb")
+    source = SqliteTraceSource(db, chat_ref="chat-a", window_s=10)
+    assert source.find_trace("", 102.0, voice_turn=True) is None
+    diagnostic = source.find_trace("", 100.0, voice_turn=True)
+    assert diagnostic is not None
+    trace = source.find_trace("blue notebook", 100.0, voice_turn=True)
+    case = RoundtripCase("exact", "blue notebook", "^OK$", 5.0, require_trace=True)
+    assert trace is not None and not grade_attempt(case, "OK", 0.1, trace)
