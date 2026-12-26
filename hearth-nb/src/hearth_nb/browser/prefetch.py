@@ -1,10 +1,10 @@
-"""Open one user-named page before the browser turn reaches the model."""
+"""Recognize direct browser requests for prefetch and model tool guidance."""
 
 from __future__ import annotations
 
 import re
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -86,6 +86,58 @@ def _requested_url(text: str) -> str | None:
                 return target
         except ValueError:
             return None
+    return None
+
+
+@dataclass(frozen=True)
+class BrowserModelEntry:
+    hint: str
+    saved_detail_draft: bool = False
+
+
+def browser_model_entry(ctx: TurnContext) -> BrowserModelEntry | None:
+    """Guide the local model into a direct page read or an authorized saved-detail draft."""
+    from hearth_nb.explicit_web_search import web_lookup_restricted
+    from hearth_nb.flags import flag_env_value
+    from hearth_nb.ollama_defaults import QWEN4_BASE_MODEL, base_model_from_hearth_variant
+    from hearth_nb.secret_redaction import redact_credentials
+    from hearth_nb.send_turn import in_media_caption_turn
+
+    scope = browser_host_scope()
+    if (
+        not flag_env_value("HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED")
+        or base_model_from_hearth_variant(ctx.settings.ollama_model) != QWEN4_BASE_MODEL
+        or scope is None or scope.page_acquisitions or "browser_open" not in ctx.registry.tool_names
+        or ctx.doc_view is not None or ctx.file_context or ctx.reply_target_text is not None
+        or ctx.user_message_for_model != ctx.user_text or in_media_caption_turn()
+        or web_lookup_restricted(ctx.user_text)
+        or redact_credentials(ctx.user_text) != ctx.user_text
+    ):
+        return None
+
+    command = " ".join(ctx.user_text.split())
+    if command.count("://") != 1:
+        return None
+    read_tail = " and read the page"
+    read_command = command.rstrip(".!?")
+    if read_command.casefold().endswith(read_tail):
+        read_command = read_command[:-len(read_tail)]
+
+    hint = (
+        "Call browser_open now with the exact URL in the user's request. Wait for its result "
+        "before answering. The browser tool checks URL access and detects sign-in walls. "
+        "If it reports a sign-in handoff, stop and relay it. Leave credentials to the user on the website."
+    )
+    if _requested_url(read_command):
+        return BrowserModelEntry(hint)
+    target = _requested_url(command.partition(". ")[0])
+    if target and "browser_fill" in ctx.registry.tool_names and scope.has_saved_detail_draft(target):
+        return BrowserModelEntry(
+            f"{hint} After a successful open, call browser_fill for each requested field using "
+            "its #ID and value saved:KEY, where KEY is the exact saved detail the user named. "
+            "The tool resolves the value locally. Report the fields filled and leave submission to the user.",
+            saved_detail_draft=True,
+        )
     return None
 
 

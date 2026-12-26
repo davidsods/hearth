@@ -1,0 +1,19 @@
+# Native recovery and persistence are checked by the Swift workspace host.
+# The hermetic nb case checks the synthetic reply only.
+name: hea550-mac-chat-recovery
+cases:
+  - name: hea550-retry-original-unsent-draft
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-550
+      flag: hearth.macWorkspace.enabled
+      other_chat: "Synthetic second chat"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"

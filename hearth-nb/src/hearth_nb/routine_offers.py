@@ -129,7 +129,11 @@ def eligible(ctx: Any) -> bool:
 
 
 async def offer(ctx: Any, reply: str) -> str:
-    """Add at most one sentence to the reply of an ``eligible`` turn. Never breaks the reply."""
+    """Add at most one sentence to the reply of an ``eligible`` turn. Never breaks the reply.
+
+    A reply that ends in a question gets no second one. The exception is a request to keep watch that looked nothing up:
+    the model asks for details or says it can't, so the watch offer takes that reply's place (HEA-529).
+    """
     text = " ".join((ctx.user_text or "").split())
     if _OFF.fullmatch(text) or _ON.fullmatch(text) or _said(text) in _YES | _NO:
         return reply
@@ -148,7 +152,8 @@ async def _offer(ctx: Any, text: str, reply: str) -> str:
         return reply
     earlier = store.remember(chat, text, now.timestamp())
     today = now.date().isoformat()
-    if reply.rstrip().endswith("?") or _quiet(ctx, now) or store.rows("SELECT 1 FROM offers_made WHERE chat_id=? AND day=?", (chat, today)):
+    asks = reply.rstrip().endswith("?")
+    if (asks and not (_LATER.search(text) and _used_no_tools(ctx))) or _quiet(ctx, now) or store.rows("SELECT 1 FROM offers_made WHERE chat_id=? AND day=?", (chat, today)):
         return reply
     can_schedule = st.scheduled_tasks_enabled() and st.runner_ready()
     words = _words(text)
@@ -158,7 +163,7 @@ async def _offer(ctx: Any, text: str, reply: str) -> str:
         return reply
     made = [r["text"] for r in store.rows("SELECT text FROM offers_made WHERE chat_id=? ORDER BY day DESC LIMIT 20", (chat,))]
     found = await _judge(ctx, text, alike, made + _existing(ctx, chat))
-    if found is None or found.sensitive or found.already_offered:
+    if found is None or found.sensitive or found.already_offered or (asks and found.kind != "keep_watch"):
         return reply
     if found.kind == "question":
         times = [now] + [datetime.fromtimestamp(alike[n - 1][1], now.tzinfo) for n in set(found.same_as) if n <= len(alike)]
@@ -185,7 +190,12 @@ async def _offer(ctx: Any, text: str, reply: str) -> str:
     if len(_pending) >= 64:
         _pending.pop(next(iter(_pending)))
     _pending[_key(ctx)] = waiting
-    return f"{reply}\n\n{sentence}"
+    return sentence if asks else f"{reply}\n\n{sentence}"
+
+
+def _used_no_tools(ctx: Any) -> bool:
+    """False when it isn't known, so an answer that found something is never replaced."""
+    return ctx.traced is not None and not ctx.traced.tools_invoked
 
 
 def _quiet(ctx: Any, now: datetime) -> bool:

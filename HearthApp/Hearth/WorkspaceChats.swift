@@ -3,12 +3,19 @@ import Observation
 
 @MainActor @Observable
 final class WorkspaceChats {
+    enum SendIssue: String {
+        case localCheck = "Message not sent. Hearth couldn’t confirm your chat would stay on this Mac. Check that Ollama is running with cloud features off, then try again."
+        case unsent = "Your earlier message wasn’t sent. Send it when you’re ready."
+        case unfinished = "Hearth couldn’t finish this turn. Try again."
+    }
+
     struct Chat: Identifiable {
         let id: URL
         var messages: [FirstLocalChatMessage] = []
         var draft = ""
         var sending = false
         var error: String?
+        var sendIssue: SendIssue?
         var readable = true
 
         var title: String {
@@ -106,14 +113,18 @@ final class WorkspaceChats {
                 await refreshChecks()
             } else {
                 result = try await reply(chats[index].messages + [.init(role: "user", content: content)])
+                // A local reply supersedes setup advice, never another chat’s pending draft.
+                for other in chats.indices where other != index && chats[other].sendIssue == .localCheck {
+                    chats[other].sendIssue = .unsent
+                }
             }
             chats[index].messages = try await FirstLocalChatHistory.save(
                 user: content, reply: result, to: id, root: guardRoot, python: python)
+            chats[index].sendIssue = nil
             chats[index].draft = ""
             await ConnectionScopes.notify(in: support)
         } catch {
-            chats[index].error = (error as? OllamaService.UnverifiedRuntime)?.errorDescription
-                ?? "Hearth couldn’t finish this turn. Try again."
+            chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
     }
 
