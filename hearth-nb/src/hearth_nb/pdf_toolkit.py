@@ -127,18 +127,22 @@ async def handle_turn(ctx: TurnContext) -> str | None:
     if operation is None:
         return None
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_plan, ctx, text, operation), _TIMEOUT_S)
+        plan = await asyncio.wait_for(asyncio.to_thread(_plan, ctx, text, operation), _TIMEOUT_S)
     except PdfToolError as exc:
         return str(exc)
     except TimeoutError:
         return "That took too long, so I stopped. Nothing was saved."
     except OSError:
         return "I couldn't open that file."
+    # Asked for here, not in the thread: a plan that finishes after the time limit must not leave an approval waiting.
+    return plan if isinstance(plan, str) else _propose(ctx, plan)
 
 
-def _plan(ctx: TurnContext, text: str, operation: str) -> str:
+def _plan(ctx: TurnContext, text: str, operation: str) -> str | dict[str, Any]:
+    """An answer, or what to ask approval for."""
     text, wanted = _output_name(text, operation)
     named = list(dict.fromkeys(_named_files(text, _FILE, _QUOTED_FILE)))
+    named.sort(key=lambda name: at.start() if (at := re.search(rf"(?<!\w){re.escape(name)}", text, re.I)) else len(text))
     if not named:
         raise PdfToolError("Which PDF? Give me the file name. It has to be in a folder you've allowed me to read.")
     if len(named) > MAX_FILES:
@@ -182,7 +186,7 @@ def _plan(ctx: TurnContext, text: str, operation: str) -> str:
                 payload["found"].append("That is every one in the file, not only one person's.")
         else:
             payload["outputs"] = _page_outputs(rest, operation, stem, infos[0].pages, wanted)
-    return _propose(ctx, payload)
+    return payload
 
 
 def _output_name(text: str, operation: str) -> tuple[str, str]:

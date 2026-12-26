@@ -79,6 +79,7 @@ def test_merge_waits_for_yes(local, answer):
 
 @pytest.mark.parametrize(("text", "order"), [
     ("combine lease.pdf, rules.pdf and Sample Tax 2025.pdf into Move In.pdf", ["lease.pdf", "rules.pdf", "Sample Tax 2025.pdf"]),
+    ("merge rules.pdf and \"Sample Tax 2025.pdf\"", ["rules.pdf", "Sample Tax 2025.pdf"]),
     ("append rules.pdf to lease.pdf", ["lease.pdf", "rules.pdf"]),
     ("add rules.pdf to the front of lease.pdf", None),
     ("put \"Sample Tax 2025.pdf\" and rules.pdf together", ["Sample Tax 2025.pdf", "rules.pdf"]),
@@ -201,6 +202,23 @@ def test_a_folder_no_longer_allowed_is_not_read(local, monkeypatch):
     reply = _say(local, "merge lease.pdf and rules.pdf")
     monkeypatch.setattr(pdf_toolkit, "_roots", lambda: [])
     assert "outside" in _confirm(local, reply) and not _made(local)
+
+
+def test_a_plan_that_finishes_late_leaves_no_approval(local, monkeypatch):
+    import time
+
+    plan, done = pdf_toolkit._plan, []
+
+    def slow(*args):
+        time.sleep(0.3)
+        done.append(plan(*args))
+        return done[0]
+
+    monkeypatch.setattr(pdf_toolkit, "_plan", slow)
+    monkeypatch.setattr(pdf_toolkit, "_TIMEOUT_S", 0.05)
+    assert "took too long" in _say(local, "merge lease.pdf and rules.pdf")
+    time.sleep(0.6)
+    assert done and local.gate.get_pending(_CHAT) is None
 
 
 def test_never_replaces_a_file(tmp_path):
