@@ -63,7 +63,7 @@ cases:
           - {say: "total Amount in {outside}", reply: ["outside the folders you allowed"]}
           - {say: "total Amount in private.csv", reply: ["couldn't find a file called private.csv"]}
           - {say: "total Amount in messy.csv", plans: [{column: Amount}], reply: ["Total Amount: 11", "Row 3", "Row 4", "Row 6 already held a total"], never: ["1000"]}
-          - {say: "total Tax in messy.csv", plans: [{column: Tax}, {column: Tax}], reply: ["There is no Tax column", "Item, Amount"]}
+          - {say: "total Tax in messy.csv", plans: [{column: Tax}, {column: Tax}], reply: ["There is no Tax column", "Amount"]}
     evaluators: *hello
   - name: hea531-export-waits-for-yes
     inputs: {prompt: "Hello"}

@@ -110,6 +110,28 @@ def test_plain_wording_decides_whatever_the_model_planned(local, question, plan,
     assert all(phrase in reply for phrase in expected), reply
 
 
+def test_a_dropped_limit_or_swapped_column_is_never_silent(local):
+    count = {"calculate": "count"}
+    assert "Amount is above 10: 1" in _say(local, "how many rows in spending.csv are over $10?", count)
+    assert "There is no Tax column, so I used Amount." in _say(local, "total Tax in spending.csv", _TOTAL)
+    assert "There is no" not in _say(local, "total Amount in spending.csv", _TOTAL)
+    (local.folder / "orders.csv").write_text("Units,Revenue\n1,50\n20,5\n")
+    assert "Units is above 10: 5" in _say(local, "total Revenue for more than 10 units in orders.csv", {"column": "Revenue"})
+    assert "Which column should be above 10" in _say(local, "how many rows over 10 in orders.csv", count, count)
+
+
+def test_groups_nobody_asked_for_are_dropped(local):
+    assert "Total Amount: 12.80" in _say(local, "total Amount in spending.csv", _BY_CATEGORY)
+    _say(local, "total Amount by Category in spending.csv", _BY_CATEGORY)
+    by_month = {"column": "Amount", "group_by": "Date", "group_as": "month"}
+    assert "Total Amount by Category, where Date is in Jan" in _say(local, "what about just January?", by_month)
+
+
+def test_a_follow_up_that_names_a_column_or_value_is_about_the_file(local):
+    _say(local, "total Amount in spending.csv", _TOTAL)
+    assert "Fun: 12.50" in _say(local, "break it down by category", {**_BY_CATEGORY, "about_the_file": False})
+
+
 def test_a_garbled_number_is_replaced_by_the_only_one_given(local):
     over = {"calculate": "count", "conditions": [{"column": "Amount", "test": "above", "value": "},"}]}
     assert "Amount is above 10: 1" in _say(local, "how many rows in spending.csv are over $10?", over)
@@ -146,8 +168,8 @@ def test_limits_the_user_did_not_give_are_not_used(local):
 
 
 def test_a_limit_the_plan_dropped_is_not_ignored(local):
-    fun = {**_TOTAL, "conditions": [{"column": "Category", "test": "is", "value": "fun"}]}
-    assert "Total Amount, where Category is fun: 12.50" in _say(local, "total Amount for fun in spending.csv", _TOTAL, fun)
+    assert "Total Amount, where Category is fun: 12.50" in _say(local, "total Amount for fun in spending.csv", _TOTAL)
+    assert "Should I only include rows where Category is fun?" in _say(local, "total Amount without fun in spending.csv", _TOTAL, _TOTAL)
     assert "where Date is in Feb: 12.50" in _say(local, "total Amount for February in spending.csv", _TOTAL)
     reply = _say(local, "total Amount since February in spending.csv", _TOTAL, _TOTAL)
     assert "wasn't sure how to use" in reply and "12.80" not in reply
@@ -178,7 +200,7 @@ def test_two_files(local):
 @pytest.mark.parametrize("answer", ["yes", "no"])
 def test_export_is_written_only_after_yes(local, answer):
     _say(local, "total Amount by Category in spending.csv", _BY_CATEGORY)
-    reply = _say(local, "export that as a CSV")
+    reply = _say(local, "make a CSV of that" if answer == "yes" else "export that as a CSV")
     assert "Save spending-summary.csv" in reply and "2 rows with the columns Category, Total Amount" in reply and not _exports(local)
     done = _confirm(local, reply, answer)
     if answer == "no":
@@ -232,7 +254,8 @@ def test_sent_spreadsheet_and_other_chats(local):
     assert not sheet_analysis.should_run(ctx)
     ctx.user_id = _USER
     assert sheet_analysis.should_run(ctx)
-    for text in ("total Cost\nand more", "remind me to call mom", "add milk to my grocery list"):
+    for text in ("total Cost\nand more", "remind me to call mom", "add milk to my grocery list", "remind me to total spending.csv on Friday",
+                 "email spending.csv to Dana and count the rows", "create a spreadsheet budget.csv with a total for each month"):
         ctx.user_text = text
         assert not sheet_analysis.should_run(ctx), text
 

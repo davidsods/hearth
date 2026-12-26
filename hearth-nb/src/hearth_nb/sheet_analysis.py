@@ -33,6 +33,7 @@ from hearth_nb.documents.sheets import TableData, _count_term_pattern, is_tabula
 from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+from hearth_nb.spreadsheet_make_turn import _CREATE
 from hearth_nb.tools import file_search
 
 if TYPE_CHECKING:
@@ -68,6 +69,16 @@ _WHICH_MOST = re.compile(r"\b(?:which|what|who)\b.*\b(?:highest|most|biggest|lar
 _ONE_ROW = re.compile(r"\b(?:single|one|individual)\b", re.I)
 _TOP = re.compile(r"\b(?:top|(?:biggest|largest|highest))\s+(\d{1,3})\b|\b(\d{1,3})\s+(?:biggest|largest|highest)\b", re.I)
 _PERIOD_GROUP = re.compile(r"\b(?:by|per|each|every)\s+(month|year)\b|\b(month|year)(?:ly|\s+(?:to|by|over)\s+(?:month|year))\b", re.I)
+_GROUPING = re.compile(r"\b(?:by|per|each|every|which|who|break|broken|breakdown|split|group\w*|top|most|least|highest|lowest|biggest|largest|smallest)\b", re.I)
+_OVER_TIME = re.compile(r"\b(?:month\w*|year\w*|annual\w*|chang\w+|trend\w*|over\s+time)\b", re.I)
+_OTHER_TASK = re.compile(r"(?:(?:please|can\s+you|could\s+you)\s+)*(?:remind|e-?mail|mail|text|message|schedule|book|every\s+\w+|each\s+\w+)\b", re.I)
+_NEGATED = re.compile(r"\b(?:not|no|except|excluding|without|besides|other\s+than|apart\s+from|leave\s+out|ignor\w+)\b|n['’]t\b", re.I)
+_LIMIT = re.compile(
+    r"\b(?:(?P<above>over|above|more\s+than|greater\s+than|bigger\s+than|higher\s+than)|(?P<below>under|below|less\s+than|fewer\s+than|lower\s+than)"
+    r"|(?P<at_least>at\s+least)|(?P<at_most>at\s+most|up\s+to))\s+(?P<number>[$€£¥₹]?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|thousand|million)\b)?)(?![\d.,]*\d)(?:\s+(?P<unit>[a-z]+))?", re.I)
+_ASKED_FOR = re.compile(r"\b(?:totals?|sum|average|avg|mean)\s+(?:(?:of|the|all|my|our)\s+)*([a-z][\w-]*)", re.I)
+_NOT_A_COLUMN = frozenset("""for in by of the from per each every all and or to is are was were on with without excluding except between since this that it
+    rows row file sheet number numbers amount value values column columns change changed changes across over under above below when where only just""".split())
 _SMALL_WORDS = {"the", "and", "for", "all", "any", "are", "how", "was", "not", "yes", "what", "file"}
 _MONTH_NAMES = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 
@@ -173,6 +184,10 @@ def should_run(ctx: TurnContext) -> bool:
     text = ctx.user_text.strip()
     if len(text) > 600 or "\n" in text or "://" in text:
         return False
+    last = _session(_key(ctx))
+    of_that = bool(last and last.result and re.search(r"\b(?:that|this|it|those|these)\b", text, re.I))
+    if _OTHER_TASK.match(text) or (_CREATE.match(text) and not of_that):
+        return False
     work = bool(_WORK.search(text) or _COMPARE.search(text))
     if _FILE.search(text):
         return work
@@ -238,8 +253,13 @@ def _render(result: Answer) -> str:
 
 
 async def _load(ctx: TurnContext, text: str, session: _Session | None) -> tuple[tuple[_Source, ...], list[list[SheetTable]]] | None:
-    stored = _stored(ctx)
     mentioned = await asyncio.to_thread(_named_files, text)
+    try:
+        stored = _stored(ctx)
+    except SheetError:
+        if not mentioned:
+            raise
+        stored = None  # the question is about another file
     if len(mentioned) > 2:
         raise SheetError("I can compare two files at a time. Which two do you mean?")
     if mentioned:
@@ -364,7 +384,7 @@ async def _calculate(
         plan = await _ask_model(settings, question, last, tables, problem)
         if plan is None:
             raise SheetError("I couldn't work out that question. Try naming the column, like “total Amount by Category”.")
-        if not (plan.about_the_file or about_the_file or (last and _names_a_value(plan, question, tables[-1]))):
+        if not (plan.about_the_file or about_the_file or (last and _names_something(plan, question, tables[-1]))):
             return None
         plan = _settle(plan, question, last.plan if last else None, tables[-1])
         try:
@@ -372,16 +392,33 @@ async def _calculate(
             answers = []
             for table in tables:
                 answers.append(await asyncio.to_thread(sheet_math.answer, table, _same_columns(query, tables[-1], table)))
-            return (answers[0] if len(answers) == 1 else _side_by_side(answers, tables, query)), plan
+            result = answers[0] if len(answers) == 1 else _side_by_side(answers, tables, query)
+            if note := _another_column(question, tables[-1], query):
+                result.notes.insert(0, note)
+            return result, plan
         except SheetError as exc:
             problem = str(exc)
     raise SheetError(problem)
 
 
-def _names_a_value(plan: _Plan, question: str, table: SheetTable) -> bool:
-    """ "And for Dana?" is about the file when Dana is in it."""
+def _names_something(plan: _Plan, question: str, table: SheetTable) -> bool:
+    """ "And for Dana?" is about the file when Dana is in it, and so is "by category" when there is a Category column."""
+    said = question.casefold()
     cells = {cell.casefold() for row in table.rows for cell in row}
-    return any(c.value.casefold() in cells and c.value.casefold() in question.casefold() for c in plan.conditions if c.value.strip())
+    return any(re.search(rf"(?<!\w){re.escape(h.casefold())}(?!\w)", said) for h in table.headers) or any(
+        c.value.casefold() in cells and c.value.casefold() in said for c in plan.conditions if c.value.strip())
+
+
+def _written_limits(question: str, table: SheetTable) -> list[_Condition]:
+    """Limits such as "over $25", on the column named after the number or the only number column."""
+    numeric = [i for i in range(len(table.headers)) if sheet_math.column_kind(table, i) == "number"]
+    found = []
+    for match in _LIMIT.finditer(question):
+        unit = (match["unit"] or "").casefold().rstrip("s")
+        named = [i for i in numeric if unit and table.headers[i].casefold().rstrip("s") == unit] or numeric
+        test = next(name for name in ("above", "below", "at_least", "at_most") if match[name])
+        found.append(_Condition(column=table.headers[named[0]] if len(named) == 1 else "", test=test, value=str(max(_amounts(match["number"])))))
+    return found
 
 
 def _written_period(question: str) -> str:
@@ -402,6 +439,11 @@ def _settle(plan: _Plan, question: str, last: _Plan | None, table: SheetTable) -
     """What the user's own words already decide, whatever the model planned."""
     kinds = {header: sheet_math.column_kind(table, i) for i, header in enumerate(table.headers)}
     changes: dict[str, Any] = {}
+    if plan.group_by.strip():
+        by_date = plan.group_as != "value"
+        asked = _OVER_TIME if by_date else _GROUPING
+        if not asked.search(_SHORT_FOLLOW_UP.sub("", question)):
+            plan = plan.model_copy(update={"group_by": "", "group_as": "value", "change_between_periods": False})  # nobody asked for groups
 
     def named(before: str) -> str:
         """The column named right after these words, such as "per" in "average Revenue per Rep"."""
@@ -420,6 +462,15 @@ def _settle(plan: _Plan, question: str, last: _Plan | None, table: SheetTable) -
     conditions = changes.get("conditions", plan.conditions)
     if len(dates) == 1 and not any(c.test == "in_period" for c in conditions) and (written := _written_period(question)):
         changes["conditions"] = [*conditions, _Condition(column=dates[0], test="in_period", value=written)]
+    conditions = changes.get("conditions", plan.conditions)
+    planned = {parse_number(c.value) for c in conditions}
+    if missed := [limit for limit in _written_limits(question, table) if limit.column and parse_number(limit.value) not in planned]:
+        changes["conditions"] = [*conditions, *missed]
+    conditions = changes.get("conditions", plan.conditions)
+    used = " ".join([*(c.value for c in conditions), *table.headers]).casefold()
+    unused = _unused_values(question, table, used, changes.get("group_by", plan.group_by))
+    if len(unused) == 1 and not _NEGATED.search(question):
+        changes["conditions"] = [*conditions, _Condition(column=unused[0][0], test="is", value=unused[0][1])]
     if period := _PERIOD_GROUP.search(question):
         if len(dates) == 1:
             changes |= {"group_by": dates[0], "group_as": (period[1] or period[2]).lower()}
@@ -520,6 +571,17 @@ def _check(plan: _Plan, question: str, earlier: str, table: SheetTable) -> Query
     return query
 
 
+def _another_column(question: str, table: SheetTable, query: Query) -> str:
+    """Says so when "total Tax" was answered from Amount."""
+    if query.column is None or (match := _ASKED_FOR.search(question)) is None:
+        return ""
+    word = match[1].casefold()
+    known = {part for text in (*table.headers, *(v for f in query.filters for v in f.values)) for part in re.findall(r"\w+", text.casefold())}
+    if word in _NOT_A_COLUMN or word.rstrip("s") in {k.rstrip("s") for k in known}:
+        return ""
+    return f"There is no {match[1]} column, so I used {table.headers[query.column]}."
+
+
 def _check_condition(condition: _Condition, question: str, said: str, table: SheetTable) -> Filter:
     column, value = _column(condition.column, table), condition.value.strip()
     if condition.test in ("above", "below", "at_least", "at_most"):
@@ -580,13 +642,24 @@ def _check_nothing_missed(question: str, table: SheetTable, query: Query) -> Non
         for word in [m[1] for m in _MONTH_WORD.finditer(question)] + _YEAR.findall(question):
             if word.casefold() not in used:
                 raise SheetError(f"I wasn't sure how to use \"{word}\". Which dates should I include?")
-    low = question.casefold()
+    limits = {parse_number(v) for f in query.filters for v in f.values}
+    for limit in _written_limits(question, table):
+        if parse_number(limit.value) not in limits:
+            raise SheetError(f"Which column should be {limit.test.replace('_', ' ')} {limit.value}? {table.label} has: {names(table.headers, 20)}.")
+    for header, value in _unused_values(question, table, used, table.headers[query.group] if query.group is not None else ""):
+        raise SheetError(f"I wasn't sure how to use \"{value}\". Should I only include rows where {header} is {value}?")
+
+
+def _unused_values(question: str, table: SheetTable, used: str, group: str) -> list[tuple[str, str]]:
+    """Values from text columns that the user named and the plan doesn't use."""
+    low, found = question.casefold(), []
     for i, header in enumerate(table.headers):
-        if i == query.group or sheet_math.column_kind(table, i) != "text":
+        if header == group or sheet_math.column_kind(table, i) != "text":
             continue
         for value in {row[i].casefold() for row in table.rows if len(row[i]) > 2} - _SMALL_WORDS:
             if value in low and value not in used and re.search(rf"(?<!\w){re.escape(value)}(?!\w)", low) and not _WORK.fullmatch(value):
-                raise SheetError(f"I wasn't sure how to use \"{value}\". Should I only include rows where {header} is {value}?")
+                found.append((header, value))
+    return found
 
 
 def _same_columns(query: Query, planned: SheetTable, table: SheetTable) -> Query:
