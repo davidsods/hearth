@@ -3,6 +3,23 @@ import UserNotifications
 
 @MainActor
 final class HearthAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    var presentQuitAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard MacWorkspace.enabled, HearthServices.chats.chats.contains(where: { !$0.draft.isEmpty }) else {
+            return .terminateNow
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Discard chat drafts and quit?"
+        alert.informativeText = "Drafts in all chats will be lost when you quit. Return to your chats to keep editing."
+        alert.addButton(withTitle: "Return to Drafts").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Discard and Quit").hasDestructiveAction = true
+        if presentQuitAlert(alert) == .alertSecondButtonReturn { return .terminateNow }
+        NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
+        return .terminateCancel
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let onboardingIncomplete = !UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         Self.applyActivationPolicy(onboardingIncomplete: onboardingIncomplete)
