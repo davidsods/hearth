@@ -29,15 +29,22 @@ struct StopReplyChecks {
     static func verify() async throws {
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        try await verifyStop(fixture, root: root, lateFailure: false)
+        try await verifyStop(fixture, root: root, lateFailure: true)
+        try await verifyHelperFallback(fixture, root: root)
+    }
+
+    static func verifyStop(_ fixture: Fixture, root: URL, lateFailure: Bool) async throws {
+        enum ReplyFailure: Error { case unavailable }
         let support = root.appendingPathComponent(UUID().uuidString)
         var turns: [String] = []
-        var pending: [String: CheckedContinuation<Void, Never>] = [:]
+        var pending: [String: CheckedContinuation<Void, Error>] = [:]
         let cancelled = DispatchSemaphore(value: 0)
         let store = WorkspaceChats(support: support, reply: { messages in
             let text = messages.last!.content
             turns.append(text)
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { pending[text] = $0 }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { pending[text] = $0 }
             } onCancel: { cancelled.signal() }
             return .init(role: "assistant", content: fixture.reply)
         }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
@@ -119,10 +126,13 @@ struct StopReplyChecks {
         precondition(pending[corrected] != nil)
         store.stopText(in: first, task: stopped)
         precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
-        pending.removeValue(forKey: fixture.prompt)!.resume()
-        try await settle()
-        precondition(store.chats[0].sending && store.chats[0].messages.isEmpty && store.chats[0].sendIssue == nil)
-        precondition(store.chats[0].draft == corrected && button().isEnabled)
+        let retry = store.chats[0].pendingText!
+        if !lateFailure {
+            pending.removeValue(forKey: fixture.prompt)!.resume()
+            try await settle()
+            precondition(store.chats[0].sending && store.chats[0].messages.isEmpty && store.chats[0].sendIssue == nil)
+            precondition(store.chats[0].draft == corrected && button().isEnabled)
+        }
         let third = store.create()!
         try await select(third)
         let otherEditor = focus()
@@ -131,6 +141,20 @@ struct StopReplyChecks {
         _ = window.performKeyEquivalent(with: key)
         try await settle()
         precondition(cancelled.wait(timeout: .now()) == .timedOut)
+        if lateFailure {
+            pending.removeValue(forKey: fixture.prompt)!.resume(throwing: ReplyFailure.unavailable)
+            guard case .failure(let error) = await stopped.result, error is ReplyFailure else {
+                fatalError("Expected an ordinary late reply failure")
+            }
+            try await settle()
+            let current = store.chats[0]
+            precondition(current.sending && current.pendingText == retry && current.draft == corrected)
+            precondition(current.messages.isEmpty && current.sendIssue == nil && current.error == nil)
+            let history = try FirstLocalChatHistory.read(from: first)
+            precondition(history.isEmpty)
+            precondition(store.chats[2].draft == "Keep this draft" && window.firstResponder === otherEditor)
+            precondition(otherEditor.string == "Keep this draft")
+        }
         pending.removeValue(forKey: fixture.other)!.resume()
         pending.removeValue(forKey: corrected)!.resume()
         for _ in 0..<30 {
@@ -141,9 +165,14 @@ struct StopReplyChecks {
         precondition(turns == [fixture.prompt, fixture.other, corrected])
         for (chat, text) in zip(store.chats, [corrected, fixture.other]) {
             let history = try FirstLocalChatHistory.read(from: chat.id)
+            precondition(!chat.sending && chat.pendingText == nil && chat.sendIssue == nil && chat.error == nil)
+            precondition(history.map(\.role) == ["user", "assistant"])
             precondition(history.map(\.content) == [text, fixture.reply])
             precondition(chat.messages.map(\.content) == [text, fixture.reply] && chat.draft.isEmpty)
         }
+    }
+
+    static func verifyHelperFallback(_ fixture: Fixture, root: URL) async throws {
         // Even if the helper falls through to a text response, checks-enabled turns stay outside Stop.
         for disableDuringHelper in [false, true] {
             var enabled = true
