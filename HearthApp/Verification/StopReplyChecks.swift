@@ -145,20 +145,37 @@ struct StopReplyChecks {
             precondition(chat.messages.map(\.content) == [text, fixture.reply] && chat.draft.isEmpty)
         }
         // Even if the helper falls through to a text response, checks-enabled turns stay outside Stop.
-        var release: CheckedContinuation<Void, Never>?
-        let checks = WorkspaceChats(support: root.appendingPathComponent(UUID().uuidString),
-            reply: { _ in
-                await withCheckedContinuation { release = $0 }
-                return .init(role: "assistant", content: fixture.reply)
-            }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
-            runtime: .init(enabled: { true }, running: { false }, run: { _ in "" }))
-        let id = checks.create()!
-        checks.setDraft(fixture.other, in: id)
-        let send = Task { await checks.send(in: id) }
-        for _ in 0..<10 where release == nil { try await settle() }
-        precondition(checks.chats[0].sending && checks.chats[0].pendingText == nil)
-        release!.resume()
-        _ = await send.value
-        precondition(checks.chats[0].messages.count == 2)
+        for disableDuringHelper in [false, true] {
+            var enabled = true
+            var helper: CheckedContinuation<String, Never>?
+            var release: CheckedContinuation<Void, Never>?
+            let checks = WorkspaceChats(support: root.appendingPathComponent(UUID().uuidString),
+                reply: { _ in
+                    await withCheckedContinuation { release = $0 }
+                    return .init(role: "assistant", content: fixture.reply)
+                }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
+                runtime: .init(enabled: { enabled }, running: { false }, run: { _ in
+                    await withCheckedContinuation { helper = $0 }
+                }))
+            let id = checks.create()!
+            checks.setDraft(fixture.other, in: id)
+            let send = Task { await checks.send(in: id) }
+            while helper == nil { await Task.yield() }
+            precondition(checks.checksEnabled && checks.chats[0].pendingText == nil)
+            if disableDuringHelper {
+                enabled = false
+                let watcher = Task { await checks.watchChecks() }
+                while checks.checksEnabled { await Task.yield() }
+                watcher.cancel()
+                await watcher.value
+            }
+            helper!.resume(returning: "")
+            while release == nil { await Task.yield() }
+            precondition(checks.chats[0].sending && checks.chats[0].pendingText == nil,
+                         "A turn that attempted the helper exposed Stop during fallback")
+            release!.resume()
+            _ = await send.value
+            precondition(checks.chats[0].messages.count == 2)
+        }
     }
 }
