@@ -407,7 +407,7 @@ def _fits(text: str, source: str, own: str, cited: str, nearby: str, everything:
         return False
     if _REFUSED.search(text) and not _NEGATIVE.search(cited) or _NEGATIVE.search(own) and not _NEGATIVE.search(text) and len(own) < 160:
         return False
-    names = re.findall(r"(?<=[^.!?:]\s)[A-Z][\w'’-]+", text) + re.findall(r"^([A-Z][\w'’-]+)\s+(?:will|to|should|\w+s)\b", text)
+    names = re.findall(r"(?<=[^.!?:]\s)[A-Z][\w'’-]+", text) + re.findall(r"^([A-Z][\w'’-]+)\s+(?:will|to|should|can|must|is|has|does)\b", text)
     return all(_flat(name) in everything or re.sub(r"['’]s$", "", _flat(name)) in everything for name in names)
 
 
@@ -428,7 +428,7 @@ def _check(lines: list[str], found: list[_Found]) -> Meeting:
     transcript = sum(map(bool, speakers)) >= max(3, len(lines) / 2)
     everything = {word for line in lines for word in re.findall(r"[\w'’-]+", _flat(line))} | {w for line in lines for w in re.findall(r"[^\W_]+", _flat(line))}
 
-    def grounded(point: _Point, *, decision: bool = False) -> tuple[str, list[int], int] | None:
+    def grounded(point: _Point, *, question: bool = False) -> tuple[str, list[int], int] | None:
         at = _place(point, lines, transcript)
         if not at or not point.text.strip():
             return None
@@ -440,14 +440,14 @@ def _check(lines: list[str], found: list[_Found]) -> Meeting:
         own = max(re.split(r"[,;.!?]\s+", _plain(lines[best])), key=lambda clause: _share(point.text, set(_words(clause))))
         if _fits(point.text, source, own, "\n".join(lines[n] for n in cited), nearby, everything):
             return _tidy(point.text), at, best
-        if decision and lines[best].rstrip().endswith("?"):
-            return None  # a question on its own would not say what was decided
+        if not question and lines[best].rstrip().endswith("?") and not re.search(r"\b(?:can|could|will|would)\s+you\b", lines[best], re.I):
+            return None  # a question on its own doesn't say what was decided or has to be done
         return (_tidy(_plain(lines[best])), at, best) if _share(point.text, set(_words(lines[best]))) >= 0.3 else None
 
     decisions, questions, actions = [], [], []
     for part in found:
-        decisions += [made[0] for point in part.decisions if (made := grounded(point, decision=True))]
-        questions += [made[0] for point in part.open_questions if (made := grounded(point))]
+        decisions += [made[0] for point in part.decisions if (made := grounded(point))]
+        questions += [made[0] for point in part.open_questions if (made := grounded(point, question=True))]
         for task in part.action_items:
             if made := grounded(task):
                 text, at, best = made

@@ -328,7 +328,7 @@ def test_a_no_in_the_next_line_does_not_change_the_wording():
 @pytest.mark.parametrize("text, line, shown", [
     ("Move the launch to the 28th", "Let's move the launch to the 21st", "Let's move the launch to the 21st"),
     ("Hire a photographer", "Agreed not to hire a photographer", "Agreed not to hire a photographer"),
-    ("Kim hires a photographer for launch", "Agreed to hire a photographer for launch", "Agreed to hire a photographer for launch"),
+    ("Kim will hire a photographer for launch", "Agreed to hire a photographer for launch", "Agreed to hire a photographer for launch"),
 ])
 def test_changed_meaning_falls_back_to_the_notes(text, line, shown):
     assert _check(f"{line}\nThe weather was nice\nLunch was late", _found(decisions=[_point(text, 1)])).decisions == (shown,)
@@ -339,6 +339,12 @@ def test_a_turned_down_idea_is_not_shown_as_a_question():
     assert _check(text, _found(decisions=[_point("Do not hire a photographer", 1, 2)])).decisions == ("Do not hire a photographer",)
     assert _check(text, _found(decisions=[_point("Don't hire a photographer", 2)])).decisions == ("Don't hire a photographer",)
     assert _check(text, _found(decisions=[_point("Never hire a photographer in 2031", 1, 2)])).decisions == ()
+
+
+def test_work_that_follows_from_an_unanswered_question():
+    text = "Maya: What will the extra week cost us?\nTom: No idea yet. We need numbers from finance first.\nMaya: Okay."
+    found = _check(text, _found(actions=[_task("Get numbers from finance on the extra week", "", "", 1, 2), _task("Study the extra week cost in depth with Zed", "", "", 1)]))
+    assert [action.task for action in found.actions] == ["Get numbers from finance on the extra week"]
 
 
 def test_a_number_from_the_lines_before():
