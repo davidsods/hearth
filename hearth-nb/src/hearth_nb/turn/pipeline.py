@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from hearth_nb import page_save, routine_offers, sheet_analysis, starter_routines
+from hearth_nb import meeting_notes, page_save, routine_offers, sheet_analysis, starter_routines
 from hearth_nb.memory_learn import remember_offer
 from hearth_nb.memory import bootstrap
 from hearth_nb.memory.knowledge_crawl import contacts_memory_access
@@ -31,6 +31,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "routine_manager",
         "sheet_analysis_early",
         "pdf_toolkit_early",
+        "meeting_notes_early",
         "quiet_hours",
         "scheduled_tasks",
         "event_triggers",
@@ -148,6 +149,10 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         await bind_trace_hooks(ctx)
         if searched:
             ctx.tracing_hook.record_deterministic_tool("search_local_files", status="ok")
+
+        # Before page_save, which also reads pasted text and "save it to Notes".
+        if (early := await _run_matched_handler(ctx, by_name["meeting_notes_early"])) is not None:
+            return early
 
         # A link in this message is read further down, and the handler runs again in the loop after it.
         if (early := await _run_matched_handler(ctx, by_name["page_save"])) is not None:
@@ -271,6 +276,7 @@ async def run_chat_handler_pipeline(
         origin = get_reminder_turn_context()
         reply = await run_handler_pipeline(ctx)
         page_save.remember_turn(ctx)
+        meeting_notes.remember_turn(ctx)
         sheet_analysis.remember_turn(ctx)
         setup = ctx.pref_setup
         if setup and setup.store and setup.offer and reply == ctx.handler_notes.get("memory_offer_reply"):

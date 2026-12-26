@@ -254,9 +254,43 @@ function run(argv) {
 """
 SAVE_DRAFT_JXA += MAILBOX_TREE_JXA
 
+# A new message for the person to look over in Mail (HEA-534). Everything in it was shown and approved before.
+SAVE_NEW_DRAFT_JXA = r"""
+function squash(text) {
+  return String(text).replace(/\s+/g, ' ').trim();
+}
+function run(argv) {
+  var input = JSON.parse(argv[0]);
+  var Mail = Application('Mail');
+  var draft = Mail.OutgoingMessage({ subject: input.subject, content: input.body, visible: false });
+  Mail.outgoingMessages.push(draft);
+  var verified = false;
+  try {
+    input.to.forEach(function(address) {
+      draft.toRecipients.push(Mail.ToRecipient({ address: address }));
+    });
+    var to = draft.toRecipients().map(function(r) { return String(r.address()).toLowerCase(); });
+    var wanted = input.to.map(function(address) { return address.toLowerCase(); });
+    if (to.join('\n') !== wanted.join('\n') || draft.ccRecipients().length !== 0 || draft.bccRecipients().length !== 0) {
+      return JSON.stringify({ error: 'recipient_mismatch' });
+    }
+    if (String(draft.subject()) !== input.subject || squash(draft.content()).indexOf(squash(input.body)) === -1) {
+      return JSON.stringify({ error: 'content_not_set' });
+    }
+    verified = true;
+  } finally {
+    if (!verified) {
+      Mail.delete(draft);
+    }
+  }
+  draft.save();
+  return JSON.stringify({ draft_id: String(draft.id()) });
+}
+"""
+
 _TRANSMIT = re.compile(r"\bsend\b|\bredirect\b|\bforward\b|\bkeystroke\b|System Events", re.IGNORECASE)
 
 
 def assert_draft_jxa_never_transmits() -> None:
-    if _TRANSMIT.search(SAVE_DRAFT_JXA):
+    if _TRANSMIT.search(SAVE_DRAFT_JXA) or _TRANSMIT.search(SAVE_NEW_DRAFT_JXA):
         raise RuntimeError("mail draft JXA script contains a forbidden verb")

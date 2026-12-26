@@ -32,6 +32,7 @@ from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
 from hearth_nb_dev.eval.event_triggers_fixture import use_event_triggers_eval_fixture
 from hearth_nb_dev.eval.page_save_fixture import use_page_save_eval_fixture
+from hearth_nb_dev.eval.meeting_notes_fixture import use_meeting_notes_eval_fixture
 from hearth_nb_dev.eval.pdf_toolkit_fixture import use_pdf_toolkit_eval_fixture
 from hearth_nb_dev.eval.sheet_analysis_fixture import use_sheet_analysis_eval_fixture
 from hearth_nb_dev.eval.nudges_fixture import use_nudges_eval_fixture
@@ -138,10 +139,13 @@ def _seed_meeting_prep_eval_notebook(data_dir: Path, meta: Mapping[str, Any]) ->
 @contextmanager
 def _local_file_fixtures(meta):
     """Fixtures that work on local files, as one ``with`` item: Python allows 20 nested blocks, and the runner is at the limit."""
-    with use_sheet_analysis_eval_fixture(meta) as sheets, use_pdf_toolkit_eval_fixture(meta) as pdfs:
+    with (
+        use_sheet_analysis_eval_fixture(meta) as sheets, use_pdf_toolkit_eval_fixture(meta) as pdfs,
+        use_meeting_notes_eval_fixture(meta) as meetings,
+    ):
 
         async def replay(settings, gate, chat_id):
-            for one in filter(None, (sheets, pdfs)):
+            for one in filter(None, (sheets, pdfs, meetings)):
                 await one(settings, gate, chat_id)
 
         yield replay

@@ -361,6 +361,10 @@ def evaluate(
         )
         return 1, messages
 
+    if not runnable:
+        messages.append(f"{LOG_PREFIX}: FAIL no cases could be read from {', '.join(case_hits)} (is the YAML valid?)")
+        return 1, messages
+
     if not run_evals:
         messages.append(f"{LOG_PREFIX}: ok (eval runs disabled)")
         return 0, messages

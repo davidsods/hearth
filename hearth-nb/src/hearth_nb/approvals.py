@@ -27,6 +27,7 @@ from hearth_nb.approvals_store import (
     BROWSER_APPROVAL_EXPIRED,
     BROWSER_APPROVAL_TOOLS,
     CALENDAR_APPROVAL_TOOLS,
+    MEETING_FOLLOW_UP_ACTION,
     PDF_TOOLKIT_ACTION,
     PERSISTED_ONLY_APPROVAL_TOOLS,
     PHOTO_LIST_ADD_ACTION,
@@ -1049,6 +1050,8 @@ class ApprovalGate:
                     return "I can't save an export approval right now. I did not write a file."
                 if action_type == PDF_TOOLKIT_ACTION:
                     return "I can't save a PDF approval right now. I did not make a new file."
+                if action_type == MEETING_FOLLOW_UP_ACTION:
+                    return "I can't save a follow-up approval right now. I did not write anything."
                 return "I can't save a calendar approval right now. I did not change your calendar."
             return self._persisted_request(
                 chat_id,
@@ -1241,7 +1244,7 @@ class ApprovalGate:
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
         elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION, ROUTINE_CHANGE_ACTION}:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
-        elif action_type in {PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION, PDF_TOOLKIT_ACTION}:
+        elif action_type in {PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION, PDF_TOOLKIT_ACTION, MEETING_FOLLOW_UP_ACTION}:
             ttl_seconds = 300
         contact_approval_id = None
         if contact_draft:
