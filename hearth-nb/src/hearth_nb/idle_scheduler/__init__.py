@@ -161,11 +161,13 @@ async def serve(settings):
     lane = None
     try:
         if is_flag_enabled(FLAG):
+            from hearth_nb import opportunities
             from hearth_nb.memory.knowledge_crawl import register
 
             raw = os.environ.get("HEARTH_NB_IDLE_BACKGROUND_COOLDOWN_SECONDS", "120")
             lane = IdleScheduler(settings, cooldown=int(raw) if raw.isdecimal() else 120)
             register(lane)
+            opportunities.register(lane, settings)
     except (OSError, sqlite3.Error) as exc:
         _LOG.warning("Background thinking could not start: %s", type(exc).__name__)
     if lane is None:
