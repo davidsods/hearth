@@ -1,0 +1,114 @@
+"""Synthetic local file turns only. No Spotlight, provider or installed state."""
+
+import asyncio
+
+import pytest
+
+from document_fixtures import build_text_pdf, write_docx
+from hearth_nb import file_read_turn
+from hearth_nb.app import load_settings
+
+
+@pytest.fixture
+def docs(tmp_path, monkeypatch):
+    folder = tmp_path.resolve() / "allowed"
+    folder.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(folder))
+    monkeypatch.setattr(file_read_turn, "_spotlight", lambda *_: [])
+    return folder
+
+
+def turn(prompt):
+    return asyncio.run(file_read_turn.try_file_read_turn(prompt, settings=load_settings(), chat_id="fixture"))
+
+
+def test_cited_clauses_and_unchanged_sources(docs):
+    old, new = docs / "Old copy.txt", docs / "New copy.md"
+    old.write_text("Section 2 Rent\nRent: $900\nSection 3 Duties\nTenant must sweep.")
+    new.write_text("Section 2 Rent\nRent: $950\nSection 3 Duties\nOwner must repair.")
+    before = {p: p.read_bytes() for p in docs.iterdir()}
+    reply = turn('Compare local files "Old copy.txt" and "New copy.md".').reply
+    assert "Old copy.txt, Section 2 Rent, line 2" in reply and "$900" in reply
+    assert "New copy.md, Section 2 Rent, line 2" in reply and "$950" in reply
+    assert "Removed (Old copy.txt, Section 3 Duties, line 4): “Tenant must sweep.”" in reply
+    assert "Added (New copy.md, Section 3 Duties, line 4): “Owner must repair.”" in reply
+    assert before == {p: p.read_bytes() for p in docs.iterdir()}
+
+
+def test_page_and_paragraph(docs):
+    (docs / "old.pdf").write_bytes(build_text_pdf(["Schedule", "Start: May 1, 2027"]))
+    write_docx(docs / "new.docx", "Schedule\nStart: May 8, 2027")
+    reply = turn("Compare old.pdf with new.docx").reply
+    assert "old.pdf, page 2" in reply and "May 1, 2027" in reply
+    assert "new.docx, line 2" in reply and "May 8, 2027" in reply
+
+
+def test_identical(docs):
+    for name in ("a.txt", "b.md"):
+        (docs / name).write_text("Same text.")
+    assert "No material differences" in turn("Compare a.txt vs b.md").reply
+
+
+def test_no_text(docs):
+    (docs / "scan.pdf").write_bytes(build_text_pdf([""]))
+    (docs / "b.txt").write_text("Terms.")
+    assert "no extractable text" in turn("Compare scan.pdf and b.txt").reply
+
+
+@pytest.mark.parametrize("escape", ["absolute", "symlink", "parent"])
+def test_both_paths_checked_before_reading(docs, monkeypatch, escape):
+    (docs / "a.txt").write_text("Allowed.")
+    other = docs.parent / "outside.txt"
+    other.write_text("Outside.")
+    (docs / "link.txt").symlink_to(other)
+    target = {"absolute": other, "symlink": docs / "link.txt", "parent": docs / "../outside.txt"}[escape]
+    monkeypatch.setattr(file_read_turn, "_copy_local_file", lambda *_: pytest.fail("unexpected read"))
+    assert turn(f'Compare a.txt and "{target}"').reply == file_read_turn.OUTSIDE
+
+
+def test_no_roots(docs, monkeypatch):
+    monkeypatch.delenv("HEARTH_FILE_SEARCH_ROOTS")
+    assert turn("Compare a.txt and b.txt").reply == file_read_turn.NO_FOLDERS
+
+
+def test_default_off(docs, monkeypatch):
+    monkeypatch.delenv("HEARTH_NB_FILE_READ")
+    assert turn("Compare a.txt and b.txt") is None
+
+
+def test_truncated_text_cannot_report_equality(docs, monkeypatch):
+    monkeypatch.setenv("HEARTH_DOCUMENT_MAX_STORED_CHARS", "5")
+    (docs / "a.txt").write_text("Lease A")
+    (docs / "b.txt").write_text("Lease B")
+    assert "couldn't compare" in turn("Compare a.txt to b.txt").reply
+
+
+def test_pdf_page_limit_cannot_report_equality(docs, monkeypatch):
+    monkeypatch.setenv("HEARTH_DOCUMENT_MAX_PAGES", "1")
+    (docs / "a.pdf").write_bytes(build_text_pdf(["Shared", "Different"]))
+    (docs / "b.txt").write_text("Shared")
+    assert "couldn't compare" in turn("Compare a.pdf to b.txt").reply
+
+
+def test_ambiguous_basename(docs):
+    for folder in ("January", "February"):
+        (docs / folder).mkdir()
+        (docs / folder / "draft.md").write_text(folder)
+    assert "exact path" in turn("Compare draft.md and new.md").reply
+
+
+def test_two_explicit_paths_with_same_basename(docs):
+    (docs / "later").mkdir()
+    old = docs / "draft.txt"
+    new = docs / "later" / "draft.txt"
+    old.write_text("Payment: $20")
+    new.write_text("Payment: $30")
+    reply = turn(f'Compare "{old}" with "{new}"').reply
+    assert "Payment changed from “$20”" in reply and "to “$30”" in reply
+    assert str(docs) not in reply

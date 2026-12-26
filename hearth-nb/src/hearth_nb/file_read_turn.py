@@ -21,6 +21,7 @@ from pathlib import Path
 
 from hearth_nb import connection_scopes
 from hearth_nb.document_memory import document_memory_store
+from hearth_nb.documents.compare import compare_local_files, requested_pair
 from hearth_nb.documents.extract import safe_display_name
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.limits import COULD_NOT_READ, SUPPORTED_EXTENSIONS, oversize_reply
@@ -363,6 +364,9 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
     text = user_text or ""
     if not flag_env_value("HEARTH_NB_FILE_READ") or not settings.document_qa_enabled:
         return _outside_refusal(text)
+    if pair := requested_pair(text):
+        reply = await asyncio.to_thread(compare_local_files, pair, settings)
+        return FileReadTurn(reply=reply, searched=any("/" not in name for name in pair))
     if _FOLLOWUP.match(text) or asks_for_next_part(text):
         stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
         if stored is None or not stored.file_key.startswith(_KEY_PREFIX):
