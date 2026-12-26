@@ -375,7 +375,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         FlagKind.OPT_OUT_UNSET,
         True,
         "HEA-517",
-        default_on_approval="HEA-517 (pending Product: David Sotir)",
+        default_on_approval="PR #725 (Product: David Sotir)",
     ),
     FlagSpec("HEARTH_NB_SEARCH_READS_PAGE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-191"),
     FlagSpec(
