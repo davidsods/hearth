@@ -2,8 +2,8 @@
 
 The search runs only on the idle background lane, so a message from the user stops it and nothing half-finished is kept. Code
 finds the facts: clashes, tight gaps, meetings to prepare for, repeated chores, old promises in the notes. The local model only
-says which of them are worth a mention (clashes and tight gaps always are) and in what order. ``nudges`` sends them and reads the answer. A yes only sets the
-reminder that was named in the question, or writes a meeting brief.
+says which of them are worth a mention (clashes and tight gaps always are) and in what order. ``nudges`` sends them and
+reads the answer. A yes only sets the reminder that was named in the question, or writes a meeting brief.
 """
 
 from __future__ import annotations
