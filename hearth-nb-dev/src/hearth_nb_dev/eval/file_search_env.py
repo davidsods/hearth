@@ -34,6 +34,10 @@ def eval_file_search_fixture_root(work_dir: Path) -> Path:
             encoding="utf-8",
         )
     for name, text in (
+        ("Alder-old.txt", "Section 1 Rent\nRent: $900\nSection 2 Start\nStart: May 1, 2027\n"
+                          "Section 3 Duties\nTenant must sweep the porch.\n"),
+        ("Alder-new.md", "Section 1 Rent\nRent: $950\nSection 2 Start\nStart: May 8, 2027\n"
+                         "Section 3 Duties\nOwner must repair the fence.\n"),
         ("Quasar.Final.md", "Synthetic approved document edition.\n"),
         ("Quasar.rtf.txt", "Synthetic double-extension non-match.\n"),
     ):
