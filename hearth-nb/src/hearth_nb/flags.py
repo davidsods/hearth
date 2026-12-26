@@ -370,7 +370,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_NUDGES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-497"),
     FlagSpec("HEARTH_NB_ROUTINE_OFFERS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-496"),
     FlagSpec("HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-515"),
-    FlagSpec("HEARTH_NB_WEB_TURN_HINT_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-517"),
+    FlagSpec(
+        "HEARTH_NB_WEB_TURN_HINT_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-517",
+        default_on_approval="PR #725 (Product: David Sotir)",
+    ),
     FlagSpec("HEARTH_NB_SEARCH_READS_PAGE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-191"),
     FlagSpec(
         "HEARTH_NB_SEND_ENABLED",
