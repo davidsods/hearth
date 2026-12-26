@@ -492,6 +492,13 @@ def install_stub_flag_lifecycle() -> None:
     runner.HearthEvalLifecycle = _HearthEvalLifecycle
 
 
+def block_real_mac_calendar() -> None:
+    """A case without a fake Mac calendar sees an empty one, never the real one (HEA-527)."""
+    from hearth_nb import calendar_read
+
+    calendar_read.EventKitCalendarBackend = calendar_read.FakeCalendarBackend  # type: ignore[assignment,misc]
+
+
 def install_nb_eval_runtime() -> None:
     """Register nb evaluators, lifecycle hooks, and mock replay (shared with bake-off)."""
     from hearth_nb.egress import maybe_install_egress_hooks
@@ -499,6 +506,7 @@ def install_nb_eval_runtime() -> None:
     _ensure_nb_eval_egress()
     _ensure_nb_eval_file_search()
     maybe_install_egress_hooks()
+    block_real_mac_calendar()
     from hearth_nb_dev.eval.agent_entry import install_tool_trace_output_hook
     from hearth_nb_dev.eval.injection_scoring import install_injection_thread_seed_hook
 

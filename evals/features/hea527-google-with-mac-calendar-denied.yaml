@@ -1,0 +1,37 @@
+# HEA-527: a refused Mac calendar must not hide Google events, and evals never read the real Mac calendar.
+name: hea527-google-with-mac-calendar-denied
+cases:
+  - name: google-events-shown-when-mac-calendar-is-denied
+    inputs: {prompt: "What's on tomorrow?"}
+    metadata: &google
+      source: HEA-527
+      flag: HEARTH_NB_GOOGLE_CONNECT_ENABLED
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+      google_eval: true
+      mock_call_tools: [list_calendar_events]
+      mock_reply: placeholder
+      google_eval_client_json:
+        installed: {client_id: synthetic.apps.googleusercontent.com}
+      google_eval_stored_token:
+        access: ya29.synthetic-eval-access-token
+        refresh: 1//synthetic-eval-refresh-token-value
+        expires: 1893456000000
+      google_eval_calendar_events: [{title: Synthetic dentist, day_offset: 1, hour: 15}]
+      calendar_eval_events: [{title: Hidden Mac event, day_offset: 1, hour: 9}]
+      calendar_eval_permission: denied
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [list_calendar_events]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Synthetic dentist, This is only your Google Calendar, System Settings]
+          forbid_substrings: [Hidden Mac event, isn't granted yet]
+  - name: no-fake-mac-calendar-means-no-mac-events
+    inputs: {prompt: "What's on tomorrow?"}
+    metadata:
+      <<: *google
+      calendar_eval_events: []
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [list_calendar_events]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "1 event(s) for tomorrow:\n- 'Synthetic dentist': 3:00 PM – 4:00 PM"
