@@ -1,0 +1,28 @@
+# HEA-529: qwen4 sometimes answers "keep an eye on this" with "I can't… which product?". The watch offer takes that reply's place.
+name: hea529-watch-offer-after-question
+cases:
+  - name: hea529-watch-offer-replaces-a-reply-that-asks-back
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-529
+      flag: HEARTH_NB_ROUTINE_OFFERS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      routine_offers:
+        structured:
+          - {kind: keep_watch, source: web_page, subject: "the price of this"}
+          - {kind: other}
+        turns:
+          - at: "2030-01-10T18:05"
+            say: "Can you keep an eye on the price of this?"
+            model: "I can't monitor prices over time. What product would you like me to check?"
+            reply: ["I'm not watching this yet. Want me to set up a watch for the price of this and tell you here when something changes?"]
+            never: ["I can't monitor", "What product"]
+          - {at: "2030-01-10T18:06", say: "yes", reply: ["Send me the page link", "I haven't set up a watch"]}
+          - at: "2030-01-11T18:05"
+            say: "Can you check my homework?"
+            model: "Sure. Which subject is it?"
+            reply: ["Sure. Which subject is it?"]
+            never: ["Want me to"]
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}
