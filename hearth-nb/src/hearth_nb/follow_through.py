@@ -87,7 +87,8 @@ _SET_DISCOURSE_ITEM = re.compile(
 )
 _EXPLICIT_DAY = re.compile(r"\b(?:on|today|tomorrow|next|this|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.I)
 _PRIVATE_CHAT = re.compile(r"[1-9][0-9]*")
-_REMINDER_QUOTE = re.compile(r"Follow-through reminder: Item ([1-9][0-9]{0,18}) — (?P<title>.+)\.")
+_REMINDER_QUOTE = re.compile(r"Follow-through reminder: Item ([1-9][0-9]{0,18}) — (?P<title>.+)\."
+                             r"(?:\n\nWant me to remind you again tomorrow at 9:00 AM\?)?")
 _NOT_DONE = r"(?:done|finished|complete|resolved)"
 _NO_ANSWER_OR_UPDATE = r"i (?:still )?(?:have no|(?:don't|do not) have an?) (?:answer|update)(?: yet)?"
 _ITEM_STATUS = (
@@ -220,7 +221,7 @@ def _record_response(ctx: TurnContext, quote: re.Match[str]) -> str:
             "SELECT * FROM follow_through_items WHERE id=? AND chat=? AND user_id=? AND closed=0",
             (quote[1], ctx.chat_id, ctx.user_id),
         ).fetchone()
-        if row is None or quote[0] != f"Follow-through reminder: {_label(row)}.":
+        if row is None or quote[0].partition("\n")[0] != f"Follow-through reminder: {_label(row)}.":
             return "I couldn't find that open item."
         if ctx.source_message_id and not conn.execute(
             "INSERT OR IGNORE INTO follow_through_user_turns VALUES (?, ?, ?)",
@@ -451,9 +452,14 @@ class FollowThroughScheduler:
             ).fetchone()
         if row is None or not _PRIVATE_CHAT.fullmatch(row["chat"]):
             return
+        from hearth_nb import nudges
+
         retry_at = None
         try:
-            await self.deliver(row["chat"], f"Follow-through reminder: {_label(row)}.")
+            step = nudges.promise_step(row["chat"])  # HEA-497; empty when its flag is off
+            await self.deliver(row["chat"], f"Follow-through reminder: {_label(row)}." + step)
+            if step:
+                nudges.after_follow_through(self.data_dir, row["chat"], row["title"])
         except Exception as exc:
             pre_send_errors = (ConnectionRefusedError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
             connection_error = exc.__cause__ if isinstance(exc, NetworkError) else exc
