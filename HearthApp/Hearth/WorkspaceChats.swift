@@ -112,18 +112,20 @@ final class WorkspaceChats {
     @discardableResult
     func send(in id: URL) async -> Bool {
         guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return false }
+        // The watcher can change the flag while the helper runs. Its fallback must stay non-stoppable.
+        let checksEnabledAtSend = checksEnabled
         let content = chats[index].draft.trimmingCharacters(in: .whitespacesAndNewlines)
         chats[index].sending = true
         chats[index].error = nil
         do {
             var result: FirstLocalChatMessage
             // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
-            if checksEnabled, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
+            if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
                 result = .init(role: "assistant", content: answer)
                 await refreshChecks()
             } else {
                 let messages = chats[index].messages + [.init(role: "user", content: content)]
-                if checksEnabled {
+                if checksEnabledAtSend {
                     result = try await reply(messages)
                 } else {
                     let task = Task { [reply] in try await reply(messages) }
