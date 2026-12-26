@@ -136,6 +136,18 @@ def _seed_meeting_prep_eval_notebook(data_dir: Path, meta: Mapping[str, Any]) ->
 
 
 @contextmanager
+def _local_file_fixtures(meta):
+    """Fixtures that work on local files, as one ``with`` item: Python allows 20 nested blocks, and the runner is at the limit."""
+    with use_sheet_analysis_eval_fixture(meta) as sheets, use_pdf_toolkit_eval_fixture(meta) as pdfs:
+
+        async def replay(settings, gate, chat_id):
+            for one in filter(None, (sheets, pdfs)):
+                await one(settings, gate, chat_id)
+
+        yield replay
+
+
+@contextmanager
 def _eval_preferences(data_dir: Path, preferences: Mapping[str, str]) -> Iterator[None]:
     """Expose synthetic facts for this turn in the shared eval database."""
     if not preferences:
@@ -258,8 +270,7 @@ async def run_nb_full_agent_turn(
             use_mac_checks_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as mac_checks_replay,
             use_event_triggers_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as event_triggers_fixture,
             use_page_save_eval_fixture(meta) as replay_page_save,
-            use_sheet_analysis_eval_fixture(meta) as replay_sheet_analysis,
-            use_pdf_toolkit_eval_fixture(meta) as replay_pdf_toolkit,
+            _local_file_fixtures(meta) as replay_local_files,
             use_plain_watch_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as plain_watch_fixture,
             use_starter_routines_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as starter_routines_fixture,
             use_routine_offers_eval_fixture(meta, getattr(runtime.config, "work_dir", None)) as routine_offers_fixture,
@@ -442,10 +453,7 @@ async def run_nb_full_agent_turn(
                     await event_triggers_fixture[1](nb_settings, gate, chat_id)
                 if replay_page_save:
                     await replay_page_save(nb_settings, gate, chat_id)
-                if replay_sheet_analysis:
-                    await replay_sheet_analysis(nb_settings, gate, chat_id)
-                if replay_pdf_toolkit:
-                    await replay_pdf_toolkit(nb_settings, gate, chat_id)
+                await replay_local_files(nb_settings, gate, chat_id)
                 if plain_watch_fixture:
                     await plain_watch_fixture[1](nb_settings, gate, chat_id)
                 if starter_routines_fixture:
