@@ -2,7 +2,7 @@
 
 The search runs only on the idle background lane, so a message from the user stops it and nothing half-finished is kept. Code
 finds the facts: clashes, tight gaps, meetings to prepare for, repeated chores, old promises in the notes. The local model only
-says which of them are worth a mention and in what order. ``nudges`` sends them and reads the answer. A yes only sets the
+says which of them are worth a mention (clashes and tight gaps always are) and in what order. ``nudges`` sends them and reads the answer. A yes only sets the
 reminder that was named in the question, or writes a meeting brief.
 """
 
@@ -300,7 +300,9 @@ async def _rank(settings: Any, ideas: list[_Idea]) -> list[_Idea]:
         "most useful and urgent first. Always keep events that overlap, tight gaps, promises and household chores such as bins or plants. Keep a meeting only when preparing would "
         "really help, such as a review, interview, client or first meeting, not a routine catch-up or a social plan. Leave out a repeated entry that is "
         "not a chore, such as a hobby or a show. Return an empty list if none is worth it.", [idea.line for idea in ideas])
-    return [ideas[n - 1] for n in dict.fromkeys(answer.numbers) if 1 <= n <= len(ideas)]
+    chosen = [ideas[n - 1] for n in dict.fromkeys(answer.numbers) if 1 <= n <= len(ideas)]
+    # qwen4 often drops a tight gap. These are certain from the calendar, so the model only orders them.
+    return chosen + [idea for idea in ideas if idea.kind in {"conflict", "tight"} and idea not in chosen]
 
 
 # --- saying it, through nudges ---

@@ -348,7 +348,7 @@ async def handle_turn(ctx: Any) -> str | None:
         store.finish(item)
         return reply
     store.finish(item)
-    if item["kind"] in opportunities.KINDS:
+    if no and item["kind"] in opportunities.KINDS:  # "I already did that" closes the item, not the whole kind
         opportunities.dismiss(ctx.settings.data_dir, chat, item["kind"])
         return "OK. I won't suggest that kind of thing again."
     return "OK. I won't bring that up again."

@@ -46,6 +46,8 @@ class Home:
             self.asked.append(user)
             if self.fail:
                 return None
+            if "action" in model_cls.model_fields:
+                return model_cls.model_validate({"action": "ignore", "item": 1, "when": ""})
             if "notes" in model_cls.model_fields:
                 kinds = {n: "writer_promised" for n in self.promised} | ({self.done: "already_happened"} if self.done else {})
                 return model_cls.model_validate({"notes": [
@@ -148,6 +150,16 @@ def test_at_most_two_a_day_never_twice_and_ranked(home):
     assert not home.at("2030-01-09T14:00") and not home.at("2030-01-10T09:30")
 
 
+def test_the_model_orders_clashes_and_tight_gaps_but_cannot_drop_them(home):
+    home.calendar(*CLASH, *TIGHT, *REVIEW)
+    home.useful = [3]
+    home.look()
+    assert [key.split(":")[0] for key in home.ideas()] == ["prep", "tight", "conflict"]
+    home.useful = []
+    home.look()
+    assert [key.split(":")[0] for key in home.ideas()] == ["tight", "conflict"]
+
+
 def test_a_moved_event_is_a_new_suggestion(home):
     home.calendar(*CLASH)
     home.look()
@@ -191,6 +203,16 @@ def test_dismissing_a_kind_and_switching_off(home):
     assert len(home.asked) == asked
     assert "at most twice a day" in home.say("suggest things again")
     assert home.say("stop suggesting routines") is None
+
+
+def test_already_done_closes_the_item_but_not_its_kind(home):
+    home.calendar(*CLASH)
+    home.look()
+    home.at("2030-01-08T10:05")
+    assert home.say("I already moved the dentist") == "OK. I won't bring that up again."
+    home.calendar(_event("Lunch with Ana", "2030-01-10T12:00"), _event("Bank visit", "2030-01-10T12:30"))
+    home.look("2030-01-08T16:00")
+    assert len(home.ideas()) == 1  # a new clash is still worth a mention
 
 
 def test_yes_sets_only_the_named_reminder_or_writes_a_brief(home):
