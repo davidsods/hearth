@@ -72,13 +72,19 @@ class OllamaProviderRequestCheck(Evaluator):
     def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
         del ctx
         requests = list(_provider_requests())
+        expect_model = self.expect_model
+        if expect_model == "this machine's default":  # Depends on RAM: CI runners are smaller than 48 GB.
+            from hearth_nb.app import detect_mac_ram_gb
+            from hearth_nb.ollama_defaults import default_base_ollama_model_for_ram
+
+            expect_model = default_base_ollama_model_for_ram(detect_mac_ram_gb())
         if self.require_request and not requests:
             return EvaluationReason(value=False, reason="no Ollama provider requests recorded")
         for request in requests:
             model = request.get("model")
-            if self.expect_model is not None and model != self.expect_model:
+            if expect_model is not None and model != expect_model:
                 return EvaluationReason(
-                    value=False, reason=f"expected model {self.expect_model!r}, got {model!r}"
+                    value=False, reason=f"expected model {expect_model!r}, got {model!r}"
                 )
             tools = request.get("tools") or []
             if len(tools) < self.min_tools:

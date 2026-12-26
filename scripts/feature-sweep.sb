@@ -1,0 +1,23 @@
+; macOS sandbox for scripts/feature-reliability-sweep.py (HEA-66): evals use fixtures only.
+; Blocks everything off this Mac, app automation, and personal data stores.
+(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-outbound (remote unix-socket))
+(deny appleevent-send)
+(deny mach-lookup
+  (global-name "com.apple.CalendarAgent")
+  (global-name "com.apple.calaccessd")
+  (global-name "com.apple.remindd")
+  (global-name-regex #"^com\.apple\.(contactsd|AddressBook)"))
+(deny file-read* file-write*
+  (subpath (string-append (param "HOME") "/Library/Mail"))
+  (subpath (string-append (param "HOME") "/Library/Messages"))
+  (subpath (string-append (param "HOME") "/Library/Calendars"))
+  (subpath (string-append (param "HOME") "/Library/Reminders"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/AddressBook"))
+  (subpath (string-append (param "HOME") "/Library/Group Containers"))
+  (subpath (string-append (param "HOME") "/Library/Containers"))
+  (subpath (string-append (param "HOME") "/.nanobot"))
+  (regex (string-append "^" (param "HOME") "/\\.hearth/[^/]*\\.env$")))

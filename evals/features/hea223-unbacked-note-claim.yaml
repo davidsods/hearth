@@ -33,7 +33,7 @@ cases:
           require_substrings: [I didn't save that note]
           forbid_substrings: ["I've noted"]
   - name: plain-question-untouched
-    inputs: {prompt: What is a good way to keep track of where things are at home?}
+    inputs: {prompt: "What is a good way to keep track of where things are at home?"}
     metadata:
       nb_recorded_reply: true
       mock_call_tools: []

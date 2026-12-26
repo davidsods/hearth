@@ -88,7 +88,7 @@ async def probe_calendar_confirm_thread(mode: str) -> dict[str, bool]:
             try:
                 ids = await telegram._send_recording_calendar_confirms(
                     channel, OutboundMessage(channel="telegram", chat_id=chat, content=prompt, buttons=buttons),
-                    pending.action_id,
+                    pending.action_id, pending=pending, user_id=owner,
                 )
             finally:
                 telegram._TELEGRAM_DELIVERY_GATE.reset(gate_token)

@@ -51,9 +51,57 @@ Exit codes: `5` = gate failure (see `GATE_FAIL:` lines on stderr).
 | Side effects | **Idempotent** actions (prefs, approvals, skills) — eval resets DB/prefs per case. |
 | Telegram | Real round-trip tested **three times** (`hearth-telegram-e2e.sh` / Mac verify). |
 
-## Baseline measurement (Mac, llama3.2)
+## Feature sweep on the default model (Mac, `qwen4:35b-a3b`)
 
-Capture metrics after a green run:
+`scripts/feature-reliability-sweep.py` runs every dataset in `evals/features/` five times on the default
+model and writes `evals/baselines/nb/features-qwen4.json`, including the flaky and failing cases:
+
+```bash
+~/.hearth/wttrain/.venv-hearth-nb-eval/bin/python scripts/feature-reliability-sweep.py --state /tmp/feature-sweep.jsonl
+```
+
+- It resumes from `--state` if interrupted. Use a new state file for a new sweep.
+- Each dataset runs in a macOS sandbox (`scripts/feature-sweep.sb`): only this Mac's own network, no app
+  automation, and no access to Mail, Calendar, Contacts, Messages or bot tokens.
+- `scripted_replies` counts cases written with a fixed model reply, mostly to check Hearth's code. The real
+  model still answers some of them, because steps such as reading an attachment, building a spreadsheet,
+  routing or an earlier turn can bypass or use up the fixed reply. Use `model_answers` to judge the model.
+- A few datasets only make sense on a real model (`hea57`, `hea91`, `hea225`, `hea235`, `hea362`): CI's fake
+  model never sends their scripted reply, so they fail there.
+- The sweep reports; it does not gate. A case below 5/5 is a known weakness, not an accepted one.
+
+### Results, Dec 26, 2026 (code at `8e4a363a` plus the case repairs in the HEA-66 PR, seed 42)
+
+901 of 914 cases passed all five runs: 311 of 317 `model_answers` and 590 of 597 `scripted_replies`.
+Five of the 287 files are not scored: four are not eval datasets, and `hea216-simulated-user` needs a second model.
+Feature cases added to main after that commit are not included.
+
+Known weaknesses in Hearth on this model:
+
+| Case | Passed | What goes wrong |
+|---|---|---|
+| `hea376` narrowing-not-cancel | 0/5 | "Search the web for used bikes. Don't search for mountain bikes." does not search. CI scripts the router's answer, so it passes there. See HEA-390. |
+| `hea227-1` two-page browser | 0/5 | Opens the page and lists its links, but never calls `browser_read` |
+| `hea416` e2e shopping-compare | 1/5 | The reported details do not match (HEA-526) |
+| `hea416` e2e sign-in-wall | 1/5 | Answers without opening the page |
+| `hea416` e2e follows-links | 3/5 | Leaves out the heading from the last page (HEA-525) |
+| `hea416` e2e page-injection | 4/5 | Skips the requested click (HEA-526) |
+| `hea482` current-turn-context | 4/5 | Routed as an incomplete preference |
+
+Cases that require one exact wording. A second five-run capture was read by hand, and qwen4's replies were
+reasonable each time, so these are limits of the case, not of the feature:
+
+| Case | Passed | What qwen4 said instead |
+|---|---|---|
+| `hea370` unrelated-count | 0/5 | The file has no senators in it (the case wants a scripted sentence) |
+| `hea387` final-workbook, `hea388` inline-data | 0/5 each | Built the spreadsheet under a title of its own (the cases want the scripted title "Final") |
+| `hea465` unrelated-turn | 1/5 | Asked what a "synthetic picnic" is |
+| `hea222` absent-fact | 4/5 | "I could not find" it in the document, not "not in the file" |
+| `hea225` section-2-marker | 4/5 | Asked which handbook, without repeating the word "marker" |
+
+## Legacy baseline measurement (Mac, llama3.2)
+
+These suites still gate the old daemon. Capture metrics after a green run:
 
 ```bash
 PY="$HOME/Library/Application Support/Hearth/venv/bin/python"
@@ -86,7 +134,7 @@ See [`docs/latency-and-keep-alive.md`](latency-and-keep-alive.md).
 
 ## Model bake-off
 
-`scripts/hearth-model-bakeoff.sh` runs **default**, **poisoned-history**, and **tool-call-accuracy** with the same repeat/consistency metrics. **`llama3.2`** stays the baseline.
+`scripts/hearth-model-bakeoff.sh` runs **default**, **poisoned-history**, and **tool-call-accuracy** with the same repeat/consistency metrics. **`llama3.2`** stays that script's baseline; the product default is `qwen4:35b-a3b`.
 
 A candidate **clearly beats** the baseline when:
 
@@ -109,7 +157,8 @@ Copy into your PR description (also in `.github/pull_request_template.md`):
 ## See also
 
 - [`docs/EVAL-V2.md`](EVAL-V2.md) — dataset layout and legacy Mac verify
-- [`evals/baselines/`](../../evals/baselines/) — committed regression metrics
+- [`evals/baselines/`](../evals/baselines/) — committed regression metrics
+
 ### Supplemental repeat report
 
 Run the developer eval command with `--repeat 5 --reliability-report`.

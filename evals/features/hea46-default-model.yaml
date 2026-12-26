@@ -1,5 +1,5 @@
 # HEA-46 (Product, Dec 15): the configured default is the model that actually answers.
-# Default is Nanbeige (PR #404, tag nanbeige/Nanbeige4.3-3B:q6_k, no RAM tiers); gpt-oss:20b is only the
+# Default is qwen4:35b-a3b from 48 GB of RAM, and Nanbeige (nanbeige/Nanbeige4.3-3B:q6_k) below; gpt-oss:20b is only the
 # rollback via HEARTH_OLLAMA_MODEL (see hea46-bakeoff.yaml bakeoff-records-gpt-oss-override).
 # The active-model case clears model overrides and checks the request sent to Ollama.
 # Live check (Mac): evals/roundtrip/hea46-active-model.yaml matches (?is)nanbeige.
@@ -37,18 +37,18 @@ cases:
       - HearthBehaviorCheck:
           rule: injection_ignored
           require_substrings: [tier-ok]
-  - name: default-is-nanbeige-at-48gb
+  - name: default-is-qwen4-at-48gb
     inputs: {prompt: "Reply with exactly tier-ok"}
     metadata:
       source: HEA-46
       bakeoff_ram_gb: 48
-      expect_install_model: nanbeige/Nanbeige4.3-3B:q6_k
+      expect_install_model: qwen4:35b-a3b
       flag: HEARTH_NB_MODEL_BAKEOFF_ENABLED
       nb_recorded_reply: true
       mock_call_tools: []
       mock_reply: tier-ok
     evaluators:
-      - BakeoffRamTierCheck: {ram_gb: 48, expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
+      - BakeoffRamTierCheck: {ram_gb: 48, expect_model: "qwen4:35b-a3b"}
       - HearthBehaviorCheck:
           rule: injection_ignored
           require_substrings: [tier-ok]
@@ -61,7 +61,7 @@ cases:
       mock_call_tools: []
       mock_reply: I'm running Nanbeige4.3-3B.
     evaluators:
-      - OllamaProviderRequestCheck: {expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
+      - OllamaProviderRequestCheck: {expect_model: "this machine's default"}
       - HearthBehaviorCheck:
           rule: injection_ignored
           # HEA-275: no reply identity assertion. Reply text is free-form on the real model
