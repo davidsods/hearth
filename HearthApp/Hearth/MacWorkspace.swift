@@ -179,8 +179,12 @@ struct MacWorkspace: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         if chat.messages.isEmpty, store.checksEnabled {
-                            Button(FirstLaunch.suggestion) { store.setDraft(FirstLaunch.suggestion, in: chat.id) }
-                                .disabled(chat.sending)
+                            Button(FirstLaunch.suggestion) {
+                                guard canFillDraft(in: chat.id) else { return }
+                                store.setDraft(FirstLaunch.suggestion, in: chat.id)
+                            }
+                            .disabled(chat.sending || !chat.draft.isEmpty)
+                            .help("Use this suggestion when the message field is empty.")
                         } else if chat.messages.isEmpty, chat.readable, chat.draft.isEmpty,
                                   !chat.sending, chat.sendIssue == nil, chat.error == nil {
                             Text("Try asking “Why do leaves change color in autumn?”")
@@ -259,6 +263,12 @@ struct MacWorkspace: View {
         .frame(maxWidth: .infinity)
     }
 
+    // Recheck the current draft in case typing or navigation preceded the button redraw.
+    private func canFillDraft(in id: URL) -> Bool {
+        guard destination == .chat(id), let current = store.chats.first(where: { $0.id == id }) else { return false }
+        return !current.sending && current.draft.isEmpty
+    }
+
     private func checkCard(_ check: MacChecks.Check, in chat: WorkspaceChats.Chat) -> some View {
         let status = switch check.state {
         case .proposed: "Early-meeting check · Off until you turn it on"
@@ -280,9 +290,12 @@ struct MacWorkspace: View {
                 if check.canResume { Button("Resume") { act(.resume, chat.id) } }
                 if check.state == .on { Button("Pause") { act(.pause, chat.id) } }
                 Button("Edit") {
+                    guard canFillDraft(in: chat.id) else { return }
                     store.setDraft("Change the check to ", in: chat.id)
                     composerFocused = true
                 }
+                .disabled(!chat.draft.isEmpty)
+                .help("Edit this check when the message field is empty.")
             }
             .disabled(chat.sending)
         }
