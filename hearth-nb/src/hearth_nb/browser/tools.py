@@ -297,7 +297,8 @@ async def _execute_page_tool(
                     controls = _with_live_control_states(controls, await session.live_control_states())
             if nb_browser_form_controls_enabled() and isinstance(session, PlaywrightBrowserBackend):
                 form_controls = await session.capture_form_controls()
-                controls = [redact_secrets(scope.mask_filled(line)) for line in form_controls + controls]
+                # Redact first: a masked character inside a secret would stop it being recognized.
+                controls = [scope.mask_filled(redact_secrets(line)) for line in form_controls + controls]
             if targets := controls:
                 raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + pattern.sub("••••", "\n".join(targets[:8]))
             body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))

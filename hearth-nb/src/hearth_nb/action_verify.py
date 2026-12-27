@@ -319,7 +319,9 @@ def stub_capability_template(
     """Fixed unavailable sentence for hidden Mail/Calendar/Reminder capabilities."""
     from hearth_nb.turn_policy import user_message_requests_preference_recall
 
-    text = user_text or ""
+    from hearth_nb.browser.request_words import request_words
+
+    text = request_words(user_text or "")
     if user_message_is_in_chat_reply_instruction(text):
         return None
     if user_message_requests_preference_recall(text):
@@ -1712,6 +1714,10 @@ def verify_claimed_actions(
     Order: stub unavailable sentences (HEA-114) first; then send/delete/reminder
     claims. Exact-reply forcing runs later in ``finalize_turn_reply``.
     """
+    from hearth_nb.browser.request_words import request_words
+
+    # Words inside a web address never say what the user wants done (HEA-592).
+    request, user_text = user_text, request_words(user_text)
     saves = _verified_saves(tool_results, memory, pattern_saved)
     verified_preference_turn = bool(saves) and nb_semantic_preference_routing_enabled()
     templated = None if verified_preference_turn else stub_capability_template(
@@ -1726,7 +1732,7 @@ def verify_claimed_actions(
     text = _without_pending_prompts(reply, tool_results)
     save_ok = (
         bool(saves)
-        or _verified_note_save(user_text, memory)
+        or _verified_note_save(request, memory)
         or any(
             rec.name in _NOTE_SAVE_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
             for rec in tool_results
@@ -1916,7 +1922,7 @@ def verify_claimed_actions(
         if corrected != text:
             corrections.append(("save", corrected, "save_value_mismatch"))
 
-    web_lookup_turn = last_browser is not None or user_message_requests_web_research(user_text)
+    web_lookup_turn = last_browser is not None or user_message_requests_web_research(request)
     if (
         last_browser is not None
         and last_browser.name == "browser_find_links"
@@ -1925,15 +1931,15 @@ def verify_claimed_actions(
     ):
         # HEA-335: queue instead of returning, so corrections queued above are not dropped.
         message = _NO_LINKS_REPLY
-        if _asks_title_and_links(user_text):
+        if _asks_title_and_links(request):
             message = (
                 _title_with_no_links_answer(text, tool_results, page_observations) or message
             )
         if not (
             message == _NO_LINKS_REPLY
             and (
-                _leaf_page_answer_grounded(user_text, text, tool_results, page_observations)
-                or _followed_link_answer_grounded(user_text, text, tool_results, page_observations)
+                _leaf_page_answer_grounded(request, text, tool_results, page_observations)
+                or _followed_link_answer_grounded(request, text, tool_results, page_observations)
             )
         ):
             corrections.append(("lookup", message, "browser_zero_links"))

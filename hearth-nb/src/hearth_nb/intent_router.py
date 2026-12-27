@@ -200,6 +200,10 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if not stripped:
         return TurnIntent.EMPTY
 
+    from hearth_nb.browser.request_words import request_words
+
+    stripped = request_words(stripped)
+
     if _EXACT_REPLY.match(stripped):
         return TurnIntent.EXACT_REPLY
     if _MODEL_IDENTITY.match(stripped):
