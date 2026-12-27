@@ -518,7 +518,8 @@ def render(ask: Ask, who: Who, found: Found, now: datetime) -> str:
     if ask.topic:
         lines += ["", f"This covers any contact, not only about {_clean(ask.topic, 80)}."]
     if not who.known:
-        lines += ["", f"{who.why or f"{who.name} isn't in Contacts"}, so I matched that {'address' if '@' in who.name else 'name'} exactly."]
+        why = who.why or f"{who.name} isn't in Contacts"
+        lines += ["", f"{why}, so I matched that {'address' if '@' in who.name else 'name'} exactly."]
     limits = [f"I checked {_join(found.checked)}."] if found.checked else []
     if found.missed:
         limits.append(f"Not checked: {', '.join(dict.fromkeys(found.missed))}.")
