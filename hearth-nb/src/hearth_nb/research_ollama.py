@@ -107,8 +107,9 @@ async def ollama_json_chat(
     client: httpx.AsyncClient | None = None,
     max_ctx: int = 4096,
     timeout_seconds: float = 60.0,
+    temperature: float | None = None,
 ) -> T | None:
-    """Use the configured Ollama context, keeping max_ctx for call compatibility."""
+    """Use the configured Ollama context, keeping max_ctx for call compatibility. No temperature means the model's own."""
     require_loopback_ollama_url(settings.ollama_base_url)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     body = {
@@ -118,6 +119,8 @@ async def ollama_json_chat(
         "format": schema,
         "options": {"num_ctx": settings.ollama_num_ctx},
     }
+    if temperature is not None:
+        body["options"]["temperature"] = temperature
     if should_disable_thinking(settings.ollama_model, getattr(settings, "ollama_reasoning_effort", None)):
         body["think"] = False
     url = f"{_ollama_native_base(settings)}/api/chat"
