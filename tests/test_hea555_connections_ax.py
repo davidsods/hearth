@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 def test_hea555_connections_ax(tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea555-mac-connections-ax.yaml").read_text())["cases"][0]
+    recovery = yaml.safe_load((ROOT / "evals/features/hea567-connections-fallback.yaml").read_text())["cases"][0]
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
@@ -28,9 +29,12 @@ def test_hea555_connections_ax(tmp_path):
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
           if path.name in phase.split() and path.name != "HearthApp.swift"),
     ], check=True, timeout=180)
-    subprocess.run([str(binary), str(tmp_path)], input=json.dumps({
-        "title": case["inputs"]["prompt"], "mixed": case["metadata"]["mixed"],
-        "reply": case["metadata"]["mock_reply"],
-    }), text=True, check=True, timeout=20, env={
-        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
-    })
+    for fixture, key in [(case, "mixed"), (recovery, "fallback")]:
+        home = tmp_path / key
+        home.mkdir()
+        subprocess.run([str(binary), str(home)], input=json.dumps({
+            "title": fixture["inputs"]["prompt"], key: fixture["metadata"][key],
+            "reply": fixture["metadata"]["mock_reply"],
+        }), text=True, check=True, timeout=25, env={
+            "HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin",
+        })

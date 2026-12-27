@@ -109,6 +109,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-426"),
     FlagSpec("HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-524"),
     FlagSpec("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-292"),
+    FlagSpec("HEARTH_NB_BROWSER_TAKEOVER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-424"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-459"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-434"),
     FlagSpec("HEARTH_NB_CALENDAR_READ_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-91"),
@@ -231,6 +232,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-233",
     ),
     FlagSpec("HEARTH_NB_MEETING_NOTES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-534"),
+    FlagSpec("HEARTH_NB_SAVED_ARTICLES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-535"),
     FlagSpec("HEARTH_NB_MEETING_CHOICE_DELIVERY_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-475"),
     FlagSpec("HEARTH_NB_MEMORY_BOOTSTRAP_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-498"),
     FlagSpec("HEARTH_NB_KNOWLEDGE_CRAWL_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-502"),
@@ -526,6 +528,10 @@ def nb_browser_signed_in_profile_enabled() -> bool:
 
 def nb_browser_form_controls_enabled() -> bool:
     return nb_browser_actions_enabled() and flag_env_value("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED")
+
+
+def nb_browser_takeover_enabled() -> bool:
+    return nb_browser_signed_in_profile_enabled() and flag_env_value("HEARTH_NB_BROWSER_TAKEOVER_ENABLED")
 
 
 def nb_semantic_preference_routing_enabled() -> bool:

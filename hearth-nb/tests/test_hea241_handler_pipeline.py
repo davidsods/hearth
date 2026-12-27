@@ -90,6 +90,7 @@ def test_handler_order_pinned() -> None:
         "package_tracking_early",
         "spending_totals_early",
         "money_admin_early",
+        "saved_articles_early",
         "meeting_notes_early",
         "page_save",
         "sheet_analysis_early",
@@ -294,6 +295,10 @@ async def _exercise_handler(
         monkeypatch.setenv("HEARTH_NB_PAGE_SAVE_ENABLED", "1")
         monkeypatch.setattr(f"{handler_module}.page_save.handle_turn", AsyncMock(return_value=fixture_reply))
         ctx.user_text, ctx.user_id = "Add this to my calendar:\nSample Seed Fair\nMay 5, 2030 at 6 pm, Sample Library", "test-user"
+    if handler_name == "saved_articles_early":
+        monkeypatch.setenv("HEARTH_NB_SAVED_ARTICLES_ENABLED", "1")
+        monkeypatch.setattr(f"{handler_module}.saved_articles.handle_turn", AsyncMock(return_value=fixture_reply))
+        ctx.user_text, ctx.user_id = "Save https://example.com/post for later", "test-user"
     if handler_name == "meeting_notes_early":
         monkeypatch.setenv("HEARTH_NB_MEETING_NOTES_ENABLED", "1")
         monkeypatch.setattr(f"{handler_module}.meeting_notes.handle_turn", AsyncMock(return_value=fixture_reply))

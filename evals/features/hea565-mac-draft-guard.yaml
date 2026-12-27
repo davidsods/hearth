@@ -1,0 +1,17 @@
+# The recorded exchange seeds history. DraftGuardChecks tests the native controls.
+name: hea565-mac-draft-guard
+cases:
+  - name: hea565-preserve-unrelated-drafts
+    inputs:
+      prompt: "Help plan a library exhibit"
+    metadata:
+      source: HEA-565
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Choose a theme and a reading list."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Choose a theme and a reading list."

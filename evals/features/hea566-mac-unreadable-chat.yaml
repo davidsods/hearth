@@ -1,0 +1,17 @@
+# UnreadableChatChecks verifies native recovery. The recorded answer seeds an existing chat only.
+name: hea566-mac-unreadable-chat
+cases:
+  - name: hea566-recover-separately
+    inputs:
+      prompt: "Why do leaves change color in autumn?"
+    metadata:
+      source: HEA-566
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "As chlorophyll breaks down, yellow and orange pigments become visible."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "As chlorophyll breaks down, yellow and orange pigments become visible."

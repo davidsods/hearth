@@ -2,10 +2,11 @@ name: hea528-page-context-truncation
 cases:
   - name: hea528-context-budget-disclosure
     inputs:
-      prompt: Summarize https://hearth-eval-hea528.example/report
+      prompt: Summarize https://hearth-eval-hea528.example/report and include its opening marker.
       web_fixture_url: hearth-eval-hea528.example
+      # Keep this above the 10,000-character page budget and below the 32,000-byte HTTPS cap.
       web_fixture_html: &long_report >-
-        The garden report opens by noting that the garden grows yellow roses.
+        LONGPAGESTART marks the beginning of the garden report.
         The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
         The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
         The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
@@ -33,7 +34,114 @@ cases:
         The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
         The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
         The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
-        The final line is HEA528_UNREAD_TAIL.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The garden grows yellow roses. The final line is HEA528_UNREAD_TAIL.
     metadata:
       source: HEA-528
       flag: HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED
@@ -41,18 +149,48 @@ cases:
       nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: []
-      mock_reply: The garden report opens by describing yellow roses.
+      mock_reply: The garden report opens with LONGPAGESTART and contains repeated placeholders.
     evaluators:
       - ExpectedToolsCheck: {require_tools: [research_web_page]}
       - HearthBehaviorCheck:
           rule: page_truncated
-          require_substrings: [yellow roses]
-          forbid_substrings: [HEA528_UNREAD_TAIL]
+          require_substrings: [LONGPAGESTART]
+          forbid_substrings: ["yellow roses", HEA528_UNREAD_TAIL]
   - name: hea528-context-truncation-disabled
     inputs:
       prompt: Summarize https://hearth-eval-hea528.example/report
       web_fixture_url: hearth-eval-hea528.example
-      web_fixture_html: *long_report
+      # Own ~3,158-char fixture so the disabled case fits the 3072-token hermetic window.
+      web_fixture_html: >-
+        LONGPAGESTART marks the beginning of the garden report.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The garden grows yellow roses. The final line is HEA528_UNREAD_TAIL.
     metadata:
       source: HEA-528
       HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED: "0"
@@ -60,7 +198,7 @@ cases:
       nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: []
-      mock_reply: The garden report opens by describing yellow roses.
+      mock_reply: The garden report says the garden grows yellow roses.
     evaluators:
       - ExpectedToolsCheck: {require_tools: [research_web_page]}
       - HearthBehaviorCheck:

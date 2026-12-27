@@ -1,4 +1,6 @@
 # HEA-284 (HEA-227.1): two-page browser fixture — page-2 token is not on page 1 or in links alone.
+# HEA-525: browser_open returns the page text, so browser_read is not required (as in hea227-2, #456).
+# The page-2 token and the followed-link trace are still required.
 name: hea227-1-browser-two-page
 cases:
   - name: hea227-browser-two-page-local-server
@@ -24,7 +26,6 @@ cases:
       require_tools:
         - browser_open
         - browser_find_links
-        - browser_read
     evaluators:
       - ExpectedToolsCheck: {}
       - HearthBehaviorCheck:

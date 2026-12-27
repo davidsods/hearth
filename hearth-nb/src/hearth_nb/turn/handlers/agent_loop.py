@@ -5,18 +5,21 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 _log = logging.getLogger(__name__)
 
 from nanobot.agent.context_governance import ContextWindowExceededError, ModelRequestState
 from nanobot.agent.hook import CompositeHook
 from nanobot.agent.runner import AgentRunResult, AgentRunSpec, AgentRunner
-from nanobot.providers.base import LLMResponse
+from nanobot.providers.base import LLMResponse, ToolCallRequest
 from nanobot.utils.llm_runtime import LLMRuntime
 
 from hearth_nb.browser.flags import nb_browser_enabled
+from hearth_nb.browser.content import browser_display_url
 from hearth_nb.browser.evidence import TOOL_RESULTS_DIR, safe_tool_result_filename
 from hearth_nb.browser.runtime import browser_host_scope
+from hearth_nb.browser.takeover import BrowserTakeoverTool, offer_takeover, takeover_turn_active
 from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.explicit_web_search import ExplicitWebSearchRunner, required_web_search_query
 from hearth_nb.web_turn_hint import web_turn_hint
@@ -42,6 +45,8 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
 
 
 class HearthAgentRunner(AgentRunner):
+    resume_browser = False
+
     def __init__(self, entry_hint: str | None = None) -> None:
         super().__init__()
         self._entry_hint = entry_hint
@@ -63,7 +68,13 @@ class HearthAgentRunner(AgentRunner):
     ) -> LLMResponse:
         scope = browser_host_scope()
         if scope is not None and scope.handoff:
+            await offer_takeover(scope)
             return LLMResponse(scope.handoff)
+        if self.resume_browser:
+            self.resume_browser = False
+            name = "browser_read" if "browser_read" in spec.tools.tool_names else "browser_open"
+            args = {"url": browser_display_url(scope.last_page)} if name == "browser_open" else {}
+            return LLMResponse(None, [ToolCallRequest(uuid4().hex, name, args)], finish_reason="tool_calls")
         entry_hint, self._entry_hint = self._entry_hint, None
         if entry_hint:
             # The first reply may be retried before delivery, so defer streaming its text.
@@ -109,6 +120,7 @@ class AgentLoopHandler:
         registry = ctx.registry
         state = ctx.state
         user_message_for_model = ctx.user_message_for_model or ctx.user_text
+        resume_browser = getattr(browser_host_scope(), "takeover_recovery", False)
 
         web_query = required_web_search_query(ctx.turn_route, ctx.user_text)
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
@@ -122,6 +134,9 @@ class AgentLoopHandler:
                 from hearth_nb.browser.prefetch import browser_model_entry
 
                 browser_entry = browser_model_entry(ctx)
+            allowlist = ctx.turn_route.tool_allowlist
+            if takeover_turn_active() and (allowlist is None or BrowserTakeoverTool.name in allowlist):
+                registry.register(BrowserTakeoverTool())
         runtime = LLMRuntime.capture(
             ctx.provider,
             ctx.config.agents.defaults.model,
@@ -166,6 +181,9 @@ class AgentLoopHandler:
         else:
             hint = browser_entry.hint if browser_entry else web_turn_hint(ctx.turn_route, ctx.user_text)
             model_line = f"{user_message_for_model}\n\n{hint}" if hint else user_message_for_model
+            if resume_browser:
+                model_line += ("\n\nThe user handed back the browser. Continue from the current page without repeating "
+                               "completed steps.\n\n" + browser_host_scope().progress(origin_only=True))
             messages.append({"role": "user", "content": model_line})
         # Context budget uses estimate_turn_prompt_tokens (hearth_nb.prompts.loader). The
         # HEA-241 refactor briefly dropped that import from app.py while HearthOllamaProvider
@@ -206,13 +224,19 @@ class AgentLoopHandler:
                 messages[1:1] = replay
             if web_query is not None:
                 runner = ExplicitWebSearchRunner(web_query, state)
+            elif resume_browser and runner_type is HearthAgentRunner:
+                runner = HearthAgentRunner(browser_entry.hint) if browser_entry else runner_type()
             elif browser_entry:
                 runner = HearthAgentRunner(browser_entry.hint)
             elif scheduled_run_active():
                 runner = ReadFirstRunner(ctx.user_text, state)
             else:
                 runner = runner_type()
+            if resume_browser and isinstance(runner, HearthAgentRunner):
+                runner.resume_browser = True
             result = await runner.run(spec)
+            if not state.finalized and browser_scope and browser_scope.handoff:
+                await offer_takeover(browser_scope)
             if ctx.doc_view is not None and result.final_content:
                 from hearth_nb.documents.grounding import (
                     document_grounding_strict_retry_message,

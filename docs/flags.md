@@ -20,6 +20,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED` | off | HEA-426 |  |
 | `HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED` | off | HEA-524 |  |
 | `HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED` | off | HEA-292 |  |
+| `HEARTH_NB_BROWSER_TAKEOVER_ENABLED` | off | HEA-424 |  |
 | `HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED` | off | HEA-459 |  |
 | `HEARTH_NB_CALENDAR_FREE_TIME_ENABLED` | off | HEA-434 |  |
 | `HEARTH_NB_CALENDAR_READ_ENABLED` | off | HEA-91 |  |
@@ -92,6 +93,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_ROUTINES_ENABLED` | off | HEA-56 |  |
 | `HEARTH_NB_ROUTINE_MANAGER_ENABLED` | off | HEA-495 |  |
 | `HEARTH_NB_ROUTINE_OFFERS_ENABLED` | off | HEA-496 |  |
+| `HEARTH_NB_SAVED_ARTICLES_ENABLED` | off | HEA-535 |  |
 | `HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED` | off | HEA-414 |  |
 | `HEARTH_NB_SCHEDULED_TASKS_ENABLED` | off | HEA-336 |  |
 | `HEARTH_NB_SEARCH_MY_FILES` | off | HEA-96 |  |

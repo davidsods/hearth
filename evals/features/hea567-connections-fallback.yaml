@@ -1,0 +1,18 @@
+# The recorded answer seeds a chat. ConnectionsAXChecks verifies the fallback and recovery.
+name: hea567-connections-fallback
+cases:
+  - name: hea567-unverified-mail-and-denied-calendar
+    inputs:
+      prompt: "Which month comes after May?"
+    metadata:
+      source: HEA-567
+      flag: hearth.macWorkspace.enabled
+      fallback: ["Access denied", "Mail automation allowed", "Check failed", "Unconfirmed"]
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "June."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "June."

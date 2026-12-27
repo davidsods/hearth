@@ -16,7 +16,7 @@ import idna
 
 from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import PageObservation
-from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, handoff_url, manual_handoff
+from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, handoff_url, manual_handoff
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.flags import nb_browser_form_controls_enabled
@@ -382,6 +382,8 @@ class BrowserHostScope:
         self.completed_actions: list[str] = []
         self.edits: dict[_EditKey, bool] = {}
         self.handoff = ""
+        self.takeover_url = self.takeover_step = ""
+        self.takeover_recovery = False
         self.signed_in_profile = False
         self.owner_typed_private_turn = False
         self.failure = ""  # Edit verification failure.
@@ -579,6 +581,8 @@ class BrowserHostScope:
 
     def stop(self, url: str, manual_step: str, *, origin_only: bool = False) -> str:
         if not self.handoff:
+            if manual_step in SIGN_IN_STEPS or manual_step == UNCLEAR_STEP:
+                self.takeover_url, self.takeover_step = url, manual_step
             origin_only = (origin_only or self._fill_requested or self._fill_value_in_reply_urls(url)
                            or (self.signed_in_profile and (manual_step in SIGN_IN_STEPS or manual_step == ACCOUNT_CHANGE)))
             prepared = "\n".join(f"- {'fill' if kind == 'fill' else 'select'} {target}"

@@ -43,8 +43,12 @@ struct MacWorkspace: View {
     }
     private let connectionStatus: FirstLaunchFlow.Permission
 
-    init(store: WorkspaceChats, connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
+    private let navigation: SettingsNavigation?
+
+    init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
+         connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
+        self.navigation = navigation
         self.connectionStatus = connectionStatus
     }
 
@@ -67,6 +71,9 @@ struct MacWorkspace: View {
         .onChange(of: store.target, initial: true) { _, target in
             if let target { destination = .chat(target.chat) }
         }
+        .onChange(of: navigation?.request, initial: true) { _, request in
+            navigation?.consume(request) { destination = .connections }
+        }
     }
 
     struct SidebarPosition: Equatable {
@@ -77,10 +84,14 @@ struct MacWorkspace: View {
         func spokenTitle(_ title: String) -> String { "\(title), \(index) of \(total)" }
     }
 
+    private static func displayTitle(_ chat: WorkspaceChats.Chat) -> String {
+        chat.readable ? chat.title : "Unavailable Chat"
+    }
+
     // Count oldest first so appending a namesake preserves the earlier rows’ numbers.
     static func duplicatePositions(in chats: [WorkspaceChats.Chat]) -> [URL: SidebarPosition] {
         var positions: [URL: SidebarPosition] = [:]
-        for group in Dictionary(grouping: chats, by: \.title).values where group.count > 1 {
+        for group in Dictionary(grouping: chats, by: displayTitle).values where group.count > 1 {
             for (offset, chat) in group.enumerated() {
                 positions[chat.id] = SidebarPosition(index: offset + 1, total: group.count)
             }
@@ -106,7 +117,8 @@ struct MacWorkspace: View {
                 VStack(spacing: 2) {
                     let positions = Self.duplicatePositions(in: store.chats)
                     ForEach(store.chats.reversed()) { chat in
-                        row(chat.title, icon: "bubble", target: .chat(chat.id), position: positions[chat.id])
+                        row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
+                            target: .chat(chat.id), position: positions[chat.id])
                     }
                 }
             }
@@ -171,17 +183,25 @@ struct MacWorkspace: View {
 
     private func conversation(_ chat: WorkspaceChats.Chat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(chat.title).font(.title2.weight(.semibold)).lineLimit(1)
+            Text(Self.displayTitle(chat)).font(.title2.weight(.semibold)).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.vertical, 16)
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        if chat.messages.isEmpty, store.checksEnabled {
-                            Button(FirstLaunch.suggestion) { store.setDraft(FirstLaunch.suggestion, in: chat.id) }
-                                .disabled(chat.sending)
-                        } else if chat.messages.isEmpty, chat.readable, chat.draft.isEmpty,
+                        if !chat.readable {
+                            Text("Choose New Chat to start a separate conversation.")
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if chat.messages.isEmpty, store.checksEnabled {
+                            Button(FirstLaunch.suggestion) {
+                                guard canFillDraft(in: chat.id) else { return }
+                                store.setDraft(FirstLaunch.suggestion, in: chat.id)
+                            }
+                            .disabled(chat.sending || !chat.draft.isEmpty)
+                            .help("Use this suggestion when the message field is empty.")
+                        } else if chat.messages.isEmpty, chat.draft.isEmpty,
                                   !chat.sending, chat.sendIssue == nil, chat.error == nil {
                             Text("Try asking “Why do leaves change color in autumn?”")
                                 .font(.callout)
@@ -259,6 +279,12 @@ struct MacWorkspace: View {
         .frame(maxWidth: .infinity)
     }
 
+    // Recheck the current draft in case typing or navigation preceded the button redraw.
+    private func canFillDraft(in id: URL) -> Bool {
+        guard destination == .chat(id), let current = store.chats.first(where: { $0.id == id }) else { return false }
+        return current.readable && !current.sending && current.draft.isEmpty
+    }
+
     private func checkCard(_ check: MacChecks.Check, in chat: WorkspaceChats.Chat) -> some View {
         let status = switch check.state {
         case .proposed: "Early-meeting check · Off until you turn it on"
@@ -280,9 +306,12 @@ struct MacWorkspace: View {
                 if check.canResume { Button("Resume") { act(.resume, chat.id) } }
                 if check.state == .on { Button("Pause") { act(.pause, chat.id) } }
                 Button("Edit") {
+                    guard canFillDraft(in: chat.id) else { return }
                     store.setDraft("Change the check to ", in: chat.id)
                     composerFocused = true
                 }
+                .disabled(!chat.readable || !chat.draft.isEmpty)
+                .help("Edit this check when the message field is empty.")
             }
             .disabled(chat.sending)
         }
@@ -338,16 +367,28 @@ private struct WorkspaceConnections: View {
             Text("Connections").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Divider()
             if enforced { ScrollView { controls } }
-            ForEach(enforced ? [] : FirstLaunchConnection.allCases) { connection in
-                let label = outcomes[connection].map { $0 == .pending ? "Disconnected" : $0.rawValue } ?? "Checking…"
-                LabeledContent(connection.title, value: label)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(connection.title)
-                    .accessibilityValue(label)
-                    .accessibilityAddTraits(.isStaticText)
-            }
-            if !enforced && TelegramConnection.enabled(in: support) {
-                ScrollView { TelegramConnection(store: .init(support: support)) }
+            else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Access controls unavailable").font(.headline)
+                        Text("Hearth can’t verify your saved access choices. These Mac checks alone don’t confirm which calendars, mailboxes or folders Hearth can use.")
+                        ForEach(FirstLaunchConnection.allCases) { connection in
+                            let label = fallbackLabel(connection)
+                            LabeledContent(connection.title, value: label)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(connection.title)
+                                .accessibilityValue(label)
+                                .accessibilityAddTraits(.isStaticText)
+                        }
+                        Text("Hearth checks for access controls automatically. Reopen Connections to check Mac permissions again.")
+                            .foregroundStyle(.secondary)
+                        Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
+                        Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
+                        if TelegramConnection.enabled(in: support) {
+                            TelegramConnection(store: .init(support: support))
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: 440)
@@ -387,6 +428,22 @@ private struct WorkspaceConnections: View {
             Text("This removes Hearth’s folder index entries and cached file contents on this Mac. Your original files, mail, calendar events, drafts, and connection choices stay in place.")
         }
     }
+    private func fallbackLabel(_ connection: FirstLaunchConnection) -> String {
+        switch outcomes[connection] {
+        case nil: return "Checking…"
+        case .pending: return "Unconfirmed"
+        case .failed: return "Check failed"
+        case .skipped: return "Skipped"
+        case .denied: return "Access denied"
+        case .connected:
+            switch connection {
+            case .files: return "Setup folder readable"
+            case .email: return "Mail automation allowed"
+            case .calendar, .notifications: return "Mac permission granted"
+            }
+        }
+    }
+
     @ViewBuilder private var controls: some View {
         picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
         picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
-from hearth_nb import meeting_notes, page_save, routine_offers, sheet_analysis, starter_routines
+from hearth_nb import meeting_notes, page_save, routine_offers, saved_articles, sheet_analysis, starter_routines
+from hearth_nb.browser.takeover import bind_takeover_turn, reset_takeover_turn
 from hearth_nb.memory_learn import remember_offer
 from hearth_nb.memory import bootstrap
 from hearth_nb.memory.knowledge_crawl import contacts_memory_access
@@ -31,6 +32,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "routine_manager",
         "sheet_analysis_early",
         "pdf_toolkit_early",
+        "saved_articles_early",
         "meeting_notes_early",
         "quiet_hours",
         "scheduled_tasks",
@@ -77,7 +79,7 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
     briefing = by_name["briefing_setup"]
     goal_save_tool = ctx.handler_notes.get("goal_save_tool")
-    if goal_save_tool is None and briefing.match(ctx):
+    if goal_save_tool is None and "browser_resume_url" not in ctx.handler_notes and briefing.match(ctx):
         await briefing.handle(ctx)
 
     start_turn()
@@ -87,7 +89,7 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         turn_intent=intent.value if intent is not None else None,
     )
     with trace_chat_turn(ctx):
-        if goal_save_tool is not None:
+        if goal_save_tool is not None or "browser_resume_url" in ctx.handler_notes:
             await bind_trace_hooks(ctx)
             reply = await _run_matched_handler(ctx, by_name["agent_loop"])
             assert reply is not None
@@ -149,6 +151,10 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         await bind_trace_hooks(ctx)
         if searched:
             ctx.tracing_hook.record_deterministic_tool("search_local_files", status="ok")
+
+        # Before the link in the message is read, because this handler reads it itself.
+        if (early := await _run_matched_handler(ctx, by_name["saved_articles_early"])) is not None:
+            return early
 
         # Before page_save, which also reads pasted text and "save it to Notes".
         if (early := await _run_matched_handler(ctx, by_name["meeting_notes_early"])) is not None:
@@ -267,7 +273,10 @@ async def run_chat_handler_pipeline(
         )
     cancellation: asyncio.CancelledError | None = None
     contacts_token = contacts_memory_access.set(bootstrap.private_owner_turn(ctx))
+    takeover_token = bind_takeover_turn(ctx)
     try:
+        if "browser_resume_url" in ctx.handler_notes:
+            return await run_handler_pipeline(ctx)
         bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
         starter_allowed = starter_routines.eligible(ctx)  # checked here because the turn's context is gone afterwards
         offer_allowed = routine_offers.eligible(ctx)
@@ -277,6 +286,7 @@ async def run_chat_handler_pipeline(
         reply = await run_handler_pipeline(ctx)
         page_save.remember_turn(ctx)
         meeting_notes.remember_turn(ctx)
+        saved_articles.remember_turn(ctx)
         sheet_analysis.remember_turn(ctx)
         setup = ctx.pref_setup
         if setup and setup.store and setup.offer and reply == ctx.handler_notes.get("memory_offer_reply"):
@@ -296,5 +306,6 @@ async def run_chat_handler_pipeline(
         cancellation = exc
         raise
     finally:
+        reset_takeover_turn(takeover_token)
         contacts_memory_access.reset(contacts_token)
         await teardown_turn(ctx, cancellation=cancellation)
