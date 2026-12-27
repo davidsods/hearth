@@ -24,6 +24,12 @@ def test_hea569_chat_search(tmp_path):
     run_transcript(tmp_path, "hea569-mac-chat-search", "--search")
 
 
+@pytest.mark.timeout(240)
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
+def test_hea595_transcript_follow(tmp_path):
+    run_transcript(tmp_path, "hea595-transcript-follow", "--follow")
+
+
 def run_transcript(tmp_path, name, *args):
     case = yaml.safe_load((ROOT / f"evals/features/{name}.yaml").read_text())["cases"][0]
     app = ROOT / "HearthApp"
