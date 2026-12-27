@@ -1,0 +1,17 @@
+# The native fixture checks the outgoing prompt. Recorded text is not live model evidence.
+name: hea584-mac-local-clock
+cases:
+  - name: hea584-halifax-midnight
+    inputs:
+      prompt: "What is today's date and the weather in Halifax?"
+    metadata:
+      source: HEA-584
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "It is Thursday, January 1, 2026. I cannot check live weather."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "It is Thursday, January 1, 2026. I cannot check live weather."

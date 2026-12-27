@@ -96,12 +96,24 @@ extension OllamaService {
     }
     static func localReply(
         model: String, messages: [FirstLocalChatMessage], request: LocalRequest = localRequest,
-        guardRoot: URL? = chatGuardRoot, python: URL = chatGuardPython
+        guardRoot: URL? = chatGuardRoot, python: URL = chatGuardPython,
+        clock: () -> (Date, TimeZone) = { (Date(), .autoupdatingCurrent) }
     ) async throws -> FirstLocalChatMessage {
         guard guardRoot != nil, await isLocalModelAvailable(model, request: request), await cloudDisabled(request) else {
             throw UnverifiedRuntime()
         }
-        let prompt = "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action."
+        // Sample after preflight, including when an existing chat crosses midnight.
+        let (now, zone) = clock()
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.calendar = Calendar(identifier: .gregorian)
+        local.timeZone = zone
+        local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss XXXXX"
+        let prompt = """
+        You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action.
+        The Mac’s local clock reads \(local.string(from: now)) (\(zone.identifier)).
+        Use this clock for relative dates. You cannot check live conditions such as the weather.
+        """
         let transcript = [["role": "system", "content": prompt]] + messages.suffix(30).map { ["role": $0.role, "content": $0.content] }
         let data = try await request("chat", ["model": model, "stream": false, "messages": transcript])
         struct Reply: Decodable { let message: FirstLocalChatMessage }
