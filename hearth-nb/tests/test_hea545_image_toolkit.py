@@ -120,6 +120,10 @@ def test_strip_waits_for_yes_and_leaves_the_original(local, answer):
     ("resize beach.jpg to 90 px tall", "beach-small.jpg", "JPEG", (120, 90)),
     ("shrink beach.jpg by 25%", "beach-small.jpg", "JPEG", (300, 225)),
     ("shrink beach.jpg to half size", "beach-small.jpg", "JPEG", (200, 150)),
+    ("I need Summer Trip 2025.png as a jpg no bigger than 50 KB", "Summer Trip 2025-small.jpg", "JPEG", (400, 300)),
+    ("give me a 100x100 version of beach.jpg", "beach-small.jpg", "JPEG", (100, 75)),
+    ("beach.jpg must be at most 200 pixels wide", "beach-small.jpg", "JPEG", (200, 150)),
+    ("make beach.jpg no larger than 200 px", "beach-small.jpg", "JPEG", (200, 150)),
     ("crop beach.jpg to a square", "beach-cropped.jpg", "JPEG", (300, 300)),
     ("crop beach.jpg to 16:9", "beach-cropped.jpg", "JPEG", (400, 225)),
     ("crop beach.jpg to 200 x 100", "beach-cropped.jpg", "JPEG", (200, 100)),
@@ -194,6 +198,8 @@ def test_outside_the_allowed_folders(local):
 def test_what_a_picture_says_about_itself(local):
     reply = _say(local, "does beach.jpg have location data?")
     assert "JPEG picture, 400 x 300 px" in reply and "Location: saved in the file" in reply and "Camera: FixtureCam" in reply and "2026-05-01" in reply
+    for question in ("is beach.jpg bigger than 1 MB?", "is beach.jpg ok to share or does it show where I live?"):
+        assert "Location: saved in the file" in _say(local, question)
     assert "Location: not in the file" in _say(local, "Does plain.png contain any metadata?")
 
 

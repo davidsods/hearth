@@ -47,11 +47,11 @@ _HIDDEN = (r"(?:exif|meta\s?-?data|geo-?\s?tags?|gps|location|coordinates|camera
 _STRIP = re.compile(rf"\b(?:strip|remove|delete|scrub|clear|erase|wipe|clean|drop|get\s+rid\s+of|take\s+out|without|no)\b.{{0,60}}?\b{_HIDDEN}\b", re.I)
 _ABOUT = re.compile(
     rf"\b(?:does|do|has|have|is|are|contain|include|show|check|any|what|which|when|where)\b.*\b(?:{_HIDDEN}|taken|camera|dimensions|resolution|format|megapixels)\b"
-    r"|\bhow\s+(?:big|large|wide|tall)\b|\bsize\s+(?:of|is)\b", re.I)
+    r"|\bhow\s+(?:big|large|wide|tall)\b|\bsize\s+(?:of|is)\b|\b(?:ok(?:ay)?|safe)\s+to\s+(?:share|post|send)\b|\bwhere\s+i\s+(?:live|am|was)\b", re.I)
 _CONVERT = re.compile(r"\b(?:convert|change|turn|save|export|make|copy|version|switch|re-?encode)\b", re.I)
 _FORMAT = re.compile(r"(?<![\w.])\.?(jpe?gs?|pngs?|web-?ps?|hei[cf]s?|gifs?|tiffs?|bmps?|avifs?|pdfs?)\b", re.I)
 _RESIZE = re.compile(r"\b(?:re-?size|shrink|scale|reduce|compress|downsize|down-?scale|smaller|thumbnail|make\b.*\b(?:wide|tall|high))\b", re.I)
-_ENLARGE = re.compile(r"\b(?:bigger|larger|enlarge|up-?scale|zoom)\b", re.I)
+_ENLARGE = re.compile(r"\b(?<!no )(?<!not )(?<!n't be )(?<!not be )(?<!isn't )(?:bigger|larger|enlarge|up-?scale|zoom)\b", re.I)  # "no bigger than 50 KB" is a limit
 _CROP = re.compile(r"\b(?:crop|trim|cut|square)\b", re.I)
 _NOT_NOW = re.compile(r"\b(?:don['’]?t|do\s+not|never)\s+(?:\w+\s+){0,2}(?:strip|remov|delet|convert|resiz|crop|chang|shrink|compress)", re.I)
 _KEEP_SOME = re.compile(r"\b(?:except|but\s+(?:keep|not|leave)|keep(?:ing)?|leave|only\s+the)\b", re.I)
@@ -59,6 +59,7 @@ _GENERAL_QUESTION = re.compile(r"(?:how|what|why|when|which|who|where|should|is|
 
 _BYTES = re.compile(r"(?P<n>\d+(?:\.\d+)?)\s*(?P<unit>kb|mb|kilobytes?|megabytes?|megs?|k|m)\b", re.I)
 _BOX = re.compile(r"(?P<w>\d{1,3}(?:,\d{3})+|\d+)\s*(?:px|pixels)?\s*(?:x|×|by)\s*(?P<h>\d{1,3}(?:,\d{3})+|\d+)\s*(?:px|pixels)?", re.I)
+_PIXELS = re.compile(r"\d\s*(?:px|pixels)\b|\d\s*[x×]\s*\d", re.I)
 _RATIO = re.compile(r"\b(\d{1,2})\s*:\s*(\d{1,2})\b")
 _PERCENT = re.compile(r"(?P<by>\bby\s+)?(?P<n>\d+)\s*(?:%|percent\b)", re.I)
 _HALF = re.compile(r"\b(?:in|by|to)?\s*half\b(?:\s+(?:the|its|of\s+its|of\s+the)?\s*(?:original\s+)?size)?", re.I)
@@ -91,10 +92,10 @@ def _operation(text: str) -> str | None:
         if question or not _THIS_PICTURE.search(text):
             return None
         return "edit" if _STRIP.search(text) or re.match(r"(?:(?:please|can\s+you|could\s+you)\s+)*(?:crop|re-?size|convert|compress|shrink)\b", text, re.I) else None
-    if question and _ABOUT.search(text):
+    if question and (_ABOUT.search(text) or _BYTES.search(text) or _ENLARGE.search(text)):
         return "about"
     bare = _FILE.sub(" ", _QUOTED_FILE.sub(" ", text))
-    if _STRIP.search(bare) or _CROP.search(bare) or _RESIZE.search(bare) or _BYTES.search(bare) or _ENLARGE.search(bare):
+    if _STRIP.search(bare) or _CROP.search(bare) or _RESIZE.search(bare) or _BYTES.search(bare) or _ENLARGE.search(bare) or _PIXELS.search(bare):
         return "edit"
     if _CONVERT.search(bare) and (_FORMAT.search(bare) or _OUTPUT.search(text) and len(_FILE.findall(text)) > 1):
         return "edit"
