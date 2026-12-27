@@ -8,11 +8,14 @@ struct TranscriptResizeChecks {
     }
 
     static func main() {
-        let app = NSApplication.shared
+        let search = CommandLine.arguments.last == "--search"
+        let app = search ? SearchTestApplication.shared : NSApplication.shared
         app.setActivationPolicy(.accessory)
         Task { @MainActor in
-            do { try await verify() }
-            catch { fatalError("Transcript resize check failed: \(error)") }
+            do {
+                if search { try await verifySearch() }
+                else { try await verify() }
+            } catch { fatalError("Transcript check failed: \(error)") }
             exit(0)
         }
         app.run()

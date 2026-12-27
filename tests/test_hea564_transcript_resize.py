@@ -15,7 +15,17 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.timeout(240)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 def test_hea564_transcript_resize(tmp_path):
-    case = yaml.safe_load((ROOT / "evals/features/hea564-transcript-resize.yaml").read_text())["cases"][0]
+    run_transcript(tmp_path, "hea564-transcript-resize")
+
+
+@pytest.mark.timeout(240)
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
+def test_hea569_chat_search(tmp_path):
+    run_transcript(tmp_path, "hea569-mac-chat-search", "--search")
+
+
+def run_transcript(tmp_path, name, *args):
+    case = yaml.safe_load((ROOT / f"evals/features/{name}.yaml").read_text())["cases"][0]
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
@@ -24,11 +34,12 @@ def test_hea564_transcript_resize(tmp_path):
         "swiftc", "-swift-version", "5", "-whole-module-optimization",
         "-module-cache-path", str(tmp_path / "modules"), "-o", str(binary),
         str(app / "Verification/TranscriptResizeChecks.swift"),
+        str(app / "Verification/ChatSearchChecks.swift"),
         str(app / "MapDirections/MapDirectionsContract.swift"),
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
           if path.name in phase.split() and path.name != "HearthApp.swift"),
     ], check=True, timeout=180)
-    subprocess.run([str(binary), str(tmp_path), str(ROOT / "hearth-nb/src"), sys.executable], input=json.dumps({
+    subprocess.run([str(binary), str(tmp_path), str(ROOT / "hearth-nb/src"), sys.executable, *args], input=json.dumps({
         "prompt": case["inputs"]["prompt"],
         "reply": case["metadata"]["mock_reply"],
     }), text=True, check=True, timeout=55, env={
