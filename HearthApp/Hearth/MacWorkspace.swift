@@ -202,12 +202,27 @@ struct MacWorkspace: View {
                                 .font(.callout)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else if chat.messages.isEmpty, store.checksEnabled {
-                            Button(FirstLaunch.suggestion) {
-                                guard canFillDraft(in: chat.id) else { return }
-                                store.setDraft(FirstLaunch.suggestion, in: chat.id)
+                            let question = "Why do leaves change color in autumn?"
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Ask a question without connecting an account.").font(.callout)
+                                Button(question) {
+                                    guard canFillDraft(in: chat.id) else { return }
+                                    store.setDraft(question, in: chat.id)
+                                }
+                                .disabled(chat.sending || !chat.draft.isEmpty)
+                                .help("Use this question when the message field is empty.")
                             }
-                            .disabled(chat.sending || !chat.draft.isEmpty)
-                            .help("Use this suggestion when the message field is empty.")
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Meeting checks need Calendar access and a calendar selected in Connections. Review the check before turning it on.")
+                                    .font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button(FirstLaunch.suggestion) {
+                                    guard canFillDraft(in: chat.id) else { return }
+                                    store.setDraft(FirstLaunch.suggestion, in: chat.id)
+                                }
+                                .disabled(chat.sending || !chat.draft.isEmpty)
+                                .help("Use this suggestion when the message field is empty.")
+                            }
                         } else if chat.messages.isEmpty, chat.draft.isEmpty,
                                   !chat.sending, chat.sendIssue == nil, chat.error == nil {
                             Text("Try asking “Why do leaves change color in autumn?”")
