@@ -36,9 +36,10 @@ Tag push **does not** start the release workflow; cut releases with **workflow_d
 
 1. **CI** — `install/uninstall scripts (bash -n, shellcheck)`
 2. **CI** — `Python tests (pytest)`
-3. **CI** — `Python dependency licenses (supply chain)`
-4. **CI** — `Privacy egress gate (hearth-nb + mock eval)`
-5. **macOS build (Hearth.app)** — `Xcode Release build (adhoc)` (real macOS or Ubuntu stub)
+3. **CI** — `hearth-nb tests (pytest)`
+4. **CI** — `Python dependency licenses (supply chain)`
+5. **CI** — `Privacy egress gate (hearth-nb + mock eval)`
+6. **macOS build (Hearth.app)** — `Xcode Release build (adhoc)` (real macOS or Ubuntu stub)
 
 Label **`build-mac`** on a PR when you intentionally need a full Xcode build before merge.
 

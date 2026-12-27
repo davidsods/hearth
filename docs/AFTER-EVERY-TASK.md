@@ -10,7 +10,7 @@ For the commit you care about (usually the PR head SHA):
 scripts/ci-check-sha.sh <sha>
 ```
 
-Interpret the report using [`hearth_daemon/ci_check_sha.py`](../src/hearth_daemon/ci_check_sha.py):
+Interpret the report using [`hearth_nb_dev/ci_check_sha.py`](../hearth-nb-dev/src/hearth_nb_dev/ci_check_sha.py):
 
 | Job detail | Meaning |
 |------------|---------|
@@ -90,4 +90,4 @@ Choose **one** next issue and start it or leave it queued with a wake source (st
 |-------|-----|
 | CI triggers & minutes | [`ci-minutes.md`](./ci-minutes.md) |
 | Mac verify steps & exit codes | [`TESTING.md`](./TESTING.md) |
-| Required job names | [`ci_check_sha.py`](../src/hearth_daemon/ci_check_sha.py) |
+| Required job names | [`ci_check_sha.py`](../hearth-nb-dev/src/hearth_nb_dev/ci_check_sha.py) |

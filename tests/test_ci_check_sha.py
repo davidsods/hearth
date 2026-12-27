@@ -29,6 +29,11 @@ def _success_jobs(run_id: int) -> list[dict]:
 def _ci_gate_jobs_ok() -> list[dict]:
     return [
         {
+            "name": "hearth-nb tests (pytest)",
+            "conclusion": "success",
+            "status": "completed",
+        },
+        {
             "name": "Python dependency licenses (supply chain)",
             "conclusion": "success",
             "status": "completed",
@@ -444,4 +449,4 @@ def test_ci_check_sha_script_exists() -> None:
 
     script = Path(__file__).resolve().parents[1] / "scripts/ci-check-sha.sh"
     assert script.is_file()
-    assert "hearth_daemon.ci_check_sha" in script.read_text(encoding="utf-8")
+    assert "hearth_nb_dev.ci_check_sha" in script.read_text(encoding="utf-8")

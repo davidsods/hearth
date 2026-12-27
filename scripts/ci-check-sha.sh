@@ -5,4 +5,4 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PYTHONPATH="${ROOT}/src:${ROOT}/hearth-nb-dev/src${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m hearth_daemon.ci_check_sha "$@"
+exec python3 -m hearth_nb_dev.ci_check_sha "$@"
