@@ -268,11 +268,14 @@ struct MacWorkspace: View {
                     // Reusing a field editor records chat navigation as an undoable text replacement.
                     .id(chat.id)
                     .focused($composerFocused)
-                    .onChange(of: chat.id, initial: true) { _, id in
-                        if focusNewChat == id {
-                            composerFocused = true
-                            focusNewChat = nil
-                        }
+                    .task(id: chat.id) {
+                        guard focusNewChat == chat.id else { return }
+                        focusNewChat = nil
+                        // Let the previous field editor resign before focusing the new one.
+                        composerFocused = false
+                        await Task.yield()
+                        guard !Task.isCancelled, destination == .chat(chat.id) else { return }
+                        composerFocused = true
                     }
                     .disabled(chat.sending)
                     .accessibilityHint("Shift-Return adds a new line. Return sends the message.")
