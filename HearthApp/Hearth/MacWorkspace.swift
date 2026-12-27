@@ -43,8 +43,12 @@ struct MacWorkspace: View {
     }
     private let connectionStatus: FirstLaunchFlow.Permission
 
-    init(store: WorkspaceChats, connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
+    private let navigation: SettingsNavigation?
+
+    init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
+         connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
+        self.navigation = navigation
         self.connectionStatus = connectionStatus
     }
 
@@ -66,6 +70,9 @@ struct MacWorkspace: View {
         }
         .onChange(of: store.target, initial: true) { _, target in
             if let target { destination = .chat(target.chat) }
+        }
+        .onChange(of: navigation?.request, initial: true) { _, request in
+            navigation?.consume(request) { destination = .connections }
         }
     }
 
