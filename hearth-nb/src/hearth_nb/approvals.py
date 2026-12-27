@@ -29,6 +29,7 @@ from hearth_nb.approvals_store import (
     BROWSER_APPROVAL_TOOLS,
     CALENDAR_APPROVAL_TOOLS,
     MEETING_FOLLOW_UP_ACTION,
+    BILLS_LEDGER_ACTION,
     DATA_EXPORT_ACTION,
     IMAGE_TOOLKIT_ACTION,
     PDF_TOOLKIT_ACTION,
@@ -1056,6 +1057,8 @@ class ApprovalGate:
                     return "I can't save a PDF approval right now. I did not make a new file."
                 if action_type == IMAGE_TOOLKIT_ACTION:
                     return "I can't save a picture approval right now. I did not make a new file."
+                if action_type == BILLS_LEDGER_ACTION:
+                    return "I can't save an approval for your bills right now. I did not change anything."
                 if action_type == DATA_EXPORT_ACTION:
                     return "I can't save an export approval right now. I did not write a file."
                 if action_type == MEETING_FOLLOW_UP_ACTION:
@@ -1254,7 +1257,7 @@ class ApprovalGate:
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
         elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION, ROUTINE_CHANGE_ACTION}:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
-        elif action_type in {PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION, PDF_TOOLKIT_ACTION, IMAGE_TOOLKIT_ACTION, DATA_EXPORT_ACTION, MEETING_FOLLOW_UP_ACTION, SAVED_ARTICLE_DELETE_ACTION, DECISION_MATRIX_SAVE_ACTION}:
+        elif action_type in {PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION, PDF_TOOLKIT_ACTION, IMAGE_TOOLKIT_ACTION, DATA_EXPORT_ACTION, BILLS_LEDGER_ACTION, MEETING_FOLLOW_UP_ACTION, SAVED_ARTICLE_DELETE_ACTION, DECISION_MATRIX_SAVE_ACTION}:
             ttl_seconds = 300
         contact_approval_id = None
         if contact_draft:

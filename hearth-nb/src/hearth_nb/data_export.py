@@ -78,6 +78,8 @@ SECTIONS = (
     Section("quiet_hours", "Quiet hours", "quiet_hours", ("windows",), "chat_id=:chat"),
     Section("bookmarks", "Saved pages", "saved_articles", ("title", "url", "tags", "note", "saved_at", "body"), "owner=:owner", "saved_at, id", "title"),
     Section("packages", "Tracked packages", "packages", ("number", "watching", "state", "since"), "chat_id=:chat", "number", "number", database="packages"),
+    Section("bills", "Subscriptions and bills", "recurring_bills", ("name", "amount", "currency", "every", "unit", "due_on", "status", "how_to_cancel", "note"),
+            "chat_id=:chat", "name_key", "name"),
     Section("skills", "Skills", "skills", ("name", "description", "status", "instructions_md", "created_at"), order="name", label="name"),
 )
 

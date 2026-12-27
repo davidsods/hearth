@@ -1,0 +1,48 @@
+# HEA-542: a private list of subscriptions and bills, with exact totals. Every change waits for a yes. Synthetic data only.
+# Code reads these requests, so a recorded run and a real-model run must give the same replies and the same stored list.
+# After every turn the stored list is compared, so a change without a yes fails the case.
+name: hea542-subscriptions-bills-ledger
+cases:
+  - name: hea542-add-and-total
+    inputs: {prompt: "Hello"}
+    metadata: &meta
+      source: HEA-542
+      flag: HEARTH_NB_BILLS_LEDGER_ENABLED
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      bills_ledger:
+        today: "2026-12-10"
+        turns:
+          - {say: "Show my subscriptions", reply: ["haven't saved any subscriptions or bills yet"], stored: {}}
+          - {say: "Add Streamflix to my subscriptions, $15.99 a month, renews on January 5", reply: ["need your approval", "Add Streamflix", "$15.99 a month", "January 5, 2027"]}
+          - {say: "yes", reply: ["Added Streamflix", "$15.99 a month, which is $191.88 a year"], stored: {Streamflix: ["15.99", active]}}
+          - {say: "Add car insurance to my bills, $1,200 a year, due March 1", reply: ["$1,200.00 a year"]}
+          - {say: "yes", reply: ["Added Car insurance"], stored: {Streamflix: ["15.99", active], Car insurance: ["1200", active]}}
+          - {say: "Add water bill to my bills, $90 every 3 months, due January 20", reply: ["$90.00 every 3 months"]}
+          - {say: "yes", reply: ["Added Water bill"], stored: {Streamflix: ["15.99", active], Car insurance: ["1200", active], Water bill: ["90", active]}}
+          - {say: "What am I paying per month?", reply: ["$145.99 a month, which is $1,751.88 a year", "Car insurance: $1,200.00 a year ($100.00 a month)", "Water bill: $90.00 every 3 months ($30.00 a month)"]}
+          - {say: "What renews next month?", reply: ["January 2027", "$105.99 in all", "January 5, 2027: Streamflix", "January 20, 2027: Water bill"], not: ["Car insurance"]}
+          - {say: "Add gym to my subscriptions", reply: ["How much is Gym, and how often?"]}
+    evaluators: &hello
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}
+  - name: hea542-change-remind-cancel
+    inputs: {prompt: "Hello"}
+    metadata:
+      <<: *meta
+      bills_ledger:
+        today: "2090-12-10"
+        turns:
+          - {say: "Add Streamflix to my subscriptions, $15.99 a month, renews on January 5, cancel online under Account", reply: ["How to cancel: online under Account"], stored: {}}
+          - {say: "yes", reply: ["Added Streamflix"], stored: {Streamflix: ["15.99", active]}}
+          - {say: "Change Streamflix to $17.99", reply: ["$17.99 a month (was $15.99 a month)"]}
+          - {say: "no", reply: []}
+          - {say: "Streamflix went up to $17.99 a month", reply: ["$17.99 a month (was $15.99 a month)"]}
+          - {say: "yes", reply: ["Updated Streamflix: $17.99 a month"], stored: {Streamflix: ["17.99", active]}}
+          - {say: "Remind me 3 days before Streamflix renews", reply: ["need your approval", "January 2, 2091 at 9:00 AM", "Streamflix renews on January 5, 2091"]}
+          - {say: "yes", reply: ["Reminder"]}
+          - {say: "Cancel my Streamflix subscription", reply: ["I can't cancel Streamflix for you", "online under Account", "before January 5, 2091", "$215.88 a year"]}
+          - {say: "I cancelled Streamflix", reply: ["Mark Streamflix as cancelled", "doesn't contact the company"]}
+          - {say: "yes", reply: ["Marked Streamflix as cancelled", "Nothing on your list is active"], stored: {Streamflix: ["17.99", cancelled]}}
+          - {say: "Delete Streamflix from my subscriptions", reply: ["Delete Streamflix"]}
+          - {say: "yes", reply: ["Deleted Streamflix"], stored: {}}
+    evaluators: *hello

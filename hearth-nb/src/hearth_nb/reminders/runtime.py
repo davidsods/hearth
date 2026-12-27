@@ -402,6 +402,12 @@ class ReminderService:
     async def create(
         self, *, chat_id: str, source_message_id: str, text: str, due: ParsedDue, tz: str
     ) -> tuple[Reminder, str]:
+        return self.create_now(chat_id=chat_id, source_message_id=source_message_id, text=text, due=due, tz=tz)
+
+    def create_now(
+        self, *, chat_id: str, source_message_id: str, text: str, due: ParsedDue, tz: str
+    ) -> tuple[Reminder, str]:
+        """For an approved action, which runs in plain code on the loop that holds the timers."""
         if prev := self.store.get_by_source_message(source_message_id):
             return prev, f"Reminder already set: {prev.text} (understood {due.display_local})."
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()

@@ -97,6 +97,7 @@ def test_handler_order_pinned() -> None:
         "pdf_toolkit_early",
         "image_toolkit_early",
         "data_export_early",
+        "bills_ledger_early",
         "photo_save_early",
         "google_connect_early",
         "google_mail_early",
@@ -322,6 +323,10 @@ async def _exercise_handler(
         monkeypatch.setenv("HEARTH_NB_DATA_EXPORT_ENABLED", "1")
         monkeypatch.setattr(f"{handler_module}.data_export.handle_turn", AsyncMock(return_value=fixture_reply))
         ctx.user_text, ctx.user_id = "Export all my Hearth data", "test-user"
+    if handler_name == "bills_ledger_early":
+        monkeypatch.setenv("HEARTH_NB_BILLS_LEDGER_ENABLED", "1")
+        monkeypatch.setattr(f"{handler_module}.bills_ledger.handle_turn", lambda _ctx: fixture_reply)
+        ctx.user_text, ctx.user_id = "Show my subscriptions", "test-user"
     if handler_name == "photo_save_early":
         from hearth_nb.photos.save import FLAG
 
