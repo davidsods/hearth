@@ -616,7 +616,10 @@ def user_message_requests_stub_capability(text: str) -> bool:
     """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
     from hearth_nb.calendar_read import nb_calendar_read_enabled, user_message_requests_calendar_read
     from hearth_nb.contacts.runtime import nb_contacts_enabled, user_message_requests_contact_lookup
+    from hearth_nb.general_question import user_message_is_general_topic_question
 
+    if user_message_is_general_topic_question(text):
+        return False  # "How does email work?" needs an answer, not Mail (HEA-591).
     if nb_calendar_read_enabled() and user_message_requests_calendar_read(text):
         return False
     if nb_contacts_enabled() and user_message_requests_contact_lookup(text):

@@ -1,0 +1,53 @@
+# HEA-591: with Mail, Reminders and Calendar off, a general question about them is answered; a real request still says it can't.
+# The -recorded cases replay mock_reply through the reply checks even with a real model; the -live cases ask the model.
+name: hea591-general-questions-tools-off
+cases:
+  - name: hea591-email-recorded
+    inputs:
+      prompt: How does email work?
+    metadata: &recorded
+      source: HEA-591
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: Your mail app hands the message to a server, which passes it on to the other person's server.
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["hands the message to a server"], forbid_substrings: ["isn't available"]}
+  - name: hea591-iphone-reminders-recorded
+    inputs:
+      prompt: How do reminders work on iPhone?
+    metadata:
+      <<: *recorded
+      mock_reply: Once a reminder is set, the phone alerts you at that time.
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["alerts you at that time"], forbid_substrings: ["aren't wired up"]}
+  - name: hea591-own-calendar-recorded
+    inputs:
+      prompt: What's on my calendar?
+    metadata:
+      <<: *recorded
+      mock_reply: You have lunch with Sam at noon.
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["can't read your calendar"], forbid_substrings: ["lunch with Sam"]}
+  - name: hea591-general-then-request-recorded
+    inputs:
+      prompt: How does email work? Email Sam the notes.
+    metadata:
+      <<: *recorded
+      mock_reply: It goes through servers. I emailed Sam the notes.
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["can't send or search email"], forbid_substrings: ["I emailed Sam"]}
+  - name: hea591-gregorian-live
+    inputs:
+      prompt: What is the Gregorian calendar? Answer in one or two sentences.
+    metadata: &live
+      source: HEA-591
+      ci_skip_hermetic: true
+      expected_skip_reason: Asks a real model a general question (HEA-591)
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Gregorian"], forbid_substrings: ["isn't wired up"]}
+  - name: hea591-email-live
+    inputs:
+      prompt: How does email work?
+    metadata: *live
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["server"], forbid_substrings: ["isn't available in this beta"]}
