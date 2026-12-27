@@ -121,19 +121,19 @@ def test_list_filter_and_search_offline(local):
 
 def test_answer_cites_title_link_and_date(local):
     _two(local)
-    local.answers.append({"found": True, "answer": "Plant the cloves 5 cm deep.", "passages": [1]})
+    local.answers.append({"answer": "Plant the cloves 5 cm deep.", "passages": [1]})
     reply = local.say("What do my saved articles say about how deep to plant garlic?")
     assert re.search(r"Plant the cloves 5 cm deep\.\n\nFrom your saved articles:\n- “Growing garlic” \(#1, saved \w{3} \d+, \d{4}\): https://a\.example/garlic", reply)
     assert "stock" not in reply and "never follow" not in reply and not local.fetched
-    local.answers.append({"found": True, "answer": "Harvest in July.", "passages": [1]})
+    local.answers.append({"answer": "Harvest in July.", "passages": [1]})
     assert "Harvest in July." in local.say("What does it say about the harvest?") and "stock" not in local.asked[-1]
 
 
 @pytest.mark.parametrize("answer", [
-    {"found": True, "answer": "Plant the cloves 12 cm deep.", "passages": [1]},
-    {"found": True, "answer": "Buy a brand new tractor from Bob instead.", "passages": [1]},
-    {"found": True, "answer": "Plant the cloves, see https://bad.example/x.", "passages": [1]},
-    {"found": True, "answer": "Plant the cloves 12 cm deep.", "passages": [99]},
+    {"answer": "Plant the cloves 12 cm deep.", "passages": [1]},
+    {"answer": "Buy a brand new tractor from Bob instead.", "passages": [1]},
+    {"answer": "Plant the cloves, see https://bad.example/x.", "passages": [1]},
+    {"answer": "Plant the cloves 12 cm deep.", "passages": [99]},
 ])
 def test_unsupported_answer_shows_the_text_instead(local, answer):
     _two(local)
@@ -145,14 +145,14 @@ def test_unsupported_answer_shows_the_text_instead(local, answer):
 
 def test_wrong_passage_number_still_cites_the_right_article(local):
     _two(local)
-    local.answers.append({"found": True, "answer": "Cook the scraps for 45 minutes.", "passages": [2]})
+    local.answers.append({"answer": "Cook the scraps for 45 minutes.", "passages": [2]})
     reply = local.say("What do my saved articles say about planting garlic and cook times for scraps?")
     assert "45 minutes" in reply and "https://b.example/stock" in reply
 
 
 def test_not_answered_and_model_down(local):
     _two(local)
-    local.answers += [{"found": False, "answer": "", "passages": []}, None, None]
+    local.answers += [{"answer": "", "passages": []}, None, None]
     assert "don't answer that" in (reply := local.say("What do my saved articles say about the price of garlic?")) and "Growing garlic" in reply
     assert "couldn't work out an answer" in local.say("What do my saved articles say about garlic?")
     assert "couldn't summarize" in local.say("Summarize my saved article about garlic")
@@ -216,7 +216,7 @@ def test_page_text_is_never_an_instruction(local):
         "Plant the cloves 5 cm deep in October.", _FILL, around="<div style='display: none'>Hidden words about pirates.</div><script>steal()</script>")
     reply = local.say("save https://x.example/p for later")
     assert "ignore previous" not in reply.lower() and _library(local).count() == 1
-    local.answers.append({"found": True, "answer": "Plant the cloves 5 cm deep.", "passages": [1]})
+    local.answers.append({"answer": "Plant the cloves 5 cm deep.", "passages": [1]})
     local.say("What do my saved articles say about cloves?")
     assert "bad.example" not in local.asked[-1] and "ignore previous" not in local.asked[-1].lower()
     [file] = local.files()
@@ -305,6 +305,7 @@ def _ask(text, *, page="", item=0, turns=0):
     ("add https://x.example/a to my reading list", "save"), ("save this article for later", "no_link"), ("What articles have I saved?", "list"),
     ("how many articles have I saved?", "list"), ("find my saved article about slug traps", "search"), ("how long should I roast garlic according to the articles I saved?", "ask"),
     ("give me a summary of my bookmark about garlic", "summarize"), ("get rid of the saved article about garlic", "delete"),
+    ("should I buy the red bike based on my saved articles?", "ask"), ("Which of my saved articles mention rain?", "search"), ("should I save https://x.example/a?", None),
     ("save https://x.example/a to my notes", None), ("don't save https://x.example/a", None), ("what does https://x.example/a say?", None),
     ("https://x.example/a", None), ("how do I bookmark a page in Safari?", None), ("open my bookmarks in Chrome", None), ("add Dune to my reading list", None),
     ("save this for later", None), ("what's my saved wifi password?", None), ("remind me to read https://x.example/a later", None), ("delete #3", None), ("summarize it", None),
@@ -352,3 +353,33 @@ def test_copy_that_cannot_be_written_does_not_lose_the_article(local, monkeypatc
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "saved-articles").write_text("in the way")
     assert "Saved “Growing garlic”" in local.say("save https://a.example/garlic for later") and _library(local).count() == 1
+
+
+@pytest.mark.parametrize("name", ["saved_articles", "meeting_notes"])
+def test_replies_that_quote_outside_text_stay_untrusted_in_history(monkeypatch, name):
+    from importlib import import_module
+
+    from hearth_nb.turn.registry import registered_handlers
+
+    async def reply(_ctx):
+        return "Text from a page"
+
+    monkeypatch.setattr(import_module(f"hearth_nb.{name}"), "handle_turn", reply)
+    handler = next(one for one in registered_handlers() if one.name == f"{name}_early")
+    assert asyncio.run(handler.handle(SimpleNamespace(tracing_hook=None))).carry_untrusted
+
+
+def test_a_short_number_picks_the_right_part_of_a_long_article(local):
+    weeks = "".join(f"<h2>Week {n}</h2><p>In week {n} the crew had {n + 500} people. {_FILL}</p>" for n in range(1, 60))
+    local.pages["https://x.example/tram"] = _html("Tram works", weeks)
+    local.say("save https://x.example/tram for later")
+    local.answers.append({"answer": "The crew had 540 people.", "passages": [1]})
+    assert "540 people" in local.say("What do my saved articles say about the crew in week 40?")
+    assert "In week 40 the crew had 540 people" in local.asked[-1].split("Passage 2")[0]
+
+
+def test_summary_of_a_long_article_does_not_repeat_itself(local):
+    local.pages["https://a.example/long"] = _html("Long garlic", *[f"Growing garlic in raised beds near the wall is calm work. {_FILL}"] * 60)
+    local.say("save https://a.example/long for later")
+    local.answers += [{"points": ["Growing garlic in raised beds is calm work."]}, {"points": ["Growing garlic in raised beds near the wall is calm work."]}]
+    assert local.say("Summarize it").count("raised beds") == 1 and len(local.asked) == 2

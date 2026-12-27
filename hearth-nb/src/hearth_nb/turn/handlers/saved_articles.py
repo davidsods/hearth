@@ -19,4 +19,4 @@ class SavedArticlesHandler:
             return None
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool(saved_articles.TOOL_NAME, status="ok")
-        return HandlerResult(reply=reply, reset_pref_memory=True, reset_fetch=True, reset_briefing=True)
+        return HandlerResult(reply=reply, reset_pref_memory=True, reset_fetch=True, reset_briefing=True, carry_untrusted=True)
