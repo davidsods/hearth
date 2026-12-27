@@ -12,6 +12,7 @@ from nanobot.bus.events import InboundMessage
 from hearth_nb.approvals import parse_bound_confirmation
 from hearth_nb.approvals_store import TELEGRAM_VOICE_REVIEW_ACTION, ApprovalsStore
 from hearth_nb.secret_redaction import redact_credentials
+from hearth_nb.voice.local_action import restricted_action_text
 from hearth_nb.voice.telegram_voice import VOICE_CREDENTIAL_REPLY, make_voice_download_dir, voice_oversize, voice_temp_cleanup
 
 if TYPE_CHECKING:
@@ -38,6 +39,7 @@ _ACTION_CUE = re.compile(
 _AUDIO_SUFFIXES = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav"}
 _MAX_REVIEW_CHARS = 1500
 _REVIEW_TTL_SECONDS = 300
+_RESTRICTED_REPLY = "I kept this voice request local because it contains a lookup or sharing restriction."
 
 
 def voice_audio_suffix(filename: str | None, *, audio: bool) -> str:
@@ -74,10 +76,15 @@ async def process_voice_request(settings: HearthSettings, message: InboundMessag
         return receipt + "Voice actions are only available in a private chat."
     if parse_bound_confirmation(text) is not None or VOICE_REVIEW.fullmatch(text) or text.startswith("/"):
         return receipt + "Please use a text message or the approval button to confirm an action."
+    local_action = None
     if not meta.get("voice_save_file_id") and meta.get("voice_web_restricted") is not False:
-        return receipt + "I kept this voice request local because it contains a lookup or sharing restriction."
+        if meta.get("voice_web_restricted") is True and meta.get("voice_transcript_unchanged") is True:
+            local_action = restricted_action_text(text)
+        if local_action is None:
+            return receipt + _RESTRICTED_REPLY
     if (
         not meta.get("voice_save_file_id")
+        and meta.get("voice_web_restricted") is False
         and meta.get("voice_transcript_unchanged") is True
         and (search := _PUBLIC_SEARCH.fullmatch(text))
         and not _CLAUSE_MARKER.search(search[1])
@@ -111,6 +118,8 @@ async def process_voice_request(settings: HearthSettings, message: InboundMessag
         ttl_seconds=_REVIEW_TTL_SECONDS,
     )
     action = "save this recording locally" if meta.get("voice_save_file_id") else "run this request"
+    if local_action is not None:
+        action = "run this request locally"
     return _receipt(text, limit=_MAX_REVIEW_CHARS) + (
         f"To {action}, type `confirm voice {approval_id}`\n"
         f"To cancel, type `cancel voice {approval_id}`"
@@ -153,7 +162,11 @@ async def review_voice_request(
     if file_id := original.get("voice_save_file_id"):
         return await _save_audio(settings, bot, approval_id, file_id, original["voice_audio_suffix"])
     if original.get("voice_web_restricted") is not False:
-        return "That voice review is unavailable. Send a new voice note."
+        if original.get("voice_web_restricted") is not True or original.get("voice_transcript_unchanged") is not True:
+            return "That voice review is unavailable. Send a new voice note."
+        if (local_action := restricted_action_text(text)) is None:
+            return _RESTRICTED_REPLY
+        text = local_action
     original.pop("voice_action_request")
     original.pop("voice_heard_for_note", None)
     original["voice_action_reviewed"] = True

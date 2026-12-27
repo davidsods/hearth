@@ -1946,6 +1946,7 @@ async def _deliver_turn_body(
 
     confirmation = parse_bound_confirmation(message.content)
     uncertain_confirmation = meta.get("voice_low_confidence") and confirmation is not None
+    local_voice = meta.get("voice_action_reviewed") is True and meta.get("voice_web_restricted") is True
     # chat() checks approvals again, even if there is no pending approval here.
     pending_before = getattr(gate, "get_pending", lambda _: None)(chat_id)
     initial_approval_id = pending_before.action_id if pending_before else ""
@@ -1955,7 +1956,10 @@ async def _deliver_turn_body(
     message_ids = (meta.get("message_id"), meta.get("reply_to_message_id"))
     memory_draft = None
     message_id, reply_id = message_ids
-    if memory_learn_enabled() and approval_user_id == chat_id and type(message_id) is int and message_id > 0:
+    if (
+        not local_voice and memory_learn_enabled() and approval_user_id == chat_id
+        and type(message_id) is int and message_id > 0
+    ):
         unthreaded = reply_id is None and telegram_prefetch_eligible(message)
         if unthreaded or (type(reply_id) is int and reply_id > 0 and memory_reply_target(message) == reply_id):
             memory = hearth_db_store(settings.data_dir)
@@ -1977,7 +1981,7 @@ async def _deliver_turn_body(
                 memory_draft = TelegramOfferDraft()
     browser_reply = getattr(gate, "browser_reply_id", lambda *_: None)(chat_id, message.content, pending_before, message_ids[1])
     unverified_thread = confirmation and message_ids[1] is not None and _TELEGRAM_REPLY_IDS.get() is None
-    if approval_user_id and (
+    if not local_voice and approval_user_id and (
         forwarded_approval
         or (not forwarded and (gate.has_pending(chat_id) or pending_before or browser_reply or unverified_thread))
     ):
@@ -2127,7 +2131,7 @@ async def _deliver_turn_body(
             integrity_out.clear()
             integrity_out.append(integrity_state)
         # A reply to a pending approval is never a drafting request.
-        if document_creation_enabled() and not gate.has_pending(chat_id):
+        if not local_voice and document_creation_enabled() and not gate.has_pending(chat_id):
             from hearth_nb.documents.draft_turn import deliver_draft
 
             draft_reply = await deliver_draft(settings, channel, message, approval_user_id, integrity_state)
@@ -2151,15 +2155,19 @@ async def _deliver_turn_body(
                 OutboundMessage(channel="telegram", chat_id=str(target_chat), content=body), proactive=True
             )
 
-        await ensure_reminder_delivery(
-            settings, _proactive_deliver, **_goal_delivery_kwargs(channel)
-        )
+        if not local_voice:
+            await ensure_reminder_delivery(settings, _proactive_deliver, **_goal_delivery_kwargs(channel))
         if forwarded:
             from hearth_nb.send_turn import media_caption_turn
 
             approval_scope.enter_context(media_caption_turn())
         with capture_approval_requests(gate, chat_id) as requests, approval_seen_at_turn_start(initial_approval_id):
-            reply = await chat(
+            if local_voice:
+                from hearth_nb.voice.local_action import run_local_voice_action
+            reply = await run_local_voice_action(
+                message.content, settings=settings, gate=gate, chat_id=chat_id, user_id=approval_user_id,
+                source_message_id=source_message_id, state=integrity_state,
+            ) if local_voice else await chat(
                 message.content,
                 settings=settings,
                 chat_id=chat_id,
@@ -2222,7 +2230,7 @@ async def _deliver_turn_body(
         from hearth_nb.voice.telegram_voice import low_confidence_prefix
 
         reply = low_confidence_prefix(heard) + reply
-    # ``chat`` returns only after HearthIntegrityHook.finalize_content.
+    # Both chat and the local voice handlers finalize replies before delivery.
     buttons = approval_buttons_for_pending(pending_for_confirm)
     choice_turn = telegram_meeting_choice_turn.get()
     choice_ids: list[int] = []
