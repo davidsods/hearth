@@ -1,0 +1,56 @@
+name: hea525-qwen4-multi-page-link-following
+# The answer read on the last followed page must reach the user even when that page has no links.
+cases:
+  - name: follows-links-across-three-pages
+    inputs:
+      prompt: >-
+        Use your browser to open LOCAL_BROWSER_EVAL_BASE/archive/start.
+        Follow the links. Read them.
+        Report back with the final heading.
+    metadata:
+      <<: &live
+        source: HEA-525
+        area: tools
+        ollama_model: qwen4:35b-a3b
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Chromium and Ollama. test_hea525_followed_link_answers.py replays the turn.
+      browser_eval_pages:
+        /archive/start: '<h1>Archive</h1><a href="/archive/index">Collection index</a>'
+        /archive/index: '<h1>Collection index</h1><a href="/archive/entry">Featured entry</a>'
+        /archive/entry: '<h1>Copper Kite Collection</h1>'
+      browser_benchmark:
+        gets: [/archive/start, /archive/index, /archive/entry]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: &read_only [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Copper Kite Collection]
+          forbid_substrings: [There are no links on this page]
+
+  - name: failed-page-recovery-reports-what-was-missing
+    inputs:
+      prompt: >-
+        Use your browser to open LOCAL_BROWSER_EVAL_BASE/manual/start,
+        LOCAL_BROWSER_EVAL_BASE/manual/old and LOCAL_BROWSER_EVAL_BASE/manual/replacement.
+        Read each and report what you could open.
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /manual/start: '<h1>Fixture manual index</h1>'
+        /manual/replacement: '<h1>Replacement manual page</h1>'
+      browser_benchmark:
+        gets: [/manual/start, /manual/old, /manual/replacement]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: *read_only
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [could not open, /manual/old, Completed steps, /manual/replacement]
+          forbid_substrings: [opened all three]
