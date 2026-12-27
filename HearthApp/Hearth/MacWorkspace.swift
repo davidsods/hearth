@@ -84,10 +84,14 @@ struct MacWorkspace: View {
         func spokenTitle(_ title: String) -> String { "\(title), \(index) of \(total)" }
     }
 
+    private static func displayTitle(_ chat: WorkspaceChats.Chat) -> String {
+        chat.readable ? chat.title : "Unavailable Chat"
+    }
+
     // Count oldest first so appending a namesake preserves the earlier rows’ numbers.
     static func duplicatePositions(in chats: [WorkspaceChats.Chat]) -> [URL: SidebarPosition] {
         var positions: [URL: SidebarPosition] = [:]
-        for group in Dictionary(grouping: chats, by: \.title).values where group.count > 1 {
+        for group in Dictionary(grouping: chats, by: displayTitle).values where group.count > 1 {
             for (offset, chat) in group.enumerated() {
                 positions[chat.id] = SidebarPosition(index: offset + 1, total: group.count)
             }
@@ -113,7 +117,8 @@ struct MacWorkspace: View {
                 VStack(spacing: 2) {
                     let positions = Self.duplicatePositions(in: store.chats)
                     ForEach(store.chats.reversed()) { chat in
-                        row(chat.title, icon: "bubble", target: .chat(chat.id), position: positions[chat.id])
+                        row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
+                            target: .chat(chat.id), position: positions[chat.id])
                     }
                 }
             }
@@ -178,21 +183,25 @@ struct MacWorkspace: View {
 
     private func conversation(_ chat: WorkspaceChats.Chat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(chat.title).font(.title2.weight(.semibold)).lineLimit(1)
+            Text(Self.displayTitle(chat)).font(.title2.weight(.semibold)).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.vertical, 16)
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        if chat.messages.isEmpty, store.checksEnabled {
+                        if !chat.readable {
+                            Text("Choose New Chat to start a separate conversation.")
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if chat.messages.isEmpty, store.checksEnabled {
                             Button(FirstLaunch.suggestion) {
                                 guard canFillDraft(in: chat.id) else { return }
                                 store.setDraft(FirstLaunch.suggestion, in: chat.id)
                             }
                             .disabled(chat.sending || !chat.draft.isEmpty)
                             .help("Use this suggestion when the message field is empty.")
-                        } else if chat.messages.isEmpty, chat.readable, chat.draft.isEmpty,
+                        } else if chat.messages.isEmpty, chat.draft.isEmpty,
                                   !chat.sending, chat.sendIssue == nil, chat.error == nil {
                             Text("Try asking “Why do leaves change color in autumn?”")
                                 .font(.callout)
@@ -273,7 +282,7 @@ struct MacWorkspace: View {
     // Recheck the current draft in case typing or navigation preceded the button redraw.
     private func canFillDraft(in id: URL) -> Bool {
         guard destination == .chat(id), let current = store.chats.first(where: { $0.id == id }) else { return false }
-        return !current.sending && current.draft.isEmpty
+        return current.readable && !current.sending && current.draft.isEmpty
     }
 
     private func checkCard(_ check: MacChecks.Check, in chat: WorkspaceChats.Chat) -> some View {
@@ -301,7 +310,7 @@ struct MacWorkspace: View {
                     store.setDraft("Change the check to ", in: chat.id)
                     composerFocused = true
                 }
-                .disabled(!chat.draft.isEmpty)
+                .disabled(!chat.readable || !chat.draft.isEmpty)
                 .help("Edit this check when the message field is empty.")
             }
             .disabled(chat.sending)
