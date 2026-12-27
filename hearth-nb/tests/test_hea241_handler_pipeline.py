@@ -99,6 +99,7 @@ def test_handler_order_pinned() -> None:
         "data_export_early",
         "bills_ledger_early",
         "upkeep_log_early",
+        "receipt_vault_early",
         "photo_save_early",
         "google_connect_early",
         "google_mail_early",
@@ -332,6 +333,10 @@ async def _exercise_handler(
         monkeypatch.setenv("HEARTH_NB_UPKEEP_LOG_ENABLED", "1")
         monkeypatch.setattr(f"{handler_module}.upkeep_log.handle_turn", AsyncMock(return_value=fixture_reply))
         ctx.user_text, ctx.user_id = "Show my maintenance log", "test-user"
+    if handler_name == "receipt_vault_early":
+        monkeypatch.setenv("HEARTH_NB_RECEIPT_VAULT_ENABLED", "1")
+        monkeypatch.setattr(f"{handler_module}.receipt_vault.handle_turn", AsyncMock(return_value=fixture_reply))
+        ctx.user_text, ctx.user_id = "Show my receipts", "test-user"
     if handler_name == "photo_save_early":
         from hearth_nb.photos.save import FLAG
 

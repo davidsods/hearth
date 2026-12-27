@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -174,8 +175,12 @@ async def _deliver_inbound_document_turn(
         )
         return _DOCUMENT_QA_STUB
 
+    from hearth_nb import receipt_vault
     from hearth_nb.app import chat
 
+    held = await asyncio.to_thread(receipt_vault.hold_document, settings, chat_id, document.path, document.filename)
+    if (reply := receipt_vault.caption_reply(caption, held, chat_id)) is not None:
+        return reply
     tabular = try_parse_before_ingest(
         document,
         max_bytes=settings.document_max_bytes,
