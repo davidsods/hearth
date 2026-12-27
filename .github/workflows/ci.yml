@@ -273,7 +273,8 @@ jobs:
           .venv-hearth-nb/bin/python -m pytest \
             hearth-nb/tests/test_hea285_p1_redirect_chromium.py \
             hearth-nb/tests/test_hea338_live_browser_inertness_chromium.py \
-            hearth-nb/tests/test_hea549_browser_form_post.py -v -rs -p no:asyncio
+            hearth-nb/tests/test_hea549_browser_form_post.py \
+            hearth-nb/tests/test_hea607_page_scripts.py -v -rs -p no:asyncio
 
   supply-chain-licenses:
     name: Python dependency licenses (supply chain)

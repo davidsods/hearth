@@ -44,8 +44,22 @@ _PAGES = {
 }
 
 
+@pytest.fixture(scope="module")
+def chromium():
+    """The tools report a missing browser as a page that won't open, so look for it first."""
+    unavailable = pytest.fail if os.environ.get("HEARTH_REQUIRE_CHROMIUM") == "1" else pytest.skip
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        unavailable("Playwright is not installed")
+    with sync_playwright() as playwright:
+        installed = os.path.exists(playwright.chromium.executable_path)
+    if not installed:
+        unavailable("Chromium is not installed")
+
+
 @pytest.fixture
-def site(monkeypatch):
+def site(monkeypatch, chromium):
     hits: list[tuple[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -86,12 +100,7 @@ def _chat(site, path: str, request: str, then=None) -> str:
     async def run():
         begin_browser_turn(request.replace("PAGE", site.base + path))
         try:
-            try:
-                result = str(await BrowserOpenTool().execute(url=site.base + path))
-            except Exception as exc:
-                if os.environ.get("HEARTH_REQUIRE_CHROMIUM") != "1" and "executable doesn't exist" in str(exc).lower():
-                    pytest.skip("Chromium is not installed")
-                raise
+            result = str(await BrowserOpenTool().execute(url=site.base + path))
             if then is not None:
                 await then(browser_session())
             return result
