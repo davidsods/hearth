@@ -106,6 +106,8 @@ from hearth_nb.preference_turn import complete_memory_offer
 from hearth_nb.reminders.runtime import ReminderTurnContext
 from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
+from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.test_bot_token import verify_test_bot_token
 from hearth_nb.tools.apple_notes_write import PREVIEW_UNAVAILABLE, notes_approval_fits
 from hearth_nb.traces_cli import telegram_owner_chat_id, telegram_traces_reply
@@ -115,6 +117,7 @@ from hearth_nb.turn.handlers.meeting_prep import (
     telegram_meeting_choice_turn,
 )
 from hearth_nb.why_command import WHY_TURN_LABEL, telegram_why_reply, why_enabled
+from hearth_nb.voice import voice_actions_enabled
 from hearth_nb.channels.telegram_progress import (
     TelegramTurnProgress,
     bind_telegram_turn_progress,
@@ -1373,6 +1376,14 @@ class HearthTelegramChannel(TelegramChannel):
             await self._process_inbound_document(message, int(chat_id), document)
             return
         voice = getattr(message, "voice", None)
+        enhanced_voice = voice_actions_enabled()
+        if enhanced_voice:
+            media = voice if voice is not None else getattr(message, "audio", None)
+            if media is not None:
+                await self._process_inbound_voice(
+                    message, int(chat_id), media, enhanced=True, audio=voice is None, sender_id=user_id,
+                )
+                return
         if voice is not None:
             from hearth_nb.voice import voice_notes_enabled
 
@@ -1408,9 +1419,12 @@ class HearthTelegramChannel(TelegramChannel):
         }
         if _is_forwarded_message(message):
             meta["telegram_forwarded"] = True
+        if getattr(message, "via_bot", None) is not None:
+            meta["telegram_via_bot"] = True
         if reply_to_id is not None:
             meta["reply_to_message_id"] = reply_to_id
-        if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
+        voice_review_text = enhanced_voice and text.lower().startswith(("confirm voice ", "cancel voice "))
+        if (document_creation_enabled() or voice_review_text) and (topic := getattr(message, "message_thread_id", None)):
             meta["message_thread_id"] = topic
         if reply_target_text:
             meta["reply_target_text"] = reply_target_text
@@ -1436,18 +1450,29 @@ class HearthTelegramChannel(TelegramChannel):
             bind_memory_reply(inbound)
 
     async def _process_inbound_voice(
-        self, message: object, chat_id: int, voice: object
+        self, message: object, chat_id: int, voice: object, *,
+        enhanced: bool = False, audio: bool = False, sender_id: str = "",
     ) -> None:
         from hearth_nb.voice.telegram_voice import (
+            VOICE_OVERSIZE_REPLY,
             make_voice_download_dir,
             prepare_voice_turn,
+            voice_oversize,
             voice_temp_cleanup,
         )
 
         duration = getattr(voice, "duration", None)
         file_size = getattr(voice, "file_size", None)
+        if enhanced and hasattr(duration, "total_seconds"):
+            duration = duration.total_seconds()
+        topic = getattr(message, "message_thread_id", None) if enhanced else None
+        topic_meta = {"message_thread_id": topic} if topic else {}
+        if enhanced and voice_oversize(duration, file_size):
+            await self.send(OutboundMessage(
+                channel="telegram", chat_id=str(chat_id), content=VOICE_OVERSIZE_REPLY, metadata=topic_meta,
+            ))
+            return
         tmp_dir: Path | None = None
-        path: Path | None = None
         try:
             if self._app is None:
                 from hearth_nb.voice.telegram_voice import VOICE_DOWNLOAD_ERROR_REPLY
@@ -1459,8 +1484,14 @@ class HearthTelegramChannel(TelegramChannel):
                 )
                 return
             tmp_dir = make_voice_download_dir(self._settings)
-            path = tmp_dir / "voice.ogg"
-            tg_file = await self._app.bot.get_file(getattr(voice, "file_id"))
+            suffix = ".ogg"
+            if enhanced:
+                from hearth_nb.voice.actions import voice_audio_suffix, voice_save_requested
+
+                suffix = voice_audio_suffix(getattr(voice, "file_name", None), audio=audio)
+            path = tmp_dir / f"voice{suffix}"
+            file_id = getattr(voice, "file_id")
+            tg_file = await self._app.bot.get_file(file_id)
             await tg_file.download_to_drive(custom_path=str(path))
             transcript, meta, immediate = await prepare_voice_turn(
                 self._settings,
@@ -1468,9 +1499,12 @@ class HearthTelegramChannel(TelegramChannel):
                 duration_sec=int(duration) if duration is not None else None,
                 declared_bytes=int(file_size) if file_size is not None else None,
             )
+            if enhanced:
+                voice_temp_cleanup(tmp_dir, required=True)
+                tmp_dir = None
             if immediate is not None:
                 await self.send(
-                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=immediate)
+                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=immediate, metadata=topic_meta)
                 )
                 try:
                     remember_channel_turn(self._settings, str(chat_id), transcript or "", immediate)
@@ -1483,6 +1517,10 @@ class HearthTelegramChannel(TelegramChannel):
             is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
             meta["message_id"] = getattr(message, "message_id", None)
             meta["user_id"] = getattr(getattr(message, "from_user", None), "id", None)
+            if enhanced:
+                meta.update(topic_meta, voice_action_request=True, user_id=sender_id)
+                if voice_save_requested(transcript, getattr(message, "caption", None) or ""):
+                    meta.update(voice_save_file_id=file_id, voice_audio_suffix=suffix)
             if _is_forwarded_message(message):
                 meta["telegram_forwarded"] = True
             if (reply_to_id := _reply_to_message_id(message, chat_id)) is not None:
@@ -1829,6 +1867,37 @@ async def deliver_turn(
         await priority.enter_async_context(foreground(getattr(settings, "data_dir", None)))
         if not pairing_allows(channel, chat_id):
             return
+        if voice_actions_enabled():
+            from hearth_nb.voice.actions import VOICE_REVIEW, process_voice_request, review_voice_request
+
+            voice_reply = None
+            try:
+                if meta.get("voice_action_request"):
+                    voice_reply = await process_voice_request(settings, message, approval_user_id)
+                elif VOICE_REVIEW.fullmatch(message.content):
+                    bot = getattr(getattr(channel, "_app", None), "bot", None)
+                    voice_reply = await review_voice_request(
+                        settings, message, approval_user_id, bot, action_pending=gate.has_pending(chat_id),
+                    )
+            except Exception as exc:
+                logger.warning("Telegram voice request failed (%s)", type(exc).__name__)
+                voice_reply = "I couldn't process that voice request. Please try again."
+            if isinstance(voice_reply, InboundMessage):
+                await deliver_turn(
+                    channel, settings, token, voice_reply,
+                    integrity_out=integrity_out, prior_messages=prior_messages,
+                )
+                return
+            if voice_reply is not None:
+                topic = meta.get("message_thread_id")
+                voice_reply = block_system_prompt_leak_reply(_scrub(sanitize_assistant_reply(voice_reply), (token,)))
+                await channel.send(OutboundMessage(
+                    channel="telegram", chat_id=chat_id, content=voice_reply,
+                    metadata={"message_thread_id": topic} if topic else {},
+                ))
+                return
+        elif meta.get("voice_action_request"):
+            return
         await _deliver_turn_body(
             channel,
             settings,
@@ -2156,6 +2225,9 @@ async def _deliver_turn_body(
     choice_ids_token = _MEETING_CHOICE_IDS.set(
         choice_ids if choice_turn is not None and reply == choice_turn.prompt else None
     )
+    reply_metadata = {"send_confirm_approval_id": confirm_approval_id} if send_confirm else {}
+    if meta.get("voice_action_reviewed") and (topic := meta.get("message_thread_id")):
+        reply_metadata["message_thread_id"] = topic
     try:
         calendar_ids = await _send_recording_calendar_confirms(
             channel,
@@ -2164,8 +2236,7 @@ async def _deliver_turn_body(
                 chat_id=chat_id,
                 content=reply,
                 buttons=buttons,
-                metadata={"send_confirm_approval_id": confirm_approval_id}
-                if send_confirm else {},
+                metadata=reply_metadata,
             ),
             confirm_approval_id,
             pending=pending_for_confirm,

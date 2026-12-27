@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING
 
 from hearth_nb.documents.files import make_download_dir
 from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.explicit_web_search import web_lookup_restricted
+from hearth_nb.secret_redaction import redact_credentials
+from hearth_nb.voice import VOICE_ACTIONS_FLAG, voice_actions_enabled
 from hearth_nb.voice.transcribe import (
     MAX_VOICE_BYTES,
     MAX_VOICE_DURATION_SEC,
@@ -53,6 +56,11 @@ VOICE_TRANSCRIBE_FAILED_REPLY = (
 VOICE_UNREADABLE_REPLY = (
     "I couldn't read that voice note. Try again or type your message."
 )
+VOICE_CREDENTIAL_REPLY = "That voice note contains credentials. Send a new recording without them."
+
+
+def voice_oversize(duration: float | None, size: int | None) -> bool:
+    return (duration or 0) > MAX_VOICE_DURATION_SEC or (size or 0) > MAX_VOICE_BYTES
 
 _WHISPER_ANNOTATION = re.compile(
     r"\[\s*(?:blank_audio|silence|music|noise|inaudible)\s*\]"
@@ -66,7 +74,7 @@ _WHISPER_ANNOTATION = re.compile(
 def _audio_level_from_source(path: Path) -> AudioLevel:
     converted: Path | None = None
     try:
-        wav_path, converted = convert_to_whisper_wav(path)
+        wav_path, converted = convert_to_whisper_wav(path, local_only=voice_actions_enabled())
         return measure_wav_level(wav_path)
     except Exception:
         logger.info("Telegram voice audio level unavailable", exc_info=True)
@@ -118,19 +126,23 @@ async def prepare_voice_turn(
     declared_bytes: int | None,
     transcriber: VoiceTranscriber | None = None,
 ) -> tuple[str | None, dict, str | None]:
-    if duration_sec is not None and duration_sec > MAX_VOICE_DURATION_SEC:
+    if voice_oversize(duration_sec, declared_bytes):
         return None, {}, VOICE_OVERSIZE_REPLY
-    size = declared_bytes or (download_path.stat().st_size if download_path.is_file() else None)
-    if size is not None and size > MAX_VOICE_BYTES:
+    enhanced = voice_actions_enabled()
+    actual_size = download_path.stat().st_size if (enhanced or not declared_bytes) and download_path.is_file() else 0
+    if actual_size > MAX_VOICE_BYTES:
         return None, {}, VOICE_OVERSIZE_REPLY
+    if enhanced and not actual_size:
+        return None, {}, VOICE_UNREADABLE_REPLY
+    setup_reply = VOICE_SETUP_REPLY.replace("HEARTH_NB_VOICE_ENABLED", VOICE_ACTIONS_FLAG) if enhanced else VOICE_SETUP_REPLY
     engine = transcriber or resolve_voice_transcriber()
     if engine is None:
-        return None, {}, VOICE_SETUP_REPLY
+        return None, {}, setup_reply
     try:
         result: TranscriptionResult = await engine.transcribe_file(download_path)
     except VoiceConversionUnavailable:
         logger.warning("Telegram voice conversion unavailable")
-        return None, {}, VOICE_SETUP_REPLY
+        return None, {}, setup_reply
     except VoiceConversionFailed:
         logger.warning("Telegram voice conversion failed for file")
         return None, {}, VOICE_UNREADABLE_REPLY
@@ -140,10 +152,18 @@ async def prepare_voice_turn(
     except Exception:
         logger.warning("Telegram voice transcription failed", exc_info=True)
         return None, {}, VOICE_TRANSCRIBE_FAILED_REPLY
+    # Check before the sanitizer can drop a privacy instruction along with an entire line.
+    restricted = enhanced and web_lookup_restricted(result.text.replace("\x00", ""))
     transcript = sanitize_document_text(result.text)
+    if enhanced and (redact_credentials(result.text) != result.text or redact_credentials(transcript) != transcript):
+        return None, {}, VOICE_CREDENTIAL_REPLY
     if await _has_no_speech(transcript, result, download_path):
         return None, {}, VOICE_EMPTY_TRANSCRIPT_REPLY
     meta: dict = {"inbound_voice": True}
+    if enhanced:
+        meta["voice_web_restricted"] = restricted or web_lookup_restricted(transcript)
+        # Sanitization can drop a follow-on clause before the fast search check.
+        meta["voice_transcript_unchanged"] = transcript == result.text.strip()
     if result.confidence is None:
         # Treat unscored transcripts as low confidence for approval checks only.
         meta["voice_low_confidence"] = True
@@ -157,6 +177,6 @@ def make_voice_download_dir(settings: HearthSettings) -> Path:
     return make_download_dir(settings.data_dir)
 
 
-def voice_temp_cleanup(tmp_dir: Path | None) -> None:
-    if tmp_dir is not None and tmp_dir.exists():
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+def voice_temp_cleanup(tmp_dir: Path | None, *, required: bool = False) -> None:
+    if tmp_dir is not None:
+        shutil.rmtree(tmp_dir, ignore_errors=not required)

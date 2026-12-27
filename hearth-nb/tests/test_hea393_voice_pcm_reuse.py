@@ -19,7 +19,7 @@ def test_ambiguous_ogg_reuses_whisper_wav(tmp_path, monkeypatch, peak, expected)
     converted = tmp_path / "incoming.whisper.wav"
     conversions = []
 
-    def convert(path):
+    def convert(path, *, local_only=False):
         conversions.append(path)
         assert path == source
         if peak is None:

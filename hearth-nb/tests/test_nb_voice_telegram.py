@@ -11,6 +11,7 @@ import pytest
 
 from hearth_nb.app import HearthSettings
 from hearth_nb.channels.telegram import accept_telegram_update, build_telegram_channel, deliver_turn
+from hearth_nb.eval_recorded_reply import EvalRecordedStep, arm_eval_script, reset_eval_script
 from hearth_nb.voice.telegram_voice import (
     VOICE_EMPTY_TRANSCRIPT_REPLY,
     prepare_voice_turn,
@@ -18,7 +19,6 @@ from hearth_nb.voice.telegram_voice import (
 )
 from hearth_nb.voice.transcribe import LOW_CONFIDENCE_THRESHOLD, TranscriptionResult
 from nanobot.bus.events import InboundMessage
-from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 TOKEN = "123456789:AAFakeTelegramTokenValue_abcdefghijk"
 ALLOWED = 111111111
@@ -179,11 +179,11 @@ def test_missing_transcriber_immediate_reply(tmp_path: Path, monkeypatch: pytest
 
 def test_voice_turn_and_low_confidence_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_VOICE_ENABLED", "1")
-    server = FakeOllamaServer(model_name="llama3.2")
-    server.state.set_chat_script(ChatScript(replies=[{"content": "Voice answer."}]))
-    server.start()
+    monkeypatch.setenv("HEARTH_EGRESS_EVAL_MODE", "1")
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    replay = arm_eval_script([EvalRecordedStep(content="Voice answer.")])
     try:
-        settings = _settings(tmp_path, server.base_url)
+        settings = _settings(tmp_path, "http://127.0.0.1:1/v1")
         channel = build_telegram_channel(settings, TOKEN)
         audio = tmp_path / "voice.ogg"
         audio.write_bytes(b"fake")
@@ -232,4 +232,4 @@ def test_voice_turn_and_low_confidence_prefix(tmp_path: Path, monkeypatch: pytes
         )
         assert "misheard" in sent[0].lower() and "Done." in sent[0]
     finally:
-        server.stop()
+        reset_eval_script(replay)

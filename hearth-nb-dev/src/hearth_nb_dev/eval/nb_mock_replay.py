@@ -242,6 +242,10 @@ def install_nb_mock_replay() -> None:
 
                 try:
                     with ExitStack() as fixtures:
+                        if metadata.get("nb_mock_only_recorded_reply") and metadata.get("telegram_eval_messages"):
+                            fixtures.callback(
+                                reset_in_process_recorded_reply, arm_in_process_recorded_reply(metadata),
+                            )
                         if "day_one_ideas_reply_ids" in metadata:
                             fixtures.enter_context(patch("hearth_nb.research_ollama.ollama_json_chat", new=classify))
                             fixtures.enter_context(patch("hearth_nb.day_one_ideas._recent_first_connects", OrderedDict()))
