@@ -38,6 +38,7 @@ from hearth_nb.web_turn_context import (
 from hearth_nb.web_turn_reply import (
     _EMPTY_PAGE_REPLY,
     _PLAIN_FETCH_FAILURE,
+    page_failure_reply,
     could_not_load_url_notice,
     finalize_user_linked_url_failure,
     finalize_web_turn_reply_from_tools,
@@ -193,6 +194,7 @@ def finalize_turn_reply(
         memory=memory,
         pattern_saved=pattern_saved,
     )
+    text = page_failure_reply(text, page_observations)
     text = finalize_approval_outcome_reply_if_enabled(text, tool_results)
     text = merge_model_reply_with_approval_prompt(text, tool_results)
     approval_over_leak = _approval_reply_when_leak_blocked(text, tool_results)

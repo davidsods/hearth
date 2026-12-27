@@ -26,12 +26,16 @@ from hearth_nb.browser.content import MAX_BROWSER_VISIBLE_TEXT_CHARS, browser_so
 from hearth_nb.browser.content import browser_display_url, wrap_browser_page_for_tool
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
+    PAGE_BOT_CHECK,
+    PAGE_SIGN_IN,
+    PAGE_TIMEOUT,
     BrowserToolName,
     PageObservation,
     PageOutcome,
+    page_failure,
     visible_char_count,
 )
-from hearth_nb.browser.handoff import SIGN_IN, navigation_barrier, page_barrier
+from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier
 from hearth_nb.browser.profile import (
     lock_signed_in_profile,
     new_ephemeral_browser_profile_dir,
@@ -52,6 +56,7 @@ from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _NAV_TIMEOUT_MS = 25_000
+_NAV_RETRY_TIMEOUT_MS = 15_000
 _MAX_PAGE_BYTES = 2_000_000
 _MAX_PAGE_LINKS = 40
 _MAX_TITLE_CHARS = 300
@@ -70,6 +75,16 @@ class BrowserPageState:
     links: tuple[tuple[str, str], ...] | None = None  # None means extraction failed.
     # HEA-403: the document's own title (document.title); None when unavailable. Never shown to the model.
     title: str | None = None
+
+
+def _navigation_timeout(exc: Exception) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    try:
+        from playwright.async_api import TimeoutError as PlaywrightTimeout
+    except ImportError:
+        return False
+    return isinstance(exc, PlaywrightTimeout)
 
 
 def _redirect_chain_urls(response: Any) -> list[str]:
@@ -747,6 +762,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
     async def _goto_with_recovery(self, url: str) -> Any:
         assert self._context is not None
         last_exc: BaseException | None = None
+        timeout = _NAV_TIMEOUT_MS
         for _ in range(2):
             if self._primary_page_closed():
                 await self._new_primary_page()
@@ -756,10 +772,13 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return await self._page.goto(
                     url,
                     wait_until="domcontentloaded",
-                    timeout=_NAV_TIMEOUT_MS,
+                    timeout=timeout,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
+                if _navigation_timeout(exc) and timeout == _NAV_TIMEOUT_MS and self._scope and self._scope.allow_retry(url):
+                    timeout = _NAV_RETRY_TIMEOUT_MS
+                    continue
                 if not self._looks_like_closed_page_error(exc):
                     raise
             finally:
@@ -803,7 +822,17 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 if scope.actions_enabled and response.status in {403, 429}:
                     if step := page_barrier(current, await self._page.content(), await self._page.inner_text("body")):
                         return scope.stop(current, step)
-                if not scope.note_redirect_chain(_redirect_chain_urls(response)) or response.status >= 400:
+                if not scope.note_redirect_chain(_redirect_chain_urls(response)):
+                    return page_fetch_failed_tool_message(url)
+                if response.status >= 400:
+                    if response.status in {403, 429, 503} and is_bot_check(
+                        await self._page.inner_text("body"), await self._page.content(),
+                    ):
+                        if scope.actions_enabled:
+                            return scope.stop(current, CAPTCHA)
+                        scope.open_failure = PAGE_BOT_CHECK
+                    else:
+                        scope.open_failure = page_failure(response.status)
                     return page_fetch_failed_tool_message(url)
                 # A retry may have replaced the request initially sent by goto.
                 target = self._pending_redirects.get(response.request)
@@ -813,6 +842,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                     target, signed_in_profile=self.signed_in_profile,
                 )):
                     return scope.stop(target, step)
+                if is_sign_in_path(urlsplit(target).path) and not is_sign_in_path(urlsplit(url).path):
+                    scope.open_failure = PAGE_SIGN_IN
+                    return page_fetch_failed_tool_message(url)
                 if hop == MAX_REDIRECT_HOPS or not scope.allow_redirect_hop(current, target, tool=tool):
                     return page_fetch_failed_tool_message(url)
                 current = target
@@ -827,6 +859,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 text = await self._page.inner_text("body")
                 text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
             final_url = str(self._page.url or current)
+            if is_bot_check(text):
+                if scope.actions_enabled:
+                    return scope.stop(final_url, CAPTCHA)
+                scope.open_failure = PAGE_BOT_CHECK
+                return page_fetch_failed_tool_message(url)
             links = await self._capture_links()
             try:
                 title = " ".join(str(await self._page.title() or "").split())[:_MAX_TITLE_CHARS] or None
@@ -837,7 +874,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self.page = BrowserPageState(url=final_url, html=html, text=text, links=links, title=title)
             success = True
             return self.page
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _navigation_timeout(exc):
+                scope.open_failure = PAGE_TIMEOUT
             return page_fetch_failed_tool_message(url)
         finally:
             self._pending_redirects = {}
@@ -1162,6 +1201,7 @@ async def ensure_browser_page(
             return page_fetch_failed_tool_message(url), observation
         else:
             navigating = True
+            scope.open_failure = ""
             followed = scope.followed_link_positions(url)
             state = await backend.open_url(url, tool=tool, scope=scope)
         if isinstance(state, BrowserPageState):
@@ -1180,6 +1220,8 @@ async def ensure_browser_page(
             observation = replace(observation, outcome="no_text")
         elif state == PAGE_FILTERED_TOOL_ERROR:
             observation = replace(observation, outcome="filtered")
+        elif navigating:
+            observation = replace(observation, failure=scope.open_failure)
         return state, observation
     finally:
         # HEA-332: the calling tool records the one observation for this call, so the

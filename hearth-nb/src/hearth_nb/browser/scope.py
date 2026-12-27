@@ -388,6 +388,8 @@ class BrowserHostScope:
         self.owner_typed_private_turn = False
         self.failure = ""  # Edit verification failure.
         self.unresolved_open_failures: dict[str, str] = {}  # Normalized URL to safe display URL.
+        self.open_failure = ""  # HEA-425: why the current open failed, set by the backend.
+        self.open_failure_reasons: dict[str, str] = {}  # Normalized URL to its fixed reason.
         self.unavailable_pages: set[str] = set()
         self._opened_hosts: set[str] = set()
         self._redirect_hosts: set[str] = set()
@@ -529,7 +531,9 @@ class BrowserHostScope:
                 label = f"page {number} (ref {_page_reference(normalized)})"
                 connector = "on" if origin_only else "at"
                 page = f"{label} {connector} {page}" if page else label
-            failures.append(f"I could not open {page}.")
+            failures.append(" ".join(filter(None, (
+                f"I could not open {page}.", self.open_failure_reasons.get(normalized),
+            ))))
         if self.unavailable_pages:
             failures.append(PAGE_UNAVAILABLE)
         if self.failure:
@@ -701,6 +705,14 @@ class BrowserHostScope:
         if not self._link_navigation and host not in self._user_hosts:
             self._redirect_hosts.add(host)
         self._document_url = normalized
+        return True
+
+    def allow_retry(self, url: str) -> bool:
+        """Grant one more request for the page already being opened, after it timed out."""
+        normalized = navigation_url(url)
+        if not normalized or normalized not in {self._nav_url, self._document_url}:
+            return False
+        self._nav_url = normalized
         return True
 
     def allow_redirect_hop(self, from_url: str, to_url: str, *, tool: str = "browser_open") -> bool:

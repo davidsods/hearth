@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, Mock, call
+from unittest.mock import ANY, AsyncMock, Mock
 from urllib.parse import quote
 
 import pytest
@@ -23,7 +23,7 @@ from hearth_nb.browser.actions import (
 )
 from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, PlaywrightBrowserBackend, ensure_browser_page
 from hearth_nb.browser.egress_log import log_browser_request_host
-from hearth_nb.browser.evidence import PageObservation
+from hearth_nb.browser.evidence import PAGE_BOT_CHECK, PAGE_SIGN_IN, PageObservation
 from hearth_nb.browser.handoff import BOOKING, OTP, PAYMENT, SIGN_IN, SUBMIT, page_barrier
 from hearth_nb.browser.profile import (
     cleanup_stale_browser_profiles, new_ephemeral_browser_profile_dir, remove_ephemeral_browser_profile_dir,
@@ -1237,14 +1237,13 @@ def test_playwright_navigation_handoff_respects_action_flag(status, redirect, ht
         navigate.assert_awaited_once_with(HOME)
         backend._blank_page.assert_awaited_once()
         assert backend.page is None
-    elif redirect:
-        assert not scope.handoff and reply.url == redirect
-        assert navigate.await_args_list == [call(HOME), call(redirect)]
-        backend._blank_page.assert_not_awaited()
     else:
+        # HEA-425: a read-only turn stops here too, and records a fixed reason with no page text.
         assert not scope.handoff and reply == page_fetch_failed_tool_message(HOME)
-        backend._page.content.assert_not_awaited()
+        assert scope.open_failure == (PAGE_BOT_CHECK if status == 403 else PAGE_SIGN_IN)
+        navigate.assert_awaited_once_with(HOME)
         backend._blank_page.assert_awaited_once()
+        assert backend.page is None
 
 
 def test_playwright_local_edit_requires_the_same_document_revision():
