@@ -16,6 +16,7 @@ Stub Mail, Calendar, Reminders, and outbound messaging use fixed sentences copie
 verbatim from ``hearth_daemon.stub_capability_reply.unavailable_reply_for`` (HEA-114).
 Those run before delete/cancel claim checks below; delete rewrite applies only when
 ``reply_claims_delete_action`` matches (or bare-done on a delete-shaped user turn).
+``claim_scope`` (HEA-589) decides whether such a match claims an action or describes the world.
 """
 
 from __future__ import annotations
@@ -25,6 +26,11 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
+from hearth_nb.claim_scope import (
+    asks_how_things_work,
+    delete_match_is_claim,
+    says_hearth_did_it,
+)
 from hearth_nb.fetch_relevance import FetchedPageToolResult
 from hearth_nb.flags import nb_semantic_preference_routing_enabled
 from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
@@ -680,6 +686,25 @@ def reply_claims_reminder_set(reply: str) -> bool:
 
 def reply_claims_delete_action(reply: str) -> bool:
     return _claim_present(reply, _DELETE_CLAIM)
+
+
+def _delete_claimed(
+    user_text: str, reply: str, tool_results: Sequence[ToolResultRecord]
+) -> bool:
+    """HEA-589: a delete phrase that says Hearth did it, not one that describes the world."""
+    read = [rec.content for rec in tool_results if rec.status == "ok"]
+    return any(
+        delete_match_is_claim(user_text, reply, match, read_results=read)
+        for match in _DELETE_CLAIM.finditer(reply or "")
+        if not _NEG_PREFIX.search(reply[max(0, match.start() - 32) : match.start()])
+    )
+
+
+def _only_explains(user_text: str, reply: str, pattern: re.Pattern[str]) -> bool:
+    """HEA-589: "How does email work?" may be answered with "the message was sent to …"."""
+    return asks_how_things_work(user_text) and not any(
+        says_hearth_did_it(reply, match) for match in pattern.finditer(reply or "")
+    )
 
 
 def reply_claims_reminder_complete(reply: str) -> bool:
@@ -1750,7 +1775,12 @@ def verify_claimed_actions(
     corrections: list[tuple[str, str, str]] = []
 
     send_claimed = reply_claims_send(text) or (_bare_done(text) and _user_wants_send(user_text))
-    if send_claimed and not send_ok and not _honest(text, "send"):
+    if (
+        send_claimed
+        and not send_ok
+        and not _honest(text, "send")
+        and not _only_explains(user_text, text, _SEND_CLAIM)
+    ):
         msg, cause = send_failure_reply(tool_results)
         corrections.append(("send", msg, cause))
 
@@ -1790,7 +1820,7 @@ def verify_claimed_actions(
             )
         )
 
-    delete_claimed = reply_claims_delete_action(text) or (
+    delete_claimed = _delete_claimed(user_text, text, tool_results) or (
         _bare_done(text) and _user_wants_delete_action(user_text)
     )
     if (
@@ -1810,8 +1840,11 @@ def verify_claimed_actions(
     reminder_complete_claimed = reply_claims_reminder_complete(text) or (
         _bare_done(text) and _user_wants_reminder_complete(user_text)
     )
-    if reminder_complete_claimed and not reminder_complete_ok and not _honest(
-        text, "reminder_complete"
+    if (
+        reminder_complete_claimed
+        and not reminder_complete_ok
+        and not _honest(text, "reminder_complete")
+        and not _only_explains(user_text, text, _REMINDER_COMPLETE_CLAIM)
     ):
         corrections.append(
             ("reminder_complete", MSG_REMINDER_COMPLETE, "no_successful_reminder_complete")
@@ -1840,7 +1873,11 @@ def verify_claimed_actions(
     )
     # Claim matching already checks local negation. A separate refusal in the
     # reply cannot serve as evidence for an affirmative booking claim.
-    if calendar_claimed and not calendar_ok:
+    if (
+        calendar_claimed
+        and not calendar_ok
+        and not _only_explains(user_text, text, _CALENDAR_CLAIM)
+    ):
         msg, cause = calendar_failure_reply(tool_results)
         # Keep the booking correction and avoid repeating unverified reminder details.
         if msg == MSG_CALENDAR and reminder_claimed and reminder_set_ok:
