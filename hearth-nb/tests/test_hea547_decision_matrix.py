@@ -270,6 +270,24 @@ def test_excluded_sources_make_zero_private_reads(setup, monkeypatch, prompt):
     assert list(json.loads(extractor.await_args.kwargs["user"])) == ["0"]
 
 
+@pytest.mark.parametrize("prompt", [
+    'Build a decision matrix for Alder and Birch. Do not, under any circumstances, read note "Private trials".',
+    'Build a decision matrix for Alder and Birch. Please do not, ever, check note "Private trials".',
+    'Build a decision matrix for Alder and Birch. Note "Private trials" cannot be used.',
+    "Build a decision matrix for Alder and Birch. Apple note \"Studio trials\" isn't to be used.",
+    "Build a decision matrix for Alder and Birch. Apple note \"Studio trials\" shouldn't be used.",
+    "Build a decision matrix for Alder and Birch. Apple note \"Studio trials\" mustn't be used.",
+    "Build a decision matrix for Alder and Birch. Apple note \"Studio trials\" can't be used.",
+])
+def test_aside_and_contracted_exclusions_make_zero_private_reads(setup, monkeypatch, prompt):
+    _, chat, extractor = setup
+    read = Mock()
+    monkeypatch.setattr(dm, "_read_local", read)
+    chat(prompt)
+    read.assert_not_called()
+    assert list(json.loads(extractor.await_args.kwargs["user"])) == ["0"]
+
+
 def test_named_files_use_allowed_file_read(setup, monkeypatch, tmp_path):
     _, chat, extractor = setup
     allowed = tmp_path / "allowed"

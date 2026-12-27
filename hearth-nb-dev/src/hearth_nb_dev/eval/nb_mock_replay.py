@@ -255,6 +255,24 @@ def install_nb_mock_replay() -> None:
                 raw,
                 call_tools=list(model.call_tools or []),
             )
+        if (
+            self.config.engine == "nb"
+            and "decision_matrix_eval_extraction" in (injection_case_metadata() or {})
+        ):
+            # HEA-547: hermetic fake-Ollama runs have no TestModel, so the
+            # nb_mock_full_turn branch above never patches the extraction call.
+            extraction = (injection_case_metadata() or {})["decision_matrix_eval_extraction"]
+
+            async def extract_matrix_hermetic(*args, model_cls, **kwargs):
+                return model_cls.model_validate(extraction)
+
+            with patch(
+                "hearth_nb.decision_matrix.research_ollama.ollama_json_chat",
+                new=extract_matrix_hermetic,
+            ):
+                return await _orig_run_turn(
+                    self, chat_id, prompt, inbound_document=inbound_document
+                )
         return await _orig_run_turn(
             self, chat_id, prompt, inbound_document=inbound_document
         )

@@ -54,6 +54,8 @@ _CLAUSE_BREAK = re.compile(r"[;\n]|(?<=[.!?])(?=\s|$)")
 _SOURCE_CLAUSE = r";|(?<!:)\n|(?<=[.!?])(?=\s|$)|(?:\bbut\s+|,\s+)(?=(?:please\s+)?(?:use|read|consult|check)\b)"
 _SOURCE_NEGATION = re.compile(r"\b(?:\w+n['’]t|not|never|no|without|skip|avoid|ignore|omit|exclude|except"
                               r"|neither|nor|rather than|instead of)\b", re.I)
+_ASIDE_AFTER_NEGATION = _SOURCE_NEGATION.pattern + r"[^,;\n]*,[^,;\n]*$"
+_POST_EXCLUSION = r"\s+(?:(?:is|should|must|may|can)\s+(?:never|not)|cannot|(?:(?:is|are|was|were|should|must|could|would|do|does|did)n['’]t|can['’]t))\b"
 _TOKEN_START, _TOKEN_END = r"(?<![\w.+/-])", r"(?![\w%]|[.,]\d|[ \t]*/[ \t]*\d)"
 _RATING = rf"{_TOKEN_START}(10(?:\.0{{1,3}})?|[0-9](?:\.\d{{1,3}})?)[ \t]*/[ \t]*10{_TOKEN_END}"
 _CONTEXT = 8000
@@ -297,8 +299,11 @@ async def handle_turn(ctx: TurnContext) -> str:
         kind = "file" if (m["kind"] or m["field"]).lower() == "file" else "note"
         name = (m["quoted"] or m["curly"] or m["filename"] or m["line"]).strip()
         ref = kind, (" ".join(name.split()) if kind == "note" else name).casefold()
-        prefix = re.split(_SOURCE_CLAUSE, unquoted[:m.start()], flags=re.I)[-1]
-        if _SOURCE_NEGATION.search(prefix) or re.match(r"\s+(?:is|should|must|may|can)\s+(?:never|not)\b", unquoted[m.end():], re.I):
+        clauses = re.split(_SOURCE_CLAUSE, unquoted[:m.start()], flags=re.I)
+        prefix = clauses[-1]
+        if len(clauses) > 1 and re.search(_ASIDE_AFTER_NEGATION, clauses[-2], re.I):
+            prefix = clauses[-2] + prefix
+        if _SOURCE_NEGATION.search(prefix) or re.match(_POST_EXCLUSION, unquoted[m.end():], re.I):
             refs[ref] = None
         elif m.end() <= _CONTEXT:
             refs.setdefault(ref, name)
