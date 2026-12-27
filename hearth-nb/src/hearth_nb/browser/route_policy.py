@@ -108,6 +108,9 @@ async def dispatch_browser_route(
 ) -> None:
     deny = should_abort_request(request, scope=scope)
     if deny == "non_get":
+        with suppress(Exception):  # Playwright may not have a frame for an early navigation.
+            if scope and scope.actions_enabled and request.frame is primary_frame is not navigation_frame:
+                return await route.abort("aborted")  # HEA-607: keep the loaded page.
         await route.fulfill(status=403, body=READ_ONLY_NAVIGATION_REFUSAL)
         return
     if deny is not None:
@@ -153,7 +156,8 @@ async def dispatch_browser_route(
 
     if main_frame:
         if frame is not navigation_frame or not scope.allow_top_level_request(req_url):
-            await route.abort("blockedbyclient")
+            # HEA-607: "aborted" keeps a loaded page on screen, but it would hang one that is still loading.
+            await route.abort("blockedbyclient" if frame is navigation_frame else "aborted")
             return
     elif not scope.may_request_host(host):
         await abort_blocked_navigation(current)

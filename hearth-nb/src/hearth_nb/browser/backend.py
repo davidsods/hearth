@@ -27,6 +27,7 @@ from hearth_nb.browser.content import browser_display_url, wrap_browser_page_for
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
     PAGE_BOT_CHECK,
+    PAGE_SENT_AWAY,
     PAGE_SIGN_IN,
     PAGE_TIMEOUT,
     BrowserToolName,
@@ -38,6 +39,7 @@ from hearth_nb.browser.evidence import (
 from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
 from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier
+from hearth_nb.browser.page_scripts import SCRIPT_WAIT_SECONDS, is_placeholder
 from hearth_nb.browser.profile import (
     lock_signed_in_profile,
     new_ephemeral_browser_profile_dir,
@@ -652,7 +654,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             start = asyncio.ensure_future(async_playwright().start())
             self._playwright_start = start
             self._playwright = await asyncio.shield(start)
-            self._inert = self.signed_in_profile or (nb_browser_actions_enabled() and not self.render)
+            read_only = self.render or (self._scope is not None and not self._scope.edits_requested)
+            self._inert = self.signed_in_profile or (nb_browser_actions_enabled() and not read_only)
             launch_kwargs: dict[str, object] = {
                 "user_data_dir": str(self._profile_dir),
                 "headless": not self.takeover,
@@ -891,7 +894,13 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 current = target
 
             assert self._page is not None
+            await self._wait_for_scripts()
+            if scope.handoff:
+                return scope.handoff
             html = await self._page.content()
+            if self._page.url.startswith("chrome-error:") or READ_ONLY_NAVIGATION_REFUSAL in html[:500]:
+                scope.open_failure = PAGE_SENT_AWAY
+                return page_fetch_failed_tool_message(url)
             if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
                 html = html[:_MAX_PAGE_BYTES]
             full_text = ""
@@ -931,6 +940,20 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 self.page = None
                 if not (self.takeover and scope.takeover_url):
                     await self._blank_page()
+
+    @property
+    def scripts_ran(self) -> bool:
+        return not self._inert
+
+    async def _wait_for_scripts(self) -> None:
+        """Give a page that still shows only a loading message a moment to fill in (HEA-607)."""
+        if self._inert or "<script" not in (await self._page.content()).lower():
+            return
+        deadline = asyncio.get_running_loop().time() + SCRIPT_WAIT_SECONDS
+        while is_placeholder(str(await self._page.inner_text("body") or "")):
+            if asyncio.get_running_loop().time() >= deadline:
+                return
+            await asyncio.sleep(0.1)
 
     async def _with_collapsed_text(self, text: str) -> str:
         """Add closed sections, such as FAQ answers, that have a visible heading (HEA-421)."""

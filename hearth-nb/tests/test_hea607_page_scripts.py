@@ -1,0 +1,187 @@
+"""HEA-607: read requests run the page's scripts; requests that change something never do."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from hearth_nb.browser import backend as browser_backend
+from hearth_nb.browser.actions import BrowserClickTool
+from hearth_nb.browser.evidence import PAGE_SENT_AWAY
+from hearth_nb.browser.page_scripts import NO_SCRIPTS_NOTE, NOT_LOADED_NOTE, is_placeholder, missing_content_note
+from hearth_nb.browser.runtime import begin_browser_turn, browser_session, close_browser_turn_session
+from hearth_nb.browser.scope import BrowserHostScope
+from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool
+
+_SHOP = "<title>Shop</title><div id=a>Loading</div><script>%s</script>"
+_PRICE = "document.getElementById('a').textContent='Price is $42'"
+_HOSTILE = """<h1>Fernway Supply</h1><p id=a>Open 9 to 6</p>
+<form id=f method=post action=/posted><input name=x value=1></form><form id=g action=/got><input name=x value=1></form>
+<script>
+const tries = [() => fetch('/fetched'), () => fetch('/fetched', {method: 'POST', body: 'x'}), () => navigator.sendBeacon('/beacon', 'x'),
+  () => { const x = new XMLHttpRequest(); x.open('GET', '/xhr'); x.send(); },
+  () => new WebSocket(location.origin.replace('http', 'ws') + '/socket'), () => new EventSource('/events'),
+  () => open('/popup'), () => f.submit(), () => g.submit(), () => { location.href = '/moved'; }];
+function go() { for (const t of tries) { try { Promise.resolve(t()).catch(() => 0); } catch (e) {} } }
+START addEventListener('load', go); setTimeout(go, 50); setTimeout(go, 400);
+</script>"""
+_PAGES = {
+    "/now": _SHOP % _PRICE,
+    "/later": _SHOP % f"setTimeout(() => {{ {_PRICE} }}, 500)",
+    "/never": _SHOP % "",
+    "/edit": '<input type=checkbox id=big><label for=big>Large text</label><p id=a>Hours 9 to 6</p>'
+             "<script>document.getElementById('a').textContent='changed by script'</script>",
+    "/hostile": _HOSTILE.replace("START", ""),
+    "/hostile-early": _HOSTILE.replace("START", "go();"),
+    "/moves-early": "<h1>Fernway Supply</h1><script>location.href='/moved'</script>",
+    "/posts-early": "<h1>Fernway Supply</h1><form id=f method=post action=/posted></form><script>f.submit()</script>",
+}
+
+
+@pytest.fixture
+def site(monkeypatch):
+    hits: list[tuple[str, str]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _serve(self):
+            hits.append((self.command, self.path))
+            body = ("<!doctype html>" + _PAGES.get(self.path, "<p>other page</p>")).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _serve
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    if sys.platform != "darwin":
+        class MacOS:
+            platform = "darwin"
+
+            def __getattr__(self, name):
+                return getattr(sys, name)
+
+        monkeypatch.setattr(browser_backend, "sys", MacOS())
+    server.hits = hits
+    server.base = f"http://127.0.0.1:{server.server_port}"
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _chat(site, path: str, request: str, then=None) -> str:
+    async def run():
+        begin_browser_turn(request.replace("PAGE", site.base + path))
+        try:
+            try:
+                result = str(await BrowserOpenTool().execute(url=site.base + path))
+            except Exception as exc:
+                if os.environ.get("HEARTH_REQUIRE_CHROMIUM") != "1" and "executable doesn't exist" in str(exc).lower():
+                    pytest.skip("Chromium is not installed")
+                raise
+            if then is not None:
+                await then(browser_session())
+            return result
+        finally:
+            await close_browser_turn_session()
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", ["/now", "/later"])
+def test_read_request_sees_what_the_script_shows(site, path):
+    result = _chat(site, path, "Open PAGE and tell me the price")
+    assert "Price is $42" in result and "Loading" not in result
+    assert NOT_LOADED_NOTE not in result
+
+
+def test_page_that_never_fills_in_says_so(site):
+    async def check(session):
+        # "No links found" would make the reply checker answer "There are no links on this page."
+        assert str(await BrowserFindLinksTool().execute()) == NOT_LOADED_NOTE
+
+    started = time.monotonic()
+    assert NOT_LOADED_NOTE in _chat(site, "/never", "Open PAGE and tell me the price", check)
+    assert time.monotonic() - started < 30
+
+
+def test_edit_request_keeps_the_script_free_page(site):
+    async def check(session):
+        assert not session.scripts_ran
+        result = await BrowserClickTool().execute(target="#big")
+        assert "No form was submitted" in str(result) or result.is_error  # Gate rules are covered elsewhere.
+
+    result = _chat(site, "/edit", "Open PAGE and click #big", check)
+    assert "Hours 9 to 6" in result and "changed by script" not in result
+    assert NO_SCRIPTS_NOTE in result
+
+
+def test_page_with_scripts_refuses_edits(site):
+    async def check(session):
+        assert session.scripts_ran
+        assert await session.action_snapshot("#big") is None
+
+    assert "changed by script" in _chat(site, "/edit", "Open PAGE and tell me the hours", check)
+
+
+def test_page_script_cannot_send_or_navigate(site):
+    async def check(session):
+        await asyncio.sleep(1.2)
+        assert session._page.url == site.base + "/hostile"
+        assert len(session._context.pages) == 1
+
+    result = _chat(site, "/hostile", "Open PAGE and tell me the hours", check)
+    assert [hit for hit in site.hits if hit[1] != "/favicon.ico"] == [("GET", "/hostile")]
+    assert "Open 9 to 6" in result
+
+
+@pytest.mark.parametrize("path", ["/hostile-early", "/moves-early", "/posts-early"])
+def test_page_that_sends_the_browser_away_while_loading_fails_fast(site, path):
+    started = time.monotonic()
+    result = _chat(site, path, "Open PAGE and tell me the hours")
+    assert [hit for hit in site.hits if hit[1] != "/favicon.ico"] == [("GET", path)]
+    assert PAGE_SENT_AWAY in result
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("request_text,edits", [
+    ("Open https://a.example/ and tell me the price", False),
+    ("Click the pricing link on https://a.example/ and tell me the price", False),
+    ("Open https://a.example/order and check the price. Don't submit anything.", False),
+    ("What type of lamp is on https://a.example/?", False),
+    ("Open https://a.example/ and click #large-text", True),
+    ("Fill in the form on https://a.example/", True),
+    ("Go to https://a.example/ and add the lamp to my cart", True),
+    ("Can you reserve a table on https://a.example/", True),
+])
+def test_edit_requests_are_recognized(monkeypatch, request_text, edits):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    assert BrowserHostScope(user_turn_text=request_text).edits_requested is edits
+
+
+@pytest.mark.parametrize("text,placeholder", [
+    ("", True), ("Loading...", True), ("You need to enable JavaScript to run this app.", True),
+    ("Price is $42", False), ("Loading dock hours: 9 to 5. Call us.", False),
+])
+def test_placeholder_text(text, placeholder):
+    assert is_placeholder(text) is placeholder
+
+
+def test_note_needs_a_script_and_little_text():
+    assert missing_content_note("<p>Hi</p>", "Hi", scripts_ran=False) == ""
+    assert missing_content_note("<script></script>", "Hi", scripts_ran=False) == NO_SCRIPTS_NOTE
+    assert missing_content_note("<script></script>", "word " * 40, scripts_ran=False) == ""
+    assert missing_content_note("<script></script>", "Price is $42", scripts_ran=True) == ""

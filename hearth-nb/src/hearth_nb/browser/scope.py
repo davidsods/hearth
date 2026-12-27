@@ -20,6 +20,7 @@ from hearth_nb.browser.evidence import (
     LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
 )
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, handoff_url, manual_handoff
+from hearth_nb.browser.page_scripts import asks_for_change
 from hearth_nb.browser.private_hosts import host_name_is_public
 from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
@@ -387,6 +388,9 @@ class BrowserHostScope:
                         self._saved_details[request] = detail.lower()
                     self._local_actions.add(request)
                     start = edit.end()
+        # HEA-607: edits need a page that can't change by itself. A read-only request may run the page's scripts.
+        self.edits_requested = bool(self._local_actions or self._fill_requested or self.form_source) or asks_for_change(
+            _NAMED_LINK_FOLLOW.sub(" ", _INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
         self.last_page = ""
         self.completed_actions: list[str] = []
         self.edits: dict[_EditKey, bool] = {}
