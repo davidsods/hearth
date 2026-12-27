@@ -1,0 +1,156 @@
+import SwiftUI
+
+@main @MainActor
+struct SettingsConnectionsChecks {
+    static func verifyRequests() {
+        let navigation = SettingsNavigation()
+        var windowOpen = false
+        var creations = 0
+        var presentations = 0
+        var selections = 0
+        func present() {
+            presentations += 1
+            if !windowOpen { creations += 1 }
+            windowOpen = true
+        }
+        func select() {
+            precondition(windowOpen && navigation.request == nil)
+            selections += 1
+        }
+
+        for onboarding in [true, false] {
+            let guidance = SettingsNavigation.guidance(available: false, onboarding: onboarding)
+            precondition(guidance?.contains(onboarding ? "Setup wizard" : "System Settings") == true)
+            navigation.openConnections(available: false, presentWorkspace: present)
+            precondition(navigation.request == nil && presentations == 0)
+        }
+        precondition(SettingsNavigation.guidance(available: true, onboarding: false) == nil)
+
+        navigation.openConnections(available: true, presentWorkspace: present)
+        let first = navigation.request
+        precondition(first != nil && creations == 1)
+        navigation.consume(first, selectConnections: select)
+        navigation.consume(first, selectConnections: select)
+        precondition(selections == 1)
+
+        navigation.openConnections(available: true, presentWorkspace: present)
+        let second = navigation.request
+        precondition(second != nil && first != second && presentations == 2 && creations == 1)
+        navigation.consume(first, selectConnections: select)
+        precondition(selections == 1 && navigation.request == second)
+        navigation.consume(second, selectConnections: select)
+        precondition(selections == 2)
+
+        windowOpen = false
+        present()
+        navigation.consume(navigation.request, selectConnections: select)
+        precondition(selections == 2 && creations == 2)
+    }
+
+    struct Fixture: Decodable { let prompt, reply, draft: String }
+
+    struct NoService: LaunchctlRunning {
+        func capture(executable: String, arguments: [String]) throws -> String { "" }
+    }
+
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        verifyRequests()
+        Task { @MainActor in
+            do { try await verifyWindows() }
+            catch { fatalError("Settings check failed: \(error)") }
+            exit(0)
+        }
+        app.run()
+    }
+
+    static func verifyWindows() async throws {
+        DaemonManager.launchctlRunner = NoService()
+        let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let support = root.appendingPathComponent(UUID().uuidString)
+        try FirstLocalChatHistory.write([.init(role: "user", content: fixture.prompt),
+                                         .init(role: "assistant", content: fixture.reply)], to: support)
+        let store = WorkspaceChats(support: support, reply: { _ in fatalError("Unexpected send") },
+                                   guardRoot: nil, python: root, runtime: .init(enabled: { false }))
+        store.load()
+        store.setDraft(fixture.draft, in: support)
+        let navigation = SettingsNavigation()
+        var reads: [FirstLaunchConnection] = []
+        var workspace: NSPanel?
+        func panel(_ view: NSView) -> NSPanel {
+            let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 480),
+                                 styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.ignoresMouseEvents = true
+            window.alphaValue = 0
+            window.contentView = view
+            window.orderBack(nil)
+            return window
+        }
+        func present() {
+            guard workspace == nil else { return }
+            workspace = panel(NSHostingView(rootView: MacWorkspace(store: store, navigation: navigation) {
+                service, request in
+                precondition(!request)
+                reads.append(service)
+                return .pending
+            }))
+        }
+        var reveals = 0
+        let settings = panel(NSHostingView(rootView: SettingsContent(
+            available: true, onboarding: false, openConnections: {
+                navigation.openConnections(available: true, presentWorkspace: present)
+            }, revealEnv: { reveals += 1 }
+        )))
+        defer { workspace?.orderOut(nil); settings.orderOut(nil) }
+        func buttons(_ node: NSView) -> [NSButton] {
+            if let button = node as? NSButton { return [button] }
+            return node.subviews.flatMap { buttons($0) }
+        }
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(550))
+            precondition(store.chats.count == 1 && store.chats[0].draft == fixture.draft)
+        }
+        try await settle()
+        let actions = buttons(settings.contentView!).sorted {
+            $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+        }
+        precondition(actions.count == 2)
+        for turn in 1...2 {
+            let previous = workspace
+            reads.removeAll()
+            actions[0].performClick(nil)
+            try await settle()
+            precondition(workspace != nil && (previous == nil || previous === workspace))
+            precondition(navigation.request == nil && reads == FirstLaunchConnection.allCases)
+            store.open(chat: "first", update: "fixture-\(turn)")
+            precondition(store.target != nil)
+            try await settle()
+            precondition(store.target == nil)
+        }
+        precondition(reveals == 0)
+        actions[1].performClick(nil)
+        precondition(reveals == 1 && navigation.request == nil)
+        workspace?.orderOut(nil)
+        workspace?.contentView = nil
+        workspace = nil
+        reads.removeAll()
+        present()
+        try await settle()
+        precondition(reads.isEmpty && navigation.request == nil)
+
+        for onboarding in [true, false] {
+            let unavailable = panel(NSHostingView(rootView: SettingsContent(
+                available: false, onboarding: onboarding,
+                openConnections: { fatalError("Unavailable route") }, revealEnv: { reveals += 1 }
+            )))
+            defer { unavailable.orderOut(nil) }
+            try await settle()
+            let remaining = buttons(unavailable.contentView!)
+            precondition(remaining.count == 1)
+            remaining[0].performClick(nil)
+        }
+        precondition(reveals == 3 && navigation.request == nil)
+    }
+}

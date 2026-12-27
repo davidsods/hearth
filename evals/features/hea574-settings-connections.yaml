@@ -1,0 +1,18 @@
+# Recorded history seeds SettingsConnectionsChecks. Only the native test verifies navigation.
+name: hea574-settings-connections
+cases:
+  - name: hea574-open-connections-with-draft
+    inputs:
+      prompt: "What colors can lilacs be?"
+    metadata:
+      source: HEA-574
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Lilacs can be purple, pink or white."
+      draft: "Which ones flower in May?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Lilacs can be purple, pink or white."

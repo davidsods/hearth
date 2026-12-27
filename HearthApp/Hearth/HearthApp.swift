@@ -5,6 +5,8 @@ struct HearthApp: App {
     @NSApplicationDelegateAdaptor(HearthAppDelegate.self) private var appDelegate
     @ObservedObject private var appState = HearthServices.appState
 
+    @State private var settingsNavigation = SettingsNavigation()
+
     init() {
         AutoUpdateController.checkForUpdatesIfNeeded()
     }
@@ -26,7 +28,7 @@ struct HearthApp: App {
         .defaultLaunchBehavior(.presented)
 
         Window("Hearth Workspace", id: MacWorkspace.windowID) {
-            if MacWorkspace.enabled { MacWorkspace(store: HearthServices.chats) }
+            if MacWorkspace.enabled { MacWorkspace(store: HearthServices.chats, navigation: settingsNavigation) }
         }
         .defaultSize(width: 920, height: 640)
         .restorationBehavior(.disabled)
@@ -34,7 +36,7 @@ struct HearthApp: App {
         .defaultLaunchBehavior(appState.canOpenWorkspace ? .presented : .suppressed)
 
         Window("Hearth settings", id: "hearth-settings") {
-            HearthSettingsView()
+            HearthSettingsView(navigation: settingsNavigation)
                 .environmentObject(appState)
         }
         .defaultSize(width: 440, height: 260)
