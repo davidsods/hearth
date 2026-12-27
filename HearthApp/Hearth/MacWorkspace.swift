@@ -300,7 +300,7 @@ struct MacWorkspace: View {
                         let positions = Self.duplicatePositions(in: store.chats)
                         ForEach(store.chats.reversed()) { chat in
                             row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
-                                target: .chat(chat.id), position: positions[chat.id])
+                                target: .chat(chat.id), position: positions[chat.id], working: chat.sending)
                         }
                     }
                 }
@@ -324,13 +324,15 @@ struct MacWorkspace: View {
         .accessibilityIdentifier("workspace-sidebar")
     }
 
-    private func row(_ title: String, icon: String, target: Destination, position: SidebarPosition? = nil) -> some View {
+    private func row(_ title: String, icon: String, target: Destination,
+                     position: SidebarPosition? = nil, working: Bool = false) -> some View {
         let selected = destination == target
+        let name = position?.spokenTitle(title) ?? title
         return Button {
             destination = target
         } label: {
             HStack(spacing: 6) {
-                Label(title, systemImage: icon)
+                Label(title, systemImage: working ? "hourglass" : icon)
                     .truncationMode(.middle)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -347,7 +349,7 @@ struct MacWorkspace: View {
         .buttonStyle(.borderless)
         .foregroundStyle(selected ? WorkspacePalette.salt : WorkspacePalette.ink)
         .background(selected ? WorkspacePalette.cobalt : .clear, in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityLabel(position?.spokenTitle(title) ?? title)
+        .accessibilityLabel(working ? "\(name), Working" : name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

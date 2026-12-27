@@ -1,0 +1,17 @@
+# SidebarWorkingChecks uses this fictional exchange to seed two identical chat titles.
+name: hea596-sidebar-working
+cases:
+  - name: hea596-duplicate-chat-activity
+    inputs:
+      prompt: Packing list
+    metadata:
+      source: HEA-596
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Pack a raincoat.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Pack a raincoat.
