@@ -101,7 +101,7 @@ Check status for a commit:
 scripts/ci-check-sha.sh <sha>
 ```
 
-Interpretation: `docs/AFTER-EVERY-TASK.md` and `src/hearth_daemon/ci_check_sha.py`.
+Interpretation: `docs/AFTER-EVERY-TASK.md` and `hearth-nb-dev/src/hearth_nb_dev/ci_check_sha.py`.
 
 ## Required checks summary
 

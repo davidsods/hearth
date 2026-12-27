@@ -444,4 +444,4 @@ def test_ci_check_sha_script_exists() -> None:
 
     script = Path(__file__).resolve().parents[1] / "scripts/ci-check-sha.sh"
     assert script.is_file()
-    assert "hearth_daemon.ci_check_sha" in script.read_text(encoding="utf-8")
+    assert "hearth_nb_dev.ci_check_sha" in script.read_text(encoding="utf-8")
