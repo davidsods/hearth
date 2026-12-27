@@ -1,0 +1,13 @@
+name: hea601-mac-reply-resize
+cases:
+  - name: hea601-formatted-reflow
+    inputs: {prompt: "Why do leaves change color in autumn?"}
+    metadata:
+      source: HEA-601
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "In autumn, **chlorophyll** breaks down. Yellow and orange pigments become visible."
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "In autumn, **chlorophyll** breaks down. Yellow and orange pigments become visible."}

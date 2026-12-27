@@ -787,12 +787,15 @@ struct ReplyText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 0,
-              let container = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
-        // SwiftUI probes several widths. Never leave the live view at a speculative size.
-        let previous = container.containerSize
-        defer { container.containerSize = previous }
-        container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        // Measure independently of the displayed text view. Its container tracks the
+        // old frame during live resize and can report zero height for a new width.
+        let storage = NSTextStorage(attributedString: bodyText)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
         layout.ensureLayout(for: container)
         return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
     }
