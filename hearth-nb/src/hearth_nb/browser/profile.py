@@ -13,6 +13,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 
+from hearth_nb.flags import nb_browser_takeover_enabled
 from hearth_nb.settings import SIGNED_IN_PROFILE_NAME, get_settings
 
 _PROFILE_PREFIX = "hearth-browser-"
@@ -75,6 +76,8 @@ def _set_profile_preferences(path: Path, fd: int) -> None:
                 prefs = json.load(file)
         prefs["credentials_enable_service"] = False
         prefs.setdefault("profile", {}).update(password_manager_enabled=False, exit_type="Normal")
+        if nb_browser_takeover_enabled():
+            prefs.setdefault("autofill", {}).update(profile_enabled=False, credit_card_enabled=False)
         prefs.setdefault("session", {})["restore_on_startup"] = 5  # Open a new tab.
         # Chromium restores pinned tabs independently, even with about:blank on the command line.
         prefs["pinned_tabs"] = []

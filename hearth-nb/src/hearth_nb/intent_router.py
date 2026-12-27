@@ -420,6 +420,7 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         )
 
     if intent == TurnIntent.WEB_RESEARCH:
+        from hearth_nb.flags import nb_browser_takeover_enabled
         from hearth_nb.research_turn import user_message_starts_research_prefix
 
         # A cancelled research turn can still be classified as web research by Ollama.
@@ -428,6 +429,8 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         ):
             return _ambiguous_no_tools_route()
         allowlist = web_research_tool_allowlist(stripped)
+        if "browser_open" in allowlist and nb_browser_takeover_enabled():
+            allowlist |= {"browser_request_takeover"}
         return TurnRoute(
             tool_profile="all",
             omit_model_history=False,

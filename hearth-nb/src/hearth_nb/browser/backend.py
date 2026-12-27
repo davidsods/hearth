@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 from uuid import uuid4
 
 from hearth_nb.approvals_store import _plan_hash
@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 # HEA-331: close() waits at most this long for a Playwright startup cancelled mid-start.
 _PLAYWRIGHT_START_CLOSE_TIMEOUT_S = 30.0
 from hearth_nb.browser.content import MAX_BROWSER_VISIBLE_TEXT_CHARS, browser_source_text, cap_browser_visible_text
+from hearth_nb.browser.content import browser_display_url
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
     BrowserToolName,
@@ -40,8 +41,9 @@ from hearth_nb.browser.route_policy import (
     cancel_browser_download,
     close_unexpected_page,
     dispatch_browser_route,
+    dispatch_takeover_route,
 )
-from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
+from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, navigation_url
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled, nb_browser_signed_in_profile_enabled
@@ -378,7 +380,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
     async def perform_form_action(self, scope, kind, args) -> str:
         from hearth_nb.browser.form_controls import perform_form_control
 
-        if (not nb_browser_form_controls_enabled() or not self._inert or not self.page
+        if (self.manual_control or not nb_browser_form_controls_enabled() or not self._inert or not self.page
                 or self._primary_page_closed() or self.page.url != self._page.url):
             return "TOOL_ERROR: No current form is available on the requested page."
         html = await self._page.content()
@@ -399,7 +401,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         return result
 
     async def perform_local_action(self, kind, args, expected) -> bool:
-        if not self._inert or not self._action_doc or not nb_browser_actions_enabled():
+        if self.manual_control or not self._inert or not self._action_doc or not nb_browser_actions_enabled():
             return False
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
@@ -424,7 +426,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
     async def action_snapshot(self, target: str):
         from hearth_nb.browser.actions import BrowserActionSnapshot, ElementSnapshot, FormSnapshot
 
-        if not self.page or self._primary_page_closed() or not self._inert:
+        if self.manual_control or not self.page or self._primary_page_closed() or not self._inert:
             return None
         self._action_doc = self._action_doc or (await self._page.evaluate_handle("document"), uuid4().hex)
         doc, identity = self._action_doc
@@ -440,6 +442,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         return BrowserActionSnapshot(facts["page"], _plan_hash(facts), (element,), document_id=identity)
 
     async def perform_action(self, kind, args, expected) -> bool:
+        if self.manual_control or self._action_doc is None:
+            return False
         from hearth_nb.browser.actions import _page_host
         from hearth_nb.egress_proxy_client import browser_action_proxy
         doc, identity = self._action_doc
@@ -459,7 +463,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._scope = None  # Chromium cannot attach the grant to its subresource requests.
             return await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts}) is True
 
-    def __init__(self, *, signed_in: bool = False) -> None:
+    def __init__(self, *, signed_in: bool = False, takeover: bool = False) -> None:
         self._playwright: Any = None
         self._playwright_start: asyncio.Task[Any] | None = None
         self._browser: Any = None
@@ -478,6 +482,66 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._profile_lock = ExitStack()
         self._action_doc = None
         self._inert = False
+        self.takeover = takeover and signed_in
+        self.manual_control = False
+        self._page_cdp: Any = None
+        self._manual_origin = self._manual_entry_url = self._handback_url = ""
+
+    @staticmethod
+    async def _set_window_state(cdp: Any, state: str) -> None:
+        window = await cdp.send("Browser.getWindowForTarget")
+        await cdp.send("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds": {"windowState": state}})
+
+    async def start_takeover(self, url: str, scope: BrowserHostScope) -> bool:
+        if not self.takeover or await self._ensure_primary_page():
+            return False
+        canonical = navigation_url(url)
+        if not scope.may_open_url(url)[0]:
+            current = navigation_url(self._page.url)
+            if not scope.may_open_url(current)[0]:
+                return False
+            canonical = canonical if urlsplit(canonical)[:2] == urlsplit(current)[:2] else current
+        if not canonical.startswith("https://"):
+            return False
+        self.manual_control = True
+        self._scope = self._action_doc = self.page = None
+        self._pending_redirects = {}
+        try:
+            await self._page.goto("about:blank", wait_until="commit", timeout=_NAV_TIMEOUT_MS)
+            self._manual_origin = urlsplit(canonical).netloc
+            await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": False})
+            for _ in range(MAX_REDIRECT_HOPS + 1):
+                self._manual_entry_url = navigation_url(canonical)
+                response = await self._page.goto(canonical, wait_until="commit", timeout=_NAV_TIMEOUT_MS)
+                if response is None or not (canonical := self._pending_redirects.pop(response.request, None)):
+                    break
+            else:
+                raise RuntimeError("Too many browser handoff redirects.")
+            await self._set_window_state(self._page_cdp, "normal")
+            await self._page.bring_to_front()
+            return True
+        except BaseException:
+            self._manual_origin = ""
+            await self.close()
+            raise
+        finally:
+            self._manual_entry_url = ""
+
+    async def finish_takeover(self) -> str:
+        """Return a same-origin GET target after revoking manual access."""
+        if self._primary_page_closed():
+            raise RuntimeError("The Hearth browser window was closed.")
+        location = urlsplit(url := self._page.url)
+        path_url = navigation_url(location._replace(query="", fragment="").geturl())
+        if (location.scheme != "https" or location.netloc != self._manual_origin or not path_url
+                or browser_display_url(path_url) != path_url or navigation_barrier(url, signed_in_profile=True)):
+            return ""
+        self._manual_origin = ""
+        await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": True})
+        await self._set_window_state(self._page_cdp, "minimized")
+        self._handback_url = url
+        self.manual_control = False
+        return url
 
     render = False  # HEA-494: run the page's own scripts even when page actions are switched on; nothing acts on such a page
 
@@ -519,11 +583,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._inert = self.signed_in_profile or (nb_browser_actions_enabled() and not self.render)
             launch_kwargs: dict[str, object] = {
                 "user_data_dir": str(self._profile_dir),
-                "headless": True,
+                "headless": not self.takeover,
                 "viewport": {"width": 1280, "height": 720},
                 "accept_downloads": False,
                 "service_workers": "block",
-                "java_script_enabled": not self._inert,
+                "java_script_enabled": self.takeover or not self._inert,
             }
             if self.signed_in_profile:
                 launch_kwargs.update(
@@ -533,6 +597,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                     args=["--profile-directory=Default", "--disable-sync", "--disable-background-mode",
                           "--disable-session-crashed-bubble"],
                 )
+                if self.takeover:
+                    launch_kwargs["args"].extend(["--disable-breakpad", "--disable-logging"])
             proxy_url = egress_http_proxy_url()
             if proxy_url is not None:
                 launch_kwargs["proxy"] = {"server": proxy_url}
@@ -557,12 +623,26 @@ class PlaywrightBrowserBackend(BrowserBackend):
             await cancel_browser_download(download)
 
         page.on("download", _on_download)
+        if self.takeover:
+            def _on_close(_: Any) -> None:
+                if page is self._page:
+                    # Chromium detaches the session when its page target closes.
+                    self._page_cdp = None
+
+            page.on("close", _on_close)
 
     async def _install_route_policy(self) -> None:
         if self._context is None or self._route_policy_installed:
             return
 
         async def _route(route: Any, request: Any) -> None:
+            if origin := self._manual_origin:
+                redirects = self._pending_redirects
+                return await dispatch_takeover_route(
+                    route, request, page=self._page, origin=origin, entry_url=self._manual_entry_url,
+                    record_redirect=redirects.__setitem__,
+                    active=lambda: self._pending_redirects is redirects and self._manual_origin == origin,
+                )
             await dispatch_browser_route(
                 route,
                 request,
@@ -573,6 +653,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 scope_active=lambda scope=self._scope: self._scope is scope,
                 primary_frame=getattr(self._page, "main_frame", None),
                 signed_in_profile=self.signed_in_profile,
+                block_scripts=self.takeover,  # Also cover frames in separate renderers.
             )
 
         async def _block_web_socket(route: Any) -> None:
@@ -609,6 +690,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if self._page is not page:
             self._page = page
             self._wire_page_handlers(page)
+        if self.takeover:
+            # Toggle the override on the same CDP session that set it.
+            self._page_cdp = await self._context.new_cdp_session(page)
+            await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": True})
+            await self._set_window_state(self._page_cdp, "minimized")
         return page
 
     def _primary_page_closed(self) -> bool:
@@ -664,6 +750,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
         raise last_exc
 
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        if self.manual_control:
+            return "TOOL_ERROR: The user has control of the Hearth browser."
+        handback_url, self._handback_url = self._handback_url, ""
         self._action_doc = None  # Navigation invalidates the previous document handle.
         self._active_tool = tool
         self._scope = scope
@@ -676,6 +765,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return boot
             current = url
             for hop in range(MAX_REDIRECT_HOPS + 1):
+                if hop == 0 and current == handback_url == self._page.url:
+                    break
                 self._pending_redirects = {}
                 previous_page = self._page
                 previous_url = previous_page.url
@@ -735,7 +826,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             scope.finish_open(success=success)
             if not success:
                 self.page = None
-                await self._blank_page()
+                if not (self.takeover and scope.takeover_url):
+                    await self._blank_page()
 
     async def capture_visible_text(self, selector: str) -> str:
         """Extract rendered text from the inert main document, with no raw HTML fallback."""
@@ -986,6 +1078,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._route_policy_installed = False
             self._popup_handler_installed = False
             self._primary_adopt_next_page = False
+            self.manual_control = False
+            self._page_cdp = None
+            self._manual_origin = self._manual_entry_url = self._handback_url = ""
         if cancellation is not None:
             raise cancellation
         if error is not None:
@@ -998,7 +1093,10 @@ async def get_browser_backend(*, render: bool = False) -> BrowserBackend:
     if _TEST_BACKEND is not None:
         return _TEST_BACKEND
     # A page watch runs page scripts unattended, so it never gets the signed-in profile.
-    backend = PlaywrightBrowserBackend(signed_in=nb_browser_signed_in_profile_enabled() and not render)
+    from hearth_nb.browser.takeover import takeover_turn_active
+
+    signed_in = nb_browser_signed_in_profile_enabled() and not render
+    backend = PlaywrightBrowserBackend(signed_in=signed_in, takeover=takeover_turn_active())
     backend.render = render
     return backend
 

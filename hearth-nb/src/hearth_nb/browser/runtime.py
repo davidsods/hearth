@@ -61,6 +61,12 @@ def browser_session() -> object | None:
     return _SESSION.get()
 
 
+def restore_browser_turn(scope: BrowserHostScope, session: object, observations: list[PageObservation]) -> None:
+    scope.page_observations = observations
+    _BROWSER_SCOPE.set(scope)
+    set_browser_session(session)
+
+
 def take_browser_session(key: tuple[str, str]) -> object | None:
     if held := _HELD.pop((asyncio.get_running_loop(), key), None):
         held[1].cancel()
@@ -93,6 +99,8 @@ async def close_browser_turn_session() -> None:
             return
         _, timer = _HELD.pop(key)
         timer.cancel()
+    if getattr(session, "manual_control", False) is True:
+        return  # The takeover owns teardown until the user responds.
     close = getattr(session, "close", None)
     if close is not None:
         maybe = close()
