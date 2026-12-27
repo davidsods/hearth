@@ -1,0 +1,17 @@
+# LocalStarterChecks exercises native selection and explicit Send with this recorded reply.
+name: hea568-local-starter
+cases:
+  - name: hea568-ordinary-question-without-calendar
+    inputs:
+      prompt: "Why do leaves change color in autumn?"
+    metadata:
+      source: HEA-568
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Shorter days slow chlorophyll production, revealing yellow and orange pigments."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Shorter days slow chlorophyll production, revealing yellow and orange pigments."
