@@ -131,13 +131,13 @@ def _preview_page_text_chars(
 
 
 def _list_page_links(
-    state: BrowserPageState, scope: BrowserHostScope, *, text: str = ""
+    state: BrowserPageState, scope: BrowserHostScope, *, text: str = "", reserved: int = 0
 ) -> tuple[str | None, int]:
     if not state.links:
         return None, 0
     prefix = f"{text}\n\nLinks:\n" if text else ""
     # HEA-402: budget against the effective runner cap so every listed row reaches the model.
-    limit = _model_result_limit(scope)
+    limit = _model_result_limit(scope) - reserved
     remaining = limit - len(wrap_browser_page_for_tool(state.url, "-")) + 1
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
@@ -304,13 +304,17 @@ async def _execute_page_tool(
             if targets := controls:
                 raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + pattern.sub("••••", "\n".join(targets[:8]))
             body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))
-        if body is None:
-            body = wrap_browser_page_for_tool(state.url, raw_text)
         opened_prefix = ""
         if tool == "browser_open":
             safe_url = sanitize_document_text(browser_display_url(state.url)) or "[page]"
             opened_prefix = f"Opened {safe_url}\n\n"
-            body = opened_prefix + body
+            if scope.actions_enabled and scope.stay_on_page:
+                # HEA-594: the user keeps Hearth on this page, so give the real links now. Without them the
+                # model can make up an address for the link it may not open.
+                body, link_count = _list_page_links(
+                    state, scope, text=sanitize_document_text(raw_text), reserved=len(opened_prefix),
+                )
+        body = opened_prefix + (body or wrap_browser_page_for_tool(state.url, raw_text))
 
         visible = sanitize_browser_text(source_text)
         shown_chars = visible_char_count(visible)
