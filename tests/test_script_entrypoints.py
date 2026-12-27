@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from hearth_nb_dev.ci_check_sha import REQUIRED_JOBS
 
@@ -87,3 +88,11 @@ def test_no_script_runs_a_compatibility_shim() -> None:
         if module in shims
     ]
     assert bad == []
+
+
+def test_gate_requires_every_ci_job() -> None:
+    """A job added to ci.yml must also be waited for before a merge."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = {job["name"] for job in workflow["jobs"].values()}
+    required = {name for workflow_name, name in REQUIRED_JOBS if workflow_name == workflow["name"]}
+    assert required == jobs

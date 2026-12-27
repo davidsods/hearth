@@ -29,6 +29,11 @@ def _success_jobs(run_id: int) -> list[dict]:
 def _ci_gate_jobs_ok() -> list[dict]:
     return [
         {
+            "name": "hearth-nb tests (pytest)",
+            "conclusion": "success",
+            "status": "completed",
+        },
+        {
             "name": "Python dependency licenses (supply chain)",
             "conclusion": "success",
             "status": "completed",
