@@ -1,0 +1,17 @@
+# SidebarScrollChecks measures a rendered selected row. This reply seeds synthetic histories.
+name: hea563-mac-sidebar-scroll
+cases:
+  - name: hea563-new-chat-after-browsing
+    inputs:
+      prompt: "Plan a walking tour"
+    metadata:
+      source: HEA-563
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Start at the trailhead."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Start at the trailhead."

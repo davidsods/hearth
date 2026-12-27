@@ -113,13 +113,19 @@ struct MacWorkspace: View {
                 .tint(WorkspacePalette.cobalt)
                 .keyboardShortcut("n", modifiers: .command)
             if let error = store.error { Text(error).font(.callout) }
-            ScrollView {
-                VStack(spacing: 2) {
-                    let positions = Self.duplicatePositions(in: store.chats)
-                    ForEach(store.chats.reversed()) { chat in
-                        row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
-                            target: .chat(chat.id), position: positions[chat.id])
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 2) {
+                        let positions = Self.duplicatePositions(in: store.chats)
+                        ForEach(store.chats.reversed()) { chat in
+                            row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
+                                target: .chat(chat.id), position: positions[chat.id])
+                        }
                     }
+                }
+                .onChange(of: store.chats.last?.id) { _, id in
+                    guard let id, destination == .chat(id) else { return }
+                    reader.scrollTo(id, anchor: .top)
                 }
             }
             Divider()
