@@ -57,16 +57,24 @@ final class FirstLaunchFlow {
         working = false
     }
     func showConnections() { if stage == .welcome, case .ready = runtime { stage = .connections } }
+    // Setup can record a choice, but only managed Connections can verify access.
+    private(set) var folderNeedsConfirmation = false
+    func statusLabel(_ connection: FirstLaunchConnection) -> String {
+        if connection == .files && folderNeedsConfirmation { return "Pending confirmation" }
+        return outcome(connection).rawValue
+    }
     func begin(_ connections: [FirstLaunchConnection]) {
         guard !working, queue.isEmpty else { return }
-        queue = connections.filter { outcome($0) != .connected }
+        queue = connections.filter { outcome($0) != .connected && !($0 == .files && folderNeedsConfirmation) }
     }
     typealias Permission = @MainActor (FirstLaunchConnection, Bool) async -> FirstLaunchOutcome
     func checkConnections(using permission: Permission = FirstLaunchMac.permission) async {
         guard !working, queue.isEmpty else { return }
         working = true
         for connection in FirstLaunchConnection.allCases {
-            let actual = await permission(connection, false)
+            let reported = await permission(connection, false)
+            let actual: FirstLaunchOutcome = connection == .files && reported == .connected ? .pending : reported
+            if connection == .files && actual != .pending { folderNeedsConfirmation = false }
             if actual != .pending || [.connected, .denied].contains(outcome(connection)) { outcomes[connection] = actual }
         }
         working = false
@@ -74,8 +82,15 @@ final class FirstLaunchFlow {
     func resolveCurrent(connect: Bool, using permission: Permission = FirstLaunchMac.permission) async {
         guard !working, let current else { return }
         working = true
-        if connect { outcomes[current] = await permission(current, true) }
-        else if outcome(current) == .pending { outcomes[current] = .skipped }
+        if connect {
+            let result = await permission(current, true)
+            if current == .files && (result == .pending || result == .connected) {
+                folderNeedsConfirmation = true
+                outcomes[current] = .pending
+            } else {
+                outcomes[current] = result
+            }
+        } else if outcome(current) == .pending { outcomes[current] = .skipped }
         queue.removeFirst()
         working = false
     }
@@ -126,17 +141,18 @@ final class FirstLaunchFlow {
             return (try? await EKEventStore().requestFullAccessToEvents()).map { $0 ? .connected : .denied } ?? .failed
         case .email: return await mailPermission(request: request)
         case .files:
+            // The legacy status callback cannot verify managed folder identity.
+            guard request else { return .pending }
             let key = "hearth.firstLaunch.folder"
             if let path = UserDefaults.standard.string(forKey: key),
-               (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil { return .connected }
-            guard request else { return .pending }
+               (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil { return .pending }
             let panel = NSOpenPanel()
             panel.canChooseFiles = false
             panel.canChooseDirectories = true
             guard await panel.begin() == .OK, let folder = panel.url else { return .skipped }
             guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) != nil else { return .failed }
             UserDefaults.standard.set(folder.path, forKey: key)
-            return .connected
+            return .pending
         case .notifications:
             let center = UNUserNotificationCenter.current()
             let status = await center.notificationSettings().authorizationStatus
@@ -208,10 +224,16 @@ struct FirstLaunchView: View {
     }
     @ViewBuilder private var connections: some View {
         ForEach(FirstLaunchConnection.allCases) { connection in
-            LabeledContent(connection.title, value: flow.outcome(connection).rawValue)
-            connectionButton(connection)
+            LabeledContent(connection.title, value: flow.statusLabel(connection))
+            if connection == .files && flow.folderNeedsConfirmation {
+                Text("After setup, confirm the folder in Workspace → Connections → Change Folders before searching it.")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                connectionButton(connection)
+            }
         }
-        Button(flow.outcomes.values.contains(.connected) ? "Open Chat" : "Skip for now") {
+        Button(flow.folderNeedsConfirmation || flow.outcomes.values.contains(.connected) ? "Open Chat" : "Skip for now") {
             appState.finishFirstLaunch(flow)
         }
         Button("Connect All") { flow.begin(FirstLaunchConnection.allCases) }
