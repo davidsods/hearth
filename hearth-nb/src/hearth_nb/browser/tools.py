@@ -215,7 +215,9 @@ async def _execute_page_tool(
             url = previous
         if scope.actions_enabled and url and scope.may_open_url(url)[0]:
             labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
-            if step := navigation_barrier(url, labels, signed_in_profile=scope.signed_in_profile):
+            if step := navigation_barrier(
+                url, labels, signed_in_profile=scope.signed_in_profile or scope.is_site_link(url)
+            ):
                 return ToolResult.error(scope.stop(url, step))
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
             state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
