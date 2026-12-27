@@ -367,16 +367,28 @@ private struct WorkspaceConnections: View {
             Text("Connections").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Divider()
             if enforced { ScrollView { controls } }
-            ForEach(enforced ? [] : FirstLaunchConnection.allCases) { connection in
-                let label = outcomes[connection].map { $0 == .pending ? "Disconnected" : $0.rawValue } ?? "Checking…"
-                LabeledContent(connection.title, value: label)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(connection.title)
-                    .accessibilityValue(label)
-                    .accessibilityAddTraits(.isStaticText)
-            }
-            if !enforced && TelegramConnection.enabled(in: support) {
-                ScrollView { TelegramConnection(store: .init(support: support)) }
+            else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Access controls unavailable").font(.headline)
+                        Text("Hearth can’t verify your saved access choices. These Mac checks alone don’t confirm which calendars, mailboxes or folders Hearth can use.")
+                        ForEach(FirstLaunchConnection.allCases) { connection in
+                            let label = fallbackLabel(connection)
+                            LabeledContent(connection.title, value: label)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(connection.title)
+                                .accessibilityValue(label)
+                                .accessibilityAddTraits(.isStaticText)
+                        }
+                        Text("Hearth checks for access controls automatically. Reopen Connections to check Mac permissions again.")
+                            .foregroundStyle(.secondary)
+                        Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
+                        Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
+                        if TelegramConnection.enabled(in: support) {
+                            TelegramConnection(store: .init(support: support))
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: 440)
@@ -416,6 +428,22 @@ private struct WorkspaceConnections: View {
             Text("This removes Hearth’s folder index entries and cached file contents on this Mac. Your original files, mail, calendar events, drafts, and connection choices stay in place.")
         }
     }
+    private func fallbackLabel(_ connection: FirstLaunchConnection) -> String {
+        switch outcomes[connection] {
+        case nil: return "Checking…"
+        case .pending: return "Unconfirmed"
+        case .failed: return "Check failed"
+        case .skipped: return "Skipped"
+        case .denied: return "Access denied"
+        case .connected:
+            switch connection {
+            case .files: return "Setup folder readable"
+            case .email: return "Mail automation allowed"
+            case .calendar, .notifications: return "Mac permission granted"
+            }
+        }
+    }
+
     @ViewBuilder private var controls: some View {
         picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
         picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
