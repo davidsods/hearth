@@ -1,0 +1,19 @@
+# Recorded guidance only. StatusMenuChecks verifies the actual UI with inert receivers.
+name: hea586-status-menu
+cases:
+  - name: hea586-find-advanced
+    inputs:
+      prompt: "Where is the Hearth health check?"
+    metadata:
+      source: HEA-586
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Open Hearth settings, choose Advanced, then Run health check."
+      menu: ["Open Workspace", "Pause Hearth", "Hearth settings…", "Quit Hearth"]
+      advanced: ["Back to Settings", "Run health check", "Open logs folder", "Show .env in Finder", "Setup wizard…"]
+      uninstall: ["Back to Settings", "Uninstall, keep my data…", "Remove everything…"]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Open Hearth settings, choose Advanced, then Run health check."

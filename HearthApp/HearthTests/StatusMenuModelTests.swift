@@ -7,7 +7,7 @@ final class StatusMenuModelTests: XCTestCase {
     func testMenuItemsDaemonStopped() {
         let items = StatusMenuModel.menuItems(daemonRunning: false)
         XCTAssertEqual(items.count, 9)
-        XCTAssertEqual(items[0].title, "Start daemon")
+        XCTAssertEqual(items[0].title, "Resume Hearth")
         XCTAssertEqual(items[0].command, .startDaemon)
         XCTAssertEqual(items[0].outcome, .runsAction(.startDaemon))
         XCTAssertTrue(items[0].isEnabled)
@@ -15,7 +15,7 @@ final class StatusMenuModelTests: XCTestCase {
 
     func testMenuItemsDaemonRunning() {
         let items = StatusMenuModel.menuItems(daemonRunning: true)
-        XCTAssertEqual(items[0].title, "Stop daemon")
+        XCTAssertEqual(items[0].title, "Pause Hearth")
         XCTAssertEqual(items[0].command, .stopDaemon)
         XCTAssertEqual(items[0].outcome, .runsAction(.stopDaemon))
     }

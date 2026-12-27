@@ -3,8 +3,28 @@ import SwiftUI
 struct StatusMenuView: View {
     @EnvironmentObject private var appState: AppState
 
+    var body: some View {
+        StatusMenuContent(hearthStatus: appState.hearthStatus, lastError: appState.lastError,
+                          workspaceAvailable: MacWorkspace.enabled && !appState.showOnboarding,
+                          running: appState.daemonRunning, fix: appState.applyPrimaryFix,
+                          openWorkspace: {
+            NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
+        }, perform: { StatusMenuModel.perform($0, appState: appState) })
+        .onAppear { appState.refreshStatus() }
+    }
+}
+
+struct StatusMenuContent: View {
+    let hearthStatus: HearthStatusSnapshot
+    let lastError: String?
+    let workspaceAvailable: Bool
+    let running: Bool
+    let fix: () -> Void
+    let openWorkspace: () -> Void
+    let perform: (StatusMenuCommand) -> Void
+
     private var statusColor: Color {
-        switch appState.hearthStatus.state {
+        switch hearthStatus.state {
         case .working: return .green
         case .starting: return .yellow
         case .needsAttention: return .orange
@@ -20,42 +40,49 @@ struct StatusMenuView: View {
                 Circle()
                     .fill(statusColor)
                     .frame(width: 8, height: 8)
-                Text(appState.hearthStatus.titleLine)
+                Text(hearthStatus.titleLine)
                     .font(.subheadline)
             }
-            Text(appState.hearthStatus.summary)
+            Text(hearthStatus.summary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(3)
 
-            if appState.hearthStatus.state == .needsAttention,
-               let err = appState.lastError,
+            if hearthStatus.state == .needsAttention,
+               let err = lastError,
                !err.isEmpty,
-               err != appState.hearthStatus.summary {
+               err != hearthStatus.summary {
                 Text(err)
                     .font(.caption2)
                     .foregroundStyle(.red)
                     .lineLimit(5)
             }
 
-            if appState.hearthStatus.state == .needsAttention,
-               !appState.hearthStatus.fixLabel.isEmpty {
-                Button(appState.hearthStatus.fixLabel) {
-                    appState.applyPrimaryFix()
+            if hearthStatus.state == .needsAttention,
+               !hearthStatus.fixLabel.isEmpty {
+                Button(hearthStatus.fixLabel) {
+                    fix()
                 }
             }
 
             Divider()
 
-            if MacWorkspace.enabled, !appState.showOnboarding {
+            if workspaceAvailable {
                 Button("Open Workspace") {
-                    NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
+                    openWorkspace()
                 }
             }
-            let menuItems = StatusMenuModel.menuItems(daemonRunning: appState.daemonRunning)
+            let menuItems = StatusMenuModel.menuItems(daemonRunning: running)
+                .filter { $0.command.location == .menu }
             let primaryItems = menuItems.filter { $0.command != .quit }
             ForEach(primaryItems, id: \.command) { item in
                 statusMenuButton(for: item)
+                if item.command == .stopDaemon {
+                    Text("Pausing stops the background service, including Telegram replies and scheduled checks.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if let quitItem = menuItems.first(where: { $0.command == .quit }) {
@@ -65,9 +92,6 @@ struct StatusMenuView: View {
         }
         .padding(12)
         .frame(width: 280)
-        .onAppear {
-            appState.refreshStatus()
-        }
     }
 
     @ViewBuilder
@@ -78,7 +102,7 @@ struct StatusMenuView: View {
                 .help(reason)
         } else {
             Button(item.title) {
-                StatusMenuModel.perform(item.command, appState: appState)
+                perform(item.command)
             }
         }
     }

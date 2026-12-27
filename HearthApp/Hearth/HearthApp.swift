@@ -40,7 +40,7 @@ struct HearthApp: App {
             HearthSettingsView(navigation: settingsNavigation)
                 .environmentObject(appState)
         }
-        .defaultSize(width: 440, height: 260)
+        .defaultSize(width: 480, height: 380)
         .defaultLaunchBehavior(.suppressed)
 
         Window("Hearth Help", id: "hearth-help") {
@@ -73,7 +73,7 @@ struct HearthHelp: View {
 
     var guidance: [String] {
         if onboarding {
-            return ["Finish setup in the welcome window. You can reopen the Setup wizard from the Hearth menu bar icon.",
+            return ["Finish setup in the welcome window. You can reopen the Setup wizard in Settings under Advanced.",
                     "If setup stalls, click the Hearth menu bar icon. Check the status and use the suggested fix if one appears."]
         }
         if workspace {
@@ -81,7 +81,7 @@ struct HearthHelp: View {
                     "To review access, press Command-comma and choose Open Connections.",
                     "If something stops working, check the Hearth menu bar icon for status and review permissions in Connections."]
         }
-        return ["Use the Hearth menu bar icon to check status or reopen the Setup wizard.",
+        return ["Use the Hearth menu bar icon to check status. To reopen the Setup wizard, choose Settings and then Advanced.",
                 "If setup needs attention, follow the instructions in the wizard. Review Mac permissions in System Settings."]
     }
 
