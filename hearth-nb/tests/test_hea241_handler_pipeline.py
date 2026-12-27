@@ -95,6 +95,7 @@ def test_handler_order_pinned() -> None:
         "page_save",
         "sheet_analysis_early",
         "pdf_toolkit_early",
+        "image_toolkit_early",
         "photo_save_early",
         "google_connect_early",
         "google_mail_early",
@@ -312,6 +313,10 @@ async def _exercise_handler(
         monkeypatch.setenv("HEARTH_NB_PDF_TOOLKIT_ENABLED", "1")
         monkeypatch.setattr(f"{handler_module}.pdf_toolkit.handle_turn", AsyncMock(return_value=fixture_reply))
         ctx.user_text, ctx.user_id = "Merge lease.pdf and rules.pdf", "test-user"
+    if handler_name == "image_toolkit_early":
+        monkeypatch.setenv("HEARTH_NB_IMAGE_TOOLKIT_ENABLED", "1")
+        monkeypatch.setattr(f"{handler_module}.image_toolkit.handle_turn", AsyncMock(return_value=fixture_reply))
+        ctx.user_text, ctx.user_id = "Strip the location from beach.jpg", "test-user"
     if handler_name == "photo_save_early":
         from hearth_nb.photos.save import FLAG
 
