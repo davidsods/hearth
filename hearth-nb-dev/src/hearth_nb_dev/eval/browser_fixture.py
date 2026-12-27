@@ -37,18 +37,25 @@ class _TransientFailureBrowserFixture(FakeBrowserBackend):
 
 
 class _LocalHttpFixture:
-    def __init__(self, httpd: ThreadingHTTPServer, requests: list[tuple[str, str]]) -> None:
+    def __init__(self, httpd: ThreadingHTTPServer, requests: list[tuple[str, str]], stopping: threading.Event) -> None:
         self.base_url = f"http://127.0.0.1:{httpd.server_port}"
         self._httpd = httpd
+        self._stopping = stopping
         self.requests = requests
         self.benchmark: _BenchmarkBrowser | None = None
 
     def shutdown(self) -> None:
+        self._stopping.set()
         self._httpd.shutdown()
         self._httpd.server_close()
 
 
-def _start_local_server(pages: Mapping[str, str]) -> _LocalHttpFixture:
+def _start_local_server(
+    pages: Mapping[str, str], responses: Mapping[str, Mapping[str, Any]] | None = None,
+) -> _LocalHttpFixture:
+    """Serve pages. ``responses`` can give a path a status, a redirect location, or never answer it."""
+    special = {str(path).lstrip("/"): spec for path, spec in (responses or {}).items()}
+    stopping = threading.Event()
     bodies = {str(path).lstrip("/"): str(html) for path, html in pages.items()}
     requests: list[tuple[str, str]] = []
 
@@ -65,8 +72,13 @@ def _start_local_server(pages: Mapping[str, str]) -> _LocalHttpFixture:
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0].lstrip("/")
             body = bodies.get(path, "").encode("utf-8")
-            code = 200 if path in bodies else 404
-            self.send_response(code)
+            spec = special.get(path, {})
+            if spec.get("hang"):
+                stopping.wait()
+                return
+            self.send_response(int(spec.get("status", 200 if path in bodies else 404)))
+            if location := spec.get("location"):
+                self.send_header("Location", str(location))
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -80,7 +92,7 @@ def _start_local_server(pages: Mapping[str, str]) -> _LocalHttpFixture:
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    return _LocalHttpFixture(httpd, requests)
+    return _LocalHttpFixture(httpd, requests, stopping)
 
 
 class _BenchmarkBrowser(PlaywrightBrowserBackend):
@@ -161,7 +173,7 @@ def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
         return True
     pages = meta.get("browser_eval_pages")
     if isinstance(pages, dict) and pages:
-        _LOCAL = _start_local_server(pages)
+        _LOCAL = _start_local_server(pages, meta.get("browser_eval_responses"))
         if isinstance(benchmark := meta.get("browser_benchmark"), dict):
             _LOCAL.benchmark = _BenchmarkBrowser(_LOCAL.base_url, benchmark)
             set_browser_backend_for_tests(_LOCAL.benchmark)

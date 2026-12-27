@@ -21,6 +21,28 @@ class PageObservation:
     link_count: int = 0
     # HEA-403: the page's document title from the backend, for verifying title claims. Not model-visible.
     page_title: str | None = None
+    # HEA-425: why a failed page would not open, from page_failure(). Never page or model text.
+    failure: str = ""
+
+
+PAGE_TIMEOUT = "It didn't finish loading, even after a second try. Try again later."
+PAGE_SIGN_IN = "It needs a sign-in. Open it in your own browser to sign in."
+PAGE_BOT_CHECK = "It wants proof that you're human, which I can't give. Open it in your own browser to continue."
+
+
+def page_failure(status: int) -> str:
+    """What an HTTP error status means for the user, and what to do next."""
+    if status in {401, 407}:
+        return PAGE_SIGN_IN
+    if status in {404, 410}:
+        return f"The site says that page doesn't exist (HTTP {status}). Check the address."
+    if status == 429:
+        return "The site is limiting requests right now (HTTP 429). Try again later."
+    if status >= 500:
+        return f"The site had a server error (HTTP {status}). Try again later."
+    if status == 403:
+        return "The site refused access (HTTP 403). Try opening it in your own browser."
+    return f"The site returned an error (HTTP {status})."
 
 
 # Blank-rendering characters outside Cf/Cc/Z*: Hangul fillers, combining grapheme

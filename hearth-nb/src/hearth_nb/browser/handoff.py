@@ -327,6 +327,20 @@ def page_barrier(url: str, html: str, text: str = "") -> str:
     ))
 
 
+_BOT_CHECK = re.compile(
+    r"\b(?:verify(?:ing)? (?:that )?you(?: are|['\u2019]re) (?:a )?human|just a moment|checking your browser|"
+    r"are you a robot|i['\u2019]?m not a robot|complete the captcha|unusual traffic)\b", re.I,
+)
+_BOT_CHECK_MAX_CHARS = 600  # A longer page is content that mentions a check.
+
+
+def is_bot_check(text: str, html: str = "") -> bool:
+    """A page that only asks for a human check. Pass html only for an error page: ordinary pages embed CAPTCHAs."""
+    if html and PageControls(html).barrier == CAPTCHA:
+        return True
+    return len(text) <= _BOT_CHECK_MAX_CHARS and bool(_BOT_CHECK.search(text))
+
+
 def handoff_url(url: str, *, origin_only: bool = False) -> str:
     page = safe_browser_url(url)
     # A fill value can appear in a path, including before a query delimiter.

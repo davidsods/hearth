@@ -233,12 +233,19 @@ async def _execute_page_tool(
             if scope.actions_enabled and url and acquired.outcome == "failed":
                 display_url = safe_browser_url(url)
                 scope.unresolved_open_failures[navigation_url(url)] = display_url
+                scope.open_failure_reasons[navigation_url(url)] = acquired.failure
+                reason = f" {acquired.failure}" if acquired.failure else ""
                 recovery = " Use browser_read to recover the last page and see its current links." if previous else ""
-                return ToolResult.error(f"TOOL_ERROR: I could not open {display_url}.{recovery}")
+                return ToolResult.error(f"TOOL_ERROR: I could not open {display_url}.{reason}{recovery}")
             if scope.actions_enabled and url is None and previous and session.page is None:
                 scope.unavailable_pages.add(navigation_url(previous))
                 return ToolResult.error(f"TOOL_ERROR: {PAGE_UNAVAILABLE} Use browser_read to recover the last page.")
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
+                if acquired.failure:
+                    return ToolResult(
+                        f"TOOL_ERROR: Could not fetch {safe_browser_url(url or '')}. {acquired.failure} "
+                        "Tell the user why. Do not invent content."
+                    )
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)
         if scope.actions_enabled and (step := page_barrier(state.url, state.html, state.text)):

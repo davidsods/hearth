@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 from hearth_nb.research_url_policy import urls_from_user_text
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
@@ -21,6 +21,9 @@ from hearth_nb.web_turn_context import (
     web_turn_context_from_tool_results,
 )
 from hearth_nb.action_verify import ToolResultRecord
+
+if TYPE_CHECKING:
+    from hearth_nb.browser.evidence import PageObservation
 
 HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED_ENV = "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED"
 
@@ -50,6 +53,21 @@ _PLAIN_FETCH_FAILURE = (
 _EMPTY_PAGE_REPLY = (
     "I fetched that page but it was empty, so I don't have anything to summarize."
 )
+
+
+
+def page_failure_reply(text: str, observations: Sequence[PageObservation]) -> str:
+    """Replace a generic page-failure reply with the reason the browser recorded (HEA-425)."""
+    from hearth_nb.action_verify import MSG_PAGE, MSG_WEB
+    from hearth_nb.browser.content import safe_browser_url
+
+    last = {obs.requested_url: obs for obs in observations}
+    if text.strip() not in {MSG_WEB, MSG_PAGE, _PLAIN_FETCH_FAILURE} or not last or not all(
+        obs.outcome == "failed" and obs.failure for obs in last.values()
+    ):
+        return text
+    return "\n".join(f"I couldn't open {safe_browser_url(url)}. {obs.failure}" for url, obs in last.items())
+
 
 _LEAKED_TOOL_CALL = re.compile(
     r"\{\s*\"name\"\s*:|\"parameters\"\s*:|<tool_call>|\bsearch_web\s*\(|"
