@@ -858,6 +858,9 @@ struct ReplyText: NSViewRepresentable {
         // Short messages still center as a whole. For oversized rows, align the
         // matching line with the same relative point in the viewport.
         guard measured.height > viewport.height - 24 else { return .center }
+        // A proportional midpoint leaves part of the final line below the
+        // viewport. Align the row end when the highlight reaches that line.
+        if ceil(measured.match.maxY) >= measured.height { return .bottom }
         let fraction = measured.match.midY / max(1, measured.height)
         return UnitPoint(x: 0.5, y: min(1, max(0, fraction)))
     }
