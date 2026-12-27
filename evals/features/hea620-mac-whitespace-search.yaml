@@ -1,0 +1,13 @@
+name: hea620-mac-whitespace-search
+cases:
+  - name: hea620-separator-search
+    inputs: {prompt: "What should I pack?"}
+    metadata:
+      source: HEA-620
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Pack the turquoise\nnotebook"
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Pack the turquoise\nnotebook"}
