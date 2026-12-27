@@ -20,6 +20,8 @@ dependencies = [
     "pypdf==6.21.4",
     # pypdfium2 (BSD-3-Clause / Apache-2.0, bundles PDFium) - merge, split and redact PDFs (HEA-533). Not PyMuPDF (AGPL).
     "pypdfium2==5.15.2",
+    # Pillow (MIT-CMU) - pictures in PDFs (HEA-533) and the image toolkit (HEA-545). Already in both lock files.
+    "pillow==13.0.0",
     # python-docx (MIT) — same as hearth-daemon for Word extract (HEA-165).
     "python-docx==1.2.0",
     # openpyxl (MIT) and python-pptx (MIT) — nanobot 0.4.2 document readers (HEA-147).

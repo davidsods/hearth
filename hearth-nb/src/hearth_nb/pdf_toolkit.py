@@ -487,9 +487,9 @@ def _make(data_dir: Path, folder: Path, payload: dict[str, Any]) -> list[Path]:
 
 def _write_new(folder: Path, name: str, data: bytes) -> Path:
     """Write a new private file; never replace one."""
-    stem, version = Path(name).stem, 1
+    stem, suffix, version = Path(name).stem, Path(name).suffix, 1
     while True:
-        path = folder / (f"{stem}.pdf" if version == 1 else f"{stem}-{version}.pdf")
+        path = folder / (f"{stem}{suffix}" if version == 1 else f"{stem}-{version}{suffix}")
         try:
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:

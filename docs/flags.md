@@ -48,6 +48,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_GOOGLE_CONNECT_ENABLED` | off | HEA-258 |  |
 | `HEARTH_NB_HISTORY_ENABLED` | off | HEA-48 |  |
 | `HEARTH_NB_IDLE_BACKGROUND_ENABLED` | off | HEA-501 |  |
+| `HEARTH_NB_IMAGE_TOOLKIT_ENABLED` | off | HEA-545 |  |
 | `HEARTH_NB_IMPORTANT_DATES_ENABLED` | off | HEA-234 |  |
 | `HEARTH_NB_KEYCHAIN_DATA_PROTECTION` | off | HEA-353 |  |
 | `HEARTH_NB_KNOWLEDGE_CRAWL_ENABLED` | off | HEA-502 |  |
