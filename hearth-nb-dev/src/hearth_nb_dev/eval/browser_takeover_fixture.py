@@ -117,7 +117,9 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
                            for call in classify.call_args_list)
                 if fixture.get("in_place_sign_in"):
                     assert len(tool_message["content"]) <= 2400
-                    assert "[tool output persisted]" in tool_message["content"]
+                    # HEA-421: a long page is cut to its matching parts and says so, not to a saved-file preview.
+                    assert "[tool output persisted]" not in tool_message["content"]
+                    assert "This page is long." in tool_message["content"], tool_message["content"]
             runtime = tracing.get_tracing(settings)
             assert runtime is not None
             turns = runtime.store.recent_turns()

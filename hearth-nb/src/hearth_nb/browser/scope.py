@@ -337,6 +337,7 @@ class BrowserHostScope:
         from hearth_nb.flags import nb_browser_actions_enabled
 
         self.actions_enabled = nb_browser_actions_enabled()
+        self.request = user_turn_text
         intent_text = user_turn_text
         if self.actions_enabled:
             intent_text = _LOCAL_ACTION.sub(r"\g<lead>browser_\g<kind>", intent_text)
@@ -627,7 +628,7 @@ class BrowserHostScope:
         if not self._pending_listings:
             return
         for message in messages:
-            if message.get("role") == "tool" and message.get("name") in ("browser_read", "browser_find_links"):
+            if message.get("role") == "tool" and message.get("name") in ("browser_open", "browser_read", "browser_find_links"):
                 content = message.get("content")
                 if isinstance(content, str) and (listing := self._pending_listings.get(content)) is not None:
                     self._shown.update(listing)

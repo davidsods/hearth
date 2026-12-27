@@ -36,6 +36,7 @@ from hearth_nb.browser.evidence import (
     visible_char_count,
 )
 from hearth_nb.browser.form_post import TakeoverFormPost
+from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
 from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier
 from hearth_nb.browser.profile import (
     lock_signed_in_profile,
@@ -76,6 +77,8 @@ class BrowserPageState:
     links: tuple[tuple[str, str], ...] | None = None  # None means extraction failed.
     # HEA-403: the document's own title (document.title); None when unavailable. Never shown to the model.
     title: str | None = None
+    # HEA-421: page text past the capture limit, plus closed sections. "" once a local edit makes it stale.
+    full_text: str = ""
 
 
 def _navigation_timeout(exc: Exception) -> bool:
@@ -157,6 +160,32 @@ class _TitleParser(HTMLParser):
         elif tag == "title" and self._in_title:
             self._in_title = False
             self.title = " ".join("".join(self._parts).split())
+
+
+# HEA-421: text a user could reveal with one click, read without clicking so the page never changes.
+_COLLAPSED = r"""limit => {
+    const shown = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+    const words = el => {
+        const copy = el.cloneNode(true);
+        copy.querySelectorAll('script,style,template,noscript,input,textarea,select').forEach(x => x.remove());
+        return (copy.textContent || '').replace(/\s+/g, ' ').trim();
+    };
+    const out = [];
+    let size = 0;
+    const add = (label, body) => {
+        const line = (words(label) + ': ' + body).slice(0, 4000);
+        if (body && size + line.length <= limit) { out.push(line); size += line.length; }
+    };
+    for (const box of document.querySelectorAll('details:not([open])')) {
+        const label = box.querySelector(':scope > summary');
+        if (label && shown(label)) add(label, words(box).slice(words(label).length).trim());
+    }
+    for (const label of document.querySelectorAll('[aria-expanded="false"][aria-controls]')) {
+        const panel = document.getElementById(label.getAttribute('aria-controls'));
+        if (panel && shown(label) && !shown(panel)) add(label, words(panel));
+    }
+    return out;
+}"""
 
 
 def document_title_from_html(html: str) -> str | None:
@@ -430,7 +459,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             html = await self._page.content()
             if step := page_barrier(self.page.url, html, text):
                 return scope.stop(self.page.url, step, origin_only=True)
-            self.page = replace(self.page, text=cap_browser_visible_text(text), html=html, links=await self._capture_links())
+            self.page = replace(self.page, text=cap_browser_visible_text(text), html=html, links=await self._capture_links(), full_text="")
             scope.note_page(self.page.url, (href for href, _ in self.page.links or ()))
         return result
 
@@ -454,7 +483,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                     text = cap_browser_visible_text(text)
                 # HEA-416: refresh the markup too, so browser_read lists the edited checked state.
                 html = await self._page.content()
-                self.page = replace(self.page, html=html, text=text, links=await self._capture_links())
+                self.page = replace(self.page, html=html, text=text, links=await self._capture_links(), full_text="")
         return completed
 
     async def action_snapshot(self, target: str):
@@ -865,11 +894,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
             html = await self._page.content()
             if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
                 html = html[:_MAX_PAGE_BYTES]
+            full_text = ""
             if self.signed_in_profile:
                 text = await self.capture_visible_text("body")
             else:
-                text = await self._page.inner_text("body")
-                text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
+                full_text = str(await self._page.inner_text("body") or visible_text_from_html(html))
+                text = cap_browser_visible_text(full_text)
             final_url = str(self._page.url or current)
             if is_bot_check(text):
                 if scope.actions_enabled:
@@ -883,7 +913,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 title = None
             if scope.handoff:
                 return scope.handoff
-            self.page = BrowserPageState(url=final_url, html=html, text=text, links=links, title=title)
+            if full_text and scope.actions_enabled:
+                full_text = await self._with_collapsed_text(full_text)
+            self.page = BrowserPageState(
+                url=final_url, html=html, text=text, links=links, title=title, full_text=full_text[:MAX_FULL_TEXT_CHARS],
+            )
             success = True
             return self.page
         except Exception as exc:  # noqa: BLE001
@@ -897,6 +931,15 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 self.page = None
                 if not (self.takeover and scope.takeover_url):
                     await self._blank_page()
+
+    async def _with_collapsed_text(self, text: str) -> str:
+        """Add closed sections, such as FAQ answers, that have a visible heading (HEA-421)."""
+        try:
+            lines = await self._page.evaluate(_COLLAPSED, MAX_BROWSER_VISIBLE_TEXT_CHARS)
+        except Exception:  # Browser errors can include private page data.
+            return text
+        lines = [str(line) for line in lines] if isinstance(lines, list) else []
+        return "\n".join([text.rstrip(), "", "Collapsed sections:", *lines]) if lines else text
 
     async def capture_visible_text(self, selector: str) -> str:
         """Extract rendered text from the inert main document, with no raw HTML fallback."""

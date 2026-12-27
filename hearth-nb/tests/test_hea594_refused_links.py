@@ -100,8 +100,8 @@ def test_one_page_request_gets_the_real_links_but_cannot_open_them():
     assert scope.page_observations[0].link_count == 2
 
 
-def test_other_requests_and_flag_off_open_without_the_link_list(monkeypatch):
-    assert "Links:" not in opened(f"Use your browser to open {HOME} and find the return policy.")[0][0]
+def test_site_requests_also_get_the_links_and_flag_off_does_not(monkeypatch):
+    assert f"- Return policy: {POLICY}" in opened(f"Use your browser to open {HOME} and find the return policy.")[0][0]
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
     assert "Links:" not in opened(ONE_PAGE)[0][0]
 

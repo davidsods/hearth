@@ -12,6 +12,7 @@ from urllib.parse import SplitResult, unquote_plus, urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb.browser.long_page import relevant_page_text
 from hearth_nb.browser.backend import (
     PROFILE_BUSY,
     PROFILE_DEBUG_DISABLED,
@@ -65,6 +66,7 @@ _BROWSER_TOOL_NAMES = frozenset({
 
 # AgentRunner offloads results above 4,000 chars, showing only a preview to the model.
 _MODEL_RESULT_LIMIT = 4_000
+_LONG_PAGE_LINK_CHARS = 800  # Kept free for links when a long page is cut to fit.
 
 
 def _model_result_limit(scope: BrowserHostScope) -> int:
@@ -130,14 +132,22 @@ def _preview_page_text_chars(
     return visible_char_count(head)
 
 
+def _fit_long_page(state: BrowserPageState, scope: BrowserHostScope, *, extra: int) -> str:
+    """HEA-421: the parts of a long page that match the request, sized so the model sees all of it."""
+    text = sanitize_browser_text(scope.mask_filled(state.full_text or state.text))
+    links = sum(len(browser_display_url(href)) + len(label) + 5 for href, label in state.links or ())
+    room = _model_result_limit(scope) - len(wrap_browser_page_for_tool(state.url, "-")) - extra - 60
+    return relevant_page_text(text, scope.request, max_chars=max(400, room - min(links, _LONG_PAGE_LINK_CHARS)))
+
+
 def _list_page_links(
-    state: BrowserPageState, scope: BrowserHostScope, *, text: str = "", reserved: int = 0
+    state: BrowserPageState, scope: BrowserHostScope, *, text: str = "", opened: str = ""
 ) -> tuple[str | None, int]:
     if not state.links:
         return None, 0
     prefix = f"{text}\n\nLinks:\n" if text else ""
     # HEA-402: budget against the effective runner cap so every listed row reaches the model.
-    limit = _model_result_limit(scope) - reserved
+    limit = _model_result_limit(scope) - len(opened)
     remaining = limit - len(wrap_browser_page_for_tool(state.url, "-")) + 1
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
@@ -179,7 +189,7 @@ def _list_page_links(
         rows = [row for row in body.splitlines() if row.startswith("- ")]
         scope.note_link_listing(state.url, (
             href for href in shown
-            if href == browser_display_url(href) and any(row.endswith(f": {href}") for row in rows)), body)
+            if href == browser_display_url(href) and any(row.endswith(f": {href}") for row in rows)), opened + body)
     return body, len(shown)
 
 
@@ -274,6 +284,8 @@ async def _execute_page_tool(
         source_text = browser_source_text(raw_text)
         if tool == "browser_extract":
             html, fragment = state.html, ""
+            if scope.actions_enabled and (query or "").strip() and state.full_text:
+                raw_text = scope.mask_filled(state.full_text)  # HEA-421: search past the capture limit.
             if (selector or "").strip() and isinstance(session, PlaywrightBrowserBackend) and session.signed_in_profile:
                 html = ""  # A missing or hidden DOM match must never fall back to raw markup.
                 fragment = await session.capture_visible_text(selector.strip())
@@ -290,6 +302,14 @@ async def _execute_page_tool(
 
         raw_text, source_text = (pattern.sub("••••", text) for text in (raw_text, source_text))
         body, link_count = None, 0
+        opened_prefix = ""
+        if tool == "browser_open":
+            safe_url = sanitize_document_text(browser_display_url(state.url)) or "[page]"
+            opened_prefix = f"Opened {safe_url}\n\n"
+        if scope.actions_enabled and tool != "browser_extract":
+            controls_room = 700 if tool == "browser_read" and "<form" in state.html.lower() else 0
+            if fitted := _fit_long_page(state, scope, extra=len(opened_prefix) + controls_room):
+                raw_text = source_text = pattern.sub("••••", fitted)
         if tool == "browser_read":
             if scope.signed_in_profile and isinstance(session, PlaywrightBrowserBackend):
                 controls = await session.capture_visible_controls()  # Rendered controls only.
@@ -304,15 +324,11 @@ async def _execute_page_tool(
             if targets := controls:
                 raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + pattern.sub("••••", "\n".join(targets[:8]))
             body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))
-        opened_prefix = ""
         if tool == "browser_open":
-            safe_url = sanitize_document_text(browser_display_url(state.url)) or "[page]"
-            opened_prefix = f"Opened {safe_url}\n\n"
-            if scope.actions_enabled and scope.stay_on_page:
-                # HEA-594: the user keeps Hearth on this page, so give the real links now. Without them the
-                # model can make up an address for the link it may not open.
+            if scope.actions_enabled and (scope.stay_on_page or scope.site_links):
+                # HEA-594, HEA-421: give the real links now. Without them the model makes up addresses.
                 body, link_count = _list_page_links(
-                    state, scope, text=sanitize_document_text(raw_text), reserved=len(opened_prefix),
+                    state, scope, text=sanitize_document_text(raw_text), opened=opened_prefix,
                 )
         body = opened_prefix + (body or wrap_browser_page_for_tool(state.url, raw_text))
 
