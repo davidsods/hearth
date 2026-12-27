@@ -1,0 +1,17 @@
+# ComposerFocusChecks tests native typing after New Chat. This reply seeds synthetic histories.
+name: hea561-mac-composer-focus
+cases:
+  - name: hea561-new-chat-focus
+    inputs:
+      prompt: "Plan a lunar garden"
+    metadata:
+      source: HEA-561
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Choose a sheltered spot."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Choose a sheltered spot."
