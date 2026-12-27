@@ -42,6 +42,7 @@ _MAIL_LIMIT = 100
 _KEEP_S = 600
 _MAX_CHATS = 50
 _MAX_NAMES = 15
+_TOO_LITTLE = "I'd need a full name or an email address"
 
 # --- What was asked -----------------------------------------------------------------------------------------------------------------------------
 
@@ -107,7 +108,7 @@ def parse(text: str) -> Ask | None:
         while (shorter := _ENDING.sub("", who)) != who:
             who = shorter
         if kind == "place":
-            return Ask(kind, who) if re.fullmatch(r"[^\W\d_][^\d_?!:;@]{1,60}", who) and who.split()[0].lower() not in _NOT_A_NAME | {"my"} else None
+            return Ask(kind, who) if " with " not in who and re.fullmatch(r"[^\W\d_][^\d_?!:;@]{1,60}", who) and who.split()[0].lower() not in _NOT_A_NAME | {"my"} else None
         who, _, topic = (part.strip() for part in re.split(r"\s+(about|regarding)\s+", who, maxsplit=1, flags=re.IGNORECASE)) if re.search(r"\s(?:about|regarding)\s", who, re.IGNORECASE) else (who, "", "")
         mine = re.match(r"my\s+", who, re.IGNORECASE)
         if mine:
@@ -186,7 +187,7 @@ def resolve(who: str, cards: Iterable[ContactCard], people: Iterable, *, complet
     everyone: list[Who] = []
     for i, card in enumerate(cards):
         others = frozenset(e.casefold() for j, other in enumerate(cards) if j != i for e in other.emails)
-        city = card.addresses[0] if card.addresses else ""
+        city = re.split(r"[,\n]", card.addresses[0], maxsplit=1)[-1].strip() if card.addresses else ""  # without the street
         everyone.append(Who(
             _clean(card.display_name, 80), _clean(card.company or (card.emails[0] if card.emails else city), 80),
             tuple(e.casefold() for e in card.emails), others, memory=tuple(line for p in attached.get(i, ()) for line in _remembered(p)),
@@ -345,6 +346,7 @@ def _mail(who: Who, found: Found, tz: ZoneInfo, now: datetime) -> None:
         rows.update({row.message_id: row for row in result.messages})
     else:
         if not searches:
+            found.missed.append(f"Mail ({_TOO_LITTLE})")
             return
         found.checked.append("Mail")
         if full:
@@ -367,6 +369,7 @@ def _gmail(who: Who, found: Found, tz: ZoneInfo, now: datetime) -> None:
 
     terms = [*who.emails[:3], *([f'"{" ".join(_words(who.name))}"'] if len(_words(who.name)) > 1 and "@" not in who.name else [])]
     if not terms:
+        found.missed.append(f"Gmail ({_TOO_LITTLE})")
         return
     result = list_gmail_recent(limit=10, query="{" + " ".join(f"from:{term} to:{term}" for term in terms) + "}")
     if isinstance(result, str):
@@ -418,6 +421,7 @@ def _calendar(who: Who, found: Found, tz: ZoneInfo, now: datetime) -> None:
 def _notes(who: Who, found: Found, data_dir: Path, tz: ZoneInfo) -> None:
     word = who.first or (who.name if len(_words(who.name)) > 1 else "")
     if not word:
+        found.missed.append("Notes (a first name alone could be someone else)")
         return
     hits: list[tuple[str, str, str]] = []
     if nb_notes_enabled():
@@ -502,7 +506,9 @@ def render(ask: Ask, who: Who, found: Found, now: datetime) -> str:
         if ask.kind == "last":
             lines += ["", "What came up:", *(_line(one, now) for one in found.past[:4])]
     elif ask.kind == "last":
-        lines.append(f"I found no emails from {label} and no past events with them, so I can't say when you last talked.")
+        looked = [text for text, on in (("emails from them", {"Mail", "Gmail"} & set(found.checked)), ("past events with them", {"Calendar", "Google Calendar"} & set(found.checked))) if on]
+        lines.append(f"{label}: I found no {' and no '.join(looked)}, so I can't say when you last talked." if looked
+                     else f"{label}: I couldn't check your mail or calendar, so I can't say when you last talked.")
     if ask.kind == "last":
         lines += upcoming
         if found.notes:
@@ -638,7 +644,10 @@ def _look_up(ask: Ask, who: Who | None, data_dir: Path) -> tuple[str | None, tup
                 return " ".join([f"I couldn't find {name} in Contacts or in what you've told me. Give me a full name or an email address and I'll look for that.", *problems]), ()
             matches = [Who(name, known=False)]
         who = matches[0] if not problems else replace(matches[0], why="I couldn't check Contacts")
-    return render(ask, who, collect(who, data_dir=data_dir, tz=tz, now=now), now), ()
+    found = collect(who, data_dir=data_dir, tz=tz, now=now)
+    if who.why:
+        found.missed.insert(0, "Contacts")
+    return render(ask, who, found, now), ()
 
 
 async def handle_turn(ctx: TurnContext) -> str | None:

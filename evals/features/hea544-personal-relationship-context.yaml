@@ -39,7 +39,7 @@ cases:
           - {say: "When did I last hear from Sam?", reply: ["Which one do you mean?", "Sam Sample (Northwind Labs)", "Sam Placeholder (Harbor Co)"], never: ["Lab tour", "Dock repair", "days ago"]}
           - {say: "Harbor Co", reply: ["3 days ago", "Dock repair", "Sam Placeholder"], never: ["Lab tour"]}
           - {say: "Who do I know in Seattle?", reply: ["Maya Fixture, Sample Studio (Contacts)", "Lee Example (Contacts)"], never: ["Placeholder"]}
-          - {say: "When did I last talk to Lee Example?", reply: ["I found no emails from Lee Example", "can't say when you last talked"], never: ["ago"]}
+          - {say: "When did I last talk to Lee Example?", reply: ["Lee Example (Seattle, WA 98109): I found no emails from them and no past events with them", "can't say when you last talked"], never: ["ago"]}
           - {say: "When did I last talk to Quinn?", reply: ["couldn't find Quinn"], never: ["ago"]}
           - {say: "What's coming up with Maya?", reply: ["Next with Maya Fixture", "Studio visit"], never: ["Boat trip"]}
     evaluators:

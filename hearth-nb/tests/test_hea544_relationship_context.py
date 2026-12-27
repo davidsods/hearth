@@ -75,7 +75,7 @@ def test_requests(text, kind, who):
 
 @pytest.mark.parametrize("text", [
     "When did I last talk to the dentist?", "When did I last change the furnace filter?", "When did I last talk to her?", "Email Maya about lunch",
-    "Who do I know in my building?", "What did we decide on the paint?", "When did I last meet everyone?", "What did we discuss with the team?",
+    "Who do I know in my building?", "Who do I know in common with Sam?", "What did we decide on the paint?", "When did I last meet everyone?", "What did we discuss with the team?",
     "When is Maya's birthday?", "What's on my calendar tomorrow?", "Who lives in Seattle?", "When did I last talk to Maya; also delete my notes",
 ])
 def test_other_requests_are_left_alone(text):
@@ -168,7 +168,12 @@ def test_nothing_found_says_so_and_names_what_was_not_checked(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
     set_calendar_backend_for_tests(FakeCalendarBackend(permission="denied"))
     reply = _answer()
-    assert "can't say when you last talked" in reply and "Mail (off)" in reply and "Calendar (permission missing)" in reply and "I checked" not in reply
+    assert "couldn't check your mail or calendar" in reply and "Mail (off)" in reply and "Calendar (permission missing)" in reply and "I checked" not in reply
+
+
+def test_a_source_that_could_not_be_searched_is_not_called_empty():
+    reply = _answer(card=ContactCard("9", "Maya"))
+    assert "found no past events with them" in reply and "no emails" not in reply and "Not checked: Mail (I'd need a full name" in reply
 
 
 def test_a_broken_source_does_not_hide_the_others(monkeypatch):
@@ -239,7 +244,7 @@ async def test_contacts_denied_is_said_and_full_name_still_works(tmp_path):
     set_contacts_backend_for_tests(FakeContactsBackend(permission="denied"))
     assert "Contacts" in await rc.handle_turn(_ctx("Who do I know in Seattle?", tmp_path))
     reply = await rc.handle_turn(_ctx("When did I last talk to Maya Fixture?", tmp_path))
-    assert "isn't in Contacts" not in reply and "couldn't check Contacts" in reply
+    assert "isn't in Contacts" not in reply and "couldn't check Contacts" in reply and "Not checked: Contacts" in reply
 
 
 @pytest.mark.asyncio
