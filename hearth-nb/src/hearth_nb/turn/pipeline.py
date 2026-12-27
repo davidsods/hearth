@@ -37,6 +37,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "bills_ledger_early",
         "upkeep_log_early",
         "receipt_vault_early",
+        "clipboard_early",
         "saved_articles_early",
         "meeting_notes_early",
         "quiet_hours",
@@ -156,6 +157,10 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         await bind_trace_hooks(ctx)
         if searched:
             ctx.tracing_hook.record_deterministic_tool("search_local_files", status="ok")
+
+        # First, because the request is about the copied text, whatever else it names: "save the receipt I just copied to Notes".
+        if (early := await _run_matched_handler(ctx, by_name["clipboard_early"])) is not None:
+            return early
 
         # Before the file, picture and page handlers: "save the receipt monitor.pdf" names a file but isn't for them.
         if (early := await _run_matched_handler(ctx, by_name["receipt_vault_early"])) is not None:
