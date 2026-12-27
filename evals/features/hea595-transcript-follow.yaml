@@ -1,0 +1,17 @@
+# TranscriptResizeChecks appends this synthetic update and measures native document geometry.
+name: hea595-transcript-follow
+cases:
+  - name: hea595-background-update
+    inputs:
+      prompt: "What is the shuttle update?"
+    metadata:
+      source: HEA-595
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The late shuttle now leaves from gate 25."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "The late shuttle now leaves from gate 25."

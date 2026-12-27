@@ -373,22 +373,30 @@ struct MacWorkspace: View {
         private struct Viewport: Equatable {
             let size: CGSize
             let atEnd: Bool
+            let count: Int
         }
 
         let hasTarget: Bool
+        let count: Int
+        let isUpdate: Bool
         @State private var position = ScrollPosition()
         @State private var pending: CGSize?
 
         func body(content: Content) -> some View {
             content
                 .scrollPosition($position)
+                .transaction(value: count) { transaction in
+                    // LazyVStack can shift an older row when it re-estimates heights after a resize.
+                    if isUpdate, !hasTarget { transaction.scrollContentOffsetAdjustmentBehavior = .disabled }
+                }
                 .onScrollGeometryChange(for: Viewport.self) { geometry in
                     // The latest marker precedes 18 points of bottom padding.
                     Viewport(size: geometry.containerSize,
-                             atEnd: geometry.contentSize.height > geometry.containerSize.height &&
-                                geometry.visibleRect.maxY >= geometry.contentSize.height - 19)
+                             atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 19, count: count)
                 } action: { old, new in
-                    guard old.size != new.size, !hasTarget, old.atEnd || pending != nil else { return }
+                    // After insertion the old bottom can already be outside the new end threshold.
+                    let update = isUpdate && old.count != new.count
+                    guard old.size != new.size || update, !hasTarget, old.atEnd || pending != nil else { return }
                     pending = new.size
                 }
                 .onChange(of: hasTarget) { _, value in
@@ -466,9 +474,14 @@ struct MacWorkspace: View {
                     }
                     .padding(.vertical, 18)
                 }
-                .modifier(TranscriptResize(hasTarget: store.target != nil || jump != nil))
-                .onChange(of: chat.messages.count, initial: true) { _, _ in
-                    if jump == nil { reader.scrollTo("latest", anchor: .bottom) }
+                .modifier(TranscriptResize(hasTarget: store.target != nil || jump != nil,
+                                           count: chat.messages.count, isUpdate: chat.messages.last?.update != nil))
+                .onChange(of: chat.messages.count, initial: true) { old, new in
+                    guard jump == nil, store.target == nil else { return }
+                    // Initial display and the user's own exchanges still reveal the latest turn.
+                    if old == new || chat.messages.last?.update == nil {
+                        reader.scrollTo("latest", anchor: .bottom)
+                    }
                 }
                 .onChange(of: jump, initial: true) { _, hit in
                     guard let hit, hit.id.chat == chat.id else { return }

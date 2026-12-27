@@ -55,6 +55,7 @@ struct TranscriptResizeChecks {
     static func verify() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let follow = CommandLine.arguments.last == "--follow"
         let wide = NSSize(width: 920, height: 640)
         let narrow = NSSize(width: 660, height: 420)
         var failures: [String] = []
@@ -74,10 +75,13 @@ struct TranscriptResizeChecks {
             }
             try FirstLocalChatHistory.write(history, to: support)
             let store = WorkspaceChats(support: support, reply: { messages in
+                precondition(!follow, "Reading an update must never send")
                 precondition(messages.last?.content == fixture.prompt)
                 return .init(role: "assistant", content: fixture.reply)
             }, guardRoot: URL(fileURLWithPath: CommandLine.arguments[2]),
-               python: URL(fileURLWithPath: CommandLine.arguments[3]), runtime: .init(enabled: { false }))
+               python: URL(fileURLWithPath: CommandLine.arguments[3]), runtime: .init(enabled: { false },
+                    running: { fatalError("Unexpected daemon") }, run: { _ in fatalError("Unexpected helper") },
+                    notify: { _, _ in .appActive }))
             store.load()
             let other = store.create()!
             let draft = "Keep my packing list"
@@ -100,6 +104,7 @@ struct TranscriptResizeChecks {
             guard let scroll = descendants(NSScrollView.self, in: view).first(where: {
                 $0.bounds.width > 300 && ($0.documentView?.bounds.height ?? 0) > 1000
             }), let doc = scroll.documentView else { fatalError("Missing transcript") }
+            var rowY: CGFloat?
             func measure(_ stage: String, _ size: NSSize, _ marker: String, bottom: Bool) async throws {
                 // Exercise a sequence of live resize steps as well as a single resize.
                 if place == "Coral Bay", view.bounds.size != size {
@@ -120,6 +125,12 @@ struct TranscriptResizeChecks {
                 let port = panel.convertToScreen(scroll.convert(scroll.bounds, to: nil))
                 let top = NSScreen.screens[0].frame.maxY - port.maxY
                 let relative = frames.map { $0.offsetBy(dx: -port.minX, dy: -top) }
+                if follow, stage == "reading" { rowY = relative.first?.minY }
+                if follow, stage == "after update" {
+                    if let rowY, let frame = relative.first, abs(frame.minY - rowY) <= 1 {
+                        print("Preserved row", rowY, frame.minY)
+                    } else { failures.append("Moved reading row") }
+                }
                 let found = relative.contains { frame in
                     bottom ? frame.maxY <= port.height + 1 && frame.maxY > 0
                            : frame.minY < port.height && frame.maxY > 0
@@ -131,6 +142,46 @@ struct TranscriptResizeChecks {
                 guard let editor else { fatalError("Missing composer") }
                 let field = panel.convertToScreen(editor.convert(editor.bounds, to: nil))
                 precondition(field.maxY <= port.minY + 1 && !field.isEmpty, "Composer \(field) and transcript \(port)")
+            }
+            if follow {
+                let size = place == "Pine Ridge" ? wide : narrow
+                store.setDraft("Unsent itinerary", in: support)
+                panel.setContentSize(size)
+                let data = support.appendingPathComponent("data")
+                try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+                func append(_ id: String) async throws {
+                    let update = ["chat": "first", "id": id, "text": fixture.reply + " " + id]
+                    let json = try JSONSerialization.data(withJSONObject: ["checks": [], "updates": [update]])
+                    try json.write(to: data.appendingPathComponent("mac-checks.json"))
+                    await store.refreshChecks()
+                    try await settle()
+                    precondition(store.chats.first?.messages.last?.update == id)
+                }
+                try await settle()
+                store.open(chat: "first", update: "message-23")
+                try await settle()
+                // Move the clip view off the programmatic center to exercise an actual reading offset.
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: scroll.documentVisibleRect.minY + 31))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                try await measure("reading", size, "Day 12 at", bottom: false)
+                let before = scroll.documentVisibleRect.minY
+                try await append("first-update")
+                let after = scroll.documentVisibleRect.minY
+                print("Reading position", size.width, before, after)
+                if abs(after - before) > 1 { failures.append("reading offset \(size.width)") }
+                try await measure("after update", size, "Day 12 at", bottom: false)
+
+                doc.scrollToVisible(NSRect(x: 0, y: doc.bounds.maxY - 1, width: 1, height: 1))
+                try await measure("following", size, "first-update", bottom: true)
+                try await append("second-update")
+                try await measure("followed", size, "second-update", bottom: true)
+                // An explicit older target must win even as another update arrives.
+                store.open(chat: "first", update: "message-11")
+                try await append("third-update")
+                try await measure("explicit target", size, "Day 6 at", bottom: false)
+                precondition(store.chats.first?.draft == "Unsent itinerary" && store.chats.last?.draft == draft)
+                precondition(store.chats.first?.messages.count == 51 && store.target == nil)
+                continue
             }
             for appended in [false, true] {
                 if appended {
