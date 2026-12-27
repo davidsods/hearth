@@ -199,3 +199,30 @@ def test_asking_for_a_click_gets_the_fixed_answer(text):
     nl._LISTS[nl._key(ctx)] = (nl.time.monotonic(), tuple(nl.group([_message("Sample Outfitters <b@o.example>")])))
     reply = _run(ctx)
     assert reply.startswith("I haven't unsubscribed you from anything.") and "Sample Outfitters: open “News”" in reply
+
+
+FACTS = "Placeholder Coffee\nSubject: Your May beans\nWe roasted beans from two farms in Huila. Your next box ships on May 9."
+
+
+@pytest.mark.parametrize(("raw", "shown"), [
+    ("Here is a summary of the Placeholder Coffee email, based only on the content provided:\n\n- Beans from **Huila**.\n- The next box ships on May 9.",
+     "Beans from Huila. The next box ships on May 9."),
+    ("Here is a summary of the Placeholder Coffee email, based only on the content provided:", None),
+    ("The provided text contains only one fragment, so there is nothing more.", None),
+    ("Placeholder Coffee sent an email with no clear details about offers.", None),
+    ("Placeholders Coffee roasted beans from Huila.", None),  # not the sender's name
+    ("The next box ships on May 9. " + "More beans are on the way and they are very good " * 7, "The next box ships on May 9."),
+    ("More beans are on the way and they are very good " * 7, None),
+])
+def test_a_summary_is_tidied_or_dropped(raw, shown):
+    tidy = nl._tidy(raw)
+    assert (tidy if nl._supported(tidy, FACTS) else None) == shown
+
+
+def test_an_email_that_says_nothing_is_not_sent_to_the_model(monkeypatch):
+    async def fail(*_args, **_kwargs):
+        raise AssertionError("no model call expected")
+
+    monkeypatch.setattr(nl.research_ollama, "ollama_json_chat", fail)
+    sender = nl.group([_message("Boutique <a@b.example>", "Hello", text="View this email in your browser\nSHOP NOW")])[0]
+    assert asyncio.run(nl._describe(SimpleNamespace(ollama_model="fixture"), sender, nl.time.monotonic() + 60)) == "Subjects: “Hello”"

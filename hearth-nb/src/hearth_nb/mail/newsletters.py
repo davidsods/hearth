@@ -234,13 +234,33 @@ def _material(sender: Sender) -> str:
     return "\n\n".join(parts)
 
 
+_NOTHING = re.compile(r"\b(?:view|read|open|see)\b.{0,40}\b(?:browser|online)\b\S*|\bshop now\b", re.IGNORECASE)
+_LEAD_IN = re.compile(r"^(?:sure[,!.]? )?(?:here(?:'s| is| are)|below is|summary)\b[^.!?]{0,160}:\s*", re.IGNORECASE)
+# A summary that talks about the job instead of the news.
+_ABOUT_THE_TASK = re.compile(
+    r"\buntrusted\b|\b(?:content|text|emails?) (?:you |that was |was )?provided\b|\bprovided (?:content|text|emails?)\b|\binstructions?\b"
+    r"|\bno (?:\w+ ){0,2}(?:details?|information|news|content|offers?)\b|\bsummar(?:y|ize)\b", re.IGNORECASE)
+
+
+def _tidy(raw: str) -> str:
+    """The summary on one line, without markdown or a lead-in, cut at the end of a sentence."""
+    text = _LEAD_IN.sub("", " ".join(re.sub(r"[*#`]+|^\s*[-•]\s+", "", raw.replace("’", "'"), flags=re.MULTILINE).split()))
+    while len(text) > 320:
+        cut = max(text.rfind(mark, 0, len(text) - 1) for mark in (". ", "! ", "? "))
+        if cut < 0:
+            return ""
+        text = text[:cut + 1]
+    return _clean(text, 320)
+
+
 def _supported(summary: str, material: str) -> bool:
     """Every number and every name in the summary must be in the emails, and it must not carry a link or an address."""
-    if not 15 <= len(summary) <= 320 or re.search(r"://|www\.|@", summary):
+    if len(summary) < 15 or summary.endswith((":", "…")) or re.search(r"://|www\.|@", summary) or _ABOUT_THE_TASK.search(summary):
         return False
     known = material.casefold()
     numbers = re.findall(r"\d+(?:[.,:]\d+)*", summary)
-    names = re.findall(r"(?<![.!?] )(?<!^)\b[A-Z][\w'’-]+", summary)
+    # The first word of a sentence counts as a name only when another capitalized word follows it.
+    names = re.findall(r"(?<![.!?] )(?<!^)\b[A-Z][\w'’-]+|(?:^|(?<=[.!?] ))[A-Z][\w'’-]+(?= [A-Z])", summary)
     return all(re.search(rf"(?<![\d.,]){re.escape(one)}(?!\d)", known) for one in numbers) and all(one.casefold().removesuffix("'s") in known for one in names)
 
 
@@ -252,13 +272,14 @@ def _subjects(sender: Sender) -> str:
 async def _describe(settings, sender: Sender, deadline: float) -> str:
     left = deadline - time.monotonic()
     material = _material(sender)
-    if left < 3 or "cloud" in settings.ollama_model.casefold():
+    said = _NOTHING.sub("", " ".join(line for line in material.splitlines() if not line.startswith("Subject: ")))
+    if left < 3 or len(said.split()) < 5 or "cloud" in settings.ollama_model.casefold():
         return _subjects(sender)
     found = await research_ollama.ollama_json_chat(
         settings, system=_SYSTEM, user=f"Emails from {sender.name}:\n\n{material}", schema=_Digest.model_json_schema(), model_cls=_Digest,
         timeout_seconds=min(left, 40.0), temperature=0,
     )
-    summary = _clean(found.summary, 320) if found else ""
+    summary = _tidy(found.summary) if found else ""
     return summary if _supported(summary, f"{sender.name}\n{material}") else _subjects(sender)
 
 
