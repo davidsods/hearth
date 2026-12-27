@@ -85,6 +85,8 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             register_pdf_executor(gate, settings.data_dir)
             from hearth_nb.image_toolkit import register_image_executor
             register_image_executor(gate, settings.data_dir)
+            from hearth_nb.data_export import register_export_all_executor
+            register_export_all_executor(gate, Path(settings.data_dir))
             from hearth_nb.meeting_notes import register_follow_up_executor
             register_follow_up_executor(gate)
             from hearth_nb.saved_articles import register_delete_executor

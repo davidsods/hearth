@@ -30,6 +30,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_CONNECTION_SCOPES` | off | HEA-508 |  |
 | `HEARTH_NB_CONTACTS_ENABLED` | off | HEA-92 |  |
 | `HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED` | off | HEA-444 |  |
+| `HEARTH_NB_DATA_EXPORT_ENABLED` | off | HEA-543 |  |
 | `HEARTH_NB_DAY_ONE_IDEAS_ENABLED` | off | HEA-500 |  |
 | `HEARTH_NB_DECISION_MATRIX_ENABLED` | off | HEA-547 |  |
 | `HEARTH_NB_DENIED_REPLY_ENABLED` | off | HEA-162 |  |

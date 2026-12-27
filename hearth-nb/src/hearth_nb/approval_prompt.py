@@ -6,7 +6,7 @@ import json
 from typing import TYPE_CHECKING, Any, Sequence
 
 from hearth_nb.approvals_store import (
-    APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, IMAGE_TOOLKIT_ACTION, MEETING_FOLLOW_UP_ACTION, PDF_TOOLKIT_ACTION, PHOTO_LIST_ADD_ACTION,
+    APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, DATA_EXPORT_ACTION, IMAGE_TOOLKIT_ACTION, MEETING_FOLLOW_UP_ACTION, PDF_TOOLKIT_ACTION, PHOTO_LIST_ADD_ACTION,
     SAVED_ARTICLE_DELETE_ACTION, SHEET_EXPORT_ACTION,
 )
 from hearth_nb.approvals_store import DECISION_MATRIX_SAVE_ACTION
@@ -97,6 +97,10 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
         return export_summary(kwargs)
     if tool_name == PDF_TOOLKIT_ACTION:
         from hearth_nb.pdf_toolkit import approval_summary
+
+        return approval_summary(kwargs)
+    if tool_name == DATA_EXPORT_ACTION:
+        from hearth_nb.data_export import approval_summary
 
         return approval_summary(kwargs)
     if tool_name == IMAGE_TOOLKIT_ACTION:

@@ -33,6 +33,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "sheet_analysis_early",
         "pdf_toolkit_early",
         "image_toolkit_early",
+        "data_export_early",
         "saved_articles_early",
         "meeting_notes_early",
         "quiet_hours",
@@ -173,6 +174,9 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
             return early
 
         if (early := await _run_matched_handler(ctx, by_name["image_toolkit_early"])) is not None:
+            return early
+
+        if (early := await _run_matched_handler(ctx, by_name["data_export_early"])) is not None:
             return early
 
         if (early := await _run_matched_handler(ctx, by_name["quiet_hours"])) is not None:
