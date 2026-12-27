@@ -24,7 +24,7 @@ from hearth_nb import research_ollama
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.scheduled_tasks.schedule import _clock, slot_time
 from hearth_nb.scheduled_tasks.store import ScheduledJob
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
 logger = logging.getLogger(__name__)
@@ -360,7 +360,7 @@ SOURCES: tuple[Any, ...] = (_Scheduled(), _Trigger(), _Watch(), _Briefing(), _Ta
 
 def list_items(owner: Owner) -> list[Item]:
     now = clock()
-    return [replace(item, what=redact_secrets(" ".join(item.what.split()))) for source in SOURCES for item in source.items(owner, now)]
+    return [replace(item, what=redact_reply(" ".join(item.what.split()))) for source in SOURCES for item in source.items(owner, now)]
 
 
 def _source(item: Item) -> Any:

@@ -23,7 +23,7 @@ from hearth_nb.mail.runtime import OsascriptMailBackend, _backend as _mail_backe
 from hearth_nb.memory_review import _REVIEW as _MEMORY_REVIEW
 from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.notebook.store import _search_summary_hits, _tokens, search_notes
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.store.db import resolve_hearth_db_path
 from hearth_nb.store.session_store import HearthThreadSessionStore
 from hearth_nb.thread_history import thread_history_enabled
@@ -290,7 +290,7 @@ def _mail(*, limit: int = 100, since_hours: int = 0) -> SourceResult:
 
 
 def _clean(text: str) -> str:
-    return redact_secrets(sanitize_document_text(text))
+    return redact_reply(sanitize_document_text(text))
 
 
 def _has_instruction_clause(text: str) -> bool:

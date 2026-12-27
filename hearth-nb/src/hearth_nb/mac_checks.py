@@ -26,7 +26,7 @@ from hearth_nb import calendar_read, connection_scopes, research_ollama
 from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.scheduled_tasks.schedule import _clock
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.store.db import get_hearth_db
 
 logger = logging.getLogger(__name__)
@@ -289,14 +289,14 @@ def _look(check: Check, now: datetime) -> tuple[str, str, str]:
     result = calendar_read.list_events_for_query(
         calendar_read.CalendarQuery(start, end, "tomorrow", False), require_complete=True, include_google=False)
     if result.permission != "granted":
-        return "", f"I couldn't check your calendar: {redact_secrets(result.detail or 'Calendar is unavailable.')} I'll keep trying.", result.permission
+        return "", f"I couldn't check your calendar: {redact_reply(result.detail or 'Calendar is unavailable.')} I'll keep trying.", result.permission
     # An all-day event, free time or something already running at midnight is not a first meeting.
     meetings = [e for e in result.events if not e.all_day and e.busy and e.start_local >= start]
     first = min(meetings, key=lambda e: e.start_local, default=None)
     if first is None or first.start_local >= _slot(day, check.before, now.tzinfo):
         return "", "", "read"
     title = " ".join((calendar_read._sanitize_calendar_field(first.title) or "").split())
-    named = f", “{redact_secrets(title)[:120]}”," if title and "HEARTH_UNTRUSTED" not in title else ""
+    named = f", “{redact_reply(title)[:120]}”," if title and "HEARTH_UNTRUSTED" not in title else ""
     return f"Heads up: your first meeting tomorrow{named} starts at {_spoken(f'{first.start_local:%H:%M}')}.", "", "read"
 
 

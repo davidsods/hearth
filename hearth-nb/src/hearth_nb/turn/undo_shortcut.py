@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.reminders.runtime import set_reminder_turn_context
 def complete_undo_immediate_reply(
     user_text: str,
@@ -28,7 +28,7 @@ def complete_undo_immediate_reply(
         return None
     # Deterministic journal text: skip claim verification (it has no tool results
     # and would rewrite "Undid: removed saved preference ..." to "nothing changed").
-    finalized = redact_secrets(sanitize_assistant_reply(undo_reply))
+    finalized = redact_reply(sanitize_assistant_reply(undo_reply))
     set_reminder_turn_context(None)
     if history is not None:
         from hearth_nb.app import _remember_turn

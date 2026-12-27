@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from hearth_nb.routine_manager import Owner, handle_manager_turn, manager_turn_should_run
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.send_turn import in_media_caption_turn
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
@@ -27,4 +27,4 @@ class RoutineManagerHandler:
         )
         if reply is None:
             return None
-        return HandlerResult(reply=redact_secrets(reply), reset_fetch=True, reset_briefing=True, tools_invoked=["routine_manager"])
+        return HandlerResult(reply=redact_reply(reply), reset_fetch=True, reset_briefing=True, tools_invoked=["routine_manager"])

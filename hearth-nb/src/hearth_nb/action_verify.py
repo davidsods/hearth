@@ -751,7 +751,7 @@ def _without_pending_prompts(reply: str, records: Sequence[ToolResultRecord]) ->
     """
     from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS, PERSISTED_ONLY_APPROVAL_TOOLS
     from hearth_nb.reply_sanitize import fold_typographic_apostrophes as fold
-    from hearth_nb.secret_redaction import redact_secrets
+    from hearth_nb.secret_redaction import redact_reply
     from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
 
     gated = TOOL_IMPACT_BY_NAME.keys() | BROWSER_APPROVAL_TOOLS | PERSISTED_ONLY_APPROVAL_TOOLS
@@ -763,8 +763,8 @@ def _without_pending_prompts(reply: str, records: Sequence[ToolResultRecord]) ->
             continue
         match = _APPROVAL_USER_PROMPT.match((rec.content or "").strip())
         prompt = match.group(1).strip() if match else ""
-        variants = {prompt, redact_secrets(prompt), fold(prompt)}
-        variants |= {redact_secrets(fold(prompt)), fold(redact_secrets(prompt))}
+        variants = {prompt, redact_reply(prompt), fold(prompt)}
+        variants |= {redact_reply(fold(prompt)), fold(redact_reply(prompt))}
         for variant in sorted(variants - {""}, key=len, reverse=True):
             text = text.replace(variant, "\n[approval prompt]\n")
     return text

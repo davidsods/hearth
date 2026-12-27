@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.mail.flags import nb_mail_draft_enabled
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.send_turn import in_media_caption_turn
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
@@ -42,7 +42,7 @@ class MailDraftHandler:
         )
         if waiting is not None:
             return HandlerResult(
-                reply=redact_secrets(waiting),
+                reply=redact_reply(waiting),
                 reset_fetch=True,
                 reset_briefing=True,
                 record_why=False,
@@ -61,7 +61,7 @@ class MailDraftHandler:
         )
         if draft_reply is None:
             return None
-        draft_reply = redact_secrets(draft_reply)
+        draft_reply = redact_reply(draft_reply)
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool(DRAFT_TOOL_NAME)
         return HandlerResult(

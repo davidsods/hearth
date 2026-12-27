@@ -20,7 +20,7 @@ from nanobot.cron.types import CronJob, CronPayload, CronSchedule
 from telegram.error import BadRequest, NetworkError
 
 from hearth_nb.goals import _transaction
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.store.db import get_hearth_db
 from hearth_nb.thread_history import ThreadHistory
 
@@ -169,7 +169,7 @@ def _store(data_dir: Path) -> Iterator[sqlite3.Connection]:
 
 
 def _title(text: str) -> str:
-    return " ".join(redact_secrets(text).split()).rstrip(".!?")[:180].strip()
+    return " ".join(redact_reply(text).split()).rstrip(".!?")[:180].strip()
 
 
 def _label(row: sqlite3.Row) -> str:
@@ -230,7 +230,7 @@ def _record_response(ctx: TurnContext, quote: re.Match[str]) -> str:
             return "I already recorded that response."
         conn.execute(
             "INSERT INTO follow_through_responses(item_id, response, recorded_at) VALUES (?, ?, ?)",
-            (row["id"], redact_secrets(ctx.user_text.strip()), int(time.time() * 1000)),
+            (row["id"], redact_reply(ctx.user_text.strip()), int(time.time() * 1000)),
         )
     return f"Recorded your response. Still open: {_label(row)}."
 

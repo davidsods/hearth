@@ -12,7 +12,7 @@ from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import flag_env_value
 from hearth_nb.provider_request_log import suppress_provider_request_dump
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 
 if TYPE_CHECKING:
     from nanobot.providers.base import LLMProvider
@@ -78,7 +78,7 @@ def _noun_forms(noun: str) -> str:
 
 
 def _safe_preference_text(text: str) -> str:
-    return redact_secrets(sanitize_assistant_reply(sanitize_document_text(text))).strip()
+    return redact_reply(sanitize_assistant_reply(sanitize_document_text(text))).strip()
 
 
 def _semantic_reference_spans(title: str) -> dict[str, tuple[int, int]]:
@@ -101,7 +101,7 @@ async def resolve_reminder_title(
     title: str, preferences: list[PreferenceFact], *, fallback_title: str, provider: LLMProvider | None
 ) -> str | None:
     """Resolve saved choices, leaving other references to the regular chat path."""
-    fallback_title = redact_secrets(fallback_title)
+    fallback_title = redact_reply(fallback_title)
     if not preferences:
         return fallback_title
     literal = _resolve_literal_title(title, preferences, fallback_title)
@@ -218,4 +218,4 @@ def _apply_replacements(
             return fallback_title
         title = title[:start] + value + title[end:]
         unresolved = unresolved[:start] + " " + unresolved[end:]
-    return None if _REFERENCE.search(unresolved) else redact_secrets(title)
+    return None if _REFERENCE.search(unresolved) else redact_reply(title)

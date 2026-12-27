@@ -19,7 +19,7 @@ from hearth_nb.google.calendar_sanitize import scrub_forged_calendar_markers
 from hearth_nb.mail.flags import nb_mail_read_enabled
 from hearth_nb.reminders.runtime import SQLiteReminderStore, nb_reminders_enabled
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.store.db import get_hearth_db
 
 _LOG = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ _T = TypeVar("_T")
 
 
 def _label(text: str, fallback: str = "") -> str:
-    clean_line = " ".join(redact_secrets(sanitize_assistant_reply(sanitize_document_text(text))).split())
+    clean_line = " ".join(redact_reply(sanitize_assistant_reply(sanitize_document_text(text))).split())
     return (clean_line if len(clean_line) <= 96 else clean_line[:95] + "…") or fallback
 
 

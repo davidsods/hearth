@@ -605,6 +605,13 @@ def user_message_implies_web_research(text: str) -> bool:
     )
 
 
+_CONTACT_DETAIL_NOUN = re.compile(
+    r"\be-?mail address(?:es)?\b"
+    r"|\bphone(?: numbers?)?(?: and| or|,|/) ?(?:an? |the |their |its )?e-?mail\b"
+    r"|\be-?mail(?: and| or|,|/) ?(?:a |the |their |its )?phone(?: numbers?)?\b"
+)
+
+
 def user_message_requests_stub_capability(text: str) -> bool:
     """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
     from hearth_nb.calendar_read import nb_calendar_read_enabled, user_message_requests_calendar_read
@@ -635,7 +642,8 @@ def user_message_requests_stub_capability(text: str) -> bool:
 
     if user_message_requests_preference_recall(text):
         return False
-    lowered = text.lower()
+    # "The shop's phone number and email address" asks for a fact, not for Mail (HEA-575).
+    lowered = _CONTACT_DETAIL_NOUN.sub("contact detail", text.lower())
     from hearth_nb.send.routing import user_message_is_nb_outbound_send_request
 
     outbound_send = user_message_is_nb_outbound_send_request(text)

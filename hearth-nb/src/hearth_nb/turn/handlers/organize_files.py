@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -26,7 +26,7 @@ class OrganizeFilesHandler:
         reply = handle_organize_turn(ctx.user_text, chat_id=ctx.chat_id)
         if reply is None:
             return None
-        reply = redact_secrets(reply)
+        reply = redact_reply(reply)
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool(ORGANIZE_TOOL_NAME, result=reply)
         return HandlerResult(

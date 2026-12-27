@@ -22,7 +22,7 @@ from hearth_nb import nudge_sources, opportunities, research_ollama
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import default_user_timezone, get_reminder_service, nb_reminders_enabled, resolve_due_time
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.store.db import get_hearth_db
 
 logger = logging.getLogger(__name__)
@@ -183,7 +183,7 @@ def _offer(item: dict, now: datetime) -> str:
 
 
 def message(items: list[dict], now: datetime) -> str:
-    lines = [redact_secrets(f"{_line(item, now)} {_offer(item, now)}".strip()) for item in items]
+    lines = [redact_reply(f"{_line(item, now)} {_offer(item, now)}".strip()) for item in items]
     if len(lines) == 1:
         return lines[0]
     return "\n".join(["A few things coming up:", *(f"{n}. {line}" for n, line in enumerate(lines, 1)), 'Say "yes to 1" or "ignore 2", for example.'])

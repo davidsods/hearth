@@ -48,6 +48,15 @@ _PHONE = re.compile(
     r"\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b"
 )
 
+# Replies to the owner: "password: open Settings" is prose, "token=abc" is machine syntax.
+_LABELLED_VALUE = re.compile(
+    r"(?i)(token|secret|password|(api[ _-]?key))([\"'`*_]*\s*[:=][\"'`*_]*\s*[\"'`*_]*)(\S+)"
+)
+_KEY_PREFIX = re.compile(r"(?<![A-Za-z])(?:(?:sk|pk|rk)[-_]|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|AKIA|AIza|eyJ)")
+_UUID = re.compile(r"(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+_LONG_RUN = re.compile(r"[A-Za-z0-9]{16,}")
+_BEARER_VALUE = re.compile(r"(Bearer)\s+(\S+)", re.IGNORECASE)
+
 _MIN_EXACT_SECRET_LEN = 6
 _EXACT_SECRETS: set[str] = set()
 _EXACT_LOCK = threading.Lock()
@@ -89,14 +98,43 @@ def _apply_exact_secrets(text: str) -> str:
     return redacted
 
 
-def redact_credentials(text: str) -> str:
-    """Redact credentials while preserving contact details in local drafts."""
+def _looks_like_credential(value: str) -> bool:
+    """True for key-shaped values; false for words, short codes and dashed labels such as HX-1."""
+    return bool(
+        _KEY_PREFIX.search(value)
+        or _UUID.search(value)
+        or any(re.search(r"\d", run) and re.search(r"[A-Za-z]", run) for run in _LONG_RUN.findall(value))
+    )
+
+
+def _mask_labelled_value(match: re.Match[str]) -> str:
+    label, api_key, separator, value = match.groups()
+    if (
+        "=" in separator
+        or _looks_like_credential(value)
+        or (api_key and len(value) >= 8 and re.search(r"\d", value))
+    ):
+        return f"{label}=<REDACTED>"
+    return match[0]
+
+
+def _mask_bearer_value(match: re.Match[str]) -> str:
+    value = match[2].rstrip(".,;:!?)\"'")
+    if len(value) >= 16 or (len(value) >= 8 and re.search(r"[\d_.-]", value)):
+        return "Bearer <REDACTED>"
+    return match[0]
+
+
+def _redact_known_credentials(text: str) -> str:
+    """Values that are credentials by shape or registration, whatever the words around them."""
     redacted = _apply_exact_secrets(text)
     redacted = _TELEGRAM_BOT_URL.sub(r"\1bot\2:[REDACTED]", redacted)
     redacted = _TELEGRAM_BOT_PATH.sub(r"/bot\1:[REDACTED]", redacted)
-    redacted = _BOTFATHER_TOKEN.sub(r"\1:[REDACTED]", redacted)
-    redacted = _BEARER.sub("Bearer <REDACTED>", redacted)
-    redacted = _GOOGLE_ACCESS_TOKEN.sub("<REDACTED>", redacted)
+    return _BOTFATHER_TOKEN.sub(r"\1:[REDACTED]", redacted)
+
+
+def _redact_oauth_and_env(text: str) -> str:
+    redacted = _GOOGLE_ACCESS_TOKEN.sub("<REDACTED>", text)
     redacted = _GOOGLE_REFRESH_TOKEN.sub("<REDACTED>", redacted)
     redacted = _GOOGLE_CLIENT_SECRET.sub("<REDACTED>", redacted)
     redacted = _OAUTH_CODE_QUERY.sub(r"\1<REDACTED>", redacted)
@@ -106,8 +144,25 @@ def redact_credentials(text: str) -> str:
     redacted = _JSON_OAUTH_DOUBLE.sub(r"\1<REDACTED>\2", redacted)
     redacted = _JSON_OAUTH_SINGLE.sub(r"\1<REDACTED>\2", redacted)
     redacted = _ACCESS_TOKEN_QUERY.sub(r"\1<REDACTED>", redacted)
-    redacted = _ENV_ASSIGNMENT.sub(r"\1=<REDACTED>", redacted)
-    redacted = _GENERIC_SECRET.sub(r"\1=<REDACTED>", redacted)
+    return _ENV_ASSIGNMENT.sub(r"\1=<REDACTED>", redacted)
+
+
+def redact_credentials(text: str) -> str:
+    """Redact credentials while preserving contact details in local drafts."""
+    redacted = _BEARER.sub("Bearer <REDACTED>", _redact_known_credentials(text))
+    redacted = _GENERIC_SECRET.sub(r"\1=<REDACTED>", _redact_oauth_and_env(redacted))
+    redacted = _TAVILY_KEY.sub("<REDACTED>", redacted)
+    return _apply_exact_secrets(redacted)
+
+
+def redact_reply(text: str) -> str:
+    """Redact credentials from text shown to the owner, and keep the answer they asked for.
+
+    Contact details and prose such as "Verification token: HX-1" stay. Never use this for
+    logs or traces: those go through :func:`redact_secrets`.
+    """
+    redacted = _BEARER_VALUE.sub(_mask_bearer_value, _redact_known_credentials(text))
+    redacted = _LABELLED_VALUE.sub(_mask_labelled_value, _redact_oauth_and_env(redacted))
     redacted = _TAVILY_KEY.sub("<REDACTED>", redacted)
     return _apply_exact_secrets(redacted)
 

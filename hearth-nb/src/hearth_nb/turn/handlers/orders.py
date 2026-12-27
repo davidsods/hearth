@@ -45,5 +45,5 @@ class OrdersHandler:
             for tool in tools:
                 ctx.tracing_hook.record_deterministic_tool(tool)
         return HandlerResult(
-            reply=secret_redaction.redact_secrets(reply), reset_fetch=True, reset_briefing=True, carry_untrusted=True,
+            reply=secret_redaction.redact_reply(reply), reset_fetch=True, reset_briefing=True, carry_untrusted=True,
         )
