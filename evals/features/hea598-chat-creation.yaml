@@ -1,0 +1,17 @@
+# ChatCreationChecks uses this recorded exchange to seed a pre-existing chat.
+name: hea598-chat-creation
+cases:
+  - name: hea598-retain-chat-on-retry
+    inputs:
+      prompt: What is a perennial?
+    metadata:
+      source: HEA-598
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: A plant that lives for more than two years.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: A plant that lives for more than two years.

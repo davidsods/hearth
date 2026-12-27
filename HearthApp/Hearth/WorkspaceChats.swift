@@ -37,7 +37,12 @@ final class WorkspaceChats {
     private let runtime: MacChecks.Runtime
     private var loaded = false
     private(set) var chats: [Chat] = []
-    private(set) var error: String?
+    private var listError: String?
+    private var creationError: String?
+    var error: String? {
+        if let creationError, let listError { return "\(creationError)\n\(listError)" }
+        return creationError ?? listError
+    }
     private(set) var checks: [String: MacChecks.Check] = [:]
     private(set) var checksRunning = true
     private(set) var target: Target?
@@ -77,7 +82,7 @@ final class WorkspaceChats {
         } catch CocoaError.fileReadNoSuchFile {
             return
         } catch {
-            self.error = "Hearth couldn’t open the chat list."
+            listError = "Hearth couldn’t open the chat list."
         }
     }
 
@@ -87,9 +92,10 @@ final class WorkspaceChats {
         do {
             try FirstLocalChatHistory.write([], to: id)
             chats.append(Chat(id: id))
+            creationError = nil
             return id
         } catch {
-            self.error = "Hearth couldn’t create a chat."
+            creationError = "Hearth couldn’t create a chat."
             return nil
         }
     }
