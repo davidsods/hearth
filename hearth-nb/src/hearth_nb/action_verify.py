@@ -1529,6 +1529,29 @@ def _title_with_no_links_answer(
     return f"{result} {_NO_LINKS_REPLY}"
 
 
+_FOLLOW_WORDS = frozenset("click clicked clicking follow followed following".split())
+# A link mention past one of these is a new claim or request, not the object of "follow".
+_FOLLOW_STOP_WORDS = frozenset(
+    "and are contains has have is list listed lists or report show shows tell that then was were what "
+    "which with".split()
+)
+
+
+def _mentions_links_beyond_following(words: Sequence[str]) -> bool:
+    """True when casefolded words mention links other than to say they are followed."""
+    for i, word in enumerate(words):
+        if word not in {"link", "links"}:
+            continue
+        for prior in reversed(words[max(0, i - 4) : i]):
+            if prior in _FOLLOW_WORDS:
+                break
+            if prior in _FOLLOW_STOP_WORDS:
+                return True
+        else:
+            return True
+    return False
+
+
 def _leaf_page_answer_grounded(
     user_text: str,
     text: str,
@@ -1547,19 +1570,13 @@ def _leaf_page_answer_grounded(
         return False
     # Also asked for the links ("report the final heading and the links"): keep the no-links answer.
     # "Follow the links" only narrates navigation.
-    if any(
-        word in {"link", "links"} and not {"follow", "followed"} & set(asked_words[max(0, i - 2) : i])
-        for i, word in enumerate(asked_words)
-    ):
+    if _mentions_links_beyond_following(asked_words):
         return False
     reply_words = [word.casefold() for word in _words(text)]
     if not reply_words or _reply_url_spans(text) or _claims_no_links(text):
         return False
     # "I followed the links" narrates navigation; any other mention of links is a link claim.
-    if any(
-        word in {"link", "links"} and not {"follow", "followed"} & set(reply_words[max(0, i - 2) : i])
-        for i, word in enumerate(reply_words)
-    ):
+    if _mentions_links_beyond_following(reply_words):
         return False
     page_words = {word.casefold() for word in _current_page_words(tool_results, page_observations)}
     if not page_words or not any(word in page_words for word in reply_words):
@@ -1578,6 +1595,78 @@ def _leaf_page_answer_grounded(
     return all(
         word in page_words or word in lead or (i < heading_at and word in narration)
         for i, word in enumerate(reply_words)
+    )
+
+
+def _reached_by_listed_link(
+    tool_results: Sequence[ToolResultRecord], page_observations: Sequence[PageObservation]
+) -> bool:
+    """The page left open was a link row in a listing shown earlier in this turn."""
+    page = _current_page_url(page_observations)
+    opened = [obs for obs in page_observations if obs.tool == "browser_open"]
+    if page is None or not opened or opened[-1].final_url != page:
+        return False
+    last_open = max(
+        (i for i, rec in enumerate(tool_results) if rec.name == "browser_open"), default=0
+    )
+    for rec in tool_results[:last_open]:
+        if rec.name not in _LINK_TOOLS or rec.status != "ok":
+            continue
+        block = _listed_link_block(rec.content or "")
+        for line in block[1].splitlines() if block is not None else ():
+            row = _listed_link_row(line)
+            if row is not None and row[1] == opened[-1].requested_url:
+                return True
+    return False
+
+
+def _followed_link_answer_grounded(
+    user_text: str,
+    text: str,
+    tool_results: Sequence[ToolResultRecord],
+    page_observations: Sequence[PageObservation],
+) -> bool:
+    """HEA-525: an answer from a page reached by a followed link survives its empty link listing.
+
+    The turn itself shows that links were found and followed, so how the reply narrates the
+    route is free. What it reports is not: a heading must come from the page left open, any
+    other answer must use that page's words and only numbers shown this turn, and a claim about
+    links or a URL that was not opened is still corrected.
+    """
+    reply_words = [word.casefold() for word in _words(text)]
+    asked_words = [word.casefold() for word in _words(user_text or "")]
+    if (
+        not _reached_by_listed_link(tool_results, page_observations)
+        or _mentions_links_beyond_following(asked_words)
+        or _mentions_links_beyond_following(reply_words)
+        or _claims_no_links(text)
+    ):
+        return False
+    opened = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
+    if any(_reply_url(text[a:b], text) not in opened for a, b in _reply_url_spans(text)):
+        return False
+    page_words = {w.casefold() for w in _current_page_words(tool_results, page_observations)}
+    content_words = page_words - _TITLE_LEAD_WORDS
+    heading_at = max(
+        (i for i, word in enumerate(reply_words) if word in {"heading", "headings"}), default=-1
+    )
+    if heading_at >= 0:
+        claim = reply_words[heading_at + 1 :]
+        verb = next((i for i, word in enumerate(claim) if word in {"is", "was"}), -1)
+        claim = claim[verb + 1 :]
+        return bool(content_words & set(claim)) and set(claim) <= page_words | _TITLE_LEAD_WORDS
+    if {"heading", "headings"} & set(asked_words):
+        return False  # a bare heading answer is judged by _leaf_page_answer_grounded
+    shown = {
+        word.casefold()
+        for rec in tool_results
+        if rec.name in _PAGE_TEXT_TOOLS and rec.status == "ok"
+        and (block := _record_page_block(rec)) is not None
+        for word in _words(block[1])
+    }
+    shown.update(word.casefold() for url in opened if url for word in _words(url))
+    return bool(content_words & set(reply_words)) and all(
+        word in shown for word in reply_words if any(ch.isdigit() for ch in word)
     )
 
 
@@ -1805,7 +1894,10 @@ def verify_claimed_actions(
             )
         if not (
             message == _NO_LINKS_REPLY
-            and _leaf_page_answer_grounded(user_text, text, tool_results, page_observations)
+            and (
+                _leaf_page_answer_grounded(user_text, text, tool_results, page_observations)
+                or _followed_link_answer_grounded(user_text, text, tool_results, page_observations)
+            )
         ):
             corrections.append(("lookup", message, "browser_zero_links"))
     else:
