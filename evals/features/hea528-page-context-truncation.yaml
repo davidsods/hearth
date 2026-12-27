@@ -160,7 +160,37 @@ cases:
     inputs:
       prompt: Summarize https://hearth-eval-hea528.example/report
       web_fixture_url: hearth-eval-hea528.example
-      web_fixture_html: *long_report
+      # Own ~3,158-char fixture so the disabled case fits the 3072-token hermetic window.
+      web_fixture_html: >-
+        LONGPAGESTART marks the beginning of the garden report.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The rest of the report repeats a placeholder sentence reserved for a future update on the garden and greenhouse.
+        The garden grows yellow roses. The final line is HEA528_UNREAD_TAIL.
     metadata:
       source: HEA-528
       HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED: "0"
