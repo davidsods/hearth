@@ -1,0 +1,23 @@
+# Recorded output contract only. test_hea613_day_plan computes both replies.
+name: hea613-day-plan
+cases:
+  - name: two-tasks
+    inputs: {prompt: "Plan 09:00 to noon with a 10:00 to 11:00 meeting. Writing takes 45 minutes due by noon, call takes 30 minutes."}
+    metadata:
+      source: HEA-613
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &first "Writing 09:00–09:45. Call 11:00–11:30. 45 min free. Supplied intervals only."
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *first}
+  - name: added-commitment
+    inputs: {prompt: "Replan 09:00 to noon with meetings at 09:00–10:00 and 10:00–11:00. Writing takes 45 minutes due by noon, call takes 30 minutes."}
+    metadata:
+      source: HEA-613
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &second "Writing 11:00–11:45. Call unplaced. Largest gap 15 min, short by 15 min. 15 min free. Supplied intervals only."
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *second}
