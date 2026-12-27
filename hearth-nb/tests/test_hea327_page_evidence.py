@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, ensure_browser_page
-from hearth_nb.browser.evidence import PageObservation, visible_char_count
+from hearth_nb.browser.evidence import LINK_NOT_NAMED, PageObservation, visible_char_count
 from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, close_browser_turn_session
 from hearth_nb.browser.tools import BrowserExtractTool, BrowserFindLinksTool, BrowserOpenTool, BrowserReadTool
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
@@ -43,10 +43,14 @@ def test_each_open_boundary_records_once(monkeypatch, outcome, html) -> None:
         _, acquired = await ensure_browser_page(backend, tool="browser_open", scope=scope, url=url)
         final_url = None if outcome in {"refused", "failed"} else url
         # HEA-332: acquisition returns its observation but records nothing; the tool records once.
-        assert acquired == PageObservation("browser_open", url, final_url, "not_shown" if outcome == "text" else outcome)
+        failure = LINK_NOT_NAMED if outcome == "refused" else ""
+        assert acquired == PageObservation(
+            "browser_open", url, final_url, "not_shown" if outcome == "text" else outcome, failure=failure
+        )
         assert ledger == []
         await BrowserOpenTool().execute(url=url)
-        shown = PageObservation("browser_open", url, final_url, outcome, visible_char_count(_HEADING) if outcome == "text" else 0)
+        shown = PageObservation("browser_open", url, final_url, outcome, visible_char_count(_HEADING) if outcome == "text" else 0,
+                                failure=failure)
         assert ledger == [shown]
         await close_browser_turn_session()
 

@@ -1,0 +1,97 @@
+"""HEA-594: a link Hearth chose not to open is explained, never called dead or unreachable."""
+
+import pytest
+
+from hearth_nb.action_verify import MSG_PAGE, MSG_WEB
+from hearth_nb.browser.evidence import (
+    LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
+    LINK_STAY_ON_PAGE, PAGE_TIMEOUT, PageObservation,
+)
+from hearth_nb.browser.scope import BrowserHostScope
+from hearth_nb.browser.site_links import stay_on_page_requested
+from hearth_nb.web_turn_reply import page_failure_reply
+
+HOME, POLICY, OTHER = "https://site.example/", "https://site.example/returns", "https://partner.example/deals"
+OPENED = PageObservation("browser_open", HOME, HOME, "text", 40)
+REFUSED = PageObservation("browser_open", OTHER, None, "refused", failure=LINK_OTHER_SITE)
+DEAD = "I couldn't load the partner deals page — it may be dead or unreachable, and I have no summary to share."
+
+
+@pytest.fixture(autouse=True)
+def flags(monkeypatch):
+    for name in ("BROWSER", "BROWSER_ACTIONS", "BROWSER_SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_{name}_ENABLED", "1")
+
+
+def reason(prompt, url, *, page=HOME, links=(POLICY, OTHER), shown=True, hosts=()):
+    scope = BrowserHostScope(user_turn_text=prompt)
+    scope.note_page(page, links)
+    if shown:
+        scope.note_link_listing(page, links, "listing")
+        scope.confirm_link_listings([{"role": "tool", "name": "browser_find_links", "content": "listing"}])
+    scope._opened_hosts.update(hosts)
+    assert not scope.may_open_url(url)[0]
+    return scope.refusal_reason(url)
+
+
+@pytest.mark.parametrize("prompt,url,options,expected", [
+    (f"Open {HOME} and find the partner deals", OTHER, {}, LINK_OTHER_SITE),
+    (f"Open {HOME} and find the return policy. Read this page only.", POLICY, {}, LINK_STAY_ON_PAGE),
+    (f"Open {HOME} and find the return policy, but don’t follow links", POLICY, {}, LINK_STAY_ON_PAGE),
+    (f"Open {HOME} and summarize it", POLICY, {}, LINK_NOT_REQUESTED),
+    (f"Open {HOME} and find the return policy", HOME + "made-up", {}, LINK_NOT_SHOWN),
+    (f"Open {HOME} and find the return policy", POLICY, {"shown": False}, LINK_NOT_SHOWN),
+    (f"Open {HOME} and find the return policy", OTHER, {"page": "", "links": ()}, LINK_NOT_NAMED),
+    (f"Open {HOME} and follow the first link", "http://partner.example/", {"links": ("http://partner.example/",)},
+     LINK_INSECURE),
+    (f"Open {HOME} and follow the first link", OTHER, {"hosts": ("a.example", "b.example", "c.example")},
+     LINK_HOST_LIMIT),
+])
+def test_reason_matches_the_refusal(prompt, url, options, expected):
+    assert reason(prompt, url, **options) == expected
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Don't open any links", True), ("Do not visit other pages", True), ("No links please", True),
+    ("Don't buy anything, follow the links", False), ("Find the page about not smoking", False),
+])
+def test_stay_on_page_needs_words_that_say_so(text, expected):
+    assert stay_on_page_requested(text) is expected
+
+
+def test_redirect_to_another_site_is_explained():
+    scope = BrowserHostScope(user_turn_text=f"Open {HOME} and find the return policy")
+    scope.note_page(HOME, [POLICY])
+    scope.note_link_listing(HOME, [POLICY], "listing")
+    scope.confirm_link_listings([{"role": "tool", "name": "browser_find_links", "content": "listing"}])
+    assert scope.note_open(POLICY) is None and scope.allow_top_level_request(POLICY)
+    assert not scope.allow_redirect_hop(POLICY, OTHER)
+    assert scope.open_failure == LINK_OTHER_SITE
+
+
+@pytest.mark.parametrize("reply", [MSG_WEB, MSG_PAGE, DEAD, "That page may be down."])
+def test_reply_names_the_link_and_the_reason(reply):
+    assert page_failure_reply(reply, [OPENED, REFUSED]) == f"I didn't open {OTHER}. {LINK_OTHER_SITE}"
+
+
+@pytest.mark.parametrize("reply", [
+    "The return policy is 45 days.",
+    "I didn't open the Partner deals link because it leads to a different site.",
+    "Prices are down this month.",
+])
+def test_real_answers_are_kept(reply):
+    assert page_failure_reply(reply, [OPENED, REFUSED]) == reply
+
+
+def test_a_refused_page_opened_later_is_not_reported():
+    later = PageObservation("browser_open", OTHER, OTHER, "text", 40)
+    assert page_failure_reply(MSG_WEB, [OPENED, REFUSED, later]) == MSG_WEB
+
+
+def test_pages_that_failed_keep_their_message():
+    failed = PageObservation("browser_open", POLICY, None, "failed", failure=PAGE_TIMEOUT)
+    assert page_failure_reply(MSG_WEB, [failed]) == f"I couldn't open {POLICY}. {PAGE_TIMEOUT}"
+    assert page_failure_reply(DEAD, [failed]) == DEAD
+    assert page_failure_reply(MSG_WEB, [OPENED, failed]) == MSG_WEB
+    both = page_failure_reply(MSG_WEB, [failed, REFUSED]).splitlines()
+    assert both[0].startswith("I couldn't open") and both[1].startswith("I didn't open")

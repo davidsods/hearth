@@ -30,6 +30,18 @@ _GOAL = re.compile(
 )
 
 
+_NO_LINKS = re.compile(
+    r"\b(?:(?:not|never|don't|without|avoid) (?:open|follow|click|visit)(?:ing)?\b[^.!?;,\n]{0,20}"
+    r"\b(?:links?|(?:other|another|more) pages?)|no links)\b"
+)
+
+
+def stay_on_page_requested(text: str) -> bool:
+    """The user limited Hearth to the page they named, in words that say so."""
+    folded = " ".join(text.replace("\u2019", "'").lower().split())
+    return bool(_PAGE_ONLY.search(folded) or _NO_LINKS.search(folded))
+
+
 def site_links_requested(text: str) -> bool:
     """The user named a site and asked for something on it, without limiting Hearth to one page."""
     if not nb_browser_site_links_enabled():

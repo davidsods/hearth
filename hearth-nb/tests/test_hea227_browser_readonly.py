@@ -45,6 +45,7 @@ from hearth_nb.browser.tools import (
 )
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.tools.pool import build_hearth_tool_pool
+from hearth_nb.browser.evidence import LINK_NOT_NAMED, LINK_NOT_SHOWN, LINK_OTHER_SITE, LINK_STAY_ON_PAGE
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 
@@ -93,15 +94,18 @@ def test_browser_flag_on_registers_tools(monkeypatch: pytest.MonkeyPatch) -> Non
     assert {"browser_open", "browser_read", "browser_extract", "browser_find_links"} <= names
 
 
+def refused_message(url: str, reason: str) -> str:
+    """HEA-594: a page Hearth chose not to open is never described as dead."""
+    return f"TOOL_ERROR: Could not fetch {url}. {reason} Tell the user why. Do not invent content."
+
+
 def test_browser_open_blocks_disallowed_host(browser_flag_on: None) -> None:
     set_browser_backend_for_tests(FakeBrowserBackend(fixtures={"example.com": "<p>hi</p>"}))
-    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
-
     async def run():
         begin_browser_turn("summarize my notes")
         return await BrowserOpenTool().execute(url="https://evil.example/")
 
-    assert str(asyncio.run(run())).strip() == page_fetch_failed_tool_message("https://evil.example/")
+    assert str(asyncio.run(run())).strip() == refused_message("https://evil.example/", LINK_NOT_NAMED)
 
 
 def test_browser_open_blocks_post_navigation(browser_flag_on: None) -> None:
@@ -273,7 +277,7 @@ def test_p3_follows_shown_cross_host_link_and_logs_only_hosts(browser_flag_on, m
         assert str(await BrowserOpenTool().execute(_P3_LINK)).startswith(f"Opened {_P3_LINK}")
         assert _P3_TOKEN in str(await BrowserReadTool().execute())
         unlinked = "https://hearth-eval-partner.example/unlisted"
-        assert str(await BrowserOpenTool().execute(unlinked)) == page_fetch_failed_tool_message(unlinked)
+        assert str(await BrowserOpenTool().execute(unlinked)) == refused_message(unlinked, LINK_NOT_SHOWN)
 
         raw = log.read_text(encoding="utf-8")
         records = [json.loads(line) for line in raw.splitlines()]
@@ -358,7 +362,7 @@ def test_p3_only_grants_listings_that_nanobot_sends(browser_flag_on, listing_id,
         if listing_sent and not refuse_links:
             assert follow.startswith(f"Opened {_P3_LINK}")
         else:
-            assert follow.startswith(page_fetch_failed_tool_message(_P3_LINK))
+            assert follow.startswith(refused_message(_P3_LINK, LINK_STAY_ON_PAGE if refuse_links else LINK_NOT_SHOWN))
 
     asyncio.run(run())
 
@@ -369,7 +373,7 @@ def test_p3_refuses_when_user_only_asks_to_read(browser_flag_on):
         begin_browser_turn(f"Open {_P3_START} and summarize it")
         await BrowserOpenTool().execute(_P3_START)
         assert _P3_LINK in await _show_listing(BrowserFindLinksTool())
-        assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+        assert str(await BrowserOpenTool().execute(_P3_LINK)) == refused_message(_P3_LINK, LINK_OTHER_SITE)
 
     asyncio.run(run())
 
@@ -433,7 +437,7 @@ def test_p3_chromium_link_extraction_failure_keeps_page(browser_flag_on, monkeyp
         assert "partner page" in str(await BrowserOpenTool().execute(_P3_START))
         assert "partner page" in str(await BrowserReadTool().execute())
         assert str(await BrowserFindLinksTool().execute()) == "Links unavailable on this page"
-        assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+        assert str(await BrowserOpenTool().execute(_P3_LINK)) == refused_message(_P3_LINK, LINK_NOT_SHOWN)
         session.detach.assert_awaited_once()
 
     asyncio.run(run())
@@ -476,7 +480,7 @@ def test_p3_preflight_refusal_clears_shown_and_pending_listings(browser_flag_on)
         saved_page = backend.page
 
         bad_url = _P3_LINK + "?unlisted=1"
-        assert str(await BrowserOpenTool().execute(bad_url)) == page_fetch_failed_tool_message(_P3_LINK)
+        assert str(await BrowserOpenTool().execute(bad_url)) == refused_message(_P3_LINK, LINK_NOT_SHOWN)
         assert backend.page is saved_page
         assert not scope._pending_listings
         scope.confirm_link_listings([pending])
@@ -1470,8 +1474,6 @@ def test_browser_read_system_prompt_overrides_fetch_guidance(
 
 
 def test_browser_open_fetch_failure_maps_to_safe_tool_message(browser_flag_on: None) -> None:
-    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
-
     set_browser_backend_for_tests(FakeBrowserBackend())
     url = "https://no-such-host.invalid/"
 
@@ -1480,7 +1482,7 @@ def test_browser_open_fetch_failure_maps_to_safe_tool_message(browser_flag_on: N
         return await BrowserOpenTool().execute(url=url)
 
     out = asyncio.run(run())
-    expected = page_fetch_failed_tool_message(url)
+    expected = refused_message(url, LINK_NOT_NAMED)
     assert str(out).strip() == expected
     assert "InvalidURLError" not in str(out)
     assert "allow-list" not in str(out).lower()
