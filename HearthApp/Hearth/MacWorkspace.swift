@@ -27,6 +27,7 @@ struct MacWorkspace: View {
     @State private var destination: Destination?
     @State private var finding = false
     @State private var jump: SearchHit?
+    @State private var passage: SearchHit?
     @AccessibilityFocusState private var focusedHit: SearchHit.ID?
     @State private var focusNewChat: URL?
     @FocusState private var composerFocused: Bool
@@ -75,7 +76,11 @@ struct MacWorkspace: View {
             guard let target else { return }
             finding = false
             jump = nil
+            passage = nil
             destination = .chat(target.chat)
+        }
+        .onChange(of: destination) { _, next in
+            if let passage, next != .chat(passage.id.chat) { self.passage = nil }
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
             navigation?.consume(request) { destination = .connections }
@@ -132,12 +137,15 @@ struct MacWorkspace: View {
         let title, role, content: String
         let update: String?
         let excerpt: String
+        let range: NSRange
 
         func isCurrent(in chats: [WorkspaceChats.Chat]) -> Bool {
             guard let chat = chats.first(where: { $0.id == id.chat }), chat.readable,
                   chat.messages.indices.contains(id.offset) else { return false }
             let row = chat.messages[id.offset]
-            return row.role == role && row.content == content && row.update == update
+            // The stored UTF-16 range requires identical source units even for
+            // canonically equivalent Unicode strings.
+            return row.role == role && row.content.utf16.elementsEqual(content.utf16) && row.update == update
         }
 
         static func matches(_ query: String, in chats: [SavedTranscript]) -> [Self] {
@@ -155,7 +163,7 @@ struct MacWorkspace: View {
                         text[start..<end].split(whereSeparator: \.isWhitespace).joined(separator: " ") +
                         (end == text.endIndex ? "" : "…")
                     hits.append(Self(id: ID(chat: chat.id, offset: offset), title: chat.title, role: row.role,
-                                     content: row.content, update: row.update, excerpt: excerpt))
+                                     content: row.content, update: row.update, excerpt: excerpt, range: NSRange(range, in: text)))
                 }
             }
             return hits
@@ -471,7 +479,13 @@ struct MacWorkspace: View {
                         ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role == "user" ? "You" : "Hearth").font(.callout.weight(.semibold))
-                                if let reply = ReplyText(message) {
+                                if let hit = passage, hit.id == SearchHit.ID(chat: chat.id, offset: offset),
+                                   hit.isCurrent(in: store.chats) {
+                                    let reply = ReplyText(message, highlighting: hit.range)
+                                    reply
+                                        .accessibilityElement(children: .ignore)
+                                        .accessibilityLabel(Text(verbatim: "Match: \(hit.excerpt). \(reply.spoken)"))
+                                } else if let reply = ReplyText(message) {
                                     reply.accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: reply.spoken))
                                 } else {
                                     Text(message.content).textSelection(.enabled)
@@ -494,12 +508,19 @@ struct MacWorkspace: View {
                         reader.scrollTo("latest", anchor: .bottom)
                     }
                 }
-                .onChange(of: jump, initial: true) { _, hit in
-                    guard let hit, hit.id.chat == chat.id else { return }
-                    jump = nil
-                    guard store.target == nil, hit.isCurrent(in: store.chats) else { return }
-                    reader.scrollTo(hit.update ?? "message-\(hit.id.offset)", anchor: .center)
-                    focusedHit = hit.id
+                .background {
+                    GeometryReader { viewport in
+                        Color.clear.onChange(of: jump, initial: true) { _, hit in
+                            guard let hit, hit.id.chat == chat.id else { return }
+                            jump = nil
+                            guard store.target == nil, hit.isCurrent(in: store.chats) else { return }
+                            let reply = ReplyText(chat.messages[hit.id.offset], highlighting: hit.range)
+                            let anchor = reply.anchor(for: hit.range, in: viewport.size)
+                            passage = hit
+                            reader.scrollTo(hit.update ?? "message-\(hit.id.offset)", anchor: anchor)
+                            focusedHit = hit.id
+                        }
+                    }
                 }
                 .onChange(of: store.target, initial: true) { _, target in
                     guard let target, target.chat == chat.id else { return }
@@ -671,6 +692,18 @@ struct ReplyText: NSViewRepresentable {
     let bodyText: NSAttributedString
     let spoken: String
 
+    init(_ message: FirstLocalChatMessage, highlighting range: NSRange) {
+        let formatted = ReplyText(message)
+        let text = NSMutableAttributedString(attributedString: formatted?.bodyText ??
+            NSAttributedString(string: message.content, attributes: [
+                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
+                .foregroundColor: NSColor(WorkspacePalette.ink)
+            ]))
+        text.addAttribute(.backgroundColor, value: NSColor.findHighlightColor, range: range)
+        bodyText = text
+        spoken = formatted?.spoken ?? message.content
+    }
+
     init?(_ message: FirstLocalChatMessage) {
         guard message.role == "assistant",
               message.content.contains(where: { "*_-+.)[`".contains($0) }) else { return nil }
@@ -792,6 +825,20 @@ struct ReplyText: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: measure(width: width).height)
+    }
+
+    func anchor(for range: NSRange, in viewport: CGSize) -> UnitPoint {
+        guard viewport.width > 0 else { return .center }
+        let measured = measure(width: viewport.width, range: range)
+        // Short messages still center as a whole. For oversized rows, align the
+        // matching line with the same relative point in the viewport.
+        guard measured.height > viewport.height - 24 else { return .center }
+        let fraction = measured.match.midY / max(1, measured.height)
+        return UnitPoint(x: 0.5, y: min(1, max(0, fraction)))
+    }
+
+    private func measure(width: CGFloat, range: NSRange? = nil) -> (height: CGFloat, match: CGRect) {
         // Measure independently of the displayed text view. Its container tracks the
         // old frame during live resize and can report zero height for a new width.
         let storage = NSTextStorage(attributedString: bodyText)
@@ -801,7 +848,10 @@ struct ReplyText: NSViewRepresentable {
         storage.addLayoutManager(layout)
         layout.addTextContainer(container)
         layout.ensureLayout(for: container)
-        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+        let height = ceil(layout.usedRect(for: container).height)
+        guard let range else { return (height, .zero) }
+        let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        return (height, layout.boundingRect(forGlyphRange: glyphs, in: container))
     }
 }
 
