@@ -144,6 +144,7 @@ struct MacWorkspace: View {
         } label: {
             HStack(spacing: 6) {
                 Label(title, systemImage: icon)
+                    .truncationMode(.middle)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let position {

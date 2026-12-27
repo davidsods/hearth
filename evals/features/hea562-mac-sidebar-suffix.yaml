@@ -1,0 +1,21 @@
+# SidebarSuffixChecks compares native pixels. The recorded reply only seeds history.
+name: hea562-mac-sidebar-suffix
+cases:
+  - name: hea562-four-destinations
+    inputs:
+      prompt: "Plan a walking tour of Pine Ridge"
+    metadata:
+      source: HEA-562
+      flag: hearth.macWorkspace.enabled
+      other_titles:
+        - "Plan a walking tour of Coral Bay"
+        - "Plan a walking tour of Oak Hill"
+        - "Plan a walking tour of Cedar Pier"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Start at the trailhead."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Start at the trailhead."
