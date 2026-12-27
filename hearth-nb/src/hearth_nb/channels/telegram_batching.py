@@ -19,6 +19,7 @@ from nanobot.bus.events import InboundMessage
 from hearth_nb.action_verify import _LOOKUP_TOOLS, _catalog_real
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.integrity_hook import TurnIntegrityState
+from hearth_nb.voice import voice_actions_enabled
 
 HEARTH_NB_MESSAGE_BATCHING_ENABLED_ENV = "HEARTH_NB_MESSAGE_BATCHING_ENABLED"
 HEARTH_NB_BATCH_WINDOW_MS_ENV = "HEARTH_NB_BATCH_WINDOW_MS"
@@ -170,6 +171,11 @@ def is_batchable_inbound(message: InboundMessage, gate: ApprovalGate) -> bool:
     meta = dict(message.metadata or {})
     if meta.get("is_callback"):
         return False
+    if voice_actions_enabled():
+        from hearth_nb.voice.actions import VOICE_REVIEW
+
+        if meta.get("voice_action_request") or VOICE_REVIEW.fullmatch(str(message.content or "")):
+            return False
     if gate.has_pending(chat_id):
         return False
     text = str(message.content or "").strip()

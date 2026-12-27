@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import wave
@@ -70,11 +71,15 @@ def _is_wav(path: Path) -> bool:
     return path.suffix.lower() == ".wav"
 
 
-def _ffmpeg_convert_cmd(ffmpeg: str, source: Path, dest: Path) -> list[str]:
+def _ffmpeg_convert_cmd(ffmpeg: str, source: Path, dest: Path, *, local_only: bool = False) -> list[str]:
+    input_options = [
+        "-protocol_whitelist", "file", "-format_whitelist", "aac,flac,mp3,mov,ogg,wav", "-xerror",
+    ] if local_only else []
     return [
         ffmpeg,
         "-nostdin",
         "-y",
+        *input_options,
         "-i",
         str(source),
         "-ar",
@@ -121,9 +126,9 @@ def _run_audio_converter(cmd: list[str], *, tool: str, dest: Path) -> bool:
     return True
 
 
-def convert_to_whisper_wav(source: Path) -> tuple[Path, Path | None]:
+def convert_to_whisper_wav(source: Path, *, local_only: bool = False) -> tuple[Path, Path | None]:
     """Return (whisper input path, temp wav to delete after transcription, if any)."""
-    if _is_wav(source):
+    if _is_wav(source) and not local_only:
         return source, None
     dest = source.with_name(f"{source.stem}.whisper.wav")
     dest.unlink(missing_ok=True)
@@ -136,7 +141,7 @@ def convert_to_whisper_wav(source: Path) -> tuple[Path, Path | None]:
     ):
         return dest, dest
     if ffmpeg and _run_audio_converter(
-        _ffmpeg_convert_cmd(ffmpeg, source, dest), tool="ffmpeg", dest=dest
+        _ffmpeg_convert_cmd(ffmpeg, source, dest, local_only=local_only), tool="ffmpeg", dest=dest
     ):
         return dest, dest
     raise VoiceConversionFailed("audio conversion failed")
@@ -179,6 +184,7 @@ def _unlink_whisper_sidecars(out_base: Path) -> None:
 class WhisperCliTranscriber:
     cli_path: Path
     model_path: Path
+    local_only: bool = False
 
     async def transcribe_file(self, path: Path) -> TranscriptionResult:
         return await asyncio.to_thread(self._transcribe_sync, path)
@@ -187,7 +193,7 @@ class WhisperCliTranscriber:
         converted: Path | None = None
         out_base: Path | None = None
         try:
-            whisper_input, converted = convert_to_whisper_wav(path)
+            whisper_input, converted = convert_to_whisper_wav(path, local_only=self.local_only)
             out_base = whisper_input.with_suffix(whisper_input.suffix + ".wout")
             json_path = Path(f"{out_base}.json")
             json_path.unlink(missing_ok=True)
@@ -210,6 +216,12 @@ class WhisperCliTranscriber:
                     check=False,
                     timeout=WHISPER_TIMEOUT_SEC,
                 )
+                if self.local_only and proc.returncode == -signal.SIGABRT:
+                    # Metal may be unavailable to a restricted local process.
+                    json_path.unlink(missing_ok=True)
+                    proc = subprocess.run(
+                        [*cmd, "-ng"], capture_output=True, text=True, check=False, timeout=WHISPER_TIMEOUT_SEC,
+                    )
             except subprocess.TimeoutExpired:
                 logger.warning("whisper-cli timed out after %ss", WHISPER_TIMEOUT_SEC)
                 raise WhisperTranscriptionFailed("timeout") from None
@@ -298,5 +310,7 @@ def resolve_whisper_model() -> Path | None:
 
 
 def resolve_voice_transcriber() -> WhisperCliTranscriber | None:
+    from hearth_nb.voice import voice_actions_enabled
+
     cli, model = resolve_whisper_cli(), resolve_whisper_model()
-    return WhisperCliTranscriber(cli, model) if cli and model else None
+    return WhisperCliTranscriber(cli, model, local_only=voice_actions_enabled()) if cli and model else None

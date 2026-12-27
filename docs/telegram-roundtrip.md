@@ -49,6 +49,13 @@ script installs the RAM-tier model by default (the voice RT suites pin `ggml-bas
 Missing Whisper prerequisites produce `RESULT: BLOCKED needs_whisper`
 and a JSON report before the CLI connects to Telegram.
 
+### HEA-530 voice requests
+
+`HEARTH_NB_TELEGRAM_VOICE_ACTIONS_ENABLED=1` enables voice notes and Telegram audio attachments.
+Local whisper.cpp uses `afconvert` or an LGPL `ffmpeg` build for formats such as Ogg/Opus. Temporary audio is deleted before transcript delivery.
+Standalone public web searches can run when web research is enabled. Other voice requests require the original sender to type the single-use `confirm voice …` command in the same chat and topic within five minutes. Normal action approvals still apply.
+Say or caption “save this voice note” to request a copy in `kept-voice` after confirmation.
+
 For HEA-298, enable thread history on the lane (`HEARTH_NB_HISTORY_ENABLED=1`).
 After each voice suite finishes, run the read-only SQL check before the next
 job on that lane. The pool clears the lane's thread history before its next job.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -11,9 +12,11 @@ from dataclasses import replace
 from itertools import count
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Iterator
+from unittest.mock import AsyncMock, patch
 
 _EVAL_TG_CHAT_ID = 111_111_111
 _EVAL_TG_TOKEN = "123456789:AAFakeTelegramTokenValue_abcdefghijk"
+_VOICE_MESSAGE_IDS = count(530_000)
 
 
 @contextmanager
@@ -311,6 +314,8 @@ async def run_eval_telegram_turn(
                         # CommandHandler("why", ...)), so a removed or miswired
                         # registration fails the /why cases instead of passing.
                         return await _dispatch_registered_command(channel, prompt, sent)
+                    if voice_fixture := fixture.get("voice"):
+                        return await _run_voice_fixture(channel, tg_settings, update, voice_fixture, sent, prior_messages)
                     await accept_telegram_update(channel, update)
                     if channel.bus.inbound.empty():
                         return sent[-1] if sent else ""
@@ -323,3 +328,56 @@ async def run_eval_telegram_turn(
                         prior_messages=prior_messages,
                     )
                 return sent[-1] if sent else ""
+
+
+async def _run_voice_fixture(channel, settings, update, fixture, sent, prior_messages) -> str:
+    from pathlib import Path
+
+    from hearth_nb.channels.telegram import accept_telegram_update, deliver_turn
+    from hearth_nb.voice.transcribe import TranscriptionResult, VoiceConversionFailed
+    from hearth_nb_dev.eval.voice_eval import resolve_voice_fixture_path
+
+    audio = resolve_voice_fixture_path(fixture["path"]).read_bytes()
+    audio = audio[:32] if fixture.get("corrupt") else audio
+    downloaded: list[Path] = []
+
+    async def download_to_drive(*, custom_path: str) -> None:
+        path = Path(custom_path)
+        path.write_bytes(audio)
+        downloaded.append(path)
+
+    async def transcribe_file(path: Path) -> TranscriptionResult:
+        assert path.read_bytes() == audio
+        if fixture.get("corrupt"):
+            raise VoiceConversionFailed("synthetic unreadable audio")
+        return TranscriptionResult(fixture["transcript"], 0.99)
+
+    update.message.text = None
+    update.message.message_id = next(_VOICE_MESSAGE_IDS)
+    media = SimpleNamespace(file_id="eval-voice", duration=2, file_size=len(audio), file_name="sample.ogg")
+    media_kind = "audio" if fixture.get("audio") else "voice"
+    setattr(update.message, media_kind, media)
+    channel._app = channel._app or SimpleNamespace(bot=SimpleNamespace())
+    channel._app.bot.get_file = get_file = AsyncMock(return_value=SimpleNamespace(download_to_drive=download_to_drive))
+    engine = SimpleNamespace(transcribe_file=transcribe_file)
+    with patch("hearth_nb.voice.telegram_voice.resolve_voice_transcriber", return_value=engine):
+        await accept_telegram_update(channel, update)
+    get_file.assert_awaited_once_with("eval-voice")
+    assert downloaded and all(not path.parent.exists() for path in downloaded)
+    if not channel.bus.inbound.empty():
+        # Search results are fixtures. Skip DNS for egress-audit labels and tokenizer vocabulary downloads.
+        with patch("hearth_nb.egress_policy._resolve_host_ips", return_value=frozenset()), patch(
+            "nanobot.utils.token_encoding.warmup_token_encoding"
+        ):
+            message = await channel.bus.consume_inbound()
+            await deliver_turn(channel, settings, _EVAL_TG_TOKEN, message, prior_messages=prior_messages)
+            if fixture.get("confirm"):
+                review = re.search(r"confirm voice [\w-]{32}", sent[-1] if sent else "")
+                assert review, "Missing voice review prompt"
+                delattr(update.message, media_kind)
+                update.message.text = review[0]
+                update.message.message_id += 1
+                await accept_telegram_update(channel, update)
+                await deliver_turn(channel, settings, _EVAL_TG_TOKEN, channel.bus.inbound.get_nowait())
+                return "\n\n".join(sent)
+    return sent[-1] if sent else ""

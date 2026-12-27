@@ -109,6 +109,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_STARTER_ROUTINES_ENABLED` | off | HEA-499 |  |
 | `HEARTH_NB_TAVILY_ENABLED` | off | HEA-179 |  |
 | `HEARTH_NB_TELEGRAM_PAIRING` | off | HEA-511 |  |
+| `HEARTH_NB_TELEGRAM_VOICE_ACTIONS_ENABLED` | off | HEA-530 |  |
 | `HEARTH_NB_THREAD_HISTORY_ENABLED` | off | HEA-48 |  |
 | `HEARTH_NB_TRIP_PLANNING_ENABLED` | off | HEA-229 |  |
 | `HEARTH_NB_UNDO_ENABLED` | off | HEA-104 |  |

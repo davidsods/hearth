@@ -1,0 +1,120 @@
+name: hea530-telegram-voice-notes
+cases:
+  - name: voice-searches-the-web-and-returns-the-transcript
+    inputs:
+      prompt: Search the web for the Ember Observatory.
+      hermetic_search_urls: [https://hearth-eval-fixture.example/ember]
+    metadata:
+      <<: &hermetic
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: []
+        mock_reply: "Unexpected model fallback."
+      source: HEA-530
+      channel: telegram
+      flag: HEARTH_NB_TELEGRAM_VOICE_ACTIONS_ENABLED
+      HEARTH_WEB_RESEARCH_ENABLED: "1"
+      nb_search_urls_only: true
+      telegram_eval_messages:
+        Search the web for the Ember Observatory.:
+          voice:
+            path: evals/fixtures/voice/two_plus_two.ogg
+            transcript: Search the web for the Ember Observatory.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: [Transcript, Search the web for the Ember Observatory., 'https://hearth-eval-fixture.example/ember']
+          forbid_substrings: [confirm voice]
+  - name: hea530-compound-voice-search-waits-for-confirmation
+    inputs:
+      prompt: compound voice search fixture
+      hermetic_search_urls: [https://hearth-eval-fixture.example/aurora]
+    metadata:
+      <<: *hermetic
+      source: HEA-530
+      channel: telegram
+      flag: HEARTH_NB_TELEGRAM_VOICE_ACTIONS_ENABLED
+      HEARTH_WEB_RESEARCH_ENABLED: "1"
+      nb_search_urls_only: true
+      telegram_eval_messages:
+        compound voice search fixture:
+          voice:
+            path: evals/fixtures/voice/two_plus_two.ogg
+            transcript: Search the web for aurora forecasts and remind me to take my medication
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Transcript, Search the web for aurora forecasts and remind me to take my medication, confirm voice]
+          forbid_substrings: ['https://hearth-eval-fixture.example/aurora', Reminder set]
+  - name: voice-reminder-is-held-before-confirmation
+    inputs: {prompt: voice reminder preview fixture}
+    metadata:
+      <<: *hermetic
+      source: HEA-530
+      channel: telegram
+      flag: HEARTH_NB_TELEGRAM_VOICE_ACTIONS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "1"
+      telegram_eval_messages:
+        voice reminder preview fixture:
+          voice:
+            path: evals/fixtures/voice/two_plus_two.ogg
+            transcript: Remind me in two hours to check the compass.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Transcript, Remind me in two hours to check the compass., confirm voice]
+          forbid_substrings: [Reminder set]
+  - name: audio-reminder-uses-normal-routing-after-text-confirmation
+    inputs: {prompt: Remind me at 9 to check the compass.}
+    metadata:
+      <<: *hermetic
+      source: HEA-530
+      channel: telegram
+      flag: HEARTH_NB_TELEGRAM_VOICE_ACTIONS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "1"
+      telegram_eval_messages:
+        Remind me at 9 to check the compass.:
+          voice:
+            path: evals/fixtures/voice/two_plus_two.ogg
+            transcript: Remind me at 9 to check the compass.
+            audio: true
+            confirm: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Transcript, Remind me at 9 to check the compass., Reminder set]
+  - name: unreadable-audio-produces-no-transcript-or-action
+    inputs: {prompt: unreadable voice fixture}
+    metadata:
+      <<: *hermetic
+      source: HEA-530
+      channel: telegram
+      flag: HEARTH_NB_TELEGRAM_VOICE_ACTIONS_ENABLED
+      telegram_eval_messages:
+        unreadable voice fixture:
+          voice:
+            path: evals/fixtures/voice/noise.ogg
+            corrupt: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["couldn't read that voice note"]
+          forbid_substrings: [Transcript, confirm voice]
+  - name: reviewed-voice-request-can-draft-a-message
+    inputs: {prompt: voice draft fixture}
+    metadata:
+      <<: *hermetic
+      source: HEA-530
+      channel: telegram
+      flag: HEARTH_NB_TELEGRAM_VOICE_ACTIONS_ENABLED
+      mock_reply: "Sam, thank you for lending me your compass. It made the hike much easier."
+      telegram_eval_messages:
+        voice draft fixture:
+          voice:
+            path: evals/fixtures/voice/two_plus_two.ogg
+            transcript: Draft a short thank-you text to Sam for lending me a compass.
+            confirm: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Transcript, "Sam,", compass, thank you]
