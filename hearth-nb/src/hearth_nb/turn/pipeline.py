@@ -39,6 +39,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "receipt_vault_early",
         "clipboard_early",
         "relationship_context_early",
+        "newsletters_early",
         "saved_articles_early",
         "meeting_notes_early",
         "quiet_hours",
@@ -200,6 +201,10 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         # Before orders, meals and the calendar: "when am I next meeting Maya?" is about a person, not a day.
         if (early := await _run_matched_handler(ctx, by_name["relationship_context_early"])) is not None:
+            return early
+
+        # Before the general inbox summary and spending mail.
+        if (early := await _run_matched_handler(ctx, by_name["newsletters_early"])) is not None:
             return early
 
         if (early := await _run_matched_handler(ctx, by_name["quiet_hours"])) is not None:
