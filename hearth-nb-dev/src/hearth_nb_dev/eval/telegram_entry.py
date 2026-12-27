@@ -371,6 +371,18 @@ async def _run_voice_fixture(channel, settings, update, fixture, sent, prior_mes
         ):
             message = await channel.bus.consume_inbound()
             await deliver_turn(channel, settings, _EVAL_TG_TOKEN, message, prior_messages=prior_messages)
+            if fixture.get("expect_pending_reminder_review"):
+                from hearth_nb.approvals_store import TELEGRAM_VOICE_REVIEW_ACTION, ApprovalsStore
+                from hearth_nb.reminders.runtime import get_reminder_service
+
+                chat_id = str(_EVAL_TG_CHAT_ID)
+                review = ApprovalsStore.open(settings.data_dir).get_latest_pending(
+                    f"telegram-voice:{chat_id}:{chat_id}:0", chat_id,
+                )
+                assert review is not None and review.tool == TELEGRAM_VOICE_REVIEW_ACTION
+                assert review.args["text"] == fixture["transcript"]
+                service = get_reminder_service(settings)
+                assert service is not None and not service.store.list_for_chat(chat_id)
             if fixture.get("confirm"):
                 review = re.search(r"confirm voice [\w-]{32}", sent[-1] if sent else "")
                 assert review, "Missing voice review prompt"
