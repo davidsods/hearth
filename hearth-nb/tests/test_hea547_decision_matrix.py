@@ -245,12 +245,19 @@ def test_quoted_or_negated_references_make_no_private_reads(setup, monkeypatch, 
     assert list(json.loads(extractor.await_args.kwargs["user"])) == ["0", "1"]
 
 
-def test_affirmative_source_after_inline_exclusion_is_read(setup, monkeypatch):
+@pytest.mark.parametrize("exclusion", [
+    "Don’t use file private.md",
+    'Refrain from reading note "Private trials"',
+    'Leave out note "Private trials"',
+    'Note "Private trials" is off limits',
+    'Note "Private trials" and note "Other trials" are off limits',
+])
+def test_affirmative_source_after_inline_exclusion_is_read(setup, monkeypatch, exclusion):
     _, chat, _ = setup
     read = Mock(return_value=NOTES)
     monkeypatch.setattr(dm, "_read_local", read)
     assert TABLE in chat(
-        'Build a decision matrix for Alder and Birch. Don’t use file private.md, use note "Studio trials".'
+        f'Build a decision matrix for Alder and Birch. {exclusion}, use note "Studio trials".'
     )
     read.assert_called_once_with("note", "Studio trials")
 
@@ -260,14 +267,51 @@ def test_affirmative_source_after_inline_exclusion_is_read(setup, monkeypatch):
     f'{REQUEST}\nActually, do not read Apple note "sTUDIO   TRIALS".',
     'Build a decision matrix for Alder and Birch. Use neither file private.md nor Apple note "Private trials".',
     'Build a decision matrix for Alder and Birch. Do not read note "Private trials". Use Apple note "PRIVATE TRIALS".',
+    'Build a decision matrix for Alder and Birch. Note "Private trials" and note "Other trials" are off limits.',
+    'Build a decision matrix for Alder and Birch. File private.md, note “Private trials”, '
+    'and note "Other trials" are off-limits.',
+    'Build a decision matrix for Alder and Birch. Use note "Private trials".\nNote: Private trials is off limits',
+    'Build a decision matrix for Alder and Birch. Use note "Private trials". Use note "Other trials".\n'
+    'Note: Private trials and note "Other trials" are off limits.',
+    'Build a decision matrix for Alder and Birch. '
+    'Note "Private trials" and note "Other trials" are both off limits.',
+    'Build a decision matrix for Alder and Birch. Use note "Research and Design". '
+    'Use file private.md. Use note "Other trials".\n'
+    'Note: Research and Design, file private.md, and Apple note “Other trials” are off-limits.',
 ])
 def test_excluded_sources_make_zero_private_reads(setup, monkeypatch, prompt):
     _, chat, extractor = setup
-    read = Mock()
+    read = Mock(return_value=NOTES)
     monkeypatch.setattr(dm, "_read_local", read)
     chat(prompt)
     read.assert_not_called()
     assert list(json.loads(extractor.await_args.kwargs["user"])) == ["0"]
+
+
+def test_note_field_with_coordinated_words_reads_only_the_literal_title(setup, monkeypatch):
+    _, chat, _ = setup
+    read = Mock(return_value=NOTES)
+    monkeypatch.setattr(dm, "_read_local", read)
+    title = 'Studio trials and note "Other trials"'
+    assert TABLE in chat(f"Build a decision matrix for Alder and Birch.\nNote: {title}")
+    read.assert_called_once_with("note", title)
+
+
+@pytest.mark.parametrize("exclusion", [
+    'Please refrain from reading note "Private trials".',
+    'Leave out Apple note “Private trials”.',
+    'Note "Private trials" is off limits.',
+    'Apple note “Private trials” is off-limits.',
+])
+def test_synonym_exclusion_overrides_other_mentions(setup, monkeypatch, exclusion):
+    _, chat, extractor = setup
+    read = Mock(return_value=NOTES)
+    monkeypatch.setattr(dm, "_read_local", read)
+    prompt = f'{REQUEST}\nUse note "PRIVATE TRIALS".\n{exclusion}\nRead note "Private   trials".'
+
+    assert TABLE in chat(prompt)
+    read.assert_called_once_with("note", "Studio trials")
+    assert json.loads(extractor.await_args.kwargs["user"]) == {"0": prompt, "1": NOTES}
 
 
 @pytest.mark.parametrize("prompt", [
@@ -556,3 +600,32 @@ def test_disabling_the_flag_blocks_previously_proposed_saves(setup, monkeypatch,
     assert "disabled" in outcome or "unavailable" in outcome
     assert apple_notes.scan_apple_notes("Decision matrix", title_only=True)["rows"] == []
     assert not list(settings.data_dir.rglob("*.md"))
+
+
+@pytest.mark.parametrize("prompt", [
+    'Build a decision matrix for Alder and Birch. Use note "What Is Not Working".\n'
+    'Note: What Is Not Working is off limits.',
+    'Build a decision matrix for Alder and Birch. Use note "What Is Not Working".\n'
+    'Note: What Is Not Working is not to be used.',
+    'Build a decision matrix for Alder and Birch. Use note "Studio trials".\n'
+    'Note: Studio trials is off limits only on this Mac.',
+])
+def test_unquoted_field_exclusion_vetoes_the_full_title(setup, monkeypatch, prompt):
+    _, chat, extractor = setup
+    read = Mock(return_value=NOTES)
+    monkeypatch.setattr(dm, "_read_local", read)
+    chat(prompt)
+    assert all(call.args[1] != "What" for call in read.call_args_list)
+    assert not any(call.args[1] in ("What Is Not Working", "Studio trials") for call in read.call_args_list)
+    assert list(json.loads(extractor.await_args.kwargs["user"])) == ["0"]
+
+
+@pytest.mark.parametrize("field", ["What Is Not Working", "What Is Not Working."])
+def test_affirmative_unquoted_field_with_is_not_in_title_is_read(setup, monkeypatch, field):
+    _, chat, _ = setup
+    read = Mock(return_value=NOTES)
+    monkeypatch.setattr(dm, "_read_local", read)
+    chat(f"Build a decision matrix for Alder and Birch.\nNote: {field}")
+    read.assert_called_once()
+    assert read.call_args.args[0] == "note"
+    assert read.call_args.args[1].rstrip(".") == "What Is Not Working"

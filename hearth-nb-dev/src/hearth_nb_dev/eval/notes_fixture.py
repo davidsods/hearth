@@ -7,13 +7,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import patch
 
-from hearth_nb.tools.apple_notes import (
-    reset_apple_notes_fixture_for_tests,
-    set_apple_notes_fixture_for_tests,
-)
+from hearth_nb.tools import apple_notes
 
 
 _assert_bootstrap_filters = None
+_read_guard = None
 
 
 def _row(item: Mapping[str, Any], now: datetime) -> dict[str, str]:
@@ -33,7 +31,7 @@ def _row(item: Mapping[str, Any], now: datetime) -> dict[str, str]:
 
 
 def apply_notes_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
-    global _assert_bootstrap_filters
+    global _assert_bootstrap_filters, _read_guard
     if not meta:
         return False
     raw = meta.get("notes_eval_messages")
@@ -43,7 +41,17 @@ def apply_notes_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     rows = tuple(_row(item, now) for item in raw if isinstance(item, dict))
     raw_perm = str(meta.get("notes_eval_permission") or "granted")
     permission = "denied" if raw_perm == "denied" else "granted"
-    set_apple_notes_fixture_for_tests(rows, permission=permission)
+    apple_notes.set_apple_notes_fixture_for_tests(rows, permission=permission)
+    if forbidden_ids := meta.get("notes_eval_forbidden_read_ids"):
+        read_note = apple_notes.read_apple_note_text
+
+        def read_checked(note_id: str, *, require_complete: bool = False) -> dict[str, Any]:
+            if note_id in forbidden_ids:
+                raise AssertionError(f"Unexpected read of excluded fixture note {note_id!r}.")
+            return read_note(note_id, require_complete=require_complete)
+
+        _read_guard = patch.object(apple_notes, "read_apple_note_text", read_checked)
+        _read_guard.start()
     if meta.get("notes_eval_assert_bootstrap_filters"):
         from hearth_nb.memory import bootstrap
 
@@ -70,8 +78,11 @@ def apply_notes_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
 
 
 def clear_notes_eval_fixture() -> None:
-    global _assert_bootstrap_filters
-    reset_apple_notes_fixture_for_tests()
+    global _assert_bootstrap_filters, _read_guard
+    apple_notes.reset_apple_notes_fixture_for_tests()
+    if _read_guard is not None:
+        _read_guard.stop()
+        _read_guard = None
     verify, _assert_bootstrap_filters = _assert_bootstrap_filters, None
     if verify:
         verify()

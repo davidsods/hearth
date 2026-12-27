@@ -1,0 +1,51 @@
+name: hea581-review1-source-exclusions
+cases:
+  - name: coordinated-postfix-exclusion-vetoes-all-listed-sources
+    inputs:
+      prompt: |-
+        Build a decision matrix for Alder and Birch using note "Studio trials".
+        Note "Private trials" and note "Other trials" are off limits.
+    metadata: &fixture
+      source: HEA-581
+      flag: HEARTH_NB_DECISION_MATRIX_ENABLED
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected fallback
+      notes_eval_forbidden_read_ids: [private-trials, other-trials]
+      notes_eval_messages:
+        - id: studio-trials
+          title: Studio trials
+          body: |-
+            Travel weight 60
+            Alder Travel 8/10
+        - id: private-trials
+          title: Private trials
+          body: Birch Travel 3/10
+        - id: other-trials
+          title: Other trials
+          body: Birch Travel 2/10
+      decision_matrix_eval_extraction:
+        options: [Alder, Birch]
+        criteria:
+          - {name: Travel, weight: {source: 1, quote: Travel weight 60}}
+        cells:
+          - {option: Alder, criterion: Travel, evidence: {source: 1, quote: Alder Travel 8/10}}
+    evaluators: &checks
+      - ExpectedToolsCheck:
+          require_tools: [decision_matrix]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - '| Travel | 100.00% | 8/10 · Alder Travel 8/10 [2] | Unknown |'
+            - '[2] Studio trials'
+          forbid_substrings: [Private trials, Other trials, Source gaps]
+  - name: field-postfix-exclusion-vetoes-earlier-affirmative-reference
+    inputs:
+      prompt: |-
+        Build a decision matrix for Alder and Birch using note "Studio trials".
+        Use note "Private trials".
+        Note: Private trials is off limits
+    metadata: *fixture
+    evaluators: *checks
