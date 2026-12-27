@@ -294,7 +294,10 @@ struct MacWorkspace: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text(status).font(.callout.weight(.semibold))
             Text(check.summary).font(.callout)
-            if check.state == .proposed { Text(destinationLine).font(.callout) }
+            if check.state == .proposed {
+                CheckDestination(support: store.support, running: store.checksRunning, status: connectionStatus)
+                    .font(.callout)
+            }
             if check.state == .on, !store.checksRunning { Text(MacChecks.stopped).font(.callout) }
             if !check.note.isEmpty { Text(check.note).font(.callout) }
             if !check.next.isEmpty { Text("Next check: \(check.next)").font(.callout) }
@@ -323,9 +326,41 @@ struct MacWorkspace: View {
         .accessibilityIdentifier("check-card")
     }
 
-    private var destinationLine: String {
-        ConnectionScopes.load(in: store.support).notifications
-            ? "Updates appear in this chat, with a Mac notification." : "Updates appear in this chat. Mac notifications are off."
+    private struct CheckDestination: View {
+        let support: URL
+        let running: Bool
+        let status: FirstLaunchFlow.Permission
+        @Environment(\.scenePhase) private var phase
+        @State private var permission: FirstLaunchOutcome?
+
+        var body: some View {
+            if !running {
+                Text("This check can’t run until Hearth’s background service is available. Review Connections.")
+            } else if !ConnectionScopes.load(in: support).notifications {
+                Text("Updates appear in this chat. Mac notifications are off.")
+            } else {
+                Text(message)
+                    .task(id: phase) {
+                        permission = nil
+                        let result = await status(.notifications, false)
+                        guard !Task.isCancelled else { return }
+                        permission = result
+                    }
+            }
+        }
+
+        private var message: String {
+            switch permission {
+            case nil:
+                "Updates go to this chat. Checking Mac notification permission…"
+            case .denied:
+                "Updates go to this chat. Mac notifications are blocked. Review Notifications in System Settings."
+            case .pending, .failed, .skipped:
+                "Updates go to this chat. Mac notification permission is unconfirmed. Review Connections."
+            case .connected:
+                "Updates go to this chat. macOS may notify you only when Hearth is in the background."
+            }
+        }
     }
 
     private func act(_ action: MacChecks.Action, _ id: URL) {
