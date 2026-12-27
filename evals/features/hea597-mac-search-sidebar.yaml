@@ -1,0 +1,13 @@
+name: hea597-mac-search-sidebar
+cases:
+  - name: hea597-find-offscreen-chat
+    inputs: {prompt: "Which notebook should I take?"}
+    metadata:
+      source: HEA-597
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Take the violet notebook."
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Take the violet notebook."}
