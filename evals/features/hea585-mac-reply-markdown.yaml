@@ -1,0 +1,13 @@
+name: hea585-mac-reply-markdown
+cases:
+  - name: hea585-static-list
+    inputs: {prompt: "* Keep **my words** literal"}
+    metadata:
+      source: HEA-585
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "* Pack **blue** and *green* supplies for the long walk by the old lighthouse before it gets dark on the trail and bring enough water for the return journey."
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "* Pack **blue** and *green* supplies for the long walk by the old lighthouse before it gets dark on the trail and bring enough water for the return journey."}

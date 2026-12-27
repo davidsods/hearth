@@ -452,7 +452,11 @@ struct MacWorkspace: View {
                         ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role == "user" ? "You" : "Hearth").font(.callout.weight(.semibold))
-                                Text(message.content).textSelection(.enabled)
+                                if let reply = ReplyText(message) {
+                                    reply.accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: reply.spoken))
+                                } else {
+                                    Text(message.content).textSelection(.enabled)
+                                }
                             }
                             .accessibilityElement(children: .combine)
                             .accessibilityFocused($focusedHit, equals: SearchHit.ID(chat: chat.id, offset: offset))
@@ -634,6 +638,143 @@ struct MacWorkspace: View {
             await store.send(in: id)
             if destination == .chat(id) { composerFocused = true }
         }
+    }
+}
+
+// Deliberately small display grammar. Build only text, fonts and paragraph
+// attributes, never HTML, attachments, link actions or interpreted destinations.
+struct ReplyText: NSViewRepresentable {
+    let bodyText: NSAttributedString
+    let spoken: String
+
+    init?(_ message: FirstLocalChatMessage) {
+        guard message.role == "assistant",
+              message.content.contains(where: { "*_-+.)[`".contains($0) }) else { return nil }
+        let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let body = NSMutableAttributedString()
+        var labels = [String]()
+        var code = false
+        var formatted = false
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let mono = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+        let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        for line in lines {
+            if line.hasPrefix("```") {
+                let suffix = line.dropFirst(3)
+                guard code ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
+                else { return nil }
+                code.toggle()
+                formatted = true
+                continue
+            }
+            if !labels.isEmpty { body.append(NSAttributedString(string: "\n")) }
+            let start = body.length
+            var text = line
+            var marker = ""
+            if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
+                let prefix = text[..<token]
+                let digits = prefix.dropLast()
+                if ["*", "-", "+"].contains(String(prefix)) {
+                    marker = "•"
+                } else if (1...9).contains(digits.count), digits.allSatisfy(\.isNumber),
+                          prefix.last == "." || prefix.last == ")" {
+                    marker = String(prefix)
+                }
+                if !marker.isEmpty {
+                    text = text[text.index(after: token)...]
+                    body.append(NSAttributedString(string: marker + "\t"))
+                    formatted = true
+                }
+            }
+            let contentStart = body.length
+            func append(_ value: Substring, _ face: NSFont) {
+                body.append(NSAttributedString(string: String(value), attributes: [.font: face]))
+            }
+            if code {
+                append(text, mono)
+            } else {
+                let plain = text
+                while !text.isEmpty {
+                    let run = text.prefix { !"`*_[<\\".contains($0) }
+                    // Preserve literal URLs (including underscores and stars) verbatim.
+                    if run.contains("://") {
+                        append(text, font)
+                        break
+                    }
+                    append(run, font)
+                    text = text[run.endIndex...]
+                    guard let first = text.first else { break }
+                    if first == "[", let split = text.firstIndex(of: "]"),
+                       text[split...].hasPrefix("]("), let end = text[split...].firstIndex(of: ")") {
+                        append(text[..<split].dropFirst(), font)
+                        append(" ", font)
+                        append(text[split...end].dropFirst(), font)
+                        text = text[text.index(after: end)...]
+                        formatted = true
+                        continue
+                    }
+                    let bold = text.hasPrefix("**") || text.hasPrefix("__")
+                    let delimiter = text.prefix(bold ? 2 : 1)
+                    let rest = text.dropFirst(delimiter.count)
+                    guard "`*_".contains(first), let end = rest.range(of: delimiter),
+                          let head = rest.first, !head.isWhitespace, end.lowerBound > rest.startIndex,
+                          rest[..<end.lowerBound].last?.isWhitespace == false,
+                          first != "_" || run.last?.isLetter != true else {
+                        body.deleteCharacters(in: NSRange(location: contentStart, length: body.length - contentStart))
+                        append(plain, font)
+                        break
+                    }
+                    let face = first == "`" ? mono : bold ? NSFont.boldSystemFont(ofSize: font.pointSize) : italic
+                    append(rest[..<end.lowerBound], face)
+                    text = rest[end.upperBound...]
+                    formatted = true
+                }
+            }
+            let paragraph = NSMutableParagraphStyle()
+            if !marker.isEmpty {
+                let indent = ceil((marker as NSString).size(withAttributes: [.font: font]).width) + 9
+                paragraph.headIndent = indent
+                paragraph.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+                body.addAttribute(.font, value: font, range: NSRange(location: start, length: contentStart - start))
+            }
+            let range = NSRange(location: start, length: body.length - start)
+            body.addAttribute(.paragraphStyle, value: paragraph, range: range)
+            let number = marker.isEmpty || marker == "•" ? "" : String(marker.dropLast()) + " "
+            labels.append(number + body.mutableString.substring(from: contentStart))
+        }
+        guard !code, formatted, body.length > 0 else { return nil }
+        body.addAttribute(.foregroundColor, value: NSColor(WorkspacePalette.ink), range: NSRange(location: 0, length: body.length))
+        bodyText = body
+        spoken = labels.joined(separator: "\n")
+    }
+
+    func makeNSView(context: Context) -> NSTextView {
+        let view = NSTextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.importsGraphics = false
+        view.isAutomaticLinkDetectionEnabled = false
+        view.isAutomaticDataDetectionEnabled = false
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        return view
+    }
+
+    func updateNSView(_ view: NSTextView, context: Context) {
+        if view.textStorage?.isEqual(to: bodyText) != true { view.textStorage?.setAttributedString(bodyText) }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0,
+              let container = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
+        // SwiftUI probes several widths. Never leave the live view at a speculative size.
+        let previous = container.containerSize
+        defer { container.containerSize = previous }
+        container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
     }
 }
 
