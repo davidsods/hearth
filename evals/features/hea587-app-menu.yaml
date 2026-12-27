@@ -1,0 +1,17 @@
+# AppMenuChecks exercises the corresponding commands in the isolated app scenes.
+name: hea587-app-menu
+cases:
+  - name: hea587-settings-and-offline-help
+    inputs:
+      prompt: "How do I open Hearth settings on my Mac?"
+    metadata:
+      source: HEA-587
+      modes: ["workspace", "welcome", "disabled"]
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Press Command-comma or choose Settings… in the Hearth menu."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Press Command-comma or choose Settings… in the Hearth menu."
