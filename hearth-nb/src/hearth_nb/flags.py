@@ -451,6 +451,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-528",
     ),
+    FlagSpec("HEARTH_NB_RECEIPT_VAULT_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-540"),
     FlagSpec("HEARTH_NB_UPKEEP_LOG_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-546"),
     FlagSpec(
         "HEARTH_NB_URL_PREFETCH_ENABLED",

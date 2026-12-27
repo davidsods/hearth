@@ -91,6 +91,8 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             register_bills_executor(gate, settings)
             from hearth_nb.upkeep_log import register_upkeep_executor
             register_upkeep_executor(gate, settings)
+            from hearth_nb.receipt_vault import register_receipt_executor
+            register_receipt_executor(gate, Path(settings.data_dir))
             from hearth_nb.meeting_notes import register_follow_up_executor
             register_follow_up_executor(gate)
             from hearth_nb.saved_articles import register_delete_executor
