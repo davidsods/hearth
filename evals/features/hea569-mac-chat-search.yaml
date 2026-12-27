@@ -1,0 +1,13 @@
+name: hea569-mac-chat-search
+cases:
+  - name: hea569-find-saved-reply
+    inputs: {prompt: "Studio plan"}
+    metadata:
+      source: HEA-569
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Bring the turquoise notebook."
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Bring the turquoise notebook."}

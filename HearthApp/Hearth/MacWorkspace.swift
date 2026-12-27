@@ -25,6 +25,9 @@ struct MacWorkspace: View {
 
     @State private var store: WorkspaceChats
     @State private var destination: Destination?
+    @State private var finding = false
+    @State private var jump: SearchHit?
+    @AccessibilityFocusState private var focusedHit: SearchHit.ID?
     @State private var focusNewChat: URL?
     @FocusState private var composerFocused: Bool
     @State private var composerAnchor = ComposerAnchor()
@@ -69,7 +72,10 @@ struct MacWorkspace: View {
             if destination == nil, let chat = store.chats.last { destination = .chat(chat.id) }
         }
         .onChange(of: store.target, initial: true) { _, target in
-            if let target { destination = .chat(target.chat) }
+            guard let target else { return }
+            finding = false
+            jump = nil
+            destination = .chat(target.chat)
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
             navigation?.consume(request) { destination = .connections }
@@ -99,6 +105,166 @@ struct MacWorkspace: View {
         return positions
     }
 
+    // Keep unsent text and non-transcript state out of the search view.
+    struct SavedTranscript {
+        let id: URL
+        let title: String
+        let messages: [FirstLocalChatMessage]
+
+        static func readable(in chats: [WorkspaceChats.Chat]) -> [Self] {
+            let positions = duplicatePositions(in: chats)
+            return chats.reversed().compactMap { chat in
+                guard chat.readable else { return nil }
+                return Self(id: chat.id, title: positions[chat.id]?.spokenTitle(chat.title) ?? chat.title,
+                            messages: chat.messages)
+            }
+        }
+    }
+
+    struct SearchHit: Identifiable, Equatable {
+        struct ID: Hashable { let chat: URL; let offset: Int }
+
+        let id: ID
+        let title, role, content: String
+        let update: String?
+        let excerpt: String
+
+        func isCurrent(in chats: [WorkspaceChats.Chat]) -> Bool {
+            guard let chat = chats.first(where: { $0.id == id.chat }), chat.readable,
+                  chat.messages.indices.contains(id.offset) else { return false }
+            let row = chat.messages[id.offset]
+            return row.role == role && row.content == content && row.update == update
+        }
+
+        static func matches(_ query: String, in chats: [SavedTranscript]) -> [Self] {
+            let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !phrase.isEmpty else { return [] }
+            var hits: [Self] = []
+            for chat in chats {
+                for (offset, row) in chat.messages.enumerated() {
+                    let text = row.content
+                    guard row.role == "user" || row.role == "assistant",
+                          let range = text.range(of: phrase, options: [.caseInsensitive, .literal]) else { continue }
+                    let start = text.index(range.lowerBound, offsetBy: -24, limitedBy: text.startIndex) ?? text.startIndex
+                    let end = text.index(range.upperBound, offsetBy: 48, limitedBy: text.endIndex) ?? text.endIndex
+                    let excerpt = (start == text.startIndex ? "" : "…") +
+                        text[start..<end].split(whereSeparator: \.isWhitespace).joined(separator: " ") +
+                        (end == text.endIndex ? "" : "…")
+                    hits.append(Self(id: ID(chat: chat.id, offset: offset), title: chat.title, role: row.role,
+                                     content: text, update: row.update, excerpt: excerpt))
+                }
+            }
+            return hits
+        }
+    }
+
+    // Use the sheet’s own AppKit field editor. A second SwiftUI TextField
+    // can detach the composer's shared editor and discard its undo history.
+    private struct QueryField: NSViewRepresentable {
+        @Binding var text: String
+        let move: (Int) -> Void
+        let submit: (String) -> Void
+        let cancel: () -> Void
+        func makeCoordinator() -> Coordinator { Coordinator(self) }
+        func makeNSView(context: Context) -> NSTextField {
+            let field = NSTextField()
+            field.placeholderString = "Search saved messages"
+            field.setAccessibilityLabel("Search saved messages")
+            field.delegate = context.coordinator
+            DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
+            return field
+        }
+
+        func updateNSView(_ field: NSTextField, context: Context) { context.coordinator.input = self }
+
+        final class Coordinator: NSObject, NSTextFieldDelegate {
+            var input: QueryField
+            init(_ input: QueryField) { self.input = input }
+
+            func controlTextDidChange(_ notification: Notification) {
+                if let field = notification.object as? NSTextField { input.text = field.stringValue }
+            }
+
+            func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+                switch command {
+                case #selector(NSResponder.moveDown(_:)): input.move(1)
+                case #selector(NSResponder.moveUp(_:)): input.move(-1)
+                case #selector(NSResponder.insertNewline(_:)): input.submit(textView.string)
+                case #selector(NSResponder.cancelOperation(_:)): input.cancel()
+                default: return false
+                }
+                return true
+            }
+        }
+    }
+
+    private struct ChatSearch: View {
+        let chats: [SavedTranscript]
+        let open: (SearchHit) -> Void
+        @Environment(\.dismiss) private var dismiss
+        @State private var query = ""
+        @State private var selection: SearchHit.ID?
+
+        var body: some View {
+            let phrase = query
+            let hits = SearchHit.matches(phrase, in: chats)
+            let index = hits.firstIndex { $0.id == selection } ?? 0
+            let selected = hits.isEmpty ? nil : hits[index]
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Find in Chats").font(.headline)
+                QueryField(text: $query, move: { delta in
+                    if !hits.isEmpty {
+                        selection = hits[min(hits.count - 1, max(0, index + delta))].id
+                    }
+                }, submit: { text in
+                    if text == phrase, let selected { open(selected) }
+                }, cancel: { dismiss() })
+                .onChange(of: query) { selection = nil }
+                if hits.isEmpty {
+                    Text(query.isEmpty ? "Search messages saved on this Mac." : "No matching messages")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                } else {
+                    ScrollViewReader { reader in
+                        ScrollView {
+                            LazyVStack(spacing: 4) {
+                                ForEach(hits) { hit in
+                                    Button { open(hit) } label: {
+                                        VStack(alignment: .leading) {
+                                            Text(hit.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                                            Text("\(hit.role == "user" ? "You" : "Hearth") · Message \(hit.id.offset + 1)")
+                                                .font(.caption)
+                                            Text(hit.excerpt).lineLimit(2)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(8)
+                                        .background(hit.id == selected?.id ? Color.accentColor.opacity(0.14) : .clear,
+                                                    in: RoundedRectangle(cornerRadius: 6))
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(hit.id == selected?.id ? .isSelected : [])
+                                }
+                            }
+                        }
+                        .onChange(of: selected?.id) { _, id in
+                            if let id { reader.scrollTo(id) }
+                        }
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Open") { if let selected { open(selected) } }
+                        .disabled(selected == nil)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+            .frame(width: 460, height: 340)
+        }
+    }
+
     private var rail: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label {
@@ -108,10 +274,25 @@ struct MacWorkspace: View {
                     .frame(width: 15, height: 15).accessibilityHidden(true)
             }
             .padding(.vertical, 4)
-            Button(action: newChat) { Label("New Chat", systemImage: "plus") }
-                .buttonStyle(.borderedProminent)
-                .tint(WorkspacePalette.cobalt)
-                .keyboardShortcut("n", modifiers: .command)
+            HStack {
+                Button(action: newChat) { Label("New Chat", systemImage: "plus") }
+                    .buttonStyle(.borderedProminent)
+                    .tint(WorkspacePalette.cobalt)
+                    .keyboardShortcut("n", modifiers: .command)
+                Spacer()
+                Button("Find in Chats", systemImage: "magnifyingglass") { finding = true }
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut("f", modifiers: .command)
+                    .help("Find in Chats (⌘F)")
+            }
+            .sheet(isPresented: $finding) {
+                ChatSearch(chats: SavedTranscript.readable(in: store.chats)) { hit in
+                    guard finding, store.target == nil, hit.isCurrent(in: store.chats) else { return }
+                    finding = false
+                    destination = .chat(hit.id.chat)
+                    jump = hit
+                }
+            }
             if let error = store.error { Text(error).font(.callout) }
             ScrollViewReader { reader in
                 ScrollView {
@@ -194,7 +375,7 @@ struct MacWorkspace: View {
             let atEnd: Bool
         }
 
-        let target: WorkspaceChats.Target?
+        let hasTarget: Bool
         @State private var position = ScrollPosition()
         @State private var pending: CGSize?
 
@@ -207,11 +388,11 @@ struct MacWorkspace: View {
                              atEnd: geometry.contentSize.height > geometry.containerSize.height &&
                                 geometry.visibleRect.maxY >= geometry.contentSize.height - 19)
                 } action: { old, new in
-                    guard old.size != new.size, target == nil, old.atEnd || pending != nil else { return }
+                    guard old.size != new.size, !hasTarget, old.atEnd || pending != nil else { return }
                     pending = new.size
                 }
-                .onChange(of: target) { _, value in
-                    if value != nil { pending = nil }
+                .onChange(of: hasTarget) { _, value in
+                    if value { pending = nil }
                 }
                 .onScrollPhaseChange { _, phase in
                     if phase == .tracking || phase == .interacting { pending = nil }
@@ -274,14 +455,24 @@ struct MacWorkspace: View {
                                 Text(message.content).textSelection(.enabled)
                             }
                             .accessibilityElement(children: .combine)
+                            .accessibilityFocused($focusedHit, equals: SearchHit.ID(chat: chat.id, offset: offset))
                             .id(message.update ?? "message-\(offset)")
                         }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
                     }
                     .padding(.vertical, 18)
                 }
-                .modifier(TranscriptResize(target: store.target))
-                .onChange(of: chat.messages.count, initial: true) { _, _ in reader.scrollTo("latest", anchor: .bottom) }
+                .modifier(TranscriptResize(hasTarget: store.target != nil || jump != nil))
+                .onChange(of: chat.messages.count, initial: true) { _, _ in
+                    if jump == nil { reader.scrollTo("latest", anchor: .bottom) }
+                }
+                .onChange(of: jump, initial: true) { _, hit in
+                    guard let hit, hit.id.chat == chat.id else { return }
+                    jump = nil
+                    guard store.target == nil, hit.isCurrent(in: store.chats) else { return }
+                    reader.scrollTo(hit.update ?? "message-\(hit.id.offset)", anchor: .center)
+                    focusedHit = hit.id
+                }
                 .onChange(of: store.target, initial: true) { _, target in
                     guard let target, target.chat == chat.id else { return }
                     reader.scrollTo(target.update, anchor: .center)
