@@ -222,20 +222,40 @@ async def dispatch_browser_route(
         await route.abort("failed")
 
 
-async def dispatch_takeover_route(route, request, *, page, origin, entry_url, record_redirect, active) -> None:
+async def dispatch_takeover_route(
+    route, request, *, page, origin, entry_url, record_redirect, active,
+    consume_form_post: Callable[[str, int], str | None] | None = None,
+) -> None:
     try:
-        host = host_from_https_url(url := navigation_url(request.url))
+        method = request.method
+        request_url = request.url
+        # Revoke on the first matching POST even when a later route check blocks it.
+        destination = None
+        if method == "POST" and consume_form_post:
+            destination = consume_form_post(request_url, len(request.post_data_buffer or b""))
+        host = host_from_https_url(url := navigation_url(request_url))
         frame = request.frame
         navigation = frame is page.main_frame and request.is_navigation_request()
+        resource_type = resource_type_label(request)
         if (frame.page is not page or not host or not url.startswith("https://") or urlsplit(url).netloc != origin
-                or resource_type_label(request) not in _ALLOWED_HOST_SCOPED_TYPES
-                or request.method != "GET"
+                or resource_type not in _ALLOWED_HOST_SCOPED_TYPES
                 or (entry_url and navigation and url != entry_url)
                 or not active()):
             return await route.abort("blockedbyclient")
+        fetch_options = {"max_redirects": 0, "timeout": 25_000}
+        if method == "POST" and destination:
+            if resource_type != "document" or not navigation or entry_url or request.redirected_from is not None:
+                return await route.abort("blockedbyclient")
+            url = navigation_url(destination)
+            if not url.startswith("https://") or urlsplit(url).netloc != origin or not active():
+                return await route.abort("blockedbyclient")
+            # The marker only travels between Chromium and Hearth. Keep the native body opaque.
+            fetch_options["url"] = destination
+        elif method != "GET":
+            return await route.abort("blockedbyclient")
         with user_egress_tool("browser_open", declared_hosts=(host,)):
             log_browser_request_host("browser_open", host)
-            response = await route.fetch(max_redirects=0, timeout=25_000)
+            response = await route.fetch(**fetch_options)
         try:
             if not active():
                 return await route.abort("blockedbyclient")

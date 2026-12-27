@@ -31,6 +31,7 @@ from hearth_nb.browser.evidence import (
     PageOutcome,
     visible_char_count,
 )
+from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.handoff import SIGN_IN, navigation_barrier, page_barrier
 from hearth_nb.browser.profile import (
     lock_signed_in_profile,
@@ -503,6 +504,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.takeover = takeover and signed_in
         self.manual_control = False
         self._page_cdp: Any = None
+        self._manual_form_post: TakeoverFormPost | None = None
         self._manual_origin = self._manual_entry_url = self._handback_url = ""
 
     @staticmethod
@@ -527,6 +529,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
         try:
             await self._page.goto("about:blank", wait_until="commit", timeout=_NAV_TIMEOUT_MS)
             self._manual_origin = urlsplit(canonical).netloc
+            form_post = TakeoverFormPost(self._page_cdp)
+            with suppress(Exception):  # If isolated-world support is unavailable, keep GET-only take-over.
+                await form_post.install()
+                self._manual_form_post = form_post
             await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": False})
             for _ in range(MAX_REDIRECT_HOPS + 1):
                 self._manual_entry_url = navigation_url(canonical)
@@ -556,6 +562,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return ""
         self._manual_origin = ""
         await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": True})
+        if form_post := self._manual_form_post:
+            self._manual_form_post = None
+            with suppress(Exception):
+                await form_post.close()
         await self._set_window_state(self._page_cdp, "minimized")
         self._handback_url = url
         self.manual_control = False
@@ -656,10 +666,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
         async def _route(route: Any, request: Any) -> None:
             if origin := self._manual_origin:
                 redirects = self._pending_redirects
+                form_post = self._manual_form_post
                 return await dispatch_takeover_route(
                     route, request, page=self._page, origin=origin, entry_url=self._manual_entry_url,
                     record_redirect=redirects.__setitem__,
                     active=lambda: self._pending_redirects is redirects and self._manual_origin == origin,
+                    consume_form_post=form_post.consume if form_post else None,
                 )
             await dispatch_browser_route(
                 route,
@@ -1108,6 +1120,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._primary_adopt_next_page = False
             self.manual_control = False
             self._page_cdp = None
+            self._manual_form_post = None
             self._manual_origin = self._manual_entry_url = self._handback_url = ""
         if cancellation is not None:
             raise cancellation
