@@ -1,0 +1,23 @@
+# Recorded guidance only. FolderStatusChecks exercises the real state mapping and scope identities.
+name: hea571-folder-status
+cases:
+  - name: hea571-confirm-setup-folder
+    inputs:
+      prompt: "Is choosing a folder in setup enough to search it?"
+    metadata:
+      source: HEA-571
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Confirm the folder in Workspace under Connections using Change Folders before searching it."
+      expected_labels:
+        selected: Pending confirmation
+        legacy: Pending confirmation
+        skip: Skipped
+        denied: Access denied
+        cancel: Skipped
+        missing: Couldn’t connect
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Confirm the folder in Workspace under Connections using Change Folders before searching it."
