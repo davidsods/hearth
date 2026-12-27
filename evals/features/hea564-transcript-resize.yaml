@@ -1,0 +1,17 @@
+# TranscriptResizeChecks appends this synthetic exchange and measures native document geometry.
+name: hea564-transcript-resize
+cases:
+  - name: hea564-travel-follow-up
+    inputs:
+      prompt: "Which gate should I use for the last shuttle?"
+    metadata:
+      source: HEA-564
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Use gate 25 for the last shuttle."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Use gate 25 for the last shuttle."

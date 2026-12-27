@@ -188,6 +188,45 @@ struct MacWorkspace: View {
         }
     }
 
+    private struct TranscriptResize: ViewModifier {
+        private struct Viewport: Equatable {
+            let size: CGSize
+            let atEnd: Bool
+        }
+
+        let target: WorkspaceChats.Target?
+        @State private var position = ScrollPosition()
+        @State private var pending: CGSize?
+
+        func body(content: Content) -> some View {
+            content
+                .scrollPosition($position)
+                .onScrollGeometryChange(for: Viewport.self) { geometry in
+                    // The latest marker precedes 18 points of bottom padding.
+                    Viewport(size: geometry.containerSize,
+                             atEnd: geometry.contentSize.height > geometry.containerSize.height &&
+                                geometry.visibleRect.maxY >= geometry.contentSize.height - 19)
+                } action: { old, new in
+                    guard old.size != new.size, target == nil, old.atEnd || pending != nil else { return }
+                    pending = new.size
+                }
+                .onChange(of: target) { _, value in
+                    if value != nil { pending = nil }
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .tracking || phase == .interacting { pending = nil }
+                }
+                .task(id: pending) {
+                    guard pending != nil else { return }
+                    // A resize can update height and reflow wrapped rows in separate passes.
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard !Task.isCancelled, pending != nil else { return }
+                    pending = nil
+                    position.scrollTo(edge: .bottom)
+                }
+        }
+    }
+
     private func conversation(_ chat: WorkspaceChats.Chat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(Self.displayTitle(chat)).font(.title2.weight(.semibold)).lineLimit(1)
@@ -241,6 +280,7 @@ struct MacWorkspace: View {
                     }
                     .padding(.vertical, 18)
                 }
+                .modifier(TranscriptResize(target: store.target))
                 .onChange(of: chat.messages.count, initial: true) { _, _ in reader.scrollTo("latest", anchor: .bottom) }
                 .onChange(of: store.target, initial: true) { _, target in
                     guard let target, target.chat == chat.id else { return }
