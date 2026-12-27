@@ -19,4 +19,5 @@ class RelationshipContextHandler:
             return None
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool(relationship_context.TOOL_NAME, status="ok")
-        return HandlerResult(reply=reply, reset_pref_memory=True, reset_fetch=True, reset_briefing=True, carry_untrusted=True)
+        # Kept out of the chat history, as recall is: a later answer copied "I checked Calendar" from these replies without checking anything.
+        return HandlerResult(reply=reply, reset_pref_memory=True, reset_fetch=True, reset_briefing=True, remember_history=False)

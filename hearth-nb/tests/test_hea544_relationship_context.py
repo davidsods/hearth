@@ -266,3 +266,11 @@ def test_ordinary_words_fall_through(tmp_path):
 def test_off_by_default(monkeypatch, tmp_path):
     monkeypatch.delenv("HEARTH_NB_RELATIONSHIP_CONTEXT_ENABLED")
     assert not rc.should_run(_ctx("When did I last talk to Maya?", tmp_path))
+
+
+def test_lookup_replies_stay_out_of_the_chat_history(tmp_path):
+    """A later answer copied "I checked Calendar" from them without checking anything."""
+    from hearth_nb.turn.handlers.relationship_context import RelationshipContextHandler
+
+    result = asyncio.run(RelationshipContextHandler().handle(_ctx("When did I last talk to Maya?", tmp_path)))
+    assert "I checked" in result.reply and result.remember_history is False
