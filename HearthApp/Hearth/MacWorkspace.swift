@@ -109,14 +109,18 @@ struct MacWorkspace: View {
     struct SavedTranscript {
         let id: URL
         let title: String
-        let messages: [FirstLocalChatMessage]
+        // Resolve the visible text once per snapshot, not on each keystroke.
+        // Retain the original row for exact stale-result checks.
+        let messages: [(source: FirstLocalChatMessage, displayed: String)]
 
-        static func readable(in chats: [WorkspaceChats.Chat]) -> [Self] {
+        @MainActor static func readable(in chats: [WorkspaceChats.Chat]) -> [Self] {
             let positions = duplicatePositions(in: chats)
             return chats.reversed().compactMap { chat in
                 guard chat.readable else { return nil }
                 return Self(id: chat.id, title: positions[chat.id]?.spokenTitle(chat.title) ?? chat.title,
-                            messages: chat.messages)
+                            messages: chat.messages.map { row in
+                                (row, ReplyText(row)?.bodyText.string ?? row.content)
+                            })
             }
         }
     }
@@ -141,8 +145,8 @@ struct MacWorkspace: View {
             guard !phrase.isEmpty else { return [] }
             var hits: [Self] = []
             for chat in chats {
-                for (offset, row) in chat.messages.enumerated() {
-                    let text = row.content
+                for (offset, message) in chat.messages.enumerated() {
+                    let (row, text) = message
                     guard row.role == "user" || row.role == "assistant",
                           let range = text.range(of: phrase, options: [.caseInsensitive, .literal]) else { continue }
                     let start = text.index(range.lowerBound, offsetBy: -24, limitedBy: text.startIndex) ?? text.startIndex
@@ -151,7 +155,7 @@ struct MacWorkspace: View {
                         text[start..<end].split(whereSeparator: \.isWhitespace).joined(separator: " ") +
                         (end == text.endIndex ? "" : "…")
                     hits.append(Self(id: ID(chat: chat.id, offset: offset), title: chat.title, role: row.role,
-                                     content: text, update: row.update, excerpt: excerpt))
+                                     content: row.content, update: row.update, excerpt: excerpt))
                 }
             }
             return hits
