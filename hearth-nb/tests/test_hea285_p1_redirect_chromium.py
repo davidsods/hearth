@@ -20,7 +20,7 @@ from hearth_nb.browser.backend import BrowserPageState, PlaywrightBrowserBackend
 from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, set_browser_session
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool
-from hearth_nb.browser.evidence import LINK_NOT_SHOWN, LINK_STAY_ON_PAGE
+from hearth_nb.browser.evidence import LINK_NOT_SHOWN, LINK_PRIVATE, LINK_STAY_ON_PAGE
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 
@@ -86,6 +86,14 @@ def serve():
 
 
 @pytest.fixture
+def loopback_is_public(monkeypatch):
+    """HEA-416: a second loopback server stands in for another public site."""
+    for module in ("scope", "private_hosts"):
+        monkeypatch.setattr(f"hearth_nb.browser.{module}.host_name_is_public", lambda host: True)
+    monkeypatch.setattr("hearth_nb.browser.private_hosts.resolve_host", lambda host: ["127.0.0.1"])
+
+
+@pytest.fixture
 def tls(tmp_path):
     cert = tmp_path / "cert.pem"
     key = tmp_path / "key.pem"
@@ -134,7 +142,7 @@ def _assert_blank(backend, result, url):
     assert backend._page.url == "about:blank"
 
 
-def test_p3_uses_first_forty_chromium_links_from_the_captured_page(serve, tls, monkeypatch):
+def test_p3_uses_first_forty_chromium_links_from_the_captured_page(serve, tls, monkeypatch, loopback_is_public):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     server = serve()
     linked = serve(1, tls=tls)
@@ -174,7 +182,7 @@ def refused_message(url: str, reason: str) -> str:
     return f"TOOL_ERROR: Could not fetch {url}. {reason} Tell the user why. Do not invent content."
 
 
-def test_p3_chromium_link_snapshot_ignores_page_script_overrides(serve, tls, monkeypatch):
+def test_p3_chromium_link_snapshot_ignores_page_script_overrides(serve, tls, monkeypatch, loopback_is_public):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     source, real, fake = serve(), serve(1, tls=tls), serve(2, tls=tls)
     start, actual, forged = f"{source.url}/start", f"{real.url}/docs", f"{fake.url}/forged"
@@ -268,7 +276,7 @@ def test_https_redirect_cannot_downgrade_even_to_a_named_host(serve, tls):
     asyncio.run(run())
 
 
-def test_two_allowed_hops_land_and_fulfilled_cookie_reaches_next_request(serve, tls):
+def test_two_allowed_hops_land_and_fulfilled_cookie_reaches_next_request(serve, tls, loopback_is_public):
     start_server, final_server = serve(), serve(1, tls=tls)
     start, final = f"{start_server.url}/start", f"{final_server.url}/end"
     start_server.pages["/start"] = (302, {"Location": "/middle"}, "")
@@ -632,5 +640,22 @@ def test_fulfilled_page_and_iframe_enforce_both_csp_policies(serve):
                 }""")
                 await frame.wait_for_function("window.connectionBlocked === true", timeout=5000)
             assert server.hits["/connect-probe"] == 0
+
+    asyncio.run(run())
+
+
+def test_redirect_to_an_unnamed_private_address_is_never_sent(serve, tls):
+    public, private = serve(), serve(1, tls=tls)
+    start = f"{public.url}/start"
+    public.pages["/start"] = (302, {"Location": f"{private.url}/admin"}, "")
+    private.pages["/admin"] = (200, {}, "Router settings")
+
+    async def run():
+        async with _browser() as backend:
+            scope = _scope(start)
+            _assert_blank(backend, await backend.open_url(start, tool="browser_open", scope=scope), start)
+            assert scope.open_failure == LINK_PRIVATE and not private.hits
+            named = await backend.open_url(f"{private.url}/admin", tool="browser_open", scope=_scope(private.url + "/admin"))
+            assert isinstance(named, BrowserPageState) and named.text == "Router settings"
 
     asyncio.run(run())

@@ -38,6 +38,7 @@ LINK_NOT_REQUESTED = "You didn't ask me to open links from the page you named." 
 LINK_NOT_SHOWN = "I didn't see a link to it on the page I had open." + _ASK
 LINK_NOT_NAMED = "It isn't an address you gave me." + _ASK
 LINK_INSECURE = "The link isn't secure (http), so I didn't follow it." + _ASK
+LINK_PRIVATE = "It leads to a private address on your network or this Mac, so I didn't follow it." + _ASK
 LINK_HOST_LIMIT = "I had already opened as many sites as I can for one request." + _ASK
 
 
