@@ -17,9 +17,10 @@ import idna
 from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import (
     LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
-    LINK_STAY_ON_PAGE, PageObservation,
+    LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
 )
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, handoff_url, manual_handoff
+from hearth_nb.browser.private_hosts import host_name_is_public
 from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
@@ -640,6 +641,13 @@ class BrowserHostScope:
             return self._user_hosts | {self._nav_host}
         return self._user_hosts
 
+    def user_named_host(self, host: str) -> bool:
+        return host in self._user_hosts
+
+    def _may_reach(self, host: str) -> bool:
+        """HEA-416: only the user can point the browser at a private address, never a page."""
+        return self.user_named_host(host) or host_name_is_public(host)
+
     def _within_host_cap(self, host: str) -> bool:
         return host in self._opened_hosts or len(self._opened_hosts) < MAX_BROWSER_HOSTS_PER_TURN
 
@@ -672,6 +680,8 @@ class BrowserHostScope:
             return False, READ_ONLY_NAVIGATION_REFUSAL
         if not host:
             return False, "TOOL_ERROR: browser requires an http(s) URL with a host"
+        if not self._may_reach(host):
+            return False, "TOOL_ERROR: a page cannot open a private network address"
         if not self._within_host_cap(host):
             return False, "TOOL_ERROR: browser exceeded the per-turn host limit"
         if self.actions_enabled:
@@ -708,6 +718,8 @@ class BrowserHostScope:
             return ""
         if self.stay_on_page:
             return LINK_STAY_ON_PAGE
+        if not self._may_reach(host):
+            return LINK_PRIVATE
         if not self._within_host_cap(host):
             return LINK_HOST_LIMIT
         if not self._page_url:
@@ -763,6 +775,9 @@ class BrowserHostScope:
         if not src or source != self._document_url or self._nav_url:
             return False
         if not dst or not self._within_host_cap(dst):
+            return False
+        if not self._may_reach(dst):
+            self.open_failure = LINK_PRIVATE
             return False
         if target.startswith("http:") and (source.startswith("https:") or dst not in self._user_hosts):
             return False

@@ -16,7 +16,9 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from hearth_nb.browser.egress_log import log_browser_request_host
+from hearth_nb.browser.evidence import LINK_PRIVATE
 from hearth_nb.browser.handoff import SIGN_IN_FRAME, is_sign_in_path, navigation_barrier
+from hearth_nb.browser.private_hosts import host_reach
 from hearth_nb.browser.scope import (
     MAX_REDIRECT_HOPS,
     READ_ONLY_NAVIGATION_REFUSAL,
@@ -168,6 +170,12 @@ async def dispatch_browser_route(
                     if main_frame:
                         scope.stop(current, step, origin_only=True)
                     return await abort_blocked_navigation(current)
+            if not scope.user_named_host(host) and (reach := await host_reach(host)) != "public":
+                if main_frame and reach == "private":
+                    scope.open_failure = LINK_PRIVATE
+                return await route.abort("blockedbyclient")
+            if scope.handoff or not scope_active():  # The lookup may have outlived this page.
+                return await route.abort("blockedbyclient")
             log_browser_request_host(tool, host)
             response = await route.fetch(**fetch_options)
             try:
