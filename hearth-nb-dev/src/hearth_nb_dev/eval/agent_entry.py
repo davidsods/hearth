@@ -36,6 +36,7 @@ from hearth_nb_dev.eval.meeting_notes_fixture import use_meeting_notes_eval_fixt
 from hearth_nb_dev.eval.saved_articles_fixture import use_saved_articles_eval_fixture
 from hearth_nb_dev.eval.pdf_toolkit_fixture import use_pdf_toolkit_eval_fixture
 from hearth_nb_dev.eval.bills_ledger_fixture import use_bills_ledger_eval_fixture
+from hearth_nb_dev.eval.upkeep_log_fixture import use_upkeep_log_eval_fixture
 from hearth_nb_dev.eval.data_export_fixture import use_data_export_eval_fixture
 from hearth_nb_dev.eval.image_toolkit_fixture import use_image_toolkit_eval_fixture
 from hearth_nb_dev.eval.sheet_analysis_fixture import use_sheet_analysis_eval_fixture
@@ -147,11 +148,11 @@ def _local_file_fixtures(meta):
         use_sheet_analysis_eval_fixture(meta) as sheets, use_pdf_toolkit_eval_fixture(meta) as pdfs,
         use_meeting_notes_eval_fixture(meta) as meetings, use_saved_articles_eval_fixture(meta) as articles,
         use_image_toolkit_eval_fixture(meta) as pictures, use_data_export_eval_fixture(meta) as export,
-        use_bills_ledger_eval_fixture(meta) as bills,
+        use_bills_ledger_eval_fixture(meta) as bills, use_upkeep_log_eval_fixture(meta) as upkeep,
     ):
 
         async def replay(settings, gate, chat_id):
-            for one in filter(None, (sheets, pdfs, meetings, articles, pictures, export, bills)):
+            for one in filter(None, (sheets, pdfs, meetings, articles, pictures, export, bills, upkeep)):
                 await one(settings, gate, chat_id)
 
         yield replay

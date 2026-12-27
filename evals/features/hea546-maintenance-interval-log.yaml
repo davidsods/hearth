@@ -1,0 +1,45 @@
+# HEA-546: a private log of home, car and personal upkeep, with exact due dates. Every entry and reminder waits for a yes. Synthetic data only.
+# Code reads these requests, so a recorded run and a real-model run must give the same replies, log and reminders.
+# After every turn the stored log and the stand-in for Apple Reminders are compared, so a write without a yes fails the case.
+name: hea546-maintenance-interval-log
+cases:
+  - name: hea546-log-ask-and-due
+    inputs: {prompt: "Hello"}
+    metadata: &meta
+      source: HEA-546
+      flag: HEARTH_NB_UPKEEP_LOG_ENABLED
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      upkeep_log:
+        today: "2090-06-10"
+        turns:
+          - {say: "Show my maintenance log", reply: ["maintenance log is empty"]}
+          - {say: "I changed the HVAC filter today, remind me every 3 months", reply: ["need your approval", "HVAC filter (changed): June 10, 2090", "every 3 months", "September 10, 2090", "Apple Reminders"]}
+          - {say: "yes", reply: ["Logged HVAC filter", "is due on September 10, 2090", "Added"], logged: [[HVAC filter, "2090-06-10"]], reminders: [["HVAC filter is due (last done June 10, 2090)", "2090-09-10"]]}
+          - {say: "Log an oil change at 42,500 miles on June 1, every 6 months or 5,000 miles", reply: ["Oil change: June 1, 2090, at 42,500 miles", "every 6 months or 5,000 miles", "December 1, 2090 or at 47,500 miles"], not: ["Apple Reminders"]}
+          - {say: "yes", reply: ["Logged Oil change"], logged: [[HVAC filter, "2090-06-10"], [Oil change, "2090-06-01"]]}
+          - {say: "When did I last change the furnace filter?", reply: ["HVAC filter", "today", "June 10, 2090"]}
+          - {say: "When was my last oil change?", reply: ["9 days ago", "42,500 miles", "47,500 miles"]}
+          - {say: "What maintenance is due soon?", reply: ["Nothing in your maintenance log is due in the next 30 days", "Oil change: at 47,500 miles"]}
+          - {say: "What maintenance is due in September?", reply: ["HVAC filter: September 10, 2090"], not: ["December"]}
+    evaluators: &hello
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}
+  - name: hea546-overdue-change-delete
+    inputs: {prompt: "Hello"}
+    metadata:
+      <<: *meta
+      upkeep_log:
+        today: "2090-06-10"
+        turns:
+          - {say: "Log that I cleaned the gutters on January 5, every 4 months", reply: ["Gutters (cleaned): January 5, 2090", "was due on May 5, 2090"]}
+          - {say: "no", reply: []}
+          - {say: "Log that I cleaned the gutters on January 5, every 4 months", reply: ["was due on May 5, 2090"]}
+          - {say: "yes", reply: ["Logged Gutters"], logged: [[Gutters, "2090-01-05"]]}
+          - {say: "What maintenance is overdue?", reply: ["Overdue:", "Gutters: was due on May 5, 2090"]}
+          - {say: "Set the gutters to every 6 months", reply: ["every 6 months", "was every 4 months", "July 5, 2090"]}
+          - {say: "yes", reply: ["Gutters now repeats every 6 months"]}
+          - {say: "Remind me when the gutters are due", reply: ["Add a reminder", "July 5, 2090 at 9:00 AM"]}
+          - {say: "yes", reply: ["Added"], reminders: [["Gutters is due (last done January 5, 2090)", "2090-07-05"]]}
+          - {say: "Delete the gutters from my maintenance log", reply: ["Delete this entry for Gutters"]}
+          - {say: "yes", reply: ["Deleted 1 entry"], logged: []}
+    evaluators: *hello
