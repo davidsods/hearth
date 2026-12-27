@@ -138,6 +138,11 @@ def browser_model_entry(ctx: TurnContext) -> BrowserModelEntry | None:
             "The tool resolves the value locally. Report the fields filled and leave submission to the user.",
             saved_detail_draft=True,
         )
+    if scope.site_links:
+        return BrowserModelEntry(
+            f"{hint} If that page does not hold the answer, call browser_find_links, then call browser_open "
+            "with the exact URL of the listed link most likely to hold it. Answer only from pages you opened."
+        )
     return None
 
 

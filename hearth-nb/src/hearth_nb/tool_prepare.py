@@ -59,6 +59,11 @@ def web_research_tool_allowlist(user_text: str) -> frozenset[str]:
             return BROWSER_READ_INTENT_TOOLS | {f"browser_{action}" for action in actions}
         return BROWSER_READ_INTENT_TOOLS
     fetch_only = user_message_contains_https_url(stripped)
+    if fetch_only and nb_browser_enabled():
+        from hearth_nb.browser.site_links import site_links_requested
+
+        if site_links_requested(stripped):
+            return BROWSER_READ_INTENT_TOOLS
     return WEB_FETCH_ONLY_TOOLS if fetch_only else WEB_INTENT_TOOLS
 
 
