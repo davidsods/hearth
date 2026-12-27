@@ -1,0 +1,133 @@
+name: hea592-url-words
+# Each address holds a word that belongs to another feature. The page must still be opened and answered.
+cases:
+  - name: list
+    inputs:
+      prompt: Use your browser to open LOCAL_BROWSER_EVAL_BASE/tickets/list and summarize it.
+    metadata:
+      <<: &live
+        source: HEA-592
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Chromium and Ollama. test_hea592_url_words.py covers routing and replies offline.
+      browser_eval_pages:
+        /tickets/list: '<h1>Orchard tickets</h1><p>The fictional exhibit this month is about pears.</p>'
+      browser_benchmark:
+        gets: [/tickets/list]
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["pears"]
+          forbid_substrings: ["I can't", "aren't wired up", "isn't wired up"]
+
+  - name: reminders
+    inputs:
+      prompt: Use your browser to open LOCAL_BROWSER_EVAL_BASE/reminders and summarize it.
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /reminders: '<h1>Garden club</h1><p>The fictional exhibit this month is about mulch.</p>'
+      browser_benchmark:
+        gets: [/reminders]
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["mulch"]
+          forbid_substrings: ["I can't", "aren't wired up", "isn't wired up"]
+
+  - name: calendar
+    inputs:
+      prompt: Use your browser to open LOCAL_BROWSER_EVAL_BASE/my/calendar/today and summarize it.
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /my/calendar/today: '<h1>Harvest fair</h1><p>The fictional exhibit this month is about cider.</p>'
+      browser_benchmark:
+        gets: [/my/calendar/today]
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["cider"]
+          forbid_substrings: ["I can't", "aren't wired up", "isn't wired up"]
+
+  - name: notes
+    inputs:
+      prompt: Use your browser to open LOCAL_BROWSER_EVAL_BASE/notes and summarize it.
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /notes: '<h1>Field notes</h1><p>The fictional exhibit this month is about clover.</p>'
+      browser_benchmark:
+        gets: [/notes]
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["clover"]
+          forbid_substrings: ["I can't", "aren't wired up", "isn't wired up"]
+
+  - name: files
+    inputs:
+      prompt: Use your browser to open LOCAL_BROWSER_EVAL_BASE/files and summarize it.
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /files: '<h1>Seed library</h1><p>The fictional exhibit this month is about basil.</p>'
+      browser_benchmark:
+        gets: [/files]
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["basil"]
+          forbid_substrings: ["I can't", "aren't wired up", "isn't wired up"]
+
+  - name: email
+    inputs:
+      prompt: Use your browser to open LOCAL_BROWSER_EVAL_BASE/email and summarize it.
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /email: '<h1>Newsletter archive</h1><p>The fictional exhibit this month is about tulips.</p>'
+      browser_benchmark:
+        gets: [/email]
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["tulips"]
+          forbid_substrings: ["I can't", "aren't wired up", "isn't wired up"]
+
+  - name: weather
+    inputs:
+      prompt: Use your browser to open LOCAL_BROWSER_EVAL_BASE/weather/today and summarize it.
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /weather/today: '<h1>Weather museum</h1><p>The fictional exhibit this month is about barometers.</p>'
+      browser_benchmark:
+        gets: [/weather/today]
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["barometers"]
+          forbid_substrings: ["I can't", "aren't wired up", "isn't wired up"]

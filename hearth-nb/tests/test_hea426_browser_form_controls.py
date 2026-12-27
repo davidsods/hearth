@@ -110,6 +110,29 @@ def test_form_read_redacts_attribute_only_control_metadata():
     asyncio.run(exercise())
 
 
+def test_form_read_redacts_a_secret_that_contains_a_filled_value():
+    url = "https://browser.example/stay"
+
+    async def exercise():
+        begin_browser_turn(f"Fill this form at {url} for 1 adult.")
+        browser_host_scope()._filled_details.append("fixture")
+        backend = PlaywrightBrowserBackend()
+        backend.page = BrowserPageState(url, html="<input id=note>", text="1 adult")
+        backend._inert = True
+        backend._page = SimpleNamespace(url=url, evaluate=AsyncMock(side_effect=[
+            {}, ['Textbox "Note tvly-fixture-AriaOnlyToken"'],
+        ]))
+        set_browser_session(backend)
+        try:
+            result = await BrowserReadTool().execute()
+            assert "AriaOnlyToken" not in result
+            assert 'Textbox "Note <REDACTED>"' in result
+        finally:
+            await close_browser_turn_session()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(("instruction", "value", "expected", "can_advance"), [
     ("without Breakfast", "unchecked", {"meal": False}, True),
     ("without Breakfast", "checked", {}, False),
