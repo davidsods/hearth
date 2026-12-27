@@ -1863,6 +1863,7 @@ def verify_claimed_actions(
         reminder_claimed
         and not reminder_set_ok
         and not _honest(text, "reminder")
+        and not _only_explains(user_text, text, _REMINDER_CLAIM)
         and (reminder_verify_turn or not _catalog_real("add_reminder"))
     ):
         corrections.append(("reminder", _unbacked_reminder_message(user_text), "no_successful_reminder"))
