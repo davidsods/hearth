@@ -308,6 +308,10 @@ struct MacWorkspace: View {
                     guard let id, destination == .chat(id) else { return }
                     reader.scrollTo(id, anchor: .top)
                 }
+                .onChange(of: jump?.id.chat) { _, id in
+                    guard let id, destination == .chat(id), store.target == nil else { return }
+                    reader.scrollTo(id)
+                }
             }
             Divider()
             row("Connections", icon: "link", target: .connections)
