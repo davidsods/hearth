@@ -238,6 +238,8 @@ def validate_find_contact_args(query: str, fields: list[str] | tuple[str, ...]) 
 class ContactsReadBackend(Protocol):
     def find_contacts(self, query: str) -> ContactLookupResult: ...
 
+    def list_contacts(self) -> ContactLookupResult: ...
+
 
 def _card_matches_query(card: ContactCard, query: str) -> bool:
     needle = query.casefold()
@@ -271,6 +273,9 @@ class FakeContactsBackend:
             return ContactLookupResult((), "unavailable", "Contacts read requires macOS.")
         matches = tuple(c for c in self._contacts if _card_matches_query(c, query))
         return ContactLookupResult(matches, "granted")
+
+    def list_contacts(self) -> ContactLookupResult:
+        return self.find_contacts("")  # every name contains the empty string
 
 
 class CNContactStoreBackend:
@@ -307,6 +312,20 @@ class CNContactStoreBackend:
             return ContactLookupResult(tuple(matches), "granted")
         except Exception:
             logger.exception("find_contact status=exception")
+            return ContactLookupResult((), "unavailable", "I couldn't read Contacts just now.")
+
+    def list_contacts(self) -> ContactLookupResult:
+        if sys.platform != "darwin":
+            return ContactLookupResult((), "unavailable", "Contacts read requires macOS.")
+        try:
+            import Contacts  # type: ignore[import-not-found]
+
+            store = Contacts.CNContactStore.alloc().init()
+            if int(Contacts.CNContactStore.authorizationStatusForEntityType_(Contacts.CNEntityTypeContacts)) not in {3, 4}:
+                return ContactLookupResult((), "denied", _contacts_denied_copy())
+            return ContactLookupResult(tuple(self._scan_contacts(store, Contacts, self._keys_to_fetch(Contacts), "")), "granted")
+        except Exception as exc:
+            logger.warning("list_contacts status=%s", type(exc).__name__)
             return ContactLookupResult((), "unavailable", "I couldn't read Contacts just now.")
 
     @staticmethod
@@ -407,6 +426,12 @@ def reset_contacts_backend_for_tests() -> None:
 def find_contacts(query: str) -> ContactLookupResult:
     backend: ContactsReadBackend = _TEST_BACKEND or CNContactStoreBackend()
     return backend.find_contacts(query)
+
+
+def list_contacts() -> ContactLookupResult:
+    """Every card, for lookups by city or email address and for telling people with the same first name apart."""
+    backend: ContactsReadBackend = _TEST_BACKEND or CNContactStoreBackend()
+    return backend.list_contacts()
 
 
 def _sanitize_contact_field(text: str | None) -> str | None:
