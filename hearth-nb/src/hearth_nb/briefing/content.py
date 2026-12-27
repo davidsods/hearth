@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import TypeVar
+from typing import NamedTuple, TypeVar
 
 from hearth_nb import important_dates
 from hearth_nb.connection_scopes import enabled as connection_scopes_enabled
@@ -53,7 +53,16 @@ async def _read_if_enabled(name: str, enabled: bool, read: Callable[[], _T | Non
     return await to_thread_with_context(_read_source, name, read) if enabled else None
 
 
-def _calendar(start: datetime, end: datetime) -> tuple[list[str] | None, str | None]:
+class _Commitment(NamedTuple):
+    instant: datetime | None  # UTC for comparisons across a local clock change
+    line: str
+
+
+def _clock(when: datetime) -> str:
+    return when.strftime("%I:%M %p").lstrip("0")
+
+
+def _calendar(start: datetime, end: datetime) -> tuple[list[_Commitment] | None, str | None]:
     from hearth_nb.google.api import list_google_calendar_events
     from hearth_nb.google.flags import nb_google_connect_enabled
 
@@ -72,14 +81,15 @@ def _calendar(start: datetime, end: datetime) -> tuple[list[str] | None, str | N
     for event in sorted(events, key=lambda event: event.start_local):
         title = _label(scrub_forged_calendar_markers(event.title), "[event]")
         begins = event.start_local.astimezone(start.tzinfo)
-        when = "Already started" if begins < start else begins.strftime("%I:%M %p").lstrip("0")
-        lines.append(f"{'All day' if event.all_day else when} · {title}")
+        when = "Already started" if begins < start else _clock(begins)
+        instant = None if event.all_day else begins.astimezone(timezone.utc)
+        lines.append(_Commitment(instant, f"{'All day' if event.all_day else when} · {title}"))
     if google_on and google_events is None:
         return lines, "Google Calendar"
     return lines, None if apple_ok else "Apple Calendar"
 
 
-def _reminders(store: SQLiteReminderStore | None, chat_id: str, start: datetime, end: datetime) -> list[str] | None:
+def _reminders(store: SQLiteReminderStore | None, chat_id: str, start: datetime, end: datetime) -> list[_Commitment] | None:
     if store is None:
         return None
     start_utc, end_utc = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
@@ -91,7 +101,10 @@ def _reminders(store: SQLiteReminderStore | None, chat_id: str, start: datetime,
         when = when if when.tzinfo is not None else when.replace(tzinfo=timezone.utc)
         if start_utc <= when < end_utc:
             due.append((when, _label(row.text, "[item]")))
-    return [label for _, label in sorted(due)]
+    return [
+        _Commitment(when.astimezone(timezone.utc), f"{_clock(when.astimezone(start.tzinfo))} · {label}")
+        for when, label in sorted(due)
+    ]
 
 
 def _mail() -> list[str] | None:
@@ -115,6 +128,31 @@ def _add_section(lines: list[str], heading: str, items: list[str] | None) -> Non
         lines.extend(("", heading, *(f"- {item}" for item in items[:_ROWS_PER_SECTION])))
         if len(items) > _ROWS_PER_SECTION:
             lines.append(f"- {len(items) - _ROWS_PER_SECTION} more")
+
+
+def _timed_sections(lines: list[str], local: datetime, end: datetime, calendar: list[_Commitment] | None,
+                    reminders: list[_Commitment] | None) -> None:
+    now = local.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc)
+    sections = (("Calendar today:", calendar or []), ("Reminders today:", reminders or []))
+    upcoming = [
+        (item.instant, section, index)
+        for section, (_, items) in enumerate(sections)
+        for index, item in enumerate(items)
+        if item.instant is not None and now <= item.instant < end_utc
+    ]
+    # Break ties in display order. Keep the row in its section, counted once.
+    first = min(upcoming, default=None)
+    for section, (heading, items) in enumerate(sections):
+        nearest = min((entry for entry in upcoming if entry[1] == section), default=None)
+        display = [item.line for item in items]
+        if nearest is not None:
+            index = nearest[2]
+            if nearest == first:
+                display[index] = "Next: " + display[index]
+            if index >= _ROWS_PER_SECTION:
+                display.insert(_ROWS_PER_SECTION - 1, display.pop(index))
+        _add_section(lines, heading, display)
 
 
 async def compose_briefing(
@@ -142,8 +180,7 @@ async def compose_briefing(
         if any(source is not None for source in day_sources):
             scope = " in the sources I could check" if calendar_skipped or None in day_sources else ""
             lines.extend(("", f"Your day looks clear{scope}."))
-    _add_section(lines, "Calendar today:", calendar)
-    _add_section(lines, "Reminders today:", reminders)
+    _timed_sections(lines, local, end, calendar, reminders)
     _add_section(lines, "Upcoming important dates:", [
         f"{'Today' if when == today else when.strftime('%b %d')} · {_label(name, '[item]')} ({kind})"
         for when, name, kind in dates or []

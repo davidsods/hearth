@@ -1,0 +1,36 @@
+name: hea614-timed-briefing
+cases:
+  - name: next-reminder-and-crowded-calendar
+    inputs: {prompt: "Run the synthetic morning briefing job."}
+    metadata:
+      source: HEA-614
+      flag: HEARTH_NB_BRIEFING_ENABLED
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+      HEARTH_NB_REMINDERS_ENABLED: "1"
+      HEARTH_NB_GOOGLE_CONNECT_ENABLED: "0"
+      HEARTH_NB_IMPORTANT_DATES_ENABLED: "0"
+      HEARTH_NB_MAIL_READ_ENABLED: "0"
+      briefing_eval_fixture:
+        now: "2099-01-15T08:00:00-08:00"
+        timezone: America/Los_Angeles
+        restart: true
+        events:
+          - &day {title: Day A, start_iso: "2099-01-15T00:00:00", end_iso: "2099-01-16T00:00:00", all_day: true}
+          - {<<: *day, title: Day B}
+          - {<<: *day, title: Day C}
+          - {<<: *day, title: Day D}
+          - {title: Planning, start_iso: "2099-01-15T09:00:00", end_iso: "2099-01-15T10:00:00"}
+        reminders:
+          - {text: Pack forms, due_at: "2099-01-15T16:30:00Z"}
+          - {text: Pack forms, due_at: "2099-01-15T23:00:00Z"}
+          - {text: Peer task, due_at: "2099-01-15T16:05:00Z", other_chat: true}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "Next: 8:30 AM · Pack forms"
+            - "3:00 PM · Pack forms"
+            - "9:00 AM · Planning"
+            - "- 1 more"
+            - "Skipped (off or unavailable): Important dates, Mail."
+          forbid_substrings: ["Peer task", "Next: 9:00 AM", "2 more"]
