@@ -44,9 +44,17 @@ struct FolderStatusChecks {
             precondition(flow.folderNeedsConfirmation == selected)
             await flow.checkConnections { source, request in
                 precondition(!request)
+                if source == .files && scenario == "denied" { return .denied }
                 return source == .calendar ? .connected : .pending
             }
             precondition(flow.statusLabel(.calendar) == "Connected" && flow.statusLabel(.files) == label)
+            if scenario == "denied" {
+                await flow.checkConnections { _, request in
+                    precondition(!request)
+                    return .pending
+                }
+                precondition(flow.statusLabel(.files) == "Not connected" && !flow.folderNeedsConfirmation)
+            }
             if selected {
                 flow.begin([.files])
                 precondition(flow.current == nil)
