@@ -95,6 +95,17 @@ _ALLOWED_WORDS = re.compile(
     _LEAD + r"(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?(?:tell\s+me|write\s+me|give\s+me)\b",
     re.IGNORECASE,
 )
+# "Answer in one or two sentences.", "Keep it short.", "Thanks!": says how to answer, not what
+# to do. The whole sentence must match, so "Reply to Sam in two sentences" does not.
+_HOW_TO_ANSWER = re.compile(
+    r"^\W*(?:please\s+)?(?:thanks|thank\s+you|"
+    r"(?:(?:answer|reply|respond|explain(?:\s+it)?|describe\s+it|keep\s+it|be|make\s+it)\s+)?"
+    r"(?:(?:in|with|to|under|at\s+most|no\s+more\s+than|a|an|one|two|three|four|five|\d+|or|and|"
+    r"very|just|only|single|short|brief|briefly|concise|simple|simply|plain|clear|clearly|full|"
+    r"few|couple|of|the|word|words|sentences?|lines?|paragraphs?|bullets?|bullet\s+points?|"
+    r"points?|terms|language|english|please|like\s+i['’]?m\s+(?:five|5))\b[\s,]*)+)\W*$",
+    re.IGNORECASE,
+)
 _ASKS_FOR_ACTION = re.compile(
     r"(?:\band|\bthen|\bor|\bso|[,;:—–])\s+(?:then\s+|also\s+|please\s+|can\s+you\s+|could\s+you\s+)*"
     r"(?:remind|e-?mail|mail|send|add|put|schedule|create|set|book|cancel|delete|remove|check|"
@@ -126,4 +137,5 @@ def _general(sentence: str) -> bool:
 def user_message_is_general_topic_question(text: str) -> bool:
     """True only when every sentence is a general question that needs no Mail or Calendar."""
     parts = [part for part in _SENTENCE.split(text or "") if part.strip()]
-    return bool(parts) and all(_general(part) for part in parts)
+    questions = [part for part in parts if not _HOW_TO_ANSWER.match(part)]
+    return bool(questions) and all(_general(part) for part in questions)

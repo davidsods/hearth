@@ -18,6 +18,11 @@ from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 from hearth_nb.turn_policy import user_message_requests_stub_capability
 
 GENERAL = [
+    "What is the Gregorian calendar? Answer in one or two sentences.",
+    "How does email work? Keep it short, please.",
+    "Please answer in plain English. How does email work?",
+    "How does email work? Explain it like I'm five. Thanks!",
+    "What is an advent calendar? No more than 20 words.",
     "How does email work?",
     "How do reminders work on iPhone?",
     "How do shared calendars work?",
@@ -69,6 +74,12 @@ GENERAL = [
 ]
 # Needs the person's own data, or asks for something to be done.
 OWN_DATA_OR_ACTION = [
+    "How does email work? Reply to Sam in two sentences.",
+    "How does email work? Answer Sam in one sentence.",
+    "What is the Gregorian calendar? Keep it on mine.",
+    "How does email work? Make it a reminder.",
+    "Answer in one sentence.",
+    "Thanks!",
     "Email Sam the notes",
     "Remind me at 5 to call mom",
     "What's on my calendar?",
@@ -208,6 +219,6 @@ def test_a_general_question_is_not_routed_as_a_missing_feature() -> None:
 
 def test_long_text_is_checked_quickly() -> None:
     started = time.perf_counter()
-    for text in ("how does email " + "shared calendars and the " * 4000, "so and " * 10000):
+    for text in ("how does email " + "shared calendars and the " * 4000, "so and " * 10000, "in one or two " * 5000 + "x"):
         user_message_is_general_topic_question(text)
     assert time.perf_counter() - started < 5
