@@ -1,5 +1,6 @@
 """HEA-544: last contact, topics and city lookups from made-up sources."""
 
+import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -43,6 +44,10 @@ def _ctx(text, tmp_path, *, chat="7", user="7", channel="hearth-nb"):
         user_text=text, chat_id=chat, user_id=user, model_user_text=None, doc_view=None, file_context=None, trace_channel=channel,
         settings=SimpleNamespace(data_dir=tmp_path), tracing_hook=None, handler_notes={},
     )
+
+
+def _run(ctx):
+    return asyncio.run(rc.handle_turn(ctx))
 
 
 def _event(title, days, **more):
@@ -220,47 +225,42 @@ def test_google_search_covers_all_mail_and_every_page(monkeypatch):
     assert google.list_google_calendar_events(start=NOW, end=NOW)[0].attendees == ()  # other calendar replies are unchanged
 
 
-@pytest.mark.asyncio
-async def test_choice_counts_only_for_the_next_message(tmp_path):
+def test_choice_counts_only_for_the_next_message(tmp_path):
     set_contacts_backend_for_tests(FakeContactsBackend((MAYA, OTHER)))
-    asked = await rc.handle_turn(_ctx("When did I last talk to Maya?", tmp_path))
+    asked = _run(_ctx("When did I last talk to Maya?", tmp_path))
     assert "1. Maya Fixture (Sample Studio)\n2. Maya Sample (ms@example.com)" in asked
-    assert rc.should_run(_ctx("2", tmp_path)) and "Maya Sample" in await rc.handle_turn(_ctx("2", tmp_path))
+    assert rc.should_run(_ctx("2", tmp_path)) and "Maya Sample" in _run(_ctx("2", tmp_path))
     assert not rc.should_run(_ctx("2", tmp_path))
-    await rc.handle_turn(_ctx("When did I last talk to Maya?", tmp_path))
+    _run(_ctx("When did I last talk to Maya?", tmp_path))
     assert not rc.should_run(_ctx("What's the weather?", tmp_path)) and not rc.should_run(_ctx("2", tmp_path))
 
 
-@pytest.mark.asyncio
-async def test_city_is_matched_on_the_city_not_the_street(tmp_path):
+def test_city_is_matched_on_the_city_not_the_street(tmp_path):
     set_contacts_backend_for_tests(FakeContactsBackend((MAYA, OTHER)))
-    reply = await rc.handle_turn(_ctx("Who do I know in seattle?", tmp_path))
+    reply = _run(_ctx("Who do I know in seattle?", tmp_path))
     assert "• Maya Fixture, Sample Studio (Contacts)" in reply and "Maya Sample" not in reply
-    assert "found no one with an address in Boston" in await rc.handle_turn(_ctx("Who do I know in Boston?", tmp_path))
+    assert "found no one with an address in Boston" in _run(_ctx("Who do I know in Boston?", tmp_path))
 
 
-@pytest.mark.asyncio
-async def test_contacts_denied_is_said_and_full_name_still_works(tmp_path):
+def test_contacts_denied_is_said_and_full_name_still_works(tmp_path):
     set_contacts_backend_for_tests(FakeContactsBackend(permission="denied"))
-    assert "Contacts" in await rc.handle_turn(_ctx("Who do I know in Seattle?", tmp_path))
-    reply = await rc.handle_turn(_ctx("When did I last talk to Maya Fixture?", tmp_path))
+    assert "Contacts" in _run(_ctx("Who do I know in Seattle?", tmp_path))
+    reply = _run(_ctx("When did I last talk to Maya Fixture?", tmp_path))
     assert "isn't in Contacts" not in reply and "couldn't check Contacts" in reply and "Not checked: Contacts" in reply
 
 
-@pytest.mark.asyncio
-async def test_only_the_owner_in_private(tmp_path, monkeypatch):
+def test_only_the_owner_in_private(tmp_path, monkeypatch):
     monkeypatch.setattr("hearth_nb.memory.bootstrap.telegram_owner_chat_id", lambda _settings: 7)
     monkeypatch.setattr(rc, "_look_up", lambda *_: ("looked", ()))
     ask = "When did I last talk to Maya?"
-    assert await rc.handle_turn(_ctx(ask, tmp_path, channel="telegram")) == "looked"
+    assert _run(_ctx(ask, tmp_path, channel="telegram")) == "looked"
     for chat, user in (("-7", "7"), ("8", "8")):
-        assert "haven't checked anything" in await rc.handle_turn(_ctx(ask, tmp_path, chat=chat, user=user, channel="telegram"))
+        assert "haven't checked anything" in _run(_ctx(ask, tmp_path, chat=chat, user=user, channel="telegram"))
 
 
-@pytest.mark.asyncio
-async def test_ordinary_words_fall_through(tmp_path):
-    assert await rc.handle_turn(_ctx("when did i last see snow", tmp_path)) is None
-    assert "couldn't find Quinn" in await rc.handle_turn(_ctx("When did I last talk to Quinn?", tmp_path))
+def test_ordinary_words_fall_through(tmp_path):
+    assert _run(_ctx("when did i last see snow", tmp_path)) is None
+    assert "couldn't find Quinn" in _run(_ctx("When did I last talk to Quinn?", tmp_path))
 
 
 def test_off_by_default(monkeypatch, tmp_path):
