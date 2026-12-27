@@ -36,6 +36,7 @@ from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, Preferenc
 from hearth_nb.turn.handlers.quiet_hours import QuietHoursHandler
 from hearth_nb.turn.handlers.nudges import NudgesHandler
 from hearth_nb.turn.handlers.recall import RecallHandler
+from hearth_nb.turn.handlers.relationship_context import RelationshipContextHandler
 from hearth_nb.turn.handlers.research import ResearchHandler
 from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
 from hearth_nb.turn.handlers.routine_manager import RoutineManagerHandler
@@ -94,6 +95,7 @@ _HANDLERS: tuple[Handler, ...] = (
     UpkeepLogHandler(),
     ReceiptVaultHandler(),
     ClipboardHandler(),
+    RelationshipContextHandler(),
     PhotoSaveHandler(),
     GoogleConnectHandler(),
     GoogleMailHandler(),

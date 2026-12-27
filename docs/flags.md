@@ -92,6 +92,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_PROGRESS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_QUIET_HOURS_ENABLED` | off | HEA-493 |  |
 | `HEARTH_NB_RECEIPT_VAULT_ENABLED` | off | HEA-540 |  |
+| `HEARTH_NB_RELATIONSHIP_CONTEXT_ENABLED` | off | HEA-544 |  |
 | `HEARTH_NB_REMINDERS_ENABLED` | off | HEA-60 |  |
 | `HEARTH_NB_REMINDER_PREFERENCE_RESOLUTION_ENABLED` | off | HEA-483 |  |
 | `HEARTH_NB_RESEARCH_ENABLED` | off | HEA-98 |  |

@@ -33,6 +33,8 @@ class GmailMessage:
     date: str
     snippet: str
     body: str
+    to: str = ""
+    sent: bool = False  # by the user
 
 
 class FakeGmailBackend:
@@ -76,7 +78,8 @@ def _auth_header() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def list_gmail_recent(*, limit: int = 10) -> tuple[GmailMessage, ...] | str:
+def list_gmail_recent(*, limit: int = 10, query: str = "") -> tuple[GmailMessage, ...] | str:
+    """The newest inbox messages, or with a Gmail search ``query`` the newest matches in all mail, sent mail included."""
     maybe = access_token_or_reconnect_message()
     if maybe is None:
         return "Google client is not set up yet."
@@ -87,7 +90,7 @@ def list_gmail_recent(*, limit: int = 10) -> tuple[GmailMessage, ...] | str:
     try:
         base = google_gmail_api_base()
         listing = _HTTP.get_json(
-            f"{base}/users/me/messages?maxResults={int(limit)}&labelIds=INBOX",
+            f"{base}/users/me/messages?maxResults={int(limit)}" + (f"&q={quote(query, safe='')}" if query else "&labelIds=INBOX"),
             tool=_GMAIL_TOOL,
             headers=_auth_header(),
         )
@@ -116,6 +119,8 @@ def list_gmail_recent(*, limit: int = 10) -> tuple[GmailMessage, ...] | str:
                     headers.get("date", ""),
                     snippet,
                     wrap_untrusted_email(body[:_MAX_BODY]),
+                    sanitize_document_text(headers.get("to", "")),
+                    "SENT" in (detail.get("labelIds") or ()),
                 )
             )
         return tuple(out)
@@ -155,8 +160,9 @@ def _fence_calendar_field(value: str | None) -> str | None:
 
 
 def list_google_calendar_events(
-    *, start: datetime, end: datetime, busy_only: bool = False, require_connection: bool = False,
+    *, start: datetime, end: datetime, busy_only: bool = False, require_connection: bool = False, text: str = "",
 ) -> tuple[CalendarEvent, ...] | str:
+    """Events in the range. With ``text``, every event Google finds for it, and who was invited."""
     maybe = access_token_or_reconnect_message()
     if maybe is None:
         return "Google client is not set up yet." if busy_only or require_connection else ()
@@ -169,9 +175,9 @@ def list_google_calendar_events(
         params = (
             f"timeMin={quote(start.isoformat())}&timeMax={quote(end.isoformat())}"
             "&singleEvents=true&orderBy=startTime"
-        )
+        ) + (f"&q={quote(text, safe='')}" if text else "")
         events: list[CalendarEvent] = []
-        for item in _calendar_items(f"{base}/calendars/primary/events?{params}", all_pages=busy_only):
+        for item in _calendar_items(f"{base}/calendars/primary/events?{params}", all_pages=busy_only or bool(text)):
             if not isinstance(item, dict):
                 continue
             if busy_only and (item.get("transparency") == "transparent" or item.get("status") == "cancelled"):
@@ -193,6 +199,10 @@ def list_google_calendar_events(
                     title, st, en, loc, notes=notes, all_day=bool(start_raw.get("date")),
                     declined=any(isinstance(a, dict) and a.get("self") and a.get("responseStatus") == "declined"
                                  for a in item.get("attendees") or ()),
+                    attendees=tuple(
+                        sanitize_document_text(str(a[key])) for a in (item.get("organizer"), *(item.get("attendees") or ()))
+                        if isinstance(a, dict) and not a.get("self") for key in ("displayName", "email") if a.get(key)
+                    ) if text else (),
                 )
             )
         return tuple(sorted(events, key=lambda e: e.start_local))
