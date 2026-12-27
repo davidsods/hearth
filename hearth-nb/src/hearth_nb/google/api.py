@@ -35,6 +35,7 @@ class GmailMessage:
     body: str
     to: str = ""
     sent: bool = False  # by the user
+    bulk: bool = False  # it has a List-Unsubscribe header
 
 
 class FakeGmailBackend:
@@ -121,6 +122,7 @@ def list_gmail_recent(*, limit: int = 10, query: str = "") -> tuple[GmailMessage
                     wrap_untrusted_email(body[:_MAX_BODY]),
                     sanitize_document_text(headers.get("to", "")),
                     "SENT" in (detail.get("labelIds") or ()),
+                    bool(headers.get("list-unsubscribe")),
                 )
             )
         return tuple(out)

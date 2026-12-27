@@ -335,6 +335,12 @@ class FakeMailBackend:
         rows = self._filter_since(rows, since_hours)[: max(1, limit)]
         return MailListResult(tuple(self._list_header_row(r) for r in rows), "granted")
 
+    def list_recent_source(self, *, limit: int, since_hours: int) -> MailListResult:
+        """Bodies stand in for the raw messages, headers included."""
+        if self.permission != "granted":
+            return MailListResult((), self.permission, _mail_denied_copy())
+        return MailListResult(self.messages[: max(1, limit)], "granted")
+
     def read_message(self, *, message_id: str) -> MailListResult:
         if self.permission != "granted":
             return MailListResult((), self.permission, _mail_denied_copy())

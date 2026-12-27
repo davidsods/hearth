@@ -102,6 +102,7 @@ def test_handler_order_pinned() -> None:
         "receipt_vault_early",
         "clipboard_early",
         "relationship_context_early",
+        "newsletters_early",
         "photo_save_early",
         "google_connect_early",
         "google_mail_early",
@@ -347,6 +348,10 @@ async def _exercise_handler(
         monkeypatch.setenv("HEARTH_NB_RELATIONSHIP_CONTEXT_ENABLED", "1")
         monkeypatch.setattr(f"{handler_module}.relationship_context.handle_turn", AsyncMock(return_value=fixture_reply))
         ctx.user_text, ctx.user_id = "When did I last talk to Maya?", "test-user"
+    if handler_name == "newsletters_early":
+        monkeypatch.setenv("HEARTH_NB_NEWSLETTER_DIGEST_ENABLED", "1")
+        monkeypatch.setattr(f"{handler_module}.newsletters.handle_turn", AsyncMock(return_value=fixture_reply))
+        ctx.user_text, ctx.user_id = "Summarize my newsletters this week", "test-user"
     if handler_name == "photo_save_early":
         from hearth_nb.photos.save import FLAG
 
