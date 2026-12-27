@@ -26,7 +26,7 @@ def use_clipboard_eval_fixture(metadata):
 
     recorded = deque(script["structured"])
     ask = research_ollama.ollama_json_chat
-    ours = (clipboard._Answer, clipboard._Details, page_save._Picked)
+    ours = (clipboard._Answer, clipboard._Lines, clipboard._Details, page_save._Picked)
     board, reads, sent = {"text": ""}, [], []
 
     def read():
@@ -42,7 +42,7 @@ def use_clipboard_eval_fixture(metadata):
         return await ask(settings, model_cls=model_cls, **kwargs)
 
     async def replay(settings, gate, chat_id):
-        """Turns: ``copied`` text, then ``say`` with ``reply``, ``any`` and ``never`` phrases, ``reads`` of the clipboard, and every reminder and note there is."""
+        """Turns: ``copied`` text, then ``say`` with ``reply``, ``any`` and ``never`` phrases, ``leaves_out`` for text that would only repeat what was copied, ``reads`` of the clipboard, and every reminder and note there is."""
         reminders = apple_reminders.FakeAppleRemindersBackend()
         env = {f"HEARTH_NB_{name}_ENABLED": "1" for name in FLAGS} | {"HEARTH_USER_TIMEZONE": "America/New_York"}
         apple_reminders.set_apple_reminders_backend_for_tests(reminders)
@@ -63,6 +63,7 @@ def use_clipboard_eval_fixture(metadata):
                     assert all(phrase.casefold() in low for phrase in turn.get("reply", ())), reply
                     assert not turn.get("any") or any(phrase.casefold() in low for phrase in turn["any"]), reply
                     assert not any(phrase.casefold() in low for phrase in turn.get("never", ())), reply
+                    assert not any(phrase.casefold() in low for phrase in turn.get("leaves_out", ())), reply
                     assert not any(phrase in prompt for phrase in turn.get("never", ()) for prompt in sent), "Hidden text reached the model"
                     made = {"reminders": len(reminders.writes), "notes": len(apple_notes._TEST_NOTES_ROWS or ())}
                     assert made == {kind: turn.get(kind, 0) for kind in made}, (made, reply)
