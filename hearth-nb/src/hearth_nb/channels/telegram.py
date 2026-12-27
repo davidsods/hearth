@@ -1377,7 +1377,8 @@ class HearthTelegramChannel(TelegramChannel):
             return
         voice = getattr(message, "voice", None)
         enhanced_voice = voice_actions_enabled()
-        if enhanced_voice:
+        private_chat = getattr(chat, "type", None) == "private"
+        if enhanced_voice and private_chat:
             media = voice if voice is not None else getattr(message, "audio", None)
             if media is not None:
                 await self._process_inbound_voice(
@@ -1424,6 +1425,8 @@ class HearthTelegramChannel(TelegramChannel):
         if reply_to_id is not None:
             meta["reply_to_message_id"] = reply_to_id
         voice_review_text = enhanced_voice and text.lower().startswith(("confirm voice ", "cancel voice "))
+        if voice_review_text and private_chat:
+            meta["telegram_private_chat"] = True
         if (document_creation_enabled() or voice_review_text) and (topic := getattr(message, "message_thread_id", None)):
             meta["message_thread_id"] = topic
         if reply_target_text:
@@ -1519,6 +1522,7 @@ class HearthTelegramChannel(TelegramChannel):
             meta["user_id"] = getattr(getattr(message, "from_user", None), "id", None)
             if enhanced:
                 meta.update(topic_meta, voice_action_request=True, user_id=sender_id)
+                meta["telegram_private_chat"] = getattr(getattr(message, "chat", None), "type", None) == "private"
                 if voice_save_requested(transcript, getattr(message, "caption", None) or ""):
                     meta.update(voice_save_file_id=file_id, voice_audio_suffix=suffix)
             if _is_forwarded_message(message):

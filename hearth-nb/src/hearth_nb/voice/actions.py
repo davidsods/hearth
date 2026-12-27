@@ -29,6 +29,12 @@ _CLAUSE_MARKER = re.compile(
     r"|before|after|while|when|whenever|since|until|because|as|if|unless|although|though|whereas|once)\b",
     re.I,
 )
+# Whisper often drops conjunctions and punctuation, so an action cue anywhere in
+# the search tail also sends the request to voice confirmation.
+_ACTION_CUE = re.compile(
+    r"\b(?:remind|send|text|email|message|reply|create|add|schedule|book|delete|cancel|save|write|note|call)\b",
+    re.I,
+)
 _AUDIO_SUFFIXES = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav"}
 _MAX_REVIEW_CHARS = 1500
 _REVIEW_TTL_SECONDS = 300
@@ -64,6 +70,8 @@ async def process_voice_request(settings: HearthSettings, message: InboundMessag
     receipt = _receipt(text)
     if not sender or meta.get("telegram_forwarded"):
         return receipt + "Send a voice note directly from your account to request an action."
+    if meta.get("telegram_private_chat") is not True:
+        return receipt + "Voice actions are only available in a private chat."
     if parse_bound_confirmation(text) is not None or VOICE_REVIEW.fullmatch(text) or text.startswith("/"):
         return receipt + "Please use a text message or the approval button to confirm an action."
     if not meta.get("voice_save_file_id") and meta.get("voice_web_restricted") is not False:
@@ -73,6 +81,7 @@ async def process_voice_request(settings: HearthSettings, message: InboundMessag
         and meta.get("voice_transcript_unchanged") is True
         and (search := _PUBLIC_SEARCH.fullmatch(text))
         and not _CLAUSE_MARKER.search(search[1])
+        and not _ACTION_CUE.search(search[1])
     ):
         from hearth_nb import tracing
         from hearth_nb.research_turn import _urls_from_search_body
@@ -117,7 +126,7 @@ async def review_voice_request(
     meta = message.metadata
     if not sender or any(meta.get(key) for key in (
         "telegram_forwarded", "telegram_via_bot", "is_callback", "inbound_voice", "inbound_audio", "telegram_batched",
-    )):
+    )) or meta.get("telegram_private_chat") is not True:
         return "Type the confirmation in the same chat and topic as your voice note."
     approval_id = review[2]
     approve = review[1].lower() == "confirm"
