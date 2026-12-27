@@ -231,11 +231,16 @@ def install_nb_mock_replay() -> None:
                 async def classify(*args, model_cls, **kwargs):
                     return None if reply_ids is None else model_cls.model_validate({"ids": reply_ids})
 
+                async def extract_matrix(*args, model_cls, **kwargs):
+                    return model_cls.model_validate(metadata["decision_matrix_eval_extraction"])
+
                 try:
                     with ExitStack() as fixtures:
                         if "day_one_ideas_reply_ids" in metadata:
                             fixtures.enter_context(patch("hearth_nb.research_ollama.ollama_json_chat", new=classify))
                             fixtures.enter_context(patch("hearth_nb.day_one_ideas._recent_first_connects", OrderedDict()))
+                        if "decision_matrix_eval_extraction" in metadata:
+                            fixtures.enter_context(patch("hearth_nb.decision_matrix.research_ollama.ollama_json_chat", new=extract_matrix))
                         return await _orig_run_turn(
                             self, chat_id, prompt, inbound_document=inbound_document
                         )

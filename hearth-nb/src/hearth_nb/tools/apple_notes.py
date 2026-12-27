@@ -65,8 +65,9 @@ function run(argv) {
         if (isDeleted(folder)) return JSON.stringify({locked: false});
         if (note.passwordProtected() !== false) return JSON.stringify({locked: true});
         const chars = Array.from(note.plaintext());
+        const limit = args.require_complete ? 65536 : 3000;
         return JSON.stringify({
-            text: chars.slice(0, 3000).join(""), truncated: chars.length > 3000
+            text: chars.slice(0, limit).join(""), truncated: chars.length > limit
         });
     }
 
@@ -194,13 +195,13 @@ def _fixture_search(arguments: dict[str, Any]) -> dict[str, Any]:
     return {"rows": hits, "locked": locked}
 
 
-def read_apple_note_text(note_id: str) -> dict[str, Any]:
+def read_apple_note_text(note_id: str, *, require_complete: bool = False) -> dict[str, Any]:
     if not apple_notes_enabled():
         return {"error": "Apple Notes access is disabled."}
     note_id = str(note_id or "").strip()
     if not note_id:
         return {"error": UNAVAILABLE}
-    args = {"id": note_id}
+    args = {"id": note_id, **({"require_complete": True} if require_complete else {})}
     if _TEST_NOTES_ROWS is not None:
         try:
             payload = _invoke(args)
@@ -211,6 +212,8 @@ def read_apple_note_text(note_id: str) -> dict[str, Any]:
             return {"error": str(exc)}
     try:
         payload = _invoke(args)
+        if require_complete and payload.get("truncated"):
+            return {"error": "Choose a shorter Apple note."}
         if isinstance(payload, dict) and payload.get("locked") is False:
             return {"error": "I couldn't find an Apple note with that ID."}
         return {"text": str(payload.get("text") or "")}

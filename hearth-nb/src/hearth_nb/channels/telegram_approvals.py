@@ -74,7 +74,10 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
 
             wrap_tool(SendOutboundMessageTool(), gate=gate, chat_id="")
         if gate._organize_store is not None:
+            from hearth_nb.decision_matrix import register_save_executor
             from hearth_nb.scheduled_tasks.routines import register_routine_executor
+
+            register_save_executor(gate, settings.data_dir)
             register_routine_executor(gate, settings.data_dir)
             from hearth_nb.sheet_analysis import register_export_executor
             register_export_executor(gate, settings.data_dir)

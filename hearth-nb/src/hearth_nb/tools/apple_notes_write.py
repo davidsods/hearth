@@ -267,6 +267,8 @@ def register_notes_write_executor(gate: ApprovalGate, *, data_dir: Path | None =
     def execute(plan: dict[str, Any]) -> str:
         if not flag_env_value(FLAG) or scheduled_run_active() or (plan.get("organize") and not edit.enabled()):
             return "Apple Notes writes are unavailable in this turn."
+        if (required_flag := plan.get("required_flag")) and not flag_env_value(required_flag):
+            return "Apple Notes writes are unavailable in this turn."
         try:
             notes_write_summary(plan)
             if plan.get("organize"):
@@ -310,6 +312,7 @@ def register_notes_write_executor(gate: ApprovalGate, *, data_dir: Path | None =
 
 async def request_notes_write(
     request: dict[str, str] | str, *, gate: ApprovalGate, chat_id: str, user_id: str | None, data_dir: Path | None = None, photo_save: bool = False,
+    required_flag: str | None = None,
 ) -> str:
     if not user_id or scheduled_run_active() or in_media_caption_turn():
         return "Request Apple Notes changes in a text message from a verified sender."
@@ -340,6 +343,8 @@ async def request_notes_write(
         if target.pop("locked", False):
             return _UNSAFE_NOTE
         plan = {**request, **target}
+        if required_flag:
+            plan["required_flag"] = required_flag
         summary = _checked_summary(plan)
     except notes.NotesError as exc:
         return sanitize_assistant_reply(redact_credentials(str(exc)))

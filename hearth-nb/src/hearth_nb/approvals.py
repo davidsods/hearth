@@ -24,6 +24,7 @@ from hearth_nb.approval_prompt import (
 )
 from hearth_nb.approvals_store import (
     APPLE_NOTES_WRITE_ACTION,
+    DECISION_MATRIX_SAVE_ACTION,
     BROWSER_APPROVAL_EXPIRED,
     BROWSER_APPROVAL_TOOLS,
     CALENDAR_APPROVAL_TOOLS,
@@ -1046,7 +1047,7 @@ class ApprovalGate:
                     return "I can't save an Apple Notes approval right now."
                 if action_type == PHOTO_LIST_ADD_ACTION:
                     return "I can't save a list approval right now."
-                if action_type == SHEET_EXPORT_ACTION:
+                if action_type in {SHEET_EXPORT_ACTION, DECISION_MATRIX_SAVE_ACTION}:
                     return "I can't save an export approval right now. I did not write a file."
                 if action_type == PDF_TOOLKIT_ACTION:
                     return "I can't save a PDF approval right now. I did not make a new file."
@@ -1244,7 +1245,7 @@ class ApprovalGate:
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
         elif action_type in {"schedule_page_watch", APPLE_NOTES_WRITE_ACTION, ROUTINE_CHANGE_ACTION}:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
-        elif action_type in {PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION, PDF_TOOLKIT_ACTION, MEETING_FOLLOW_UP_ACTION}:
+        elif action_type in {PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION, PDF_TOOLKIT_ACTION, MEETING_FOLLOW_UP_ACTION, DECISION_MATRIX_SAVE_ACTION}:
             ttl_seconds = 300
         contact_approval_id = None
         if contact_draft:
@@ -1281,7 +1282,7 @@ class ApprovalGate:
         if (
             _organize_binding(action_type)
             or action_type == "apple_reminders_add"
-            or action_type in {APPLE_NOTES_WRITE_ACTION, PHOTO_LIST_ADD_ACTION}
+            or action_type in {APPLE_NOTES_WRITE_ACTION, PHOTO_LIST_ADD_ACTION, DECISION_MATRIX_SAVE_ACTION}
             or action_type in CALENDAR_APPROVAL_TOOLS
         ):
             final_prompt = _approval_prompt_text(
@@ -1685,7 +1686,7 @@ class ApprovalGate:
                 parsed = parse_bound_confirmation(text)
                 if parsed is not None and parsed[1] is not None:
                     row = self._organize_store.get_by_id(parsed[1])
-                    if row is not None and row.tool == APPLE_NOTES_WRITE_ACTION:
+                    if row is not None and row.tool in {APPLE_NOTES_WRITE_ACTION, DECISION_MATRIX_SAVE_ACTION}:
                         return self._with_persisted_store(
                             self._organize_store, lambda: self._persisted_handle_user_reply(chat_id, None, text, user_id=user_id),
                         )
