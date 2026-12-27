@@ -120,6 +120,15 @@ def fill(local):
     ("Lamp Shop\nOrdered May 1, 2090\nDelivered May 9, 2090\nQty 2 Lamp 5.00\nGrand total 1,010.00", {"bought_on": date(2090, 5, 1), "items": [("Lamp", Decimal("5.00"))], "total": Decimal("1010.00"), "currency": ""}),
     ("Shop Co\nDate 2090-05-01\nLaptop 999.00\n1 year warranty\n3 year extended warranty", {"warranty": None, "unclear": ["It names more than one warranty, so I left that out."]}),
     ("Shop\nMay 1, 2090\nMay 3, 2090\nLamp $5.00", {"bought_on": None}), ("Shop\nJune 30, 2090\nLamp $5.00", {"bought_on": None}),
+    # These come from this Mac's real text recognition: every price after the last line of words.
+    ("Fixture Electronics\nOrder date: December 17, 2089\n27in 4K Monitor\nSales tax\nTOTAL\n2-year limited warranty\nReturns within 30 days with receipt\n$349.99\n$28.00\n$377.99",
+     {"shop": "Fixture Electronics", "items": [("27in 4K Monitor", Decimal("349.99"))], "total": Decimal("377.99"), "warranty": (2, "year"), "return_days": (30, "day")}),
+    ("Fixture Electronics\n27in 4K Monitor\nHDMI cable\nSubtotal\nSales tax\nTOTAL\nHave a lovely day\nOpen late on Fridays\n$349.99\n$12.50\n$362.49\n$29.00\n$391.49", {"items": [("27in 4K Monitor", Decimal("349.99")), ("HDMI cable", Decimal("12.50"))], "total": Decimal("391.49")}),
+    ("Shop\nLamp\nTotal\nCash\nChange\nHave a lovely day\n$5.00\n$5.00\n$20.00\n$15.00", {"items": [("Lamp", Decimal("5.00"))], "total": Decimal("5.00")}),
+    ("Fixture Electronics\nCoffee maker\nDiscount\nlax\nTotal\n2-year limited warranty\n$80.00\n- $10.00\n$5.60\n$75.60", {"items": [("Coffee maker", Decimal("80.00"))], "total": Decimal("75.60")}),
+    ("Fixture Electronics\nDesk Lamp\nTotal\nCash\n$20.00\n$20.00\n$50.00\n$30.00\nChange\n2-year limited warranty", {"items": [("Desk Lamp", Decimal("20.00"))], "total": Decimal("20.00")}),
+    ("Fixture Electronics\nDishwasher\n$599.00\nHose kit\n$25.00\nSubtotal\n$624.00\nTax\n$49.92\nTotal\n$673.92", {"items": [("Dishwasher", Decimal("599.00")), ("Hose kit", Decimal("25.00"))], "total": Decimal("673.92"), "shop": "Fixture Electronics"}),
+    ("Corner Shop\nLamp\nDesk\nTotal\nSee you soon\n$5.00\n$9.00", {"items": [], "total": None}),  # a price is missing, so none is matched to a name
     ("Hello there", {"items": [], "total": None, "bought_on": None}), ("", {"items": [], "shop": ""}),
 ])
 def test_reading_a_receipt(text, wanted):

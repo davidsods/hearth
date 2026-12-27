@@ -41,8 +41,11 @@ _CODES = r"USD|EUR|GBP|CAD|AUD"
 _AMOUNT = re.compile(rf"(?<![\w.,/-])(?P<minus>-\s?)?(?P<symbol>US\$|[$€£])?\s?(?P<number>\d{{1,3}}(?:,\d{{3}})+\.\d{{2}}|\d{{1,7}}\.\d{{2}})(?![\d.,]*\d|\s*%)(?:\s?(?P<code>{_CODES})\b)?", re.I)
 _TOTAL = re.compile(r"^\W*(?:grand\s+total|order\s+total|total\s+(?:amount|paid|charged|due)|total|amount\s+(?:paid|charged|due)|you\s+paid)\b", re.I)
 _NOT_AN_ITEM = re.compile(
-    r"\b(?:sub\s*-?total|total|tax|vat|gst|hst|shipping|delivery|handling|discount|coupon|savings?|saved|promo\w*|tip|gratuity|cash|change|balance|tendered|amount|paid|payment|visa|master\s?card|amex|debit|credit"
-    r"|card|deposit|refund|fee|points|rewards|unit\s+price|price|qty|quantity|description)\b", re.I)
+    r"\b(?:sub\s*-?total|total|tax|lax|vat|gst|hst|shipping|delivery|handling|discount|coupon|savings?|saved|promo\w*|tip|gratuity|cash|change|balance|tendered|amount|paid|payment|visa|master\s?card|amex|debit|credit"
+    r"|card|deposit|refund|warranty|guarantee|returns?|receipt|fee|points|rewards|unit\s+price|price|qty|quantity|description)\b", re.I)
+_CASH = re.compile(r"\b(?:cash|change|tendered)\b", re.I)
+_SUBTOTAL = re.compile(r"\bsub\s*-?total\b", re.I)
+_NO_PRICE = re.compile(r"\b(?:warrant(?:y|ies)|guarantee|returns?|refunds?|exchanges?|receipt|invoice|thank|visit|welcome|www|http|tel|phone|cashier|policy)\b|@|\.com\b", re.I)
 _NOT_THE_DAY = re.compile(r"\b(?:deliver\w*|ship\w*|arriv\w*|return\w*|warranty|guarantee|expir\w*|due|valid|until|exp|estimated|birth)\b", re.I)
 _THE_DAY = re.compile(r"\b(?:purchased?|order(?:ed)?|invoice|transaction|sale|receipt|issued|bought|paid)\b", re.I)
 _SHOP = re.compile(r"^\W*(?:sold\s+by|seller|merchant|store|vendor|retailer|shop)\s*:\s*(?P<name>\S.{1,58})$", re.I)
@@ -138,26 +141,65 @@ def _value(match: re.Match[str]) -> Decimal:
     return Decimal(match["number"].replace(",", ""))
 
 
+def _is_price(line: str) -> bool:
+    return len(_amounts(line)) == 1 and not _WORD.search(_AMOUNT.sub("", line))
+
+
+def _matched(before: list[str], prices: list[str], after: list[str]) -> list[str]:
+    """Names joined to the price or column of prices that came out below them, or nothing when they don't clearly line up."""
+    def usable(names: list[str]) -> list[str]:
+        return [name for name in names if _WORD.search(name) and not _NO_PRICE.search(name) and not _DATE_RE.search(name)]
+
+    names, count = usable(before), len(prices)
+    if count == 1:
+        last = before[-1:]
+        clear = last and usable(last) and (_TOTAL.match(last[0]) or not any(_TOTAL.match(name) for name in names))
+        return [f"{last[0]} {prices[0]}"] if clear else []
+    found = [_amounts(price)[0] for price in prices]
+    values = [-_value(match) if match["minus"] else _value(match) for match in found]
+    # Sometimes the last name comes out after the prices, so the sum is tried with those too.
+    whole = names + usable(after)
+    for start in range(len(whole) - count, -1, -1):
+        block = whole[start:start + count]
+        total = next((index for index, name in enumerate(block) if _TOTAL.match(name)), 0)
+        if total and sum(value for name, value in zip(block[:total], values, strict=False) if not _SUBTOTAL.search(name)) == values[total]:
+            return [f"{name} {price}" for name, price in zip(block, prices, strict=True)]
+    if not any(_TOTAL.match(name) for name in whole):
+        return [f"{name} {price}" for name, price in zip(names, prices, strict=True)] if len(names) == count else []
+    # A tip or a discount keeps the sum from working out. The total is then the highest price, unless cash was handed over.
+    if count < 3 or any(_CASH.search(name) for name in whole):
+        return []
+    starts = [start for start in range(len(names) - count + 1) if any(_TOTAL.match(name) and value == max(values) for name, value in zip(names[start:start + count], values, strict=True))]
+    return [f"{name} {price}" for name, price in zip(names[starts[0]:], prices, strict=False)] if len(starts) == 1 else []
+
+
 def _pair_up(lines: list[str]) -> list[str]:
-    """Join names to prices when the text came out as a column of names and then a column of prices."""
+    """Every line with a price, its name on the same line."""
     joined: list[str] = []
+    names: list[str] = []
     index = 0
     while index < len(lines):
-        names = index
-        while names < len(lines) and not _amounts(lines[names]):
-            names += 1
-        prices = names
-        while prices < len(lines) and (found := _amounts(lines[prices])) and len(found) == 1 and not _WORD.search(_AMOUNT.sub("", lines[prices])):
-            prices += 1
-        count = prices - names
-        if 0 < count <= names - index:
-            joined += lines[index:names - count]
-            joined += [f"{name} {price}" for name, price in zip(lines[names - count:names], lines[names:prices], strict=True)]
-            index = prices
+        if not _amounts(lines[index]):
+            names.append(lines[index])
+            index += 1
+            continue
+        end = index
+        while end < len(lines) and _is_price(lines[end]):
+            end += 1
+        if end > index:
+            after: list[str] = []
+            while end + len(after) < len(lines) and len(after) < 6 and not _amounts(lines[end + len(after)]):
+                after.append(lines[end + len(after)])
+            joined += _matched(names[-60:], lines[index:end][:60], after)
         else:
-            joined += lines[index:max(names + 1, index + 1)]
-            index = max(names + 1, index + 1)
+            joined.append(lines[index])
+            end = index + 1
+        names, index = [], end
     return joined
+
+
+def _is_shop(line: str) -> bool:
+    return bool(len(re.findall(r"[^\W\d_]", line)) > 2 and not _NOT_A_SHOP.search(line) and not _NOT_AN_ITEM.search(line) and not _amounts(line) and not _DATE_RE.search(line))
 
 
 def read(text: str, today: date) -> Receipt:
@@ -170,7 +212,9 @@ def read(text: str, today: date) -> Receipt:
     day_first = receipt.currency in {"EUR", "GBP", "AUD"}
 
     totals: list[Decimal] = []
-    for line in _pair_up(lines):
+    named = next((match["name"] for line in lines if (match := _SHOP.match(line))), "")
+    heading = next((index for index, line in enumerate(lines[:6]) if _is_shop(line) and not (index + 1 < len(lines) and _is_price(lines[index + 1]))), None)
+    for line in _pair_up([line for index, line in enumerate(lines) if index != heading]):
         found = _amounts(line)
         if not found:
             continue
@@ -194,9 +238,7 @@ def read(text: str, today: date) -> Receipt:
     if len(days) == 1:
         receipt.bought_on = days.pop()
 
-    named = next((match["name"] for line in lines if (match := _SHOP.match(line))), "")
-    receipt.shop = clean(named or next((line for line in lines[:6] if len(re.findall(r"[^\W\d_]", line)) > 2 and not _NOT_A_SHOP.search(line) and not _amounts(line) and not _DATE_RE.search(line)
-                                           and clean(line) not in dict(receipt.items)), ""), 40)
+    receipt.shop = clean(named or (lines[heading] if heading is not None else ""), 40)
     for key, value in cover(whole, day_first=day_first, today=today).items():
         setattr(receipt, key, value)
     return receipt

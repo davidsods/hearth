@@ -14,16 +14,20 @@ cases:
         today: "2090-06-10"
         turns:
           - {say: "Show my receipts", reply: ["haven't saved any receipts"]}
+          # The Mac's text recognition really does put every price after the last line of words.
           - caption: "Save this receipt"
             photo: |-
               Fixture Electronics
               Receipt #10042
               Order date: May 20, 2090
-              27in 4K Monitor $349.99
-              Sales tax $28.00
-              Total $377.99
+              27in 4K Monitor
+              Sales tax
+              Total
               2-year limited warranty
               Returns accepted within 30 days
+              $349.99
+              $28.00
+              $377.99
             reply: ["send this as a message", "Save this receipt"]
           - {say: "Save this receipt", reply: ["need your approval", "27in 4K Monitor", "May 20, 2090, from Fixture Electronics", "$349.99", "under warranty until May 20, 2092", "can be returned until June 19, 2090"]}
           - {say: "yes", reply: ["Saved the receipt for 27in 4K Monitor", "{path}"], saved: [[27in 4K Monitor, "2090-05-20", "2092-05-20"]]}
