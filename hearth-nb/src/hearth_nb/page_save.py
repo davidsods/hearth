@@ -190,9 +190,9 @@ def _request_line(text: str) -> str:
     return next((line for line in (lines[0], lines[-1]) if _CUE.search(line)), lines[0])[:300] if lines else ""
 
 
-async def _pick(settings: Any, said: tuple[str, ...], lines: list[str]) -> _Picked | None:
+async def _pick(settings: Any, said: tuple[str, ...], lines: list[str], *, temperature: float | None = None) -> _Picked | None:
     return await research_ollama.ollama_json_chat(
-        settings, timeout_seconds=60, schema=_Picked.model_json_schema(), model_cls=_Picked,
+        settings, timeout_seconds=60, temperature=temperature, schema=_Picked.model_json_schema(), model_cls=_Picked,
         system=(
             "The user is looking at a page and asks to save something from it. Copy the details from the page or from the user's own words. "
             "wants: calendar to put an event from the page on their calendar, reminder to be reminded about something on the page, note to save "

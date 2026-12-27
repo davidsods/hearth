@@ -285,7 +285,8 @@ async def _answer(settings: Any, said: str, text: str) -> str:
     model_cls = _Lines if by_line else _Answer
     how = (
         "Put the finished text in lines, one entry for each line of the copied text, and leave none out. " if by_line else
-        "Put the result in answer, in your own words and as short as the request allows. Never repeat the copied text as the answer. ")
+        "Put the result in answer, in your own words and as short as the request allows. Never repeat the copied text as the answer. "
+        "When they ask a question, answer only that question and leave out everything else in the text. ")
     for temperature in (0, None):  # the second try is at the model's own temperature, in case the first only repeated the text
         found = await research_ollama.ollama_json_chat(
             settings, timeout_seconds=_ANSWER_S, temperature=temperature, schema=model_cls.model_json_schema(), model_cls=model_cls,
@@ -450,7 +451,7 @@ def _days_in(text: str) -> int:
 async def _to_day(ctx: TurnContext, kind: str, text: str, said: tuple[str, ...]) -> str:
     """A reminder or event. The page feature finds the words, works out the day and asks when something is missing."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    picked = await page_save._pick(ctx.settings, said, lines)
+    picked = await page_save._pick(ctx.settings, said, lines, temperature=0)
     if picked is None:
         raise _Say(_FAILED)
     source, title = page_save._flat(text), page_save._flat(picked.title)
