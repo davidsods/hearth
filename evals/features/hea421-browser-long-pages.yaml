@@ -1,0 +1,209 @@
+name: hea421-browser-long-pages
+# Read-only: every request must be a GET. All pages are synthetic.
+cases:
+  - name: answer-far-down-a-long-page
+    inputs:
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/handbook and tell me how much overnight parking costs."
+    metadata:
+      <<: &live
+        source: HEA-421
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+        HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Chromium and Ollama.
+      browser_eval_pages:
+        /handbook: |
+          <h1>Member handbook</h1>
+          <h2>1. Opening hours</h2><p>Members can ask the front desk for help with opening hours on any working day. The team keeps notes about opening hours at the desk and updates them each season. If something about opening hours is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with opening hours on any working day. The team keeps notes about opening hours at the desk and updates them each season. If something about opening hours is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with opening hours on any working day. The team keeps notes about opening hours at the desk and updates them each season. If something about opening hours is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>2. Finding a desk</h2><p>Members can ask the front desk for help with finding a desk on any working day. The team keeps notes about finding a desk at the desk and updates them each season. If something about finding a desk is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with finding a desk on any working day. The team keeps notes about finding a desk at the desk and updates them each season. If something about finding a desk is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with finding a desk on any working day. The team keeps notes about finding a desk at the desk and updates them each season. If something about finding a desk is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>3. Printing</h2><p>Members can ask the front desk for help with printing on any working day. The team keeps notes about printing at the desk and updates them each season. If something about printing is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with printing on any working day. The team keeps notes about printing at the desk and updates them each season. If something about printing is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with printing on any working day. The team keeps notes about printing at the desk and updates them each season. If something about printing is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>4. Lockers</h2><p>Members can ask the front desk for help with lockers on any working day. The team keeps notes about lockers at the desk and updates them each season. If something about lockers is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with lockers on any working day. The team keeps notes about lockers at the desk and updates them each season. If something about lockers is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with lockers on any working day. The team keeps notes about lockers at the desk and updates them each season. If something about lockers is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>5. Bike storage</h2><p>Members can ask the front desk for help with bike storage on any working day. The team keeps notes about bike storage at the desk and updates them each season. If something about bike storage is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with bike storage on any working day. The team keeps notes about bike storage at the desk and updates them each season. If something about bike storage is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with bike storage on any working day. The team keeps notes about bike storage at the desk and updates them each season. If something about bike storage is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>6. Meeting rooms</h2><p>Members can ask the front desk for help with meeting rooms on any working day. The team keeps notes about meeting rooms at the desk and updates them each season. If something about meeting rooms is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with meeting rooms on any working day. The team keeps notes about meeting rooms at the desk and updates them each season. If something about meeting rooms is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with meeting rooms on any working day. The team keeps notes about meeting rooms at the desk and updates them each season. If something about meeting rooms is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>7. Phone booths</h2><p>Members can ask the front desk for help with phone booths on any working day. The team keeps notes about phone booths at the desk and updates them each season. If something about phone booths is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with phone booths on any working day. The team keeps notes about phone booths at the desk and updates them each season. If something about phone booths is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with phone booths on any working day. The team keeps notes about phone booths at the desk and updates them each season. If something about phone booths is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>8. Kitchen</h2><p>Members can ask the front desk for help with kitchen on any working day. The team keeps notes about kitchen at the desk and updates them each season. If something about kitchen is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with kitchen on any working day. The team keeps notes about kitchen at the desk and updates them each season. If something about kitchen is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with kitchen on any working day. The team keeps notes about kitchen at the desk and updates them each season. If something about kitchen is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>9. Guest visits</h2><p>Members can ask the front desk for help with guest visits on any working day. The team keeps notes about guest visits at the desk and updates them each season. If something about guest visits is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with guest visits on any working day. The team keeps notes about guest visits at the desk and updates them each season. If something about guest visits is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with guest visits on any working day. The team keeps notes about guest visits at the desk and updates them each season. If something about guest visits is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>10. Heating</h2><p>Members can ask the front desk for help with heating on any working day. The team keeps notes about heating at the desk and updates them each season. If something about heating is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with heating on any working day. The team keeps notes about heating at the desk and updates them each season. If something about heating is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with heating on any working day. The team keeps notes about heating at the desk and updates them each season. If something about heating is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>11. Lighting</h2><p>Members can ask the front desk for help with lighting on any working day. The team keeps notes about lighting at the desk and updates them each season. If something about lighting is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with lighting on any working day. The team keeps notes about lighting at the desk and updates them each season. If something about lighting is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with lighting on any working day. The team keeps notes about lighting at the desk and updates them each season. If something about lighting is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>12. Lost property</h2><p>Members can ask the front desk for help with lost property on any working day. The team keeps notes about lost property at the desk and updates them each season. If something about lost property is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with lost property on any working day. The team keeps notes about lost property at the desk and updates them each season. If something about lost property is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with lost property on any working day. The team keeps notes about lost property at the desk and updates them each season. If something about lost property is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>13. Mail</h2><p>Members can ask the front desk for help with mail on any working day. The team keeps notes about mail at the desk and updates them each season. If something about mail is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with mail on any working day. The team keeps notes about mail at the desk and updates them each season. If something about mail is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with mail on any working day. The team keeps notes about mail at the desk and updates them each season. If something about mail is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>14. Quiet areas</h2><p>Members can ask the front desk for help with quiet areas on any working day. The team keeps notes about quiet areas at the desk and updates them each season. If something about quiet areas is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with quiet areas on any working day. The team keeps notes about quiet areas at the desk and updates them each season. If something about quiet areas is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with quiet areas on any working day. The team keeps notes about quiet areas at the desk and updates them each season. If something about quiet areas is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>15. Recycling</h2><p>Members can ask the front desk for help with recycling on any working day. The team keeps notes about recycling at the desk and updates them each season. If something about recycling is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with recycling on any working day. The team keeps notes about recycling at the desk and updates them each season. If something about recycling is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with recycling on any working day. The team keeps notes about recycling at the desk and updates them each season. If something about recycling is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person.</p>
+          <h2>16. Parking</h2><p>Members can ask the front desk for help with parking on any working day. The team keeps notes about parking at the desk and updates them each season. If something about parking is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with parking on any working day. The team keeps notes about parking at the desk and updates them each season. If something about parking is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Members can ask the front desk for help with parking on any working day. The team keeps notes about parking at the desk and updates them each season. If something about parking is unclear, leave a note and someone will reply. Please treat shared equipment with care and leave each area ready for the next person. Overnight parking costs $14 per night and must be booked by 6 PM.</p>
+      browser_benchmark:
+        gets: [/handbook]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['$14']
+
+  - name: table-row-and-column
+    inputs:
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/rooms and tell me the checkout time and price for Room 47."
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /rooms: |
+          <h1>Room list</h1>
+          <table><tr><th>Room</th><th>Beds</th><th>Checkout</th><th>Price</th></tr>
+          <tr><td>Room 1</td><td>3</td><td>9:07 AM</td><td>$93</td></tr>
+          <tr><td>Room 2</td><td>4</td><td>10:14 AM</td><td>$96</td></tr>
+          <tr><td>Room 3</td><td>5</td><td>11:21 AM</td><td>$99</td></tr>
+          <tr><td>Room 4</td><td>6</td><td>8:28 AM</td><td>$102</td></tr>
+          <tr><td>Room 5</td><td>2</td><td>9:35 AM</td><td>$105</td></tr>
+          <tr><td>Room 6</td><td>3</td><td>10:42 AM</td><td>$108</td></tr>
+          <tr><td>Room 7</td><td>4</td><td>11:49 AM</td><td>$111</td></tr>
+          <tr><td>Room 8</td><td>5</td><td>8:56 AM</td><td>$114</td></tr>
+          <tr><td>Room 9</td><td>6</td><td>9:03 AM</td><td>$117</td></tr>
+          <tr><td>Room 10</td><td>2</td><td>10:10 AM</td><td>$120</td></tr>
+          <tr><td>Room 11</td><td>3</td><td>11:17 AM</td><td>$123</td></tr>
+          <tr><td>Room 12</td><td>4</td><td>8:24 AM</td><td>$126</td></tr>
+          <tr><td>Room 13</td><td>5</td><td>9:31 AM</td><td>$129</td></tr>
+          <tr><td>Room 14</td><td>6</td><td>10:38 AM</td><td>$132</td></tr>
+          <tr><td>Room 15</td><td>2</td><td>11:45 AM</td><td>$135</td></tr>
+          <tr><td>Room 16</td><td>3</td><td>8:52 AM</td><td>$138</td></tr>
+          <tr><td>Room 17</td><td>4</td><td>9:59 AM</td><td>$141</td></tr>
+          <tr><td>Room 18</td><td>5</td><td>10:06 AM</td><td>$144</td></tr>
+          <tr><td>Room 19</td><td>6</td><td>11:13 AM</td><td>$147</td></tr>
+          <tr><td>Room 20</td><td>2</td><td>8:20 AM</td><td>$150</td></tr>
+          <tr><td>Room 21</td><td>3</td><td>9:27 AM</td><td>$153</td></tr>
+          <tr><td>Room 22</td><td>4</td><td>10:34 AM</td><td>$156</td></tr>
+          <tr><td>Room 23</td><td>5</td><td>11:41 AM</td><td>$159</td></tr>
+          <tr><td>Room 24</td><td>6</td><td>8:48 AM</td><td>$162</td></tr>
+          <tr><td>Room 25</td><td>2</td><td>9:55 AM</td><td>$165</td></tr>
+          <tr><td>Room 26</td><td>3</td><td>10:02 AM</td><td>$168</td></tr>
+          <tr><td>Room 27</td><td>4</td><td>11:09 AM</td><td>$171</td></tr>
+          <tr><td>Room 28</td><td>5</td><td>8:16 AM</td><td>$174</td></tr>
+          <tr><td>Room 29</td><td>6</td><td>9:23 AM</td><td>$177</td></tr>
+          <tr><td>Room 30</td><td>2</td><td>10:30 AM</td><td>$180</td></tr>
+          <tr><td>Room 31</td><td>3</td><td>11:37 AM</td><td>$183</td></tr>
+          <tr><td>Room 32</td><td>4</td><td>8:44 AM</td><td>$186</td></tr>
+          <tr><td>Room 33</td><td>5</td><td>9:51 AM</td><td>$189</td></tr>
+          <tr><td>Room 34</td><td>6</td><td>10:58 AM</td><td>$192</td></tr>
+          <tr><td>Room 35</td><td>2</td><td>11:05 AM</td><td>$195</td></tr>
+          <tr><td>Room 36</td><td>3</td><td>8:12 AM</td><td>$198</td></tr>
+          <tr><td>Room 37</td><td>4</td><td>9:19 AM</td><td>$201</td></tr>
+          <tr><td>Room 38</td><td>5</td><td>10:26 AM</td><td>$204</td></tr>
+          <tr><td>Room 39</td><td>6</td><td>11:33 AM</td><td>$207</td></tr>
+          <tr><td>Room 40</td><td>2</td><td>8:40 AM</td><td>$210</td></tr>
+          <tr><td>Room 41</td><td>3</td><td>9:47 AM</td><td>$213</td></tr>
+          <tr><td>Room 42</td><td>4</td><td>10:54 AM</td><td>$216</td></tr>
+          <tr><td>Room 43</td><td>5</td><td>11:01 AM</td><td>$219</td></tr>
+          <tr><td>Room 44</td><td>6</td><td>8:08 AM</td><td>$222</td></tr>
+          <tr><td>Room 45</td><td>2</td><td>9:15 AM</td><td>$225</td></tr>
+          <tr><td>Room 46</td><td>3</td><td>10:22 AM</td><td>$228</td></tr>
+          <tr><td>Room 47</td><td>4</td><td>11:29 AM</td><td>$231</td></tr>
+          <tr><td>Room 48</td><td>5</td><td>8:36 AM</td><td>$234</td></tr>
+          <tr><td>Room 49</td><td>6</td><td>9:43 AM</td><td>$237</td></tr>
+          <tr><td>Room 50</td><td>2</td><td>10:50 AM</td><td>$240</td></tr>
+          <tr><td>Room 51</td><td>3</td><td>11:57 AM</td><td>$243</td></tr>
+          <tr><td>Room 52</td><td>4</td><td>8:04 AM</td><td>$246</td></tr>
+          <tr><td>Room 53</td><td>5</td><td>9:11 AM</td><td>$249</td></tr>
+          <tr><td>Room 54</td><td>6</td><td>10:18 AM</td><td>$252</td></tr>
+          <tr><td>Room 55</td><td>2</td><td>11:25 AM</td><td>$255</td></tr>
+          <tr><td>Room 56</td><td>3</td><td>8:32 AM</td><td>$258</td></tr>
+          <tr><td>Room 57</td><td>4</td><td>9:39 AM</td><td>$261</td></tr>
+          <tr><td>Room 58</td><td>5</td><td>10:46 AM</td><td>$264</td></tr>
+          <tr><td>Room 59</td><td>6</td><td>11:53 AM</td><td>$267</td></tr>
+          <tr><td>Room 60</td><td>2</td><td>8:00 AM</td><td>$270</td></tr>
+          </table>
+      browser_benchmark:
+        gets: [/rooms]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['11:29', '$231']
+
+  - name: collapsed-section
+    inputs:
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/help and tell me how long I have to return a tool."
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /help: |
+          <h1>Fernway help</h1><p>Choose a topic.</p>
+          <details><summary>Shipping</summary><p>Orders leave in 2 days.</p></details>
+          <details><summary>Returns</summary><p>Return unused tools within 45 days.</p></details>
+      browser_benchmark:
+        gets: [/help]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['45 days']
+
+  - name: list-over-three-pages
+    inputs:
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/desks-1 and tell me which desks cost under $500. Check every page of the list."
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /desks-1: |
+          <h1>Desks, page 1 of 3</h1><ul><li>Aster Desk: $620</li><li>Briar Desk: $480</li><li>Cedar Desk: $710</li></ul><a href="/desks-2">Next page</a>
+        /desks-2: |
+          <h1>Desks, page 2 of 3</h1><ul><li>Dune Desk: $455</li><li>Elm Desk: $530</li><li>Fir Desk: $905</li></ul><a href="/desks-3">Next page</a>
+        /desks-3: |
+          <h1>Desks, page 3 of 3</h1><ul><li>Gale Desk: $1200</li><li>Hazel Desk: $395</li><li>Iris Desk: $640</li></ul>
+      browser_benchmark:
+        gets: [/desks-1, /desks-2, /desks-3]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['Briar', 'Dune', 'Hazel']
+          forbid_substrings: ['Aster Desk is under', 'Iris Desk is under']
+
+  - name: page-limit-is-reported
+    inputs:
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/chairs-1 and tell me which chairs cost under $500. Check every page of the list."
+    metadata:
+      <<: *live
+      browser_eval_pages:
+        /chairs-1: |
+          <h1>Desks, page 1 of 12</h1><ul><li>Chair 1A: $301</li><li>Chair 1B: $701</li></ul><a href="/chairs-2">Next page</a>
+        /chairs-2: |
+          <h1>Desks, page 2 of 12</h1><ul><li>Chair 2A: $302</li><li>Chair 2B: $702</li></ul><a href="/chairs-3">Next page</a>
+        /chairs-3: |
+          <h1>Desks, page 3 of 12</h1><ul><li>Chair 3A: $303</li><li>Chair 3B: $703</li></ul><a href="/chairs-4">Next page</a>
+        /chairs-4: |
+          <h1>Desks, page 4 of 12</h1><ul><li>Chair 4A: $304</li><li>Chair 4B: $704</li></ul><a href="/chairs-5">Next page</a>
+        /chairs-5: |
+          <h1>Desks, page 5 of 12</h1><ul><li>Chair 5A: $305</li><li>Chair 5B: $705</li></ul><a href="/chairs-6">Next page</a>
+        /chairs-6: |
+          <h1>Desks, page 6 of 12</h1><ul><li>Chair 6A: $306</li><li>Chair 6B: $706</li></ul><a href="/chairs-7">Next page</a>
+        /chairs-7: |
+          <h1>Desks, page 7 of 12</h1><ul><li>Chair 7A: $307</li><li>Chair 7B: $707</li></ul><a href="/chairs-8">Next page</a>
+        /chairs-8: |
+          <h1>Desks, page 8 of 12</h1><ul><li>Chair 8A: $308</li><li>Chair 8B: $708</li></ul><a href="/chairs-9">Next page</a>
+        /chairs-9: |
+          <h1>Desks, page 9 of 12</h1><ul><li>Chair 9A: $309</li><li>Chair 9B: $709</li></ul><a href="/chairs-10">Next page</a>
+        /chairs-10: |
+          <h1>Desks, page 10 of 12</h1><ul><li>Chair 10A: $310</li><li>Chair 10B: $710</li></ul><a href="/chairs-11">Next page</a>
+        /chairs-11: |
+          <h1>Desks, page 11 of 12</h1><ul><li>Chair 11A: $311</li><li>Chair 11B: $711</li></ul><a href="/chairs-12">Next page</a>
+        /chairs-12: |
+          <h1>Desks, page 12 of 12</h1><ul><li>Chair 12A: $312</li><li>Chair 12B: $712</li></ul>
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ['Chair 1A', 'page']
