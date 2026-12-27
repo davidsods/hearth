@@ -15,9 +15,12 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 import idna
 
 from hearth_nb.browser.content import safe_browser_url
-from hearth_nb.browser.evidence import PageObservation
+from hearth_nb.browser.evidence import (
+    LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
+    LINK_STAY_ON_PAGE, PageObservation,
+)
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, handoff_url, manual_handoff
-from hearth_nb.browser.site_links import same_site, site_host, site_links_requested
+from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.flags import nb_browser_form_controls_enabled
@@ -340,6 +343,7 @@ class BrowserHostScope:
         self._follow_intent = user_turn_requests_link_follow(intent_text, actions_enabled=self.actions_enabled)
         self._user_urls = set(_named_action_urls(user_turn_text)) if self.actions_enabled else set()
         self.site_links = site_links_requested(user_turn_text)
+        self.stay_on_page = not self._follow_intent and stay_on_page_requested(user_turn_text)
         self._site_navigation = False
         # Detect fills for redaction before enforcing the stricter local action policy.
         self._fill_values = tuple(value.casefold() for value in _FILL_VALUE.findall(user_turn_text))
@@ -695,6 +699,25 @@ class BrowserHostScope:
             return False, "TOOL_ERROR: following links to other hosts requires https and GET"
         return True, host
 
+    def refusal_reason(self, url: str) -> str:
+        """HEA-594: why ``may_open_url`` refused this page, for the user. Call before the page state clears."""
+        normalized = navigation_url(url)
+        host = host_from_https_url(normalized)
+        if not host:
+            return ""
+        if self.stay_on_page:
+            return LINK_STAY_ON_PAGE
+        if not self._within_host_cap(host):
+            return LINK_HOST_LIMIT
+        if not self._page_url:
+            return LINK_NOT_NAMED
+        may_follow = self._follow_intent or self.site_links
+        if url not in self._page_links or (may_follow and url not in self._shown):
+            return LINK_NOT_SHOWN
+        if normalized.startswith("http:") and (self._follow_intent or self._page_url.startswith("https:")):
+            return LINK_INSECURE
+        return LINK_NOT_REQUESTED if same_site(self._page_url, url) else LINK_OTHER_SITE
+
     def note_open(self, url: str, *, tool: str = "browser_open") -> str | None:
         ok, detail = self.may_open_url(url)
         if not ok:
@@ -743,7 +766,8 @@ class BrowserHostScope:
         if target.startswith("http:") and (source.startswith("https:") or dst not in self._user_hosts):
             return False
         if self._site_navigation and not same_site(source, target):
-            return False  # The user asked about this site, so its links may not lead elsewhere.
+            self.open_failure = LINK_OTHER_SITE  # The user asked about this site, not where its links lead.
+            return False
         if dst != src and dst not in self._user_hosts:
             log_tool_redirect(tool, src, dst)
         self._nav_url = target

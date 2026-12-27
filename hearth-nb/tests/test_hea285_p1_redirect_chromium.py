@@ -20,6 +20,7 @@ from hearth_nb.browser.backend import BrowserPageState, PlaywrightBrowserBackend
 from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, set_browser_session
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool
+from hearth_nb.browser.evidence import LINK_NOT_SHOWN, LINK_STAY_ON_PAGE
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 
@@ -168,6 +169,11 @@ def test_p3_uses_first_forty_chromium_links_from_the_captured_page(serve, tls, m
     asyncio.run(run())
 
 
+def refused_message(url: str, reason: str) -> str:
+    """HEA-594: a page Hearth chose not to open is never described as dead."""
+    return f"TOOL_ERROR: Could not fetch {url}. {reason} Tell the user why. Do not invent content."
+
+
 def test_p3_chromium_link_snapshot_ignores_page_script_overrides(serve, tls, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     source, real, fake = serve(), serve(1, tls=tls), serve(2, tls=tls)
@@ -199,7 +205,7 @@ def test_p3_chromium_link_snapshot_ignores_page_script_overrides(serve, tls, mon
             scope = browser_host_scope()
             scope.confirm_link_listings([{"role": "tool", "name": "browser_find_links", "content": listed}])
             assert scope.may_open_url(actual)[0]
-            assert str(await BrowserOpenTool().execute(forged)) == page_fetch_failed_tool_message(forged)
+            assert str(await BrowserOpenTool().execute(forged)) == refused_message(forged, LINK_NOT_SHOWN)
             assert not fake.hits
 
     asyncio.run(run())
@@ -225,7 +231,7 @@ def test_p3_chromium_refuses_shown_link_when_user_prohibits_following(serve, tls
             result = await BrowserOpenTool().execute(target)
             assert source.hits["/start"] == 1
             assert not linked.hits
-            assert str(result) == page_fetch_failed_tool_message(target)
+            assert str(result) == refused_message(target, LINK_STAY_ON_PAGE)
 
     asyncio.run(run())
 

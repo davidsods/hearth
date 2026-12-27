@@ -27,7 +27,7 @@ from hearth_nb.browser.content import (
     cap_browser_visible_text,
     wrap_browser_page_for_tool,
 )
-from hearth_nb.browser.evidence import PageObservation, visible_char_count
+from hearth_nb.browser.evidence import LINK_NOT_SHOWN, PageObservation, visible_char_count
 from hearth_nb.browser.flags import browser_disabled_message
 from hearth_nb.browser.runtime import begin_browser_turn, close_browser_turn_session, set_browser_session
 from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL
@@ -239,7 +239,9 @@ def test_browser_page_ledger_finalizes_model_reply(
     elif expected == _NO_USABLE_TEXT:
         assert state.page_observations[-1] == PageObservation("browser_open", _BROWSER_URL, _BROWSER_URL, "filtered")
     elif followup == "refused":
-        assert state.page_observations[-1] == PageObservation("browser_open", _OUT_OF_SCOPE, None, "refused")
+        assert state.page_observations[-1] == PageObservation(
+            "browser_open", _OUT_OF_SCOPE, None, "refused", failure=LINK_NOT_SHOWN
+        )
     elif followup == "read":
         assert state.page_observations[-1] == PageObservation("browser_read", _BROWSER_URL, _BROWSER_URL, "no_text", link_count=1)
 

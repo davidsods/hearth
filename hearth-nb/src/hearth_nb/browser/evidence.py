@@ -21,13 +21,24 @@ class PageObservation:
     link_count: int = 0
     # HEA-403: the page's document title from the backend, for verifying title claims. Not model-visible.
     page_title: str | None = None
-    # HEA-425: why a failed page would not open, from page_failure(). Never page or model text.
+    # HEA-425/594: why a page failed or was refused, always a fixed sentence. Never page or model text.
     failure: str = ""
 
 
 PAGE_TIMEOUT = "It didn't finish loading, even after a second try. Try again later."
 PAGE_SIGN_IN = "It needs a sign-in. Open it in your own browser to sign in."
 PAGE_BOT_CHECK = "It wants proof that you're human, which I can't give. Open it in your own browser to continue."
+
+
+# HEA-594: Hearth chose not to open these. The page itself may be fine.
+_ASK = " If you want it, ask me to open it."
+LINK_OTHER_SITE = "It leads to a different site, and I only open other sites when you ask." + _ASK
+LINK_STAY_ON_PAGE = "You asked me to stay on the page you named." + _ASK
+LINK_NOT_REQUESTED = "You didn't ask me to open links from the page you named." + _ASK
+LINK_NOT_SHOWN = "I didn't see a link to it on the page I had open." + _ASK
+LINK_NOT_NAMED = "It isn't an address you gave me." + _ASK
+LINK_INSECURE = "The link isn't secure (http), so I didn't follow it." + _ASK
+LINK_HOST_LIMIT = "I had already opened as many sites as I can for one request." + _ASK
 
 
 def page_failure(status: int) -> str:

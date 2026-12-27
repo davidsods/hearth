@@ -11,7 +11,7 @@ from nanobot.utils import helpers
 
 from hearth_nb.app import HearthOllamaProvider, chat
 from hearth_nb.browser.backend import FakeBrowserBackend
-from hearth_nb.browser.evidence import PageObservation, visible_char_count
+from hearth_nb.browser.evidence import LINK_NOT_NAMED, PageObservation, visible_char_count
 from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, close_browser_turn_session
 from hearth_nb.browser.tools import (
     BrowserExtractTool,
@@ -45,7 +45,7 @@ class _ErrorBackend(FakeBrowserBackend):
     [
         ("failure", PageObservation("browser_open", _URL, None, "failed")),
         ("exception", PageObservation("browser_open", _URL, None, "failed")),
-        ("refusal", PageObservation("browser_open", "https://other.example/", None, "refused")),
+        ("refusal", PageObservation("browser_open", "https://other.example/", None, "refused", failure=LINK_NOT_NAMED)),
         ("cancel", PageObservation("browser_open", _URL, None, "failed")),
         ("success", PageObservation("browser_open", _URL, _URL, "text", visible_char_count(_HEADING))),
     ],

@@ -56,17 +56,33 @@ _EMPTY_PAGE_REPLY = (
 
 
 
+_CALLED_DEAD = re.compile(
+    r"\b(?:dead|down|offline) or unreachable\b|\b(?:may|might|could) be (?:dead|down|offline|unreachable)\b", re.I
+)
+
+
 def page_failure_reply(text: str, observations: Sequence[PageObservation]) -> str:
-    """Replace a generic page-failure reply with the reason the browser recorded (HEA-425)."""
+    """Replace a generic page-failure reply with the reason the browser recorded (HEA-425).
+
+    A link Hearth refused did not fail, so a reply that calls it dead is replaced too (HEA-594).
+    """
     from hearth_nb.action_verify import MSG_PAGE, MSG_WEB
     from hearth_nb.browser.content import safe_browser_url
 
     last = {obs.requested_url: obs for obs in observations}
-    if text.strip() not in {MSG_WEB, MSG_PAGE, _PLAIN_FETCH_FAILURE} or not last or not all(
-        obs.outcome == "failed" and obs.failure for obs in last.values()
+    problems = {url: obs for url, obs in last.items() if obs.outcome in {"failed", "refused"}}
+    refused = any(obs.outcome == "refused" for obs in problems.values())
+    generic = text.strip() in {MSG_WEB, MSG_PAGE, _PLAIN_FETCH_FAILURE}
+    if (
+        not problems or not all(obs.failure for obs in problems.values())
+        or not (generic or refused and _CALLED_DEAD.search(text))
+        or not (refused or len(problems) == len(last))
     ):
         return text
-    return "\n".join(f"I couldn't open {safe_browser_url(url)}. {obs.failure}" for url, obs in last.items())
+    return "\n".join(
+        f"I {'didn' if obs.outcome == 'refused' else 'couldn'}'t open {safe_browser_url(url)}. {obs.failure}"
+        for url, obs in problems.items()
+    )
 
 
 _LEAKED_TOOL_CALL = re.compile(
