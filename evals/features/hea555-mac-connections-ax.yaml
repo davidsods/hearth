@@ -7,7 +7,7 @@ cases:
     metadata:
       source: HEA-555
       flag: hearth.macWorkspace.enabled
-      mixed: ["Connected", "Access denied", "Disconnected", "Couldn’t connect"]
+      mixed: ["Mac permission granted", "Access denied", "Unconfirmed", "Check failed"]
       nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: []
