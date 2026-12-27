@@ -138,6 +138,12 @@ def browser_model_entry(ctx: TurnContext) -> BrowserModelEntry | None:
             "The tool resolves the value locally. Report the fields filled and leave submission to the user.",
             saved_detail_draft=True,
         )
+    if scope.actions_enabled and scope.stay_on_page:
+        return BrowserModelEntry(
+            f"{hint} The user limited you to that page, so do not open or click its links. If the page does not "
+            "hold the answer, say so and say you stayed on the page as asked. If one of its links looks right, "
+            "call browser_find_links and give that link's exact URL in your answer."
+        )
     if scope.site_links:
         return BrowserModelEntry(
             f"{hint} If that page does not hold the answer, call browser_find_links, then call browser_open "

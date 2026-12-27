@@ -3,6 +3,7 @@
 import pytest
 
 from hearth_nb.action_verify import MSG_PAGE, MSG_WEB
+from hearth_nb.browser.backend import FakeBrowserBackend
 from hearth_nb.browser.evidence import (
     LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
     LINK_STAY_ON_PAGE, PAGE_TIMEOUT, PageObservation,
@@ -10,6 +11,7 @@ from hearth_nb.browser.evidence import (
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.browser.site_links import stay_on_page_requested
 from hearth_nb.web_turn_reply import page_failure_reply
+from test_hea416_general_browser import flags, run_turn  # noqa: F401
 
 HOME, POLICY, OTHER = "https://site.example/", "https://site.example/returns", "https://partner.example/deals"
 OPENED = PageObservation("browser_open", HOME, HOME, "text", 40)
@@ -18,9 +20,8 @@ DEAD = "I couldn't load the partner deals page — it may be dead or unreachable
 
 
 @pytest.fixture(autouse=True)
-def flags(monkeypatch):
-    for name in ("BROWSER", "BROWSER_ACTIONS", "BROWSER_SITE_LINKS"):
-        monkeypatch.setenv(f"HEARTH_NB_{name}_ENABLED", "1")
+def site_links(flags, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED", "1")
 
 
 def reason(prompt, url, *, page=HOME, links=(POLICY, OTHER), shown=True, hosts=()):
@@ -57,6 +58,19 @@ def test_reason_matches_the_refusal(prompt, url, options, expected):
 ])
 def test_stay_on_page_needs_words_that_say_so(text, expected):
     assert stay_on_page_requested(text) is expected
+
+
+@pytest.mark.parametrize("prompt,expected", [
+    (f"Use your browser to open {HOME} and find the return policy. Read this page only.", True),
+    (f"Use your browser to open {HOME} and find the return policy, but don't follow links.", True),
+    (f"Use your browser to open {HOME} and find the return policy.", False),
+    (f"Use your browser to open {HOME}. Follow the links. Read them. Report back with the final heading.", False),
+])
+def test_the_model_is_told_up_front_to_stay_on_the_page(monkeypatch, prompt, expected):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "qwen4:35b-a3b")
+    _, _, messages, _ = run_turn(monkeypatch, FakeBrowserBackend(fixtures={HOME: "<h1>Shop</h1>"}), ["No."] * 3, prompt=prompt)
+    assert ("The user limited you to that page" in messages[0][-1]["content"]) is expected
 
 
 def test_redirect_to_another_site_is_explained():

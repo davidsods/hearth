@@ -31,7 +31,7 @@ PAGE_BOT_CHECK = "It wants proof that you're human, which I can't give. Open it 
 
 
 # HEA-594: Hearth chose not to open these. The page itself may be fine.
-_ASK = " If you want it, ask me to open that address."
+_ASK = " If you want it, ask me to open it."
 LINK_OTHER_SITE = "It leads to a different site, and I only open other sites when you ask." + _ASK
 LINK_STAY_ON_PAGE = "You asked me to stay on the page you named." + _ASK
 LINK_NOT_REQUESTED = "You didn't ask me to open links from the page you named." + _ASK

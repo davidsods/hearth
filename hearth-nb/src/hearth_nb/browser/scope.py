@@ -343,7 +343,7 @@ class BrowserHostScope:
         self._follow_intent = user_turn_requests_link_follow(intent_text, actions_enabled=self.actions_enabled)
         self._user_urls = set(_named_action_urls(user_turn_text)) if self.actions_enabled else set()
         self.site_links = site_links_requested(user_turn_text)
-        self._stay_on_page = stay_on_page_requested(user_turn_text)
+        self.stay_on_page = not self._follow_intent and stay_on_page_requested(user_turn_text)
         self._site_navigation = False
         # Detect fills for redaction before enforcing the stricter local action policy.
         self._fill_values = tuple(value.casefold() for value in _FILL_VALUE.findall(user_turn_text))
@@ -705,7 +705,7 @@ class BrowserHostScope:
         host = host_from_https_url(normalized)
         if not host:
             return ""
-        if self._stay_on_page:
+        if self.stay_on_page:
             return LINK_STAY_ON_PAGE
         if not self._within_host_cap(host):
             return LINK_HOST_LIMIT
