@@ -61,6 +61,7 @@ async def prepare_turn_context(
     from hearth_nb.turn.handlers.list_read import set_turn_document_or_file_context
 
     set_turn_document_or_file_context(False)  # early returns below have no document/file context
+    from hearth_nb import decision_matrix
     from hearth_nb.approvals import _FORGED_MESSAGE, _shortcut_confirm_reply, parse_bound_confirmation
     from hearth_nb.skills import loader as skill_loader
     from hearth_nb.tools.apple_notes_write import FLAG as NOTES_WRITE_FLAG, notes_write_request, request_notes_write
@@ -91,6 +92,7 @@ async def prepare_turn_context(
             or nb_send_enabled()
             or flag_env_value("HEARTH_NB_SCHEDULED_TASKS_ENABLED")
             or nb_browser_actions_enabled()
+            or flag_env_value(decision_matrix.FLAG)
             or flag_env_value(NOTES_WRITE_FLAG) or bound_id is not None
         ):
             from hearth_nb.channels.telegram_approvals import approval_gate_for
@@ -266,6 +268,29 @@ async def prepare_turn_context(
                 user_id=user_id,
             )
             return ctx, pending_reply, send_approval_turn, None
+
+    if text_turn and decision_matrix.requested(user_text):
+        from hearth_nb.turn.completion import complete_handler_path
+        from hearth_nb.turn.protocol import HandlerResult
+        from hearth_nb.turn.trace_scope import trace_chat_turn
+        from hearth_nb.turn_trace import start_turn
+
+        ctx = TurnContext(
+            user_text=user_text, settings=settings, config=config, chat_id=chat_id,
+            trace_channel=trace_channel, history=history, turn_route=TurnRoute(tool_profile="none"),
+            provider=None, registry=ToolRegistry(), approval_gate=approval_gate,
+            state=integrity_state or TurnIntegrityState(user_text=user_text),
+            prior_messages=prior_messages, channel_deliveries=channel_deliveries, system_prompt=system_prompt,
+            model_user_text=None, doc_view=None, file_context=None, source_message_id=source_message_id,
+            reply_target_text=reply_target_text, user_id=user_id,
+        )
+        start_turn()
+        with trace_chat_turn(ctx):
+            reply = await complete_handler_path(
+                ctx, HandlerResult(reply=await decision_matrix.handle_turn(ctx), remember_history=False,
+                                   tools_invoked=["decision_matrix"]), handler_name="decision_matrix",
+            )
+        return ctx, None, False, reply
 
     from hearth_nb import important_dates
 

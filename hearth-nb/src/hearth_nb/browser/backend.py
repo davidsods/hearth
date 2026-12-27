@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 # HEA-331: close() waits at most this long for a Playwright startup cancelled mid-start.
 _PLAYWRIGHT_START_CLOSE_TIMEOUT_S = 30.0
 from hearth_nb.browser.content import MAX_BROWSER_VISIBLE_TEXT_CHARS, browser_source_text, cap_browser_visible_text
-from hearth_nb.browser.content import browser_display_url
+from hearth_nb.browser.content import browser_display_url, wrap_browser_page_for_tool
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
     BrowserToolName,
@@ -341,24 +341,42 @@ _VISIBLE_DOM = r"""([kind, limit, signedIn]) => {
 
 
 _CONTROL_STATE = r"""([target, signedIn]) => {
-    let nodes;
-    try { nodes = document.querySelectorAll(target); } catch (e) { return ''; }
-    if (nodes.length !== 1) return '';
-    const el = nodes[0];
-    if (el.localName !== 'input' || !['checkbox', 'radio'].includes((el.getAttribute('type') || '').toLowerCase())) return '';
-    if (el.closest('[hidden],[aria-hidden="true"]') || el.type === 'hidden') return '';
-    if (signedIn) {
+    const choice = el => el.localName === 'input'
+        && ['checkbox', 'radio'].includes((el.getAttribute('type') || '').toLowerCase());
+    const shown = el => {
         const excluded = 'head,script,style,template,noscript,[hidden],[aria-hidden="true"]';
         for (let node = el; node; node = node.parentElement || node.getRootNode().host) {
             if (node.nodeType !== Node.ELEMENT_NODE) continue;
             const style = getComputedStyle(node);
             if (node.matches(excluded) || style.display === 'none' || style.visibility !== 'visible'
-                || style.opacity === '0' || style.contentVisibility === 'hidden') return '';
+                || style.opacity === '0' || style.contentVisibility === 'hidden') return false;
         }
-        if (!el.getClientRects().length) return '';
-    }
-    return el.checked ? 'checked' : 'unchecked';
+        return el.getClientRects().length > 0;
+    };
+    let nodes;
+    try { nodes = document.querySelectorAll(target); } catch (e) { return null; }
+    if (nodes.length !== 1) return null;
+    const el = nodes[0];
+    if (!choice(el) || el.closest('[hidden],[aria-hidden="true"]') || el.type === 'hidden') return null;
+    if (signedIn && !shown(el)) return null;
+    // HEA-526: the page text names every choice, so say by name which ones are selected.
+    // Signed-in pages are private: use control IDs there, not page labels.
+    const labels = o => [...(o.labels || [])].filter(shown);
+    const safeId = o => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(o.id) ? o.id : '';
+    const name = o => signedIn ? safeId(o) : (labels(o).map(l => l.innerText).join(' ')
+        || o.getAttribute('aria-label') || safeId(o)).replace(/\s+/g, ' ').trim().slice(0, 80);
+    // A styled choice can hide its native box and show only the label.
+    const choices = [...document.querySelectorAll('input')].filter(o => o.form === el.form && choice(o)
+        && (shown(o) || !signedIn && labels(o).length));
+    const listed = choices.filter(name).slice(0, 10);
+    return {checked: el.checked, choices: listed.map(o => [name(o), o.checked]), more: choices.length > listed.length};
 }"""
+
+
+_CHOICE_NOTE = (
+    "Only choices marked Selected are in the draft. Leave out the Not selected ones when you say what it "
+    "contains or add up a total."
+)
 
 
 _LIVE_CONTROL_STATES = r"""() => {
@@ -877,14 +895,24 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return None
 
     async def visible_control_state(self, target: str) -> str:
-        """HEA-416: checked/selected state of a visible control after a local click, else ''."""
+        """State of a visible choice after a local click, and of the other visible ones, else ''."""
         if not self._page or self._primary_page_closed() or not isinstance(target, str):
             return ""
         try:
             state = await self._page.evaluate(_CONTROL_STATE, [target, bool(self.signed_in_profile)])
         except Exception:  # Browser errors can include private page data.
             return ""
-        return f" {target} is {state}." if state in {"checked", "unchecked"} else ""
+        if not isinstance(state, dict):
+            return ""
+        text = f" {target} is {'checked' if state['checked'] else 'unchecked'}."
+        if len(state["choices"]) < 2:
+            return text
+        lines = [f"{'Selected' if checked else 'Not selected'}: {name}" for name, checked in state["choices"]]
+        if state["more"]:
+            lines.append("There are other choices on the page that are not listed here.")
+        # Labels are page text, so they stay inside the untrusted-page markers.
+        shown = wrap_browser_page_for_tool(self._page.url, "\n".join(lines))
+        return text if shown.startswith("TOOL_ERROR") else f"{text}\n\n{shown}\n\n{_CHOICE_NOTE}"
 
     async def live_control_states(self) -> dict[str, str]:
         """HEA-416: live checked/selected state by control ID; markup does not reflect edits."""

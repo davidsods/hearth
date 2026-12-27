@@ -5,7 +5,7 @@ import SwiftUI
 struct ConnectionsAXChecks {
     struct Fixture: Decodable {
         let title, reply: String
-        let mixed: [String]
+        let mixed, fallback: [String]?
     }
 
     struct NoService: LaunchctlRunning {
@@ -99,10 +99,62 @@ struct ConnectionsAXChecks {
             rail[connections ? 2 : 1].performClick(nil)
             try await settle()
         }
-        let disconnected = Array(repeating: "Disconnected", count: 4)
+        if let fallback = fixture.fallback {
+            simulated = [.calendar: .denied, .email: .connected, .files: .failed]
+            try await navigate(connections: true)
+            await check(fallback)
+            precondition(reads == FirstLaunchConnection.allCases)
+            let text = await Task.detached { inspect() }.value.joined(separator: " ")
+            precondition(text.contains("Access controls unavailable") && text.contains("Reopen Connections"))
+            precondition(!text.contains("macOS grants full Calendar access") && !text.contains("=Connected"))
+
+            // Exercise the real marker check in a disposable HOME. Never take either
+            // catalog branch while management is active.
+            simulated = [.calendar: .denied, .email: .denied]
+            try await navigate(connections: false)
+            let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
+            precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
+            try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+            let marker = data.appendingPathComponent("connection-scopes-runtime.json")
+            let defaults = UserDefaults(suiteName: "hea567-\(UUID())")!
+            defaults.register(defaults: [HearthNbCutoverStore.userDefaultsKey: true,
+                                         HearthEngineStore.userDefaultsKey: "nb"])
+            DaemonManager.preferences = defaults
+            let fake = FakeLaunchctlRunner()
+            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = 42"
+            DaemonManager.launchctlRunner = fake
+            func writeMarker(_ pid: String) throws {
+                try JSONEncoder().encode([pid, data.appendingPathComponent("fictional.sqlite").path])
+                    .write(to: marker, options: .atomic)
+            }
+            func expectControls(_ visible: Bool) async throws {
+                for _ in 0..<12 {
+                    try await settle()
+                    let pane = await Task.detached { inspect() }.value.joined(separator: " ")
+                    if pane.contains("macOS grants full Calendar access") == visible &&
+                        pane.contains("Access controls unavailable") != visible { return }
+                }
+                let texts = await Task.detached { inspect() }.value
+                preconditionFailure("Expected managed controls \(visible), saw \(texts)")
+            }
+            try writeMarker("41")
+            try await navigate(connections: true)
+            try await expectControls(false)
+            await check(["Access denied", "Access denied", "Unconfirmed", "Unconfirmed"])
+            try writeMarker("42")
+            let verified = await DaemonManager.shared.connectionScopeDatabase()
+            precondition(verified == data.appendingPathComponent("fictional.sqlite").path, "Expected verified fake marker")
+            try await expectControls(true)
+            try writeMarker("41")
+            try await expectControls(false)
+            await check(["Access denied", "Access denied", "Unconfirmed", "Unconfirmed"])
+            print("HEA-567 unavailable, stale, verified and lost marker checks passed")
+            return
+        }
+        let pending = Array(repeating: "Unconfirmed", count: 4)
         for _ in 0..<2 {
             try await navigate(connections: true)
-            await check(disconnected)
+            await check(pending)
             precondition(reads == FirstLaunchConnection.allCases)
             try await navigate(connections: false)
             await check([])
@@ -112,17 +164,25 @@ struct ConnectionsAXChecks {
         pauseEmail = true
         try await navigate(connections: true)
         precondition(resumeEmail != nil)
-        await check(["Connected", "Checking…", "Checking…", "Checking…"])
+        await check(["Mac permission granted", "Checking…", "Checking…", "Checking…"])
         pauseEmail = false
         resumeEmail?.resume()
         try await settle()
-        await check(fixture.mixed)
+        guard let mixed = fixture.mixed else { preconditionFailure("Missing expected AX rows") }
+        await check(mixed)
         precondition(reads == FirstLaunchConnection.allCases)
 
         try await navigate(connections: false)
         simulated[.email] = .connected
         try await navigate(connections: true)
-        await check(["Connected", "Connected", "Disconnected", "Couldn’t connect"])
+        await check(["Mac permission granted", "Mail automation allowed", "Unconfirmed", "Check failed"])
+        precondition(reads == FirstLaunchConnection.allCases)
+
+        try await navigate(connections: false)
+        simulated[.files] = .connected
+        simulated[.notifications] = .connected
+        try await navigate(connections: true)
+        await check(["Mac permission granted", "Mail automation allowed", "Setup folder readable", "Mac permission granted"])
         precondition(reads == FirstLaunchConnection.allCases)
     }
 }

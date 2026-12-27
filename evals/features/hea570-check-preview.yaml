@@ -1,0 +1,23 @@
+# CheckPreviewChecks renders the proposal. The recorded reply only seeds chat history.
+name: hea570-check-preview
+cases:
+  - name: hea570-proposed-check-notification-eligibility
+    inputs:
+      prompt: "What is a morning meeting?"
+    metadata:
+      source: HEA-570
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "A meeting before noon."
+      expected:
+        "off": "Updates appear in this chat. Mac notifications are off."
+        stopped: "This check can’t run until Hearth’s background service is available. Review Connections."
+        denied: "Updates go to this chat. Mac notifications are blocked. Review Notifications in System Settings."
+        unknown: "Updates go to this chat. Mac notification permission is unconfirmed. Review Connections."
+        ready: "Updates go to this chat. macOS may notify you only when Hearth is in the background."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "A meeting before noon."

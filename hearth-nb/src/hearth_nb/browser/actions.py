@@ -314,7 +314,7 @@ class _BrowserActionTool(Tool):
                         state = ""
                         if self.kind == "click" and hasattr(session, "visible_control_state"):
                             with suppress(Exception):
-                                state = await session.visible_control_state(target)
+                                state = scope.mask_filled(await session.visible_control_state(target))
                         return ToolResult(f"{scope.completed_actions[-1]}. No form was submitted.{state}")
             scope.failure = "I could not verify the requested browser edit. Reopen the page and inspect its current controls."
             return ToolResult.error(f"TOOL_ERROR: {scope.failure}")

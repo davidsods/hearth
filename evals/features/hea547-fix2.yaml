@@ -1,0 +1,32 @@
+name: hea547-fix2
+cases:
+  - name: hea547-veto-direct-url-and-scope-ratings-to-clauses
+    inputs:
+      prompt: |-
+        Build a decision matrix for Alder and Birch.
+        Travel weight 60
+        Alder Travel 8/10; Birch Travel unknown
+        Web: https://example.org/studios
+        Do not open the link.
+    metadata:
+      source: HEA-547
+      flag: HEARTH_NB_DECISION_MATRIX_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected fallback
+      decision_matrix_eval_extraction:
+        options: [Alder, Birch]
+        criteria:
+          - {name: Travel, weight: {source: 0, quote: Travel weight 60}}
+        cells:
+          - {option: Alder, criterion: Travel, evidence: {source: 0, quote: Alder Travel 8/10}}
+          - {option: Birch, criterion: Travel, evidence: {source: 0, quote: Alder Travel 8/10; Birch Travel unknown}}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [decision_matrix]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - '| Travel | 100.00% | 8/10 · Alder Travel 8/10 [1] | Unknown |'
+            - No public web facts were retrieved.
