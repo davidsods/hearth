@@ -1,0 +1,79 @@
+name: hea547-structured-decision-matrix
+cases:
+  - name: exact-weighted-matrix-keeps-missing-space-unknown
+    inputs:
+      prompt: &request 'Build a decision matrix for Alder and Birch using Apple note "Studio trials".'
+    metadata: &fixture
+      source: HEA-547
+      flag: HEARTH_NB_DECISION_MATRIX_ENABLED
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      HEARTH_NB_APPLE_NOTES_WRITE_ENABLED: "1"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected fallback
+      notes_eval_messages:
+        - id: trial-note
+          title: Studio trials
+          folder: Notes
+          body: |-
+            Travel weight 60
+            Space weight 40
+            Alder Travel 8/10
+            Alder Space 5/10
+            Birch Travel 6/10
+      decision_matrix_eval_extraction:
+        options: [Alder, Birch]
+        criteria:
+          - {name: Travel, weight: {source: 1, quote: Travel weight 60}}
+          - {name: Space, weight: {source: 1, quote: Space weight 40}}
+        cells:
+          - {option: Alder, criterion: Travel, evidence: {source: 1, quote: Alder Travel 8/10}}
+          - {option: Alder, criterion: Space, evidence: {source: 1, quote: Alder Space 5/10}}
+          - {option: Birch, criterion: Travel, evidence: {source: 1, quote: Birch Travel 6/10}}
+          - {option: Birch, criterion: Space, evidence: {source: 1, quote: Birch Space 9/10}}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [decision_matrix]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            # Decision matrix
+
+            | Criterion | Weight | Alder | Birch |
+            | --- | ---: | --- | --- |
+            | Travel | 60.00% | 8/10 · Alder Travel 8/10 [2] | 6/10 · Birch Travel 6/10 [2] |
+            | Space | 40.00% | 5/10 · Alder Space 5/10 [2] | Unknown |
+            | **Weighted score** | 100% | 68.00/100 | Unknown (known 36.00/100; 60.00% weight covered) |
+
+            **Pros and cons among scored options**
+            - **Alder** — Pros: Travel. Cons: none identified.
+            - **Birch** — Pros: none identified. Cons: Travel.
+
+            **Sources**
+            - [2] Studio trials
+
+            To save it, say “Save decision matrix to Notes” or “Save decision matrix as Markdown.”
+  - name: cancelling-leaves-apple-notes-empty
+    inputs:
+      preturns: [*request, Save decision matrix to Notes, __callback_no__]
+      prompt: Search Apple Notes for Decision matrix
+    metadata: *fixture
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [No matching Apple Notes found.]
+          forbid_substrings: [68.00/100]
+  - name: confirming-saves-to-apple-notes
+    inputs:
+      preturns: [*request, Save decision matrix to Notes]
+      prompt: __callback_yes__
+    metadata: *fixture
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Created the Apple note.

@@ -9,6 +9,7 @@ from hearth_nb.approvals_store import (
     APPLE_NOTES_WRITE_ACTION, BROWSER_APPROVAL_TOOLS, MEETING_FOLLOW_UP_ACTION, PDF_TOOLKIT_ACTION, PHOTO_LIST_ADD_ACTION,
     SAVED_ARTICLE_DELETE_ACTION, SHEET_EXPORT_ACTION,
 )
+from hearth_nb.approvals_store import DECISION_MATRIX_SAVE_ACTION
 
 if TYPE_CHECKING:
     from hearth_nb.action_verify import ToolResultRecord
@@ -84,6 +85,8 @@ def render_shortcut_input_for_confirm(value: Any) -> str | None:
 
 def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> str:
     """Build approval summary from tool call args only — never model ``summary`` text."""
+    if tool_name == DECISION_MATRIX_SAVE_ACTION:
+        return f"Save {kwargs['name']} in Hearth’s files folder."
     if tool_name == PHOTO_LIST_ADD_ACTION:
         items = "\n".join(f"• {item!r}" for item in kwargs["items"])
         due = f" (due {kwargs['due_label']})" if kwargs.get("due_label") else ""

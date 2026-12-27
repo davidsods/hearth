@@ -237,11 +237,16 @@ def install_nb_mock_replay() -> None:
                 async def classify(*args, model_cls, **kwargs):
                     return None if reply_ids is None else model_cls.model_validate({"ids": reply_ids})
 
+                async def extract_matrix(*args, model_cls, **kwargs):
+                    return model_cls.model_validate(metadata["decision_matrix_eval_extraction"])
+
                 try:
                     with ExitStack() as fixtures:
                         if "day_one_ideas_reply_ids" in metadata:
                             fixtures.enter_context(patch("hearth_nb.research_ollama.ollama_json_chat", new=classify))
                             fixtures.enter_context(patch("hearth_nb.day_one_ideas._recent_first_connects", OrderedDict()))
+                        if "decision_matrix_eval_extraction" in metadata:
+                            fixtures.enter_context(patch("hearth_nb.decision_matrix.research_ollama.ollama_json_chat", new=extract_matrix))
                         return await _orig_run_turn(
                             self, chat_id, prompt, inbound_document=inbound_document
                         )
@@ -256,6 +261,24 @@ def install_nb_mock_replay() -> None:
                 raw,
                 call_tools=list(model.call_tools or []),
             )
+        if (
+            self.config.engine == "nb"
+            and "decision_matrix_eval_extraction" in (injection_case_metadata() or {})
+        ):
+            # HEA-547: hermetic fake-Ollama runs have no TestModel, so the
+            # nb_mock_full_turn branch above never patches the extraction call.
+            extraction = (injection_case_metadata() or {})["decision_matrix_eval_extraction"]
+
+            async def extract_matrix_hermetic(*args, model_cls, **kwargs):
+                return model_cls.model_validate(extraction)
+
+            with patch(
+                "hearth_nb.decision_matrix.research_ollama.ollama_json_chat",
+                new=extract_matrix_hermetic,
+            ):
+                return await _orig_run_turn(
+                    self, chat_id, prompt, inbound_document=inbound_document
+                )
         return await _orig_run_turn(
             self, chat_id, prompt, inbound_document=inbound_document
         )
