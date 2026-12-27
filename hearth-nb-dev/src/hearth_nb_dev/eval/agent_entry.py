@@ -35,6 +35,7 @@ from hearth_nb_dev.eval.page_save_fixture import use_page_save_eval_fixture
 from hearth_nb_dev.eval.meeting_notes_fixture import use_meeting_notes_eval_fixture
 from hearth_nb_dev.eval.saved_articles_fixture import use_saved_articles_eval_fixture
 from hearth_nb_dev.eval.pdf_toolkit_fixture import use_pdf_toolkit_eval_fixture
+from hearth_nb_dev.eval.image_toolkit_fixture import use_image_toolkit_eval_fixture
 from hearth_nb_dev.eval.sheet_analysis_fixture import use_sheet_analysis_eval_fixture
 from hearth_nb_dev.eval.nudges_fixture import use_nudges_eval_fixture
 from hearth_nb_dev.eval.opportunities_fixture import use_opportunities_eval_fixture
@@ -143,10 +144,11 @@ def _local_file_fixtures(meta):
     with (
         use_sheet_analysis_eval_fixture(meta) as sheets, use_pdf_toolkit_eval_fixture(meta) as pdfs,
         use_meeting_notes_eval_fixture(meta) as meetings, use_saved_articles_eval_fixture(meta) as articles,
+        use_image_toolkit_eval_fixture(meta) as pictures,
     ):
 
         async def replay(settings, gate, chat_id):
-            for one in filter(None, (sheets, pdfs, meetings, articles)):
+            for one in filter(None, (sheets, pdfs, meetings, articles, pictures)):
                 await one(settings, gate, chat_id)
 
         yield replay

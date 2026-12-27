@@ -13,6 +13,16 @@ enum StatusMenuCommand: String, CaseIterable, Equatable {
     case uninstallKeepData
     case removeEverything
     case quit
+
+    enum Location { case menu, advanced, uninstall }
+
+    var location: Location {
+        switch self {
+        case .startDaemon, .stopDaemon, .openHearthSettings, .quit: return .menu
+        case .runHealthCheck, .openLogsFolder, .openSettingsEnv, .openSetupWizard: return .advanced
+        case .uninstallKeepData, .removeEverything: return .uninstall
+        }
+    }
 }
 
 enum StatusMenuOutcome: Equatable {
@@ -38,7 +48,7 @@ enum StatusMenuModel {
     static func menuItems(daemonRunning: Bool) -> [StatusMenuItemSpec] {
         [
             StatusMenuItemSpec(
-                title: daemonRunning ? "Stop daemon" : "Start daemon",
+                title: daemonRunning ? "Pause Hearth" : "Resume Hearth",
                 command: daemonRunning ? .stopDaemon : .startDaemon,
                 outcome: .runsAction(daemonRunning ? .stopDaemon : .startDaemon),
                 isEnabled: true,
@@ -66,7 +76,7 @@ enum StatusMenuModel {
                 disabledReason: nil
             ),
             StatusMenuItemSpec(
-                title: "Open settings (.env)",
+                title: "Show .env in Finder",
                 command: .openSettingsEnv,
                 outcome: .revealFolder,
                 isEnabled: true,

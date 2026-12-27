@@ -44,6 +44,7 @@ from hearth_nb.turn.handlers.starter_routines import StarterRoutinesHandler
 from hearth_nb.turn.handlers.scheduled_tasks import ScheduledTasksHandler
 from hearth_nb.turn.handlers.meeting_notes import MeetingNotesHandler
 from hearth_nb.turn.handlers.saved_articles import SavedArticlesHandler
+from hearth_nb.turn.handlers.image_toolkit import ImageToolkitHandler
 from hearth_nb.turn.handlers.pdf_toolkit import PdfToolkitHandler
 from hearth_nb.turn.handlers.sheet_analysis import SheetAnalysisHandler
 from hearth_nb.turn.handlers.skill import SkillEarlyHandler
@@ -82,6 +83,7 @@ _HANDLERS: tuple[Handler, ...] = (
     PageSaveHandler(),
     SheetAnalysisHandler(),
     PdfToolkitHandler(),
+    ImageToolkitHandler(),
     PhotoSaveHandler(),
     GoogleConnectHandler(),
     GoogleMailHandler(),

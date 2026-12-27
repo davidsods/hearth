@@ -1,0 +1,53 @@
+# HEA-545: strip hidden details from, convert, resize and crop pictures in an allowed folder, after a yes. Synthetic pictures only.
+# Code reads these requests, so a recorded run and a real-model run must give the same replies and files.
+# Every new file is read back: it must hold no EXIF, GPS or camera details, and the originals must not change.
+name: hea545-local-image-privacy-toolkit
+cases:
+  - name: hea545-strip-location
+    inputs: {prompt: "Hello"}
+    metadata: &meta
+      source: HEA-545
+      flag: HEARTH_NB_IMAGE_TOOLKIT_ENABLED
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      image_toolkit:
+        files: &files
+          beach.jpg: {size: [400, 300], details: true}
+          Summer Trip.png: {size: [300, 200], details: true}
+          plain.png: {size: [120, 80]}
+        turns:
+          - {say: "Does beach.jpg have my location in it?", reply: ["400 x 300 px", "Location: saved in the file", "FixtureCam"]}
+          - {say: "Strip location metadata from beach.jpg", reply: ["need your approval", "beach.jpg as beach-clean.jpg", "where it was taken", "Your original stays as it is"]}
+          - {say: "yes", reply: ["Saved beach-clean", "no location, camera or other hidden details"], saved: [[JPEG, 400, 300]]}
+          - {say: "Remove the metadata from plain.png", reply: ["didn't find any location, camera or other hidden details in plain.png"]}
+    evaluators: &hello
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}
+  - name: hea545-convert-resize-crop
+    inputs: {prompt: "Hello"}
+    metadata:
+      <<: *meta
+      image_toolkit:
+        files: *files
+        turns:
+          - {say: "Convert Summer Trip.png to JPEG", reply: ["Summer Trip.png as Summer Trip.jpg: PNG to JPEG"]}
+          - {say: "yes", reply: ["Saved Summer Trip"], saved: [[JPEG, 300, 200]]}
+          - {say: "Resize beach.jpg to 200 px and save it as card.webp", reply: ["beach.jpg as card.webp", "400 x 300 px to 200 x 150 px"]}
+          - {say: "yes", reply: ["Saved card"], saved: [[WEBP, 200, 150]]}
+          - {say: "Crop beach.jpg to a square", reply: ["400 x 300 px to 300 x 300 px", "keep the middle"]}
+          - {say: "no", reply: []}
+          - {say: "Resize beach.jpg under 2KB", reply: ["beach-small.jpg"]}
+          - {say: "no", reply: []}
+    evaluators: *hello
+  - name: hea545-asks-or-refuses
+    inputs: {prompt: "Hello"}
+    metadata:
+      <<: *meta
+      image_toolkit:
+        files: *files
+        turns:
+          - {say: "Strip location metadata from {outside}", reply: ["outside the folders you allowed"]}
+          - {say: "Strip location metadata from private.jpg", reply: ["couldn't find a file called private.jpg"]}
+          - {say: "Convert beach.jpg to PDF", reply: ["JPEG, PNG or WebP"]}
+          - {say: "Resize beach.jpg", reply: ["How small should it be?"]}
+          - {say: "Convert this HEIC to JPEG", reply: ["Which picture?"]}
+    evaluators: *hello

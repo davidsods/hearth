@@ -101,7 +101,7 @@ struct SettingsConnectionsChecks {
         let settings = panel(NSHostingView(rootView: SettingsContent(
             available: true, onboarding: false, openConnections: {
                 navigation.openConnections(available: true, presentWorkspace: present)
-            }, revealEnv: { reveals += 1 }
+            }, perform: { precondition($0 == .openSettingsEnv); reveals += 1 }
         )))
         defer { workspace?.orderOut(nil); settings.orderOut(nil) }
         func buttons(_ node: NSView) -> [NSButton] {
@@ -113,10 +113,19 @@ struct SettingsConnectionsChecks {
             precondition(store.chats.count == 1 && store.chats[0].draft == fixture.draft)
         }
         try await settle()
-        let actions = buttons(settings.contentView!).sorted {
-            $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+        func ordered(_ window: NSPanel) -> [NSButton] {
+            buttons(window.contentView!).sorted {
+                $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+            }
         }
-        precondition(actions.count == 2)
+        func revealFromAdvanced(_ window: NSPanel) async throws {
+            try await settle()
+            let advanced = ordered(window)
+            precondition(advanced.count == 5)
+            advanced[3].performClick(nil)
+        }
+        let actions = ordered(settings)
+        precondition(actions.count == 3)
         for turn in 1...2 {
             let previous = workspace
             reads.removeAll()
@@ -131,6 +140,7 @@ struct SettingsConnectionsChecks {
         }
         precondition(reveals == 0)
         actions[1].performClick(nil)
+        try await revealFromAdvanced(settings)
         precondition(reveals == 1 && navigation.request == nil)
         workspace?.orderOut(nil)
         workspace?.contentView = nil
@@ -143,13 +153,14 @@ struct SettingsConnectionsChecks {
         for onboarding in [true, false] {
             let unavailable = panel(NSHostingView(rootView: SettingsContent(
                 available: false, onboarding: onboarding,
-                openConnections: { fatalError("Unavailable route") }, revealEnv: { reveals += 1 }
+                openConnections: { fatalError("Unavailable route") }, perform: { precondition($0 == .openSettingsEnv); reveals += 1 }
             )))
             defer { unavailable.orderOut(nil) }
             try await settle()
-            let remaining = buttons(unavailable.contentView!)
-            precondition(remaining.count == 1)
+            let remaining = ordered(unavailable)
+            precondition(remaining.count == 2)
             remaining[0].performClick(nil)
+            try await revealFromAdvanced(unavailable)
         }
         precondition(reveals == 3 && navigation.request == nil)
     }
