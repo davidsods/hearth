@@ -15,6 +15,7 @@ from collections.abc import Iterable
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _CLAUSE_BREAK = re.compile(r"[.!?;:,\n—–]|\s-\s|\b(?:but|so|then)\b", re.IGNORECASE)
+_CLAUSE_LIMIT = 240
 _LEAD = (
     r"^\W*(?:(?:hi|hey|hello|hearth|ok|okay|so|and|also|please|thanks|quick question)\b\W*)*"
 )
@@ -160,10 +161,12 @@ def asks_how_things_work(user_text: str) -> bool:
 
 
 def _clause_before(reply: str, start: int) -> str:
+    # Bounded, so a long reply with no punctuation is not rescanned from the top per match.
+    window = reply[max(0, start - _CLAUSE_LIMIT) : start]
     end = 0
-    for brk in _CLAUSE_BREAK.finditer(reply, 0, start):
+    for brk in _CLAUSE_BREAK.finditer(window):
         end = brk.end()
-    return reply[end:start]
+    return window[end:]
 
 
 def says_hearth_did_it(reply: str, match: re.Match[str]) -> bool:

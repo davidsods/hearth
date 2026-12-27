@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 import hearth_nb.action_verify as av
@@ -332,3 +334,10 @@ def test_a_read_result_never_backs_a_removal_that_was_asked_for() -> None:
 )
 def test_send_and_calendar_claims_are_still_replaced(user: str, reply: str) -> None:
     assert verify_claimed_actions(user, reply, tool_results=[]) != reply
+
+
+def test_a_long_reply_without_punctuation_is_checked_quickly() -> None:
+    reply = "we have and the file was deleted " * 600
+    started = time.perf_counter()
+    verify_claimed_actions("How does it work?", reply, tool_results=[])
+    assert time.perf_counter() - started < 5  # 22 s when each match rescanned the whole reply
