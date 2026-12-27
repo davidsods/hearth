@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email import message_from_bytes, message_from_string, policy
 from email.utils import parseaddr
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
@@ -27,8 +28,10 @@ from hearth_nb.mail.flags import nb_mail_read_enabled
 from hearth_nb.relationship_context import _clean, _day, _join, _when
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
-from hearth_nb.turn.context import TurnContext
 from hearth_nb.watch.extract import main_text
+
+if TYPE_CHECKING:
+    from hearth_nb.turn.context import TurnContext
 
 logger = logging.getLogger(__name__)
 

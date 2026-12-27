@@ -30,6 +30,7 @@ from hearth_nb.turn.handlers.money_admin import MoneyAdminHandler
 from hearth_nb.turn.handlers.page_save import PageSaveHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
 from hearth_nb.turn.handlers.spending_totals import SpendingTotalsHandler
+from hearth_nb.turn.handlers.mail_questions import MailQuestionsHandler
 from hearth_nb.turn.handlers.newsletters import NewslettersHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.pdf_form import PdfFormHandler
@@ -98,6 +99,7 @@ _HANDLERS: tuple[Handler, ...] = (
     ClipboardHandler(),
     RelationshipContextHandler(),
     NewslettersHandler(),
+    MailQuestionsHandler(),
     PhotoSaveHandler(),
     GoogleConnectHandler(),
     GoogleMailHandler(),

@@ -198,6 +198,7 @@ _NEGATIVE_RESULT = (
 
 MSG_SAVE = "I didn't save that — nothing new was stored."
 MSG_SEND = "I didn't send that — nothing was sent."
+MSG_MAIL_NOT_CHECKED = "I haven't looked in your mail, so I can't say."
 MSG_REMINDER = "I didn't set a reminder — nothing was scheduled."
 # HEA-199: with no time in the request, ask for it in plain words instead of only
 # correcting the claim (never an internal field name).
@@ -1787,7 +1788,11 @@ def verify_claimed_actions(
         and not _honest(text, "send")
         and not _only_explains(user_text, text, _SEND_CLAIM)
     ):
+        from hearth_nb.mail.questions import about_received_mail
+
         msg, cause = send_failure_reply(tool_results)
+        if msg == MSG_SEND and about_received_mail(user_text):  # they asked what someone sent them (HEA-611)
+            msg = MSG_MAIL_NOT_CHECKED
         corrections.append(("send", msg, cause))
 
     list_claimed = _user_wants_list_write(user_text) and (
