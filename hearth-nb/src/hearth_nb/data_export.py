@@ -80,6 +80,8 @@ SECTIONS = (
     Section("packages", "Tracked packages", "packages", ("number", "watching", "state", "since"), "chat_id=:chat", "number", "number", database="packages"),
     Section("bills", "Subscriptions and bills", "recurring_bills", ("name", "amount", "currency", "every", "unit", "due_on", "status", "how_to_cancel", "note"),
             "chat_id=:chat", "name_key", "name"),
+    Section("upkeep", "Maintenance log", "upkeep_log", ("item", "said", "category", "done_on", "odometer", "distance_unit", "every", "unit", "every_distance", "note"),
+            "chat_id=:chat", "done_on DESC, id DESC", "item"),
     Section("skills", "Skills", "skills", ("name", "description", "status", "instructions_md", "created_at"), order="name", label="name"),
 )
 

@@ -117,6 +117,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_THREAD_HISTORY_ENABLED` | off | HEA-48 |  |
 | `HEARTH_NB_TRIP_PLANNING_ENABLED` | off | HEA-229 |  |
 | `HEARTH_NB_UNDO_ENABLED` | off | HEA-104 |  |
+| `HEARTH_NB_UPKEEP_LOG_ENABLED` | off | HEA-546 |  |
 | `HEARTH_NB_URL_PREFETCH_ENABLED` | on | HEA-174 | HEA-203 |
 | `HEARTH_NB_VOICE_ENABLED` | off | HEA-57 |  |
 | `HEARTH_NB_WATCH_PAGE_ENABLED` | off | HEA-88 |  |
