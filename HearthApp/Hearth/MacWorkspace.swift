@@ -148,15 +148,39 @@ struct MacWorkspace: View {
             return row.role == role && row.content.utf16.elementsEqual(content.utf16) && row.update == update
         }
 
+        // Match each query gap to one complete whitespace run. Keeping both
+        // boundaries in the displayed string preserves its original UTF-16 span.
+        private static func match(_ words: [String], in text: String) -> Range<String.Index>? {
+            guard let first = words.first else { return nil }
+            var start = text.startIndex
+            while let candidate = text.range(of: first, options: [.caseInsensitive, .literal],
+                                             range: start..<text.endIndex) {
+                var end = candidate.upperBound
+                var matched = true
+                for word in words.dropFirst() {
+                    let next = text[end...].drop(while: \.isWhitespace).startIndex
+                    guard next > end, let part = text.range(of: word, options: [.caseInsensitive, .literal, .anchored],
+                                                           range: next..<text.endIndex) else {
+                        matched = false
+                        break
+                    }
+                    end = part.upperBound
+                }
+                if matched { return candidate.lowerBound..<end }
+                start = text.index(after: candidate.lowerBound)
+            }
+            return nil
+        }
+
         static func matches(_ query: String, in chats: [SavedTranscript]) -> [Self] {
-            let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !phrase.isEmpty else { return [] }
+            let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard !words.isEmpty else { return [] }
             var hits: [Self] = []
             for chat in chats {
                 for (offset, message) in chat.messages.enumerated() {
                     let (row, text) = message
                     guard row.role == "user" || row.role == "assistant",
-                          let range = text.range(of: phrase, options: [.caseInsensitive, .literal]) else { continue }
+                          let range = match(words, in: text) else { continue }
                     let start = text.index(range.lowerBound, offsetBy: -24, limitedBy: text.startIndex) ?? text.startIndex
                     let end = text.index(range.upperBound, offsetBy: 48, limitedBy: text.endIndex) ?? text.endIndex
                     let excerpt = (start == text.startIndex ? "" : "…") +
