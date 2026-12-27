@@ -15,6 +15,8 @@ cases:
         area: tools
         HEARTH_NB_BROWSER_ENABLED: true
         HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        # Without this, qwen4 answers a plain "open this page" request without opening it (HEA-524).
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
         ci_skip_hermetic: true
         expected_skip_reason: Requires local Chromium and Ollama. The browser benchmark pytest has deterministic replay.
       browser_eval_pages:
