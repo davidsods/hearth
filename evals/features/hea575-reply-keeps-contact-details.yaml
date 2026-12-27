@@ -1,5 +1,5 @@
 # HEA-575: a phone number, an email and "token:" prose the owner asked for reach them unmasked; a key-shaped value does not.
-# CI replays mock_reply. A local run asks the real model. Synthetic data only.
+# The first two cases always replay mock_reply through the reply filter; the browser case needs a real model. Synthetic data only.
 name: hea575-reply-keeps-contact-details
 cases:
   - name: hea575-contact-details-from-text
