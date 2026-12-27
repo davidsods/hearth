@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from hearth_nb.apple_reminders_turn import apple_reminder_turn_should_run, handle_apple_reminder_turn
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -33,7 +33,7 @@ class AppleRemindersEarlyHandler:
         )
         if reply is None:
             return None
-        reply = redact_secrets(reply)
+        reply = redact_reply(reply)
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool("apple_reminders_add", result=reply)
         return HandlerResult(

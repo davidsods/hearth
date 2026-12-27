@@ -17,7 +17,7 @@ from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.approval_prompt import shortcut_cli_input_text
 from hearth_nb.egress_policy import local_only_egress_tool
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.tracing import truncate
 
 _ENV = "HEARTH_NB_SHORTCUTS_ENABLED"
@@ -252,7 +252,7 @@ def set_shortcuts_runner_for_tests(runner: _ShortcutsRunner | None) -> None:
 def _format_cli_output(stdout: str, stderr: str) -> str:
     parts: list[str] = []
     for part in (stdout, stderr):
-        cleaned = redact_secrets(part or "").strip()
+        cleaned = redact_reply(part or "").strip()
         if cleaned:
             parts.append(cleaned)
     body = "\n".join(parts)
@@ -292,7 +292,7 @@ def present_shortcut_user_decision(decision: str) -> str:
     text = decision or ""
     if _confirm_text_must_stay_exact(text):
         return text
-    text = redact_secrets(text)
+    text = redact_reply(text)
     if not text:
         return text
     low = text.lower()

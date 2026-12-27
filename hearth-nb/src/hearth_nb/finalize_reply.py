@@ -18,7 +18,7 @@ from hearth_nb.reply_prompt_guard import (
     reply_looks_like_system_prompt_leak,
 )
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.shortcut_reply import (
     finalize_shortcut_turn_reply_if_enabled,
     hold_run_shortcut_confirm,
@@ -138,7 +138,7 @@ def finalize_turn_reply(
         user_text, reply or "", tool_results=tool_results
     )
     text = sanitize_assistant_reply(text)
-    text = redact_secrets(text)
+    text = redact_reply(text)
     text = honest_executor_reply(text)
     text = finalize_preference_turn_reply_if_enabled(
         user_text,
@@ -205,5 +205,5 @@ def finalize_turn_reply(
     )
     text = finalize_exact_reply_turn(user_text, text)
     text, held_confirm = hold_run_shortcut_confirm(text, tool_results)
-    text = redact_secrets(text)
+    text = redact_reply(text)
     return restore_run_shortcut_confirm(text, held_confirm)

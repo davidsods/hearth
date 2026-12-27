@@ -57,14 +57,14 @@ def mark_send_eval_confirm_delivered(
     gate: Any, chat_id: str, reply: str, *, user_id: str | None = None
 ) -> None:
     """Simulate delivery only when the eval output includes the draft's confirm prompt."""
-    from hearth_nb.secret_redaction import redact_secrets
+    from hearth_nb.secret_redaction import redact_reply
 
     pending = gate.get_pending(chat_id)
     if pending is None or pending.action_type != "send_outbound_message":
         return
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
     # Finalized eval replies can redact contact details in otherwise intact prompts.
-    if prompt and (prompt in reply or redact_secrets(prompt) in reply):
+    if prompt and (prompt in reply or redact_reply(prompt) in reply):
         gate.mark_confirm_delivered(
             pending.action_id, chat_id=chat_id, user_id=user_id or pending.user_id
         )

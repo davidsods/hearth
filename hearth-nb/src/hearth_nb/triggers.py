@@ -25,7 +25,7 @@ from hearth_nb import research_ollama
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.routine_manager import record_outcome
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply, redact_secrets
 from hearth_nb.store.db import get_hearth_db
 from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
 
@@ -101,7 +101,7 @@ def _line(text: str, limit: int = 200) -> str:
     """Mail, calendar and file text is untrusted: one plain line, without instruction-like lines, links or secrets."""
     plain = page_plaintext_from_tool_payload(sanitize_document_text(text or ""))
     plain = " ".join(re.sub(r"\bhttps?://\S+", "[link]", plain).split())
-    return redact_secrets(plain[:limit].rstrip() + ("…" if len(plain) > limit else ""))
+    return redact_reply(plain[:limit].rstrip() + ("…" if len(plain) > limit else ""))
 
 
 class TriggerStore:
@@ -410,7 +410,7 @@ class TriggerService:
                     continue
             brief = await asyncio.to_thread(
                 _render_meeting_prep_brief, event, calendar=CalendarListResultView("granted", None), data_dir=self._settings.data_dir)
-            await self._send(trigger, [key], f"In {max(1, round(starts_in / 60))} minutes\n{redact_secrets(brief)}", self._urgent, now)
+            await self._send(trigger, [key], f"In {max(1, round(starts_in / 60))} minutes\n{redact_reply(brief)}", self._urgent, now)
 
     async def _folder(self, trigger: Trigger, _source: Any, now: float) -> None:
         if _allowed_folder(trigger.folder) != trigger.folder:

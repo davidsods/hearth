@@ -22,7 +22,7 @@ from hearth_nb.idle_scheduler import foreground
 from hearth_nb.quiet_hours import active_gate
 from hearth_nb.routine_manager import record_outcome
 from hearth_nb.scheduled_tasks.store import ScheduledJob, SQLiteScheduledJobStore
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.store.db import resolve_hearth_db_path
 
 logger = logging.getLogger(__name__)
@@ -95,11 +95,11 @@ class ScheduledTaskService:
             if reasons:  # before the news check: this notice must reach the user
                 if self._store.set_pause(replace(job, paused_until_ms=-1), now_ms=int(self._clock() * 1000)):
                     try:
-                        await self._deliver(job.chat_id, redact_secrets(f"Scheduled check paused ({job.schedule_text}). {reasons[0]}"))
+                        await self._deliver(job.chat_id, redact_reply(f"Scheduled check paused ({job.schedule_text}). {reasons[0]}"))
                     except Exception:  # noqa: BLE001 — already paused; do not fall through to the retry promise
                         logger.warning("scheduled task pause notice not delivered")
                 return
-            body = redact_secrets(result.reply).strip()
+            body = redact_reply(result.reply).strip()
             if quiet is not None and not result.held_approval and not await quiet.has_news(job.id, job.request_text, body):
                 self._record(job, "nothing")
                 return

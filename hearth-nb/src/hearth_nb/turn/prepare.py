@@ -278,9 +278,9 @@ async def prepare_turn_context(
         dates_reply = await important_dates.reply(user_text, settings.data_dir, chat_id)
         if dates_reply is not None:
             from hearth_nb.app import _remember_turn
-            from hearth_nb.secret_redaction import redact_secrets
+            from hearth_nb.secret_redaction import redact_reply
 
-            sanitized_dates = redact_secrets(dates_reply)
+            sanitized_dates = redact_reply(dates_reply)
             _remember_turn(history, user_text, sanitized_dates)
             ctx = TurnContext(
                 user_text=user_text,
@@ -349,7 +349,7 @@ async def prepare_turn_context(
                 return ctx, None, False, None
 
             from hearth_nb.reply_sanitize import sanitize_assistant_reply
-            from hearth_nb.secret_redaction import redact_secrets
+            from hearth_nb.secret_redaction import redact_reply
             from hearth_nb.turn.completion import complete_handler_path
             from hearth_nb.turn.protocol import HandlerResult
             from hearth_nb.turn.trace_scope import trace_chat_turn
@@ -372,7 +372,7 @@ async def prepare_turn_context(
                     reply = await complete_handler_path(
                         ctx,
                         HandlerResult(
-                            reply=redact_secrets(sanitize_assistant_reply(str(result))),
+                            reply=redact_reply(sanitize_assistant_reply(str(result))),
                             remember_history_plain=True,
                             close_provider=False,
                         ),

@@ -22,7 +22,7 @@ from hearth_nb.notebook.store import contains_secret
 from hearth_nb.reminders.runtime import ReminderTurnContext, get_reminder_turn_context
 from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply, redact_secrets
 from hearth_nb.send_turn import in_media_caption_turn
 
 if TYPE_CHECKING:
@@ -131,7 +131,7 @@ def memory_learn_enabled() -> bool:
 
 
 def guard_memory_reply(reply: str) -> str:
-    return redact_secrets(block_system_prompt_leak_reply(sanitize_assistant_reply(reply)))
+    return redact_reply(block_system_prompt_leak_reply(sanitize_assistant_reply(reply)))
 
 
 def _scope(memory: HearthDbStore, turn: ReminderTurnContext, channel: str) -> tuple[Path, str, str, str]:

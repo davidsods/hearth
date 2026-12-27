@@ -20,7 +20,7 @@ from hearth_nb.browser.handoff import (
 from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.research_url_policy import normalize_research_url
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.turn_trace import update_turn
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.tools.registry import offered_tool_names
@@ -225,4 +225,4 @@ class HearthIntegrityHook(AgentHook):
 
     def goal_save_reply(self) -> str:
         assert self._goal_save_tool is not None
-        return redact_secrets(sanitize_assistant_reply(str(self._goal_save_tool.result)))
+        return redact_reply(sanitize_assistant_reply(str(self._goal_save_tool.result)))

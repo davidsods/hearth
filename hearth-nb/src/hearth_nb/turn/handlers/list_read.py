@@ -98,5 +98,5 @@ class ListReadHandler:
         reply = read_list_reply(chat_id=ctx.chat_id, list_name=list_name)
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool("read_list", result=reply)
-        # Finalize so the reply goes through sanitize_assistant_reply/redact_secrets.
+        # Finalize so the reply goes through sanitize_assistant_reply/redact_reply.
         return HandlerResult(reply=reply, run_finalize_reply=True)

@@ -19,7 +19,7 @@ from hearth_nb.meeting_prep import (
     prepare_meeting,
     user_message_requests_meeting_prep,
 )
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
@@ -194,8 +194,8 @@ class MeetingPrepHandler:
             expires_at=expires_at,
             choices=choices,
             telegram_reply_id=telegram_reply_id,
-            user_text=redact_secrets(ctx.user_text),
-            prompt=page_plaintext_from_tool_payload(redact_secrets(reply)),
+            user_text=redact_reply(ctx.user_text),
+            prompt=page_plaintext_from_tool_payload(redact_reply(reply)),
             previous_message=previous_message,
             direct_position=direct_position,
             telegram_turn=telegram_turn,
@@ -255,7 +255,7 @@ class MeetingPrepHandler:
                     remember = result, monotonic() + _CHOICE_TTL_SECONDS
             else:
                 reply = result
-        reply = redact_secrets(reply)
+        reply = redact_reply(reply)
         finalized = remember is not None and ctx.trace_channel == "telegram"
         if finalized:
             # Count the finalized text that Telegram will split.

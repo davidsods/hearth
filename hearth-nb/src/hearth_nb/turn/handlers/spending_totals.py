@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.spending_totals import (
     handle_spending_totals_turn,
     parse_spending_intent,
@@ -53,7 +53,7 @@ class SpendingTotalsHandler:
         )
         if reply is None:
             return None
-        reply = redact_secrets(reply)
+        reply = redact_reply(reply)
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool(
                 spending_totals_tool_name(),

@@ -17,7 +17,7 @@ from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import Reminder, default_user_timezone
 from hearth_nb.reply_sanitize import fold_typographic_apostrophes
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 
 HEARTH_NB_LISTS_ENABLED_ENV = "HEARTH_NB_LISTS_ENABLED"
@@ -41,7 +41,7 @@ def _list_key(name: str) -> str:
 
 def _write_item_reminder(conn: sqlite3.Connection, item: sqlite3.Row, fire_at: datetime, now: datetime) -> Reminder:
     due_at = fire_at.isoformat()
-    title = redact_secrets(sanitize_document_text(f"{item['item_text']} ({item['list_label']})")) or "List item due"
+    title = redact_reply(sanitize_document_text(f"{item['item_text']} ({item['list_label']})")) or "List item due"
     row = conn.execute(
         "INSERT INTO reminders (id,source_message_id,chat_id,text,due_at_utc,tz,status,created_at,list_item_id) "
         "VALUES (?,coalesce((SELECT source_message_id FROM reminders WHERE list_item_id=? AND due_at_utc=?),?),"

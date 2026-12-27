@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.send_turn import in_media_caption_turn
 from hearth_nb.triggers import handle_trigger_turn, trigger_turn_should_run
 from hearth_nb.turn.context import TurnContext
@@ -22,4 +22,4 @@ class EventTriggersHandler:
             ctx.user_text, chat_id=str(ctx.chat_id), user_id=str(ctx.user_id or ""), settings=ctx.settings, gate=ctx.approval_gate)
         if reply is None:
             return None
-        return HandlerResult(reply=redact_secrets(reply), reset_fetch=True, reset_briefing=True, tools_invoked=["event_triggers"])
+        return HandlerResult(reply=redact_reply(reply), reset_fetch=True, reset_briefing=True, tools_invoked=["event_triggers"])

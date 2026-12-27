@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from hearth_nb.directions.runtime import user_message_requests_travel_directions
 from hearth_nb.egress_policy import to_thread_with_context
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -31,7 +31,7 @@ class DirectionsHandler:
         )
         if directions_reply is None or not tool_name:
             return None
-        directions_reply = redact_secrets(directions_reply)
+        directions_reply = redact_reply(directions_reply)
         if ctx.tracing_hook is not None:
             ctx.tracing_hook.record_deterministic_tool(tool_name, result=directions_reply)
         return HandlerResult(

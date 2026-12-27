@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from hearth_nb import connection_scopes
 from hearth_nb.documents.sanitize import sanitize_document_text
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_reply
 
 logger = logging.getLogger(__name__)
 PermissionState = Literal["granted", "denied", "unavailable"]
@@ -620,9 +620,9 @@ def list_events_for_query(
 
 def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> str:
     if result.permission == "denied":
-        return redact_secrets(result.detail or _calendar_denied_copy())
+        return redact_reply(result.detail or _calendar_denied_copy())
     if result.permission == "unavailable":
-        return redact_secrets(result.detail or "I can't read Calendar on this machine.")
+        return redact_reply(result.detail or "I can't read Calendar on this machine.")
     window = query.label or "that time"
     if not result.events:
         return (
