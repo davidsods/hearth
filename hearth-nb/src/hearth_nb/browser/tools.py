@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import replace
+from html import escape
 from pathlib import Path
 from typing import Any
+from urllib.parse import SplitResult, unquote_plus, urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
@@ -45,11 +47,13 @@ from hearth_nb.browser.runtime import (
     set_browser_session,
 )
 from hearth_nb.browser.scope import PAGE_UNAVAILABLE, BrowserHostScope, navigation_url
+from hearth_nb.browser.takeover import takeover_turn_active
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.watch.privacy import url_has_credentials
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({
@@ -201,9 +205,13 @@ async def _execute_page_tool(
             set_browser_session(session)
         scope.signed_in_profile = isinstance(session, PlaywrightBrowserBackend) and session.signed_in_profile
         previous = scope.last_page
-        recovering = scope.actions_enabled and tool == "browser_read" and bool(previous) and session.page is None
+        recovering = (scope.actions_enabled and bool(previous) and session.page is None
+                      and (tool == "browser_read" or tool == "browser_open" and scope.takeover_recovery))
         if recovering:
             # Recover the exact approved URL without showing its private query to the model.
+            if scope.takeover_recovery:
+                scope._takeover_query = urlsplit(previous).query  # Keep masking after redirects.
+            scope.takeover_recovery = False
             url = previous
         if scope.actions_enabled and url and scope.may_open_url(url)[0]:
             labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
@@ -235,6 +243,17 @@ async def _execute_page_tool(
             return ToolResult(state)
         if scope.actions_enabled and (step := page_barrier(state.url, state.html, state.text)):
             return ToolResult.error(scope.stop(state.url, step))
+        queries: set[str] = set()
+        if takeover_turn_active():
+            queries = {urlsplit(candidate).query for candidate in (url or "", state.url)}
+            queries.add(getattr(scope, "_takeover_query", ""))
+        echoes = queries | {pair.partition("=")[2] for query in queries for pair in query.replace(";", "&").split("&")
+                            if url_has_credentials(SplitResult("", "", "", pair.partition("=")[0], "")) or
+                            unquote_plus(pair.partition("=")[0]).casefold() in {"state", "code_verifier"}}
+        echoes |= {form for value in echoes for form in (unquote_plus(value), escape(value), escape(unquote_plus(value)))}
+        pattern = re.compile("|".join(map(re.escape, sorted(echoes - {""}, key=len, reverse=True))) or r"(?!)")
+        if queries - {""} and state.links:
+            state = replace(state, links=tuple((href, pattern.sub("••••", label)) for href, label in state.links))
         if tool == "browser_find_links":
             if state.links is None:
                 return ToolResult("Links unavailable on this page")
@@ -260,6 +279,7 @@ async def _execute_page_tool(
                 observation = replace(observation, outcome=outcome)
                 return ToolResult("TOOL_ERROR: browser_extract found no matching text.")
 
+        raw_text, source_text = (pattern.sub("••••", text) for text in (raw_text, source_text))
         body, link_count = None, 0
         if tool == "browser_read":
             if scope.signed_in_profile and isinstance(session, PlaywrightBrowserBackend):
@@ -272,7 +292,7 @@ async def _execute_page_tool(
                 form_controls = await session.capture_form_controls()
                 controls = [redact_secrets(scope.mask_filled(line)) for line in form_controls + controls]
             if targets := controls:
-                raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + "\n".join(targets[:8])
+                raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + pattern.sub("••••", "\n".join(targets[:8]))
             body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))
         if body is None:
             body = wrap_browser_page_for_tool(state.url, raw_text)

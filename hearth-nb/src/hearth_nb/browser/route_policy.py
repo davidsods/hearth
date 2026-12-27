@@ -24,6 +24,7 @@ from hearth_nb.browser.scope import (
     navigation_url,
 )
 from hearth_nb.egress_hosts import host_from_https_url
+from hearth_nb.egress_policy import user_egress_tool
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,7 @@ async def dispatch_browser_route(
     scope_active: Callable[[], bool] = lambda: True,
     primary_frame: Any = None,
     signed_in_profile: bool = False,
+    block_scripts: bool = False,
 ) -> None:
     deny = should_abort_request(request, scope=scope)
     if deny == "non_get":
@@ -174,6 +176,8 @@ async def dispatch_browser_route(
                     response_headers = response.headers
                     csp_name = "content-security-policy"
                     csp = "connect-src 'none'; worker-src 'none'"
+                    if block_scripts:
+                        csp += "; script-src 'none'"
                     if csp_name in response_headers:
                         csp = f"{response_headers[csp_name]}, {csp}"
                     response_headers[csp_name] = csp
@@ -215,6 +219,44 @@ async def dispatch_browser_route(
             current, host = target, next_host
             fetch_options["url"] = current
     except Exception:  # A failed fetch must terminate the pending route.
+        await route.abort("failed")
+
+
+async def dispatch_takeover_route(route, request, *, page, origin, entry_url, record_redirect, active) -> None:
+    try:
+        host = host_from_https_url(url := navigation_url(request.url))
+        frame = request.frame
+        navigation = frame is page.main_frame and request.is_navigation_request()
+        if (frame.page is not page or not host or not url.startswith("https://") or urlsplit(url).netloc != origin
+                or resource_type_label(request) not in _ALLOWED_HOST_SCOPED_TYPES
+                or request.method != "GET"
+                or (entry_url and navigation and url != entry_url)
+                or not active()):
+            return await route.abort("blockedbyclient")
+        with user_egress_tool("browser_open", declared_hosts=(host,)):
+            log_browser_request_host("browser_open", host)
+            response = await route.fetch(max_redirects=0, timeout=25_000)
+        try:
+            if not active():
+                return await route.abort("blockedbyclient")
+            if not 300 <= response.status < 400:
+                headers = response.headers
+                csp = "content-security-policy"
+                headers[csp] = ", ".join(filter(None, (headers.get(csp), "connect-src 'none'; worker-src 'none'")))
+                return await route.fulfill(response=response, headers=headers)
+            target = _redirect_target(url, response.headers.get("location", ""))
+            # A native 3xx would let Chromium follow subsequent hops outside Playwright routing.
+            statuses = {301, 302, 303, 307, 308} if entry_url else {301, 302, 303}
+            if navigation and urlsplit(target)[:2] == urlsplit(url)[:2] and response.status in statuses:
+                if entry_url:
+                    record_redirect(request, target)
+                    return await route.fulfill(status=200, content_type="text/html", body="")
+                return await route.fulfill(status=200, headers={"refresh": f"0; url={target}"})
+            await route.abort("blockedbyclient")
+        finally:
+            with suppress(Exception):
+                await response.dispose()
+    except Exception:
         await route.abort("failed")
 
 

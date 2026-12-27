@@ -13,6 +13,7 @@ SIGN_IN_FRAME = "Complete sign-in yourself in your browser window."
 PASSWORD = "Enter your password on the website."
 OTP = "Complete the two-factor or verification-code step on the website."
 CAPTCHA = "Complete the CAPTCHA on the website."
+UNCLEAR_STEP = "Complete the unclear step in the browser window."
 SIGN_IN_STEPS = frozenset({SIGN_IN, SIGN_IN_FRAME, PASSWORD, OTP, CAPTCHA})
 PAYMENT = "Review the payment details and complete checkout on the website."
 BOOKING = "Review the booking details and confirm the booking on the website."
