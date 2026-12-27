@@ -36,6 +36,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "data_export_early",
         "bills_ledger_early",
         "upkeep_log_early",
+        "receipt_vault_early",
         "saved_articles_early",
         "meeting_notes_early",
         "quiet_hours",
@@ -155,6 +156,10 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         await bind_trace_hooks(ctx)
         if searched:
             ctx.tracing_hook.record_deterministic_tool("search_local_files", status="ok")
+
+        # Before the file, picture and page handlers: "save the receipt monitor.pdf" names a file but isn't for them.
+        if (early := await _run_matched_handler(ctx, by_name["receipt_vault_early"])) is not None:
+            return early
 
         # Before the link in the message is read, because this handler reads it itself.
         if (early := await _run_matched_handler(ctx, by_name["saved_articles_early"])) is not None:

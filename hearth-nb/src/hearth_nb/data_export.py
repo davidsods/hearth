@@ -82,6 +82,8 @@ SECTIONS = (
             "chat_id=:chat", "name_key", "name"),
     Section("upkeep", "Maintenance log", "upkeep_log", ("item", "said", "category", "done_on", "odometer", "distance_unit", "every", "unit", "every_distance", "note"),
             "chat_id=:chat", "done_on DESC, id DESC", "item"),
+    Section("purchases", "Saved receipts and warranties", "purchases", ("item", "shop", "bought_on", "price", "currency", "return_by", "covered_until", "receipt_path"),
+            "chat_id=:chat", "bought_on DESC, id DESC", "item"),
     Section("skills", "Skills", "skills", ("name", "description", "status", "instructions_md", "created_at"), order="name", label="name"),
 )
 

@@ -46,6 +46,7 @@ from hearth_nb.turn.handlers.meeting_notes import MeetingNotesHandler
 from hearth_nb.turn.handlers.saved_articles import SavedArticlesHandler
 from hearth_nb.turn.handlers.bills_ledger import BillsLedgerHandler
 from hearth_nb.turn.handlers.upkeep_log import UpkeepLogHandler
+from hearth_nb.turn.handlers.receipt_vault import ReceiptVaultHandler
 from hearth_nb.turn.handlers.data_export import DataExportHandler
 from hearth_nb.turn.handlers.image_toolkit import ImageToolkitHandler
 from hearth_nb.turn.handlers.pdf_toolkit import PdfToolkitHandler
@@ -90,6 +91,7 @@ _HANDLERS: tuple[Handler, ...] = (
     DataExportHandler(),
     BillsLedgerHandler(),
     UpkeepLogHandler(),
+    ReceiptVaultHandler(),
     PhotoSaveHandler(),
     GoogleConnectHandler(),
     GoogleMailHandler(),

@@ -149,8 +149,13 @@ async def deliver_inbound_photo_turn(
     )
     if sender and msg_id and photo_save_enabled():
         store_save_photo(settings.data_dir, chat_id, sender, msg_id, block or _UNAVAILABLE)
+    from hearth_nb import receipt_vault
+
+    held = receipt_vault.hold(settings.data_dir, chat_id, download_path, excerpt_from_rendered_image_text(block) if block else "")
     if immediate is not None:
         return immediate
+    if (reply := receipt_vault.caption_reply(caption, held, chat_id)) is not None:
+        return reply
     if not block:
         return _PHOTO_TURN_FAILURE
     block = render_image_text_message(
