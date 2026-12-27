@@ -18,7 +18,7 @@ def use_clipboard_eval_fixture(metadata):
         yield None
         return
 
-    from hearth_nb import apple_reminders, clipboard, page_save, research_ollama
+    from hearth_nb import apple_reminders, calendar_write, clipboard, page_save, research_ollama
     from hearth_nb.app import chat
     from hearth_nb.settings import reload_settings
     from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
@@ -47,6 +47,7 @@ def use_clipboard_eval_fixture(metadata):
         env = {f"HEARTH_NB_{name}_ENABLED": "1" for name in FLAGS} | {"HEARTH_USER_TIMEZONE": "America/New_York"}
         apple_reminders.set_apple_reminders_backend_for_tests(reminders)
         apple_notes.set_apple_notes_fixture_for_tests(())
+        calendar_write.set_calendar_write_backend_for_tests(calendar_write.FakeCalendarWriteBackend())
         clipboard._OPEN.clear()
         try:
             with patch.dict(os.environ, env), patch.object(clipboard, "_read_pasteboard", read), patch.object(research_ollama, "ollama_json_chat", respond):
@@ -74,6 +75,7 @@ def use_clipboard_eval_fixture(metadata):
             clipboard._OPEN.clear()
             apple_reminders.set_apple_reminders_backend_for_tests(None)
             apple_notes.set_apple_notes_fixture_for_tests(None)
+            calendar_write.set_calendar_write_backend_for_tests(None)
         if os.environ.get("HEARTH_EVAL_HERMETIC_ONLY"):
             assert not recorded, "Unused recorded answers"
 

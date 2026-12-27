@@ -11,10 +11,10 @@ cases:
       mock_reply: Hello! How can I help?
       clipboard:
         structured:
-          - {answer: "The library book sale is on Saturday, May 4, 2090, from 10 am to 2 pm in the Oak Room, and paperbacks cost $1."}
-          - {answer: "La reunión del huerto es el martes a las 6 pm. Trae guantes."}
+          - {lines: ["The library book sale is on Saturday, May 4, 2090, from 10 am to 2 pm in the Oak Room, and paperbacks cost $1."]}
+          - {lines: ["La reunión del huerto es el martes a las 6 pm. Trae guantes."]}
           - {contacts: [{name: Dana Fixture, organization: Sample Plumbing, phone: 555-010-0142, email: dana@example.com, address: ""}], dates: []}
-          - {answer: "It gives the Wi-Fi name, Fixture Guest."}
+          - {lines: ["It gives the Wi-Fi name, Fixture Guest."]}
         turns:
           - {say: "Hello", copied: "PRIVATE-ONE", never: ["PRIVATE-ONE"]}
           - {say: "Can you read my clipboard?", reply: ["Only when you ask"], never: ["PRIVATE-ONE"]}
