@@ -52,10 +52,16 @@ _SOURCE = re.compile(
 _WEB = re.compile(r"^web:[ \t]*(.+)$|(?:^|[.!?]\s+)search the web for[ \t]+([^\n]+)", re.I | re.M)
 _CLAUSE_BREAK = re.compile(r"[;\n]|(?<=[.!?])(?=\s|$)")
 _SOURCE_CLAUSE = r";|(?<!:)\n|(?<=[.!?])(?=\s|$)|(?:\bbut\s+|,\s+)(?=(?:please\s+)?(?:use|read|consult|check)\b)"
+_SOURCE_LIST_SEPARATOR = re.compile(r"\s*(?:,(?:\s*(?:and|or)\b)?|\b(?:and|or)\b)\s*", re.I)
+_SOURCE_LIST_SUFFIX = re.compile(_SOURCE_LIST_SEPARATOR.pattern + r"\Z", re.I)
 _SOURCE_NEGATION = re.compile(r"\b(?:\w+n['’]t|not|never|no|without|skip|avoid|ignore|omit|exclude|except"
-                              r"|neither|nor|rather than|instead of)\b", re.I)
+                              r"|neither|nor|rather than|instead of|refrain\s+from|leave\s+out)\b", re.I)
 _ASIDE_AFTER_NEGATION = _SOURCE_NEGATION.pattern + r"[^,;\n]*,[^,;\n]*$"
-_POST_EXCLUSION = r"\s+(?:(?:is|should|must|may|can)\s+(?:never|not)|cannot|(?:(?:is|are|was|were|should|must|could|would|do|does|did)n['’]t|can['’]t))\b"
+_POST_EXCLUSION = re.compile(
+    r"\s+(?:(?:is|should|must|may|can)\s+(?:never|not)|cannot"
+    r"|(?:is|are|was|were|should|must|could|would|do|does|did)n['’]t|can['’]t"
+    r"|(?:is|are(?:\s+both)?|remains?)\s+off(?:\s+|-)limits)\b", re.I,
+)
 _TOKEN_START, _TOKEN_END = r"(?<![\w.+/-])", r"(?![\w%]|[.,]\d|[ \t]*/[ \t]*\d)"
 _RATING = rf"{_TOKEN_START}(10(?:\.0{{1,3}})?|[0-9](?:\.\d{{1,3}})?)[ \t]*/[ \t]*10{_TOKEN_END}"
 _CONTEXT = 8000
@@ -274,6 +280,54 @@ def requested(text: str) -> bool:
             and bool(_BUILD.match(text.strip()) or _SAVE.fullmatch(text.strip())))
 
 
+def _source_key(kind: str, name: str) -> tuple[str, str]:
+    return kind, (" ".join(name.split()) if kind == "note" else name.strip()).casefold()
+
+
+def _source_parts(match: re.Match[str]) -> tuple[str, str]:
+    kind = "file" if (match["kind"] or match["field"]).lower() == "file" else "note"
+    name = (match["quoted"] or match["curly"] or match["filename"] or match["line"]).strip()
+    return kind, name
+
+
+def _field_exclusion_keys(text: str, unquoted: str, kind: str, start: int, end: int) -> set[tuple[str, str]]:
+    keys = {_source_key(kind, text[start:end])}
+    # Walk backward from the postfix through the contiguous list of named references.
+    for match in reversed(list(_SOURCE.finditer(text, start, end))):
+        if match.end() != end or unquoted[match.start()] == "#":
+            break
+        separator = _SOURCE_LIST_SUFFIX.search(unquoted, start, match.start())
+        if separator is None or separator.start() == start:
+            break
+        keys.add(_source_key(*_source_parts(match)))
+        end = separator.start()
+    keys.add(_source_key(kind, text[start:end]))
+    return keys
+
+
+def _field_exclusion_start(unquoted: str, start: int, end: int) -> tuple[int | None, bool]:
+    # Only a complete exclusion phrase that runs to the end of the clause vetoes an unquoted field.
+    # A complete phrase followed by more clause text is ambiguous; an incomplete fragment such as
+    # "is not" inside a longer title is ignored.
+    ambiguous, candidate = False, None
+    for match in _POST_EXCLUSION.finditer(unquoted, start, end):
+        rest = unquoted[match.end():end].lstrip().casefold()
+        for tail in ("to be used", "be used"):
+            if rest == tail or (rest.startswith(tail) and not rest[len(tail)].isalnum()):
+                rest = rest[len(tail):].lstrip()
+                break
+        else:
+            words = " ".join(match.group().split()).casefold()
+            if "off" not in words and words != "cannot" and not rest.startswith(("be ", "to be ")):
+                if rest[:1].isalnum():
+                    continue
+        rest = rest.rstrip(".!?;: ")
+        if not rest or rest[0] in ",;" or rest.split()[0] in ("but", "and", "then"):
+            return match.start(), False
+        ambiguous, candidate = True, match.start()
+    return candidate, ambiguous
+
+
 async def handle_turn(ctx: TurnContext) -> str:
     if not ctx.user_id:
         return "Ask for a decision matrix in a text message from a verified sender."
@@ -293,17 +347,34 @@ async def handle_turn(ctx: TurnContext) -> str:
     quoted = r"""(?m:^[ \t]*>.*)|`{3,}[\s\S]*?(?:`{3,}|$)|\\["']|“[^”]*(?:”|$)|‘[^’]*(?:’|$)"""
     unquoted = _unquoted_lookup(re.sub(quoted, lambda m: "#" * len(m[0]), ctx.user_text))
     refs: dict[tuple[str, str], str | None] = {}
+    coordinated_refs: list[tuple[str, str]] = []
+    previous_end = 0
     for m in _SOURCE.finditer(ctx.user_text):
         if unquoted[m.start()] == "#":
             continue
-        kind = "file" if (m["kind"] or m["field"]).lower() == "file" else "note"
-        name = (m["quoted"] or m["curly"] or m["filename"] or m["line"]).strip()
-        ref = kind, (" ".join(name.split()) if kind == "note" else name).casefold()
+        kind, name = _source_parts(m)
+        ref = _source_key(kind, name)
+        postfix = _POST_EXCLUSION.match(unquoted, m.end())
+        if m["line"] is not None:
+            field_start, ambiguous = _field_exclusion_start(unquoted, *m.span("line"))
+            if field_start is not None:
+                # An unquoted field is ambiguous, so veto the literal value as well as the named title.
+                refs[ref] = None
+                refs.update(dict.fromkeys(_field_exclusion_keys(
+                    ctx.user_text, unquoted, kind, m.start("line"), field_start,
+                )))
+                postfix = postfix or ambiguous or True
+        if not _SOURCE_LIST_SEPARATOR.fullmatch(unquoted, previous_end, m.start()):
+            coordinated_refs.clear()
+        coordinated_refs.append(ref)
+        previous_end = m.end()
         clauses = re.split(_SOURCE_CLAUSE, unquoted[:m.start()], flags=re.I)
         prefix = clauses[-1]
         if len(clauses) > 1 and re.search(_ASIDE_AFTER_NEGATION, clauses[-2], re.I):
             prefix = clauses[-2] + prefix
-        if _SOURCE_NEGATION.search(prefix) or re.match(_POST_EXCLUSION, unquoted[m.end():], re.I):
+        if postfix:
+            refs.update(dict.fromkeys(coordinated_refs))
+        elif _SOURCE_NEGATION.search(prefix):
             refs[ref] = None
         elif m.end() <= _CONTEXT:
             refs.setdefault(ref, name)
