@@ -1,0 +1,17 @@
+# SidebarDraftChecks uses this fictional exchange to seed two identical chat titles.
+name: hea600-mac-sidebar-drafts
+cases:
+  - name: hea600-sidebar-drafts
+    inputs:
+      prompt: Picnic menu
+    metadata:
+      source: HEA-600
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Bring sandwiches.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Bring sandwiches.

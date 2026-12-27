@@ -84,14 +84,19 @@ struct SidebarWorkingChecks {
                 try await Task.sleep(for: .milliseconds(350))
                 precondition(store.target == nil)
             }
-            func sidebar(_ busy: [URL]) async throws -> Data {
+            func sidebar(_ busy: [URL], drafts: [URL]) async throws -> Data {
                 try await Task.sleep(for: .milliseconds(350))
                 view.layoutSubtreeIfNeeded()
                 precondition(view.bounds.size == size && store.chats.filter(\.sending).map(\.id) == busy)
                 let labels = await Task.detached { inspect() }.value
                 let rows = labels.filter { $0.hasPrefix("button:" + fixture.title) || $0.hasPrefix("button:Untitled Chat") }
-                let expected = ["button:Untitled Chat", "button:\(fixture.title), 2 of 2" + (busy.contains(b) ? ", Working" : ""),
-                                "button:\(fixture.title), 1 of 2" + (busy.contains(a) ? ", Working" : "")]
+                func suffix(_ id: URL) -> String {
+                    if busy.contains(id) { return ", Working" }
+                    return drafts.contains(id) ? ", Draft" : ""
+                }
+                let expected = ["button:Untitled Chat" + suffix(c),
+                                "button:\(fixture.title), 2 of 2" + suffix(b),
+                                "button:\(fixture.title), 1 of 2" + suffix(a)]
                 precondition(rows == expected, "Busy count \(busy.count), expected \(expected), got \(rows)")
                 precondition(labels.contains("text:Untitled Chat") && store.chats[2].draft == "Idle draft")
                 let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
@@ -101,28 +106,29 @@ struct SidebarWorkingChecks {
                 return NSBitmapImageRep(cgImage: rail).representation(using: .png, properties: [:])!
             }
             try await select(c)
-            let idle = try await sidebar([])
+            let idle = try await sidebar([], drafts: [a, b, c])
             try await select(a)
             let first = Task { await store.send(in: a) }
             try await select(b)
             let second = Task { await store.send(in: b) }
             try await select(c)
-            let both = try await sidebar([a, b])
+            let both = try await sidebar([a, b], drafts: [c])
             replies["Draft A"]!.resume(returning: .init(role: "assistant", content: "Packed"))
             _ = await first.value
-            let justB = try await sidebar([b])
+            let justB = try await sidebar([b], drafts: [c])
             precondition(store.chats[0].draft.isEmpty && store.chats[0].messages.last?.content == "Packed")
             replies["Draft B"]!.resume(throwing: CancellationError())
             _ = await second.value
-            let cleared = try await sidebar([])
+            let cleared = try await sidebar([], drafts: [b, c])
             precondition(store.chats[1].draft == "Draft B" && store.chats[1].sendIssue == .unfinished)
             let card = Task { await store.act(.decline, in: a) }
-            let justA = try await sidebar([a])
+            let justA = try await sidebar([a], drafts: [b, c])
             check!.resume(throwing: CancellationError())
             await card.value
-            let done = try await sidebar([])
+            let done = try await sidebar([], drafts: [b, c])
             precondition(store.chats[0].error != nil && calls == ["Draft A", "Draft B", "decline"])
-            precondition(idle == cleared && idle == done && Set([idle, both, justB, justA]).count == 4)
+            precondition(cleared == done && idle != cleared)
+            precondition(Set([idle, both, justB, cleared, justA]).count == 5)
             print("Verified independent rows at \(size)")
         }
     }

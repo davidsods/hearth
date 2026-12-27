@@ -300,7 +300,8 @@ struct MacWorkspace: View {
                         let positions = Self.duplicatePositions(in: store.chats)
                         ForEach(store.chats.reversed()) { chat in
                             row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
-                                target: .chat(chat.id), position: positions[chat.id], working: chat.sending)
+                                target: .chat(chat.id), position: positions[chat.id], working: chat.sending,
+                                draft: chat.canSend)
                         }
                     }
                 }
@@ -329,14 +330,14 @@ struct MacWorkspace: View {
     }
 
     private func row(_ title: String, icon: String, target: Destination,
-                     position: SidebarPosition? = nil, working: Bool = false) -> some View {
+                     position: SidebarPosition? = nil, working: Bool = false, draft: Bool = false) -> some View {
         let selected = destination == target
         let name = position?.spokenTitle(title) ?? title
         return Button {
             destination = target
         } label: {
             HStack(spacing: 6) {
-                Label(title, systemImage: working ? "hourglass" : icon)
+                Label(title, systemImage: working ? "hourglass" : draft ? "pencil" : icon)
                     .truncationMode(.middle)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -353,7 +354,7 @@ struct MacWorkspace: View {
         .buttonStyle(.borderless)
         .foregroundStyle(selected ? WorkspacePalette.salt : WorkspacePalette.ink)
         .background(selected ? WorkspacePalette.cobalt : .clear, in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityLabel(working ? "\(name), Working" : name)
+        .accessibilityLabel(working ? "\(name), Working" : draft ? "\(name), Draft" : name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
