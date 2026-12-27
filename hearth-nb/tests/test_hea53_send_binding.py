@@ -21,6 +21,7 @@ from hearth_nb.approvals import (
 )
 from hearth_nb.channels import telegram
 from hearth_nb.channels.telegram_approvals import approval_gate_for
+from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.send.backend import recording_backend
 from hearth_nb.send.privacy import SEND_TRACE_REPLY, SEND_TRACE_USER_MESSAGE
 from hearth_nb.thread_history import ThreadHistory
@@ -1083,7 +1084,8 @@ def test_handler_reply_with_prepended_stored_prompt_binds_prompt_copy(send_setup
         pending = gate.get_pending(CHAT_ID)
         prompt = pending.payload["confirm_prompt"]
         closing = prompt.splitlines()[-1]
-        assert "penpal@example.com" not in handler_reply
+        assert handler_reply.count(prompt) == 1  # the recipient is shown (HEA-575)
+        handler_reply = redact_secrets(handler_reply)  # a reply that differs from the stored prompt
         assert closing in handler_reply and prompt not in handler_reply
         executor = Mock(return_value="Sent.")
         gate.register_executor(pending.action_type, executor)
@@ -1107,6 +1109,37 @@ def test_handler_reply_with_prepended_stored_prompt_binds_prompt_copy(send_setup
     asyncio.run(run())
 
 
+def test_handler_reply_shows_the_recipient_in_one_approvable_prompt(send_setup, telegram_turn):
+    """HEA-575: the preview is no longer masked, so the stored prompt is not repeated."""
+    settings, gate, _ = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        handler_reply = await chat(
+            "email penpal@example.com that draft body",
+            settings=settings, approval_gate=gate, chat_id=CHAT_ID, user_id=OWNER_ID,
+            trace_channel="telegram",
+        )
+        pending = gate.get_pending(CHAT_ID)
+        prompt = pending.payload["confirm_prompt"]
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+
+        telegram.chat.return_value = handler_reply
+        await turn(1, "show draft")
+        (preview,) = sent
+        assert preview.text.count(prompt) == 1 and "penpal@example.com" in preview.text
+        assert preview.text.count(prompt.splitlines()[-1]) == 1
+        assert preview.reply_markup is not None
+        assert gate.get_pending(CHAT_ID).payload["send_confirm_message_ids"] == [preview.message_id]
+
+        await turn(111, reply_to=preview)
+        executor.assert_called_once()
+        assert gate.get_pending(CHAT_ID) is None
+
+    asyncio.run(run())
+
+
 def test_long_handler_reply_binds_only_stored_prompt_closing_chunk(send_setup, telegram_turn):
     """Item 4, split: the handler's own closing line is not a reply target."""
     settings, gate, _ = send_setup
@@ -1122,6 +1155,7 @@ def test_long_handler_reply_binds_only_stored_prompt_closing_chunk(send_setup, t
         pending = gate.get_pending(CHAT_ID)
         prompt = pending.payload["confirm_prompt"]
         closing = prompt.splitlines()[-1]
+        handler_reply = redact_secrets(handler_reply)  # a reply that differs from the stored prompt
         assert closing in handler_reply and prompt not in handler_reply
         executor = Mock(return_value="Sent.")
         gate.register_executor(pending.action_type, executor)
