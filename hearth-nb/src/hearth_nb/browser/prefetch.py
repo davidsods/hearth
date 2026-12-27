@@ -140,9 +140,10 @@ def browser_model_entry(ctx: TurnContext) -> BrowserModelEntry | None:
         )
     if scope.actions_enabled and scope.stay_on_page:
         return BrowserModelEntry(
-            f"{hint} The user limited you to that page, so do not open or click its links. If the page does not "
-            "hold the answer, say so and say you stayed on the page as asked. If one of its links looks right, "
-            "call browser_find_links and give that link's exact URL in your answer."
+            f"{hint} The user limited you to that page, so do not open or click its links. If the page answers "
+            "the request, just give the answer. If not, tell the user in plain words what the page is missing, name "
+            "the link that likely has it with its exact URL from the Links list in the result, and say you stayed on "
+            "the page as asked. Only if links were omitted, call browser_find_links first. Do not mention tool names."
         )
     if scope.site_links:
         return BrowserModelEntry(

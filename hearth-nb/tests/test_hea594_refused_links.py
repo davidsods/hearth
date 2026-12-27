@@ -1,5 +1,7 @@
 """HEA-594: a link Hearth chose not to open is explained, never called dead or unreachable."""
 
+import asyncio
+
 import pytest
 
 from hearth_nb.action_verify import MSG_PAGE, MSG_WEB
@@ -8,8 +10,10 @@ from hearth_nb.browser.evidence import (
     LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
     LINK_STAY_ON_PAGE, PAGE_TIMEOUT, PageObservation,
 )
+from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, set_browser_session
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.browser.site_links import stay_on_page_requested
+from hearth_nb.browser.tools import BrowserOpenTool
 from hearth_nb.web_turn_reply import page_failure_reply
 from test_hea416_general_browser import flags, run_turn  # noqa: F401
 
@@ -70,7 +74,45 @@ def test_the_model_is_told_up_front_to_stay_on_the_page(monkeypatch, prompt, exp
     monkeypatch.setenv("HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED", "1")
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "qwen4:35b-a3b")
     _, _, messages, _ = run_turn(monkeypatch, FakeBrowserBackend(fixtures={HOME: "<h1>Shop</h1>"}), ["No."] * 3, prompt=prompt)
-    assert ("The user limited you to that page" in messages[0][-1]["content"]) is expected
+    hint = messages[0][-1]["content"]
+    assert ("The user limited you to that page" in hint) is expected
+    assert ("exact URL from the Links list" in hint) is expected
+
+
+ONE_PAGE = f"Use your browser to open {HOME} and find the return policy. Read this page only."
+
+
+def opened(prompt, text="Garden tools."):
+    page = f'<h1>Shop</h1><p>{text}</p><a href="/returns">Return policy</a> <a href="{OTHER}">Deals</a>'
+
+    async def run():
+        begin_browser_turn(prompt)
+        set_browser_session(FakeBrowserBackend(fixtures={HOME: page, POLICY: "<p>45 days</p>"}))
+        return [str(await BrowserOpenTool().execute(url)) for url in (HOME, POLICY)], browser_host_scope()
+
+    return asyncio.run(run())
+
+
+def test_one_page_request_gets_the_real_links_but_cannot_open_them():
+    (home, policy), scope = opened(ONE_PAGE)
+    assert f"- Return policy: {POLICY}" in home and "Garden tools." in home
+    assert LINK_STAY_ON_PAGE in policy and "45 days" not in policy
+    assert scope.page_observations[0].link_count == 2
+
+
+def test_other_requests_and_flag_off_open_without_the_link_list(monkeypatch):
+    assert "Links:" not in opened(f"Use your browser to open {HOME} and find the return policy.")[0][0]
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+    assert "Links:" not in opened(ONE_PAGE)[0][0]
+
+
+def test_the_link_list_never_pushes_a_page_over_the_result_limit(monkeypatch):
+    for words in range(700, 800):
+        text = "word " * words
+        listed = opened(ONE_PAGE, text)[0][0]
+        plain = opened(f"Open {HOME} and find the return policy", text)[0][0]
+        assert len(listed) <= 4000 or len(plain) > 4000
+        assert f": {POLICY}" in listed or "links omitted" in listed or len(plain) > 3950
 
 
 def test_redirect_to_another_site_is_explained():
