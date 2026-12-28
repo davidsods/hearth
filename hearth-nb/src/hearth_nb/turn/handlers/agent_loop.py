@@ -53,6 +53,7 @@ class HearthAgentRunner(AgentRunner):
         super().__init__()
         self._entry_hint = entry_hint
         self._opened_named_page = False
+        self._finished_edits: list[tuple[str, dict[str, str]]] = []
 
     async def run(self, spec: AgentRunSpec) -> AgentRunResult:
         scope = browser_host_scope()
@@ -64,6 +65,11 @@ class HearthAgentRunner(AgentRunner):
             scope.tool_results_truncated_inline = spec.workspace is None
             scope.tool_result_char_limit = spec.max_tool_result_chars
         return await super().run(spec)
+
+    def _untried_edit(self, spec: AgentRunSpec) -> tuple[str, dict[str, str]] | None:
+        scope = browser_host_scope()
+        edit = scope.untried_edit() if scope is not None else None
+        return edit if edit and edit not in self._finished_edits and edit[0] in spec.tools.tool_names else None
 
     async def _invoke_model(
         self, spec: AgentRunSpec, state: ModelRequestState, kwargs: dict[str, Any],
@@ -84,7 +90,7 @@ class HearthAgentRunner(AgentRunner):
             call = ToolCallRequest(uuid4().hex, "browser_open", {"url": scope.named_clicks[0].page})
             return LLMResponse(None, [call], finish_reason="tool_calls")
         entry_hint, self._entry_hint = self._entry_hint, None
-        if entry_hint:
+        if entry_hint or self._untried_edit(spec):
             # The first reply may be retried before delivery, so defer streaming its text.
             kwargs = {**kwargs, "on_content_delta": None, "on_thinking_delta": None}
         response = await super()._invoke_model(spec, state, kwargs, record_timing=record_timing)
@@ -104,6 +110,10 @@ class HearthAgentRunner(AgentRunner):
                 response = await super()._invoke_model(spec, state, kwargs, record_timing=record_timing)
             if response.finish_reason == "stop" and not response.has_tool_calls:
                 response = replace(response, content="I couldn't open the page in Hearth's browser.")
+        if response.finish_reason == "stop" and not response.has_tool_calls and (edit := self._untried_edit(spec)):
+            # HEA-663: the model is done, but the user named an exact edit that nobody tried. The tool keeps every check.
+            self._finished_edits.append(edit)
+            response = LLMResponse(None, [ToolCallRequest(uuid4().hex, *edit)], finish_reason="tool_calls", usage=response.usage)
         # The prepared provider input excludes duplicates and offloaded results.
         if scope is not None and response.finish_reason != "error":
             scope.confirm_link_listings(kwargs["messages"])

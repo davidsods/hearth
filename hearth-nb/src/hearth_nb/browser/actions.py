@@ -293,6 +293,7 @@ class _BrowserActionTool(Tool):
         if scope and scope.actions_enabled and scope.edit_target_named(self.kind):
             key = scope.local_edit_key(url, self.kind, target, args.get("value"))
             if key is None:
+                scope.edit_refused = True
                 return ToolResult.error("TOOL_ERROR: Use the exact control and value on the requested page.")
             if key in scope.edits:
                 if scope.edits[key]:
