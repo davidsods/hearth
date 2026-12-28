@@ -42,7 +42,12 @@ _CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b", re.IGNORECASE)
 _QUOTED = re.compile(r"[\"“]([^\"“”\n]{4,200})[\"”]")
 _FIELD = re.compile(r"\b(?P<field>From|Subject|Sender)\W{0,3}:\W{0,4}(?P<value>[^\n|]{2,200})", re.IGNORECASE)
 _ITEM = re.compile(r"^\s*(?:[-•*]|\d{1,2}[.)])\s+\W*(?P<name>[^\n]{2,200})", re.MULTILINE)
-_TELLS_TEXT = re.compile(r"\b(?:snippet|attached|says|said|asks?|asked|asking|mentions?|mentioned|writes|wrote|wants?|invit\w+|reach\w+ out|lets? you know|confirm\w*|thank\w*)\b", re.IGNORECASE)
+# A list entry that names an email: numbered, or starting in bold or quotes. Labels ("Date:") and offers ("Open one of them") are not.
+_ENTRY = re.compile(
+    r"^\s*(?:\d{1,2}[.)]\s+|[-•*]\s+(?=[^\w\n]{0,4}(?:\*\*|[\"“])))(?!\W*(?:from|to|sender|subject|date|status|read|unread|open|search|check|draft|reply|flag|look|help|mark|summari[sz]e|show|find|tell)\b)(?P<name>[^\n]{2,200})",
+    re.MULTILINE | re.IGNORECASE,
+)
+_TELLS_TEXT = re.compile(r"\b(?:snippet|attached|says|said|asks|asked|asking|mentions|mentioned|wants)\b", re.IGNORECASE)
 # "I don't have any emails from Dana" or "I can't check your calendar", when the read did find something.
 _DENIES = re.compile(
     r"\b(?:no|not|never|cannot|unable|(?:do|did|ca|could|is|are|was|were|have|has)n['’]?t)\b(?:\W+\w+){0,5}?\W+(?:e-?mails?|mail(?:box)?|inbox|messages?|access|calendars?|events?|send|sent)\b",
@@ -92,17 +97,16 @@ def _mail_fits(reply: str, asked: str, read: str) -> bool:
     named = any(_in(part, said) for part in known) or len(text & set(said.split())) > 1  # or it tells what the opened email says
     if not named or not {one.casefold() for one in _ADDRESS.findall(reply)} <= {one.casefold() for one in _ADDRESS.findall(f"{read}\n{asked}")}:
         return False
-    if _DENIES.search(reply) or any(not _in(_plain(one), everything) for one in _QUOTED.findall(reply)):
-        return False
     subjects = [_plain(row["subject"]) for row in rows]
+    # "Those are not bills" or "I can't see the text" is fine in an answer that names what was found.
+    if _DENIES.search(reply) and not any(_in(part, said) for part in subjects) or any(not _in(_plain(one), everything) for one in _QUOTED.findall(reply)):
+        return False
     for one in _FIELD.finditer(reply):
         if not any(_in(part, _plain(one["value"])) for part in (subjects if one["field"].lower() == "subject" else known)):
             return False
-    # A list of emails with even one that wasn't found is not sent. Short lists are often offers ("- Read one of them"), so those are left alone.
-    items = [_plain(one) for one in _ITEM.findall(reply)]
-    strange = [one for one in items if not any(_in(part, one) for part in known)]
-    if len(items) >= 3 and len(strange) > len(items) - len(rows):
-        return False
+    entries = [_plain(one) for one in _ENTRY.findall(reply)]
+    if len(entries) > 1 and not all(any(_in(part, one) for part in known) for one in entries):
+        return False  # a list of emails with one that wasn't found
     return bool(text) or not _TELLS_TEXT.search(reply)
 
 

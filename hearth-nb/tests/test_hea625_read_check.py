@@ -42,6 +42,10 @@ def _mailbox(monkeypatch):
 @pytest.mark.parametrize("reply", [
     "You have 2 unread emails:\n1. **Dana Example** — \"Dinner Friday?\"\n2. **Sample Bank** — \"Your statement is ready\"",
     "The bank statement one looks routine. Dana's “Dinner Friday?” may need an answer.",
+    # Written by qwen4 about this mailbox.
+    "**Likely bill:**\n- **\"Your statement is ready\"** from Sample Bank (alerts@bank.example)\n\n**Not bills:**\n- \"Dinner Friday?\" from Dana Example - personal invitation",
+    "The most urgent one appears to be **\"Your statement is ready\"** from Sample Bank:\n- It's from a financial institution\n- Bank statements often have deadlines\n- Financial matters come first",
+    "1. **Dana Example** - \"Dinner Friday?\"\n2. **Sample Bank** - \"Your statement is ready\"\n\nWithout seeing the content, I can't tell which email is most urgent.",
     "- **From:** Dana Example\n- **Subject:** Dinner Friday?\n- **Date:** June 14",
 ])
 def test_an_answer_that_matches_the_mailbox_is_kept(reply):
@@ -53,6 +57,8 @@ def test_an_answer_that_matches_the_mailbox_is_kept(reply):
     "I don't have access to your email. You would need an MCP server.",
     "You have 3 emails:\n1. **Dana Example** — Dinner Friday?\n2. **Ada Phantom** — Book club\n3. **Bo Phantom** — Game night",
     "Dana wrote from dana@phantom.example.",
+    "- **Dana Example**: Dinner Friday?\n- **Bo Phantom**: Game night",
+    "1. Dana Example, Dinner Friday?\n2. Ada Phantom, Book club",
     "I don't have any emails from Dana in my search results. Could you tell me more?",
     "I can't check what Dana sent, because I don't have access to your email right now.",
     "I don't see an email from Dana in your recent inbox.",

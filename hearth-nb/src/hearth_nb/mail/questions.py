@@ -103,6 +103,8 @@ def parse(text: str) -> Ask | None:
         who, topic = _bare(parts.get("who") or ""), _bare(re.sub(r" or (?:something|anything|whatever)\b.*$", "", parts.get("topic") or parts.get("thing") or "", flags=re.IGNORECASE))
         if " and " in f" {(parts.get('thing') or '').lower()} ":  # "email me the photos and book the hotel"
             return None
+        if re.search(r",| and (?:what|how|when|where|who|why|should|can|could|tell|let|give|help|then|draft|write|reply|add|book|remind|send|forward)\b", topic, re.IGNORECASE):
+            return None  # "about dinner, and what should I reply?"
         first = who.split()[0].lower() if who else ""
         if who and (first in _NOT_A_NAME | _VAGUE or first == "you" or len(who.split()) > 5 or " and " in f" {who.lower()} " or not _words(who)):
             return None
