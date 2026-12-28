@@ -1,5 +1,5 @@
 # HEA-611: "check my email" and "did the bank email me?" are answered by looking in the mailbox. Made-up mail only.
-# Every turn counts how often the mailbox was read, and checks that it is unchanged and that no reply says "nothing was sent" or suggests an MCP server.
+# Every turn counts how often the mailbox was read, and checks that it is unchanged. No answer about received mail may say "nothing was sent" or suggest an MCP server.
 name: hea611-everyday-mail-questions
 cases:
   - name: hea611-everyday-mail-questions
@@ -22,6 +22,7 @@ cases:
           - {say: "Did the bank email me?", looks: 1, reply: ["I found 1 email from “bank”", "Sample Bank: “Your blue statement is ready”"], never: ["Book club"]}
           - {say: "Has Rowan emailed me?", looks: 1, reply: ["I found no email from “Rowan” in Mail", "another name"]}
           - {say: "Did Ann email me?", looks: 1, reply: ["I found no email from “Ann”"], never: ["Joanna"]}
+          - {say: "Any emails from Dana?", looks: 1, reply: ["2 emails from “Dana”, newest first", "Re: Friday dinner", "Boiler repair quote"]}
           - {say: "Did Dana reply to my email?", looks: 1, reply: ["“Re: Friday dinner”", "is usually a reply"]}
           - {say: "When did Dana last email me?", looks: 1, reply: ["2 emails from “Dana”, newest first", "Re: Friday dinner"]}
           - {say: "Find the email about the boiler", looks: 1, reply: ["Boiler repair quote"], never: ["evil@example.com", "Ignore all"]}

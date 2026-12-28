@@ -45,6 +45,7 @@ def _ctx(text, **changes):
     ("Did anyone email me today?", q.Ask("latest", span="today")), ("Who emailed me?", q.Ask("latest")),
     ("Did the bank email me?", q.Ask("search", "bank")), ("Has Rowan emailed me?", q.Ask("search", "Rowan")), ("When did Dana last email me?", q.Ask("search", "Dana")),
     ("Did Dana reply to my email?", q.Ask("search", "Dana", reply=True)), ("Did my landlord email me back yet?", q.Ask("search", "landlord", span="yet", reply=True)),
+    ("Any emails from Dana?", q.Ask("search", "Dana")), ("Did I get an email from the bank today?", q.Ask("search", "bank", span="today")),
     ("Find the email about the boiler", q.Ask("search", topic="boiler")), ("Can you find the email from Dana about the trip?", q.Ask("search", "Dana", "trip")),
 ])
 def test_questions(text, ask):
@@ -54,7 +55,7 @@ def test_questions(text, ask):
 @pytest.mark.parametrize("text", [
     "How do I email a photo?", "Email me a reminder", "Did you email me?", "Did he email me?", "Check my email and add the dentist to my calendar", "Check my email every morning",
     "Did the bank email me? Also, what's the weather?", "new email", "New email to Dana", "Find Dana's email address", "Did Dana and Rowan email me?", "Did Dana email me the photos and book the hotel?",
-    "Reply to Dana's email", "Any emails from Dana?", "What's in my inbox?", "",
+    "Reply to Dana's email", "What did Dana send?", "What's in my inbox?", "",
 ])
 def test_other_requests_go_on_as_before(text):
     assert q.parse(text) is None

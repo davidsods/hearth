@@ -48,6 +48,8 @@ _ASKS = tuple((kind, re.compile(pattern + _SPAN, re.IGNORECASE)) for kind, patte
     ("latest", r"who (?:has |have )?(?:just )?e-?mailed me"),
     ("latest", rf"(?:did|have) i (?:get|got|received?|had) any {_MAIL}"),
     ("from", rf"(?:did|has|have) {_WHO} (?:ever |already |just )?(?:e-?mail(?:ed)?|written to|write to|write|wrote) me(?P<back> back)?{_THING}"),
+    # The model has a tool for this one, but it once answered with an invented email instead of using it.
+    ("from", rf"(?:(?:do i have|have i (?:got|had|received)|did i (?:get|receive)|are there|is there|got) )?(?:any|an) (?:new |unread |recent )?e-?mails? from {_WHO}{_ABOUT}"),
     ("from", rf"when did {_WHO} last e-?mail me"),
     ("from", rf"(?:did|has|have) {_WHO} (?:ever |already |just )?(?:(?P<reply>repl(?:y|ied)|respond(?:ed)?) to|(?P<answer>answer(?:ed)?)) my (?:last )?e-?mails?{_ABOUT}"),
     ("find", rf"(?:find|look for|search for|look up|show me|where(?:'s| is| are)|pull up) (?:me )?(?:the |that |an |any |my |all )?(?:last |latest )?e-?mails?(?: from {_WHO})?{_ABOUT}"),

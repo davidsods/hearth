@@ -46,7 +46,9 @@ def use_mail_questions_eval_fixture(metadata):
                     reply = await chat(turn["say"], settings=settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id)
                 low = reply.casefold()
                 assert not (gone := [one for one in turn.get("reply", ()) if one.casefold() not in low]), (turn["say"], gone, reply)
-                assert not (extra := [one for one in [*turn.get("never", ()), "nothing was sent", "mcp"] if one.casefold() in low]), (turn["say"], extra, reply)
+                # A question about received mail must never get these. General advice, such as how to email a photo, is the model's own.
+                never = [*turn.get("never", ()), *(("nothing was sent", "mcp") if turn["looks"] or turn.get("off") else ())]
+                assert not (extra := [one for one in never if one.casefold() in low]), (turn["say"], extra, reply)
                 assert mailbox.looks == turn["looks"], (turn["say"], mailbox.looks, reply)
                 assert mailbox.messages == before and not mailbox.drafts, "A question must not change the mailbox"
                 assert gate.get_pending(chat_id) is None
