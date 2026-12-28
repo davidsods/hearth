@@ -1,0 +1,14 @@
+# Recorded contract. The corresponding pytest calls the actual formatter.
+name: hea632-recurring-charges
+cases:
+  - name: hea632-recurring-charges-example
+    inputs: {prompt: "What changed on my March statement compared with my recurring bills?"}
+    metadata:
+      source: HEA-632
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &reply |-
+        Bill row 2 · statement row 9 · expected CAD 12, posted CAD 15 (+CAD 3).
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *reply}
