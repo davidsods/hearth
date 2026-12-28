@@ -248,12 +248,12 @@ _BROWSER_READ_NEGATION = re.compile(
 
 
 def user_message_wants_browser_read_turn_no_url(text: str) -> bool:
-    """True for open-page / explicit browser-tool phrasing without a URL."""
+    """True for open-page / explicit browser-tool phrasing, or a command to act on a given address."""
     stripped = (text or "").strip()
     if not stripped or _BROWSER_READ_NEGATION.search(stripped):
         return False
-    from hearth_nb.browser.scope import browser_form_request
-    if _BROWSER_READ_TURN.search(stripped) or browser_form_request(stripped):
+    from hearth_nb.browser.scope import browser_form_request, page_actions_requested
+    if _BROWSER_READ_TURN.search(stripped) or browser_form_request(stripped) or page_actions_requested(stripped):
         return True
     cue = _BROWSER_USE_CUE.search(stripped)
     return cue is not None and (
