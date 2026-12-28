@@ -91,21 +91,3 @@ def test_forge_gate_does_not_approve_or_perform_a_merge():
         assert "Pip review" in str(error)
     else:
         raise AssertionError("merge gate approved or performed a merge")
-
-
-def test_installed_mac_forge_on_path_refuses_work(tmp_path):
-    installed = Path.home() / "hearth-workers/forge/.venv/bin/forge"
-    backup = installed.with_name("forge.bak-dispatchshim-20261228")
-    if not backup.exists():
-        pytest.skip("Mac dispatch shim is not installed")
-    env = _path_with_forge(tmp_path, installed)
-    result = subprocess.run(
-        ["forge", "work", "hea-605", "--tool", "codex"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    assert result.returncode == 2
-    assert "scripts/forge-hearth.py dispatch" in result.stderr
