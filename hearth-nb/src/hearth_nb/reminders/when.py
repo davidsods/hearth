@@ -103,11 +103,11 @@ _OLD_TIME = re.compile(rf"\b(?:my|the)\s+{_WHEN}(?=\s+(?:reminder|one)\b)", re.I
 _PARTS = re.compile(r"\b(morning|afternoon|evening|night|tonight)\b", re.IGNORECASE)
 
 
-# More than one request in a message. Read as one task, the second would vanish into the reminder's title.
+# A second reminder, or a change to another one. Read as one task, it would vanish into the title.
+# A question after the request ("... Also what's the weather?") stays there: the reminder is still
+# saved for the right time, which qwen4 didn't manage in live runs.
 _SECOND_REQUEST = re.compile(
-    rf"\bremind\s+me\b|\band\b.*\breminders?\b|(?<![\w/:.-]){_WHEN},?\s+and\b"
-    r"|[.!?;]\s+(?:also|and|then|what|who|when|where|why|how|is|are|do|does|can|could|will|would|please|tell|show|find)\b",
-    re.IGNORECASE | re.DOTALL,
+    rf"\bremind\s+me\b|\band\b.*\breminders?\b|(?<![\w/:.-]){_WHEN},?\s+and\b", re.IGNORECASE | re.DOTALL
 )
 
 
