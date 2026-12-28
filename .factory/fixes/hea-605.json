@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-28T14:28:11.239399+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-28T14:34:09.066668+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "efd1d807885359d563d51cafb7e187cf169cd1ec",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-605 slice: the Mac app Debug view does not show the source commit"
+  "why": "HEA-605 slice: the Mac app Debug view does not show the source commit",
+  "worker": "codex"
 }
