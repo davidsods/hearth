@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-28T14:28:11.262711+00:00",
+  "base": "41731a8bf7d9f7f30cc6c054aff04bd64ac2d58c",
+  "branch": "fix/hea-605",
+  "done_when": "Display a stamped source revision and a clear fallback next to existing app version and build in Debug. Restrict edits to MacDebug.swift, Info.plist and project.pbxproj. Leave installation, launch behavior and services alone.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-28T14:28:11.239399+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-605 slice: the Mac app Debug view does not show the source commit"
+}
