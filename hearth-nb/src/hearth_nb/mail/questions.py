@@ -1,6 +1,8 @@
 """HEA-611: answer "check my email", "did the bank email me?" and "find the email about the boiler" by looking in the mailbox.
 HEA-625 adds "what did Dana send?", "read the email from Dana" and "summarize my inbox", which the model sometimes answered with invented emails.
 
+HEA-647 adds "... and what should I reply?" (``reply_idea``).
+
 Read-only, and answered in code: the senders, subjects and dates in a reply are the ones that were found. The model's own mail tools stay as they are for other requests.
 """
 
@@ -18,7 +20,7 @@ from zoneinfo import ZoneInfo
 from hearth_nb import connection_scopes
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.google.flags import nb_google_connect_enabled
-from hearth_nb.mail import runtime
+from hearth_nb.mail import reply_idea, runtime
 from hearth_nb.mail.flags import nb_mail_read_enabled
 from hearth_nb.relationship_context import _NOT_A_NAME, _clean, _day, _join, _when
 from hearth_nb.reminders.runtime import default_user_timezone
@@ -74,6 +76,7 @@ class Ask:
     days: int = 0
     reply: bool = False  # whether they answered, not only wrote
     read: bool = False  # the text of the newest one is wanted too
+    advise: bool = False  # and a reply to it
 
 
 def _plain(text: str) -> str:
@@ -90,6 +93,15 @@ def parse(text: str) -> Ask | None:
     text = _plain(text)
     if not text or len(text) > 200 or "\n" in text:
         return None
+    text, advise = reply_idea.split_request(text)
+    ask = _question(text)
+    if ask is None or not advise:
+        return ask
+    # A reply answers one email, so a question about the whole inbox stays with the model.
+    return replace(ask, read=True, advise=True) if ask.kind == "search" or ask.read else None
+
+
+def _question(text: str) -> Ask | None:
     for kind, pattern in _ASKS:
         if not (match := pattern.fullmatch(text)):
             continue
@@ -224,7 +236,9 @@ def look(ask: Ask, tz: ZoneInfo, now: datetime) -> tuple[list[Row], list[str], l
             continue
         seen.add(copy)
         found.append(one)
-    return found, checked, missed
+    # "Sam" means Sam, not Sample Bank, when both have written.
+    exact = [one for one in found if set(_words(ask.who)) <= set(_words(one.sender))] if ask.who else []
+    return exact or found, checked, missed
 
 
 def _wanted(ask: Ask, found: list[Row]) -> list[Row]:
@@ -333,4 +347,11 @@ async def handle_turn(ctx: TurnContext) -> str | None:
         mailbox = ("mail_search" if ask.kind == "search" else "mail_list_recent",) if nb_mail_read_enabled() else ()
         for name in (TOOL_NAME, *mailbox, *(("mail_read",) if text else ())):
             hook.record_deterministic_tool(name, status="ok")
-    return render(ask, found, checked, missed, now, text)
+    said = render(ask, found, checked, missed, now, text)
+    if not ask.advise or not text:
+        return said
+    newest = _wanted(ask, found)[0]
+    if reply_idea.asks_private(newest.subject, text):
+        return f"{said}\n\n{reply_idea.PRIVATE}"
+    idea = await reply_idea.suggest(ctx.settings, _clean(newest.sender, 60), _clean(newest.subject, 120), text)
+    return f"{said}\n\n{reply_idea.render(idea)}"

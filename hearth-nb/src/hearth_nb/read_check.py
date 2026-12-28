@@ -53,6 +53,9 @@ _DENIES = re.compile(
     r"\b(?:no|not|never|cannot|unable|(?:do|did|ca|could|is|are|was|were|have|has)n['’]?t)\b(?:\W+\w+){0,5}?\W+(?:e-?mails?|mail(?:box)?|inbox|messages?|access|calendars?|events?|send|sent)\b",
     re.IGNORECASE,
 )
+_LATEST = re.compile(r"\b(?:latest|newest|most recent)\b(?=\W+(?:e-?mail|message|one|of|among|is|was|from)\b|\))", re.IGNORECASE)
+# "There are no events at noon" is part of a good answer that names the day's events. Not being able to look is not.
+_NO_ACCESS = re.compile(r"\b(?:no|not|cannot|unable|(?:do|did|ca|could|is|are)n['’]?t)\b(?:\W+\w+){0,4}?\W+(?:access|check|see|read|view|open|connect\w*)\b", re.IGNORECASE)
 # A short answer that only says the time is free.
 _FREE = re.compile(r"\b(?:free|clear|open|no events|nothing)\b", re.IGNORECASE)
 _MORE = re.compile(r"\b(?:but|except|however|only|until|although|though|access|can(?:no|['’])t|unable|not)\b|[\"“*:;]|n['’]t\b", re.IGNORECASE)
@@ -76,6 +79,7 @@ def _in(part: str, whole: str) -> bool:
 
 
 def _clocks(text: str) -> set[tuple[int, int, str]]:
+    text = re.sub(r"\bmidnight\b", "12 am", re.sub(r"\bnoon\b", "12 pm", text, flags=re.IGNORECASE), flags=re.IGNORECASE)
     return {(int(hour), int(minute or 0), half.lower()) for hour, minute, half in _CLOCK.findall(text)}
 
 
@@ -104,15 +108,40 @@ def _mail_fits(reply: str, asked: str, read: str) -> bool:
     for one in _FIELD.finditer(reply):
         if not any(_in(part, _plain(one["value"])) for part in (subjects if one["field"].lower() == "subject" else known)):
             return False
+    if not _latest_fits(reply, rows):
+        return False
     entries = [_plain(one) for one in _ENTRY.findall(reply)]
     if len(entries) > 1 and not all(any(_in(part, one) for part in known) for one in entries):
         return False  # a list of emails with one that wasn't found
     return bool(text) or not _TELLS_TEXT.search(reply)
 
 
+def _latest_fits(reply: str, rows: list[dict[str, str]]) -> bool:
+    """An email that is called the latest one is the newest that was found, or the newest from its sender when that is what it says."""
+    from hearth_nb.relationship_context import _when
+
+    tz = ZoneInfo(default_user_timezone())
+    dated = [(when, row) for row in rows if (when := _when(row["date"], tz))]
+    about: list[tuple[datetime, dict[str, str]]] = []
+    for line in reply.splitlines():
+        said = _plain(line)
+        # "It's the most recent of the three" is about the email named last.
+        by_subject = [one for one in dated if _in(_plain(one[1]["subject"]), said)]
+        about = by_subject or [one for one in dated if any(_in(part, said) for part in _known([one[1]]))] or about
+        if not _LATEST.search(line) or not about:
+            continue
+        senders = {one[1]["sender"] for one in about}
+        pool = [one for one in dated if one[1]["sender"] in senders] if re.search(r"\b(?:latest|newest|most recent)\W+(?:e-?mail|message|one)\W+from\b", line, re.IGNORECASE) else dated
+        if max(pool, key=lambda one: one[0])[0] not in {one[0] for one in about}:
+            return False
+    return True
+
+
 def _calendar_fits(reply: str, asked: str, read: str) -> bool:
     titles, said = [_plain(match["title"]) for match in _EVENT.finditer(read)], _plain(reply)
-    if _DENIES.search(reply) or not any(_in(title, said) for title in titles) or not _clocks(reply) <= _clocks(f"{read}\n{asked}"):
+    # "A workshop at 3 PM" is enough for "Clover workshop".
+    named = any(_in(part, said) for title in titles for part in (title, *(word for word in title.split() if len(word) > 4)))
+    if _NO_ACCESS.search(reply) or not named or not _clocks(reply) <= _clocks(f"{read}\n{asked}"):
         return False
     everything = _plain(f"{read}\n{asked}")
     names = [*_QUOTED.findall(reply), *(re.split(r"\*\*|:| [–—-] | \(| at | from ", one)[0] for one in _ITEM.findall(reply) if "?" not in one)]  # questions back to the user aren't events

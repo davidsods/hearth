@@ -19,7 +19,7 @@ def use_mail_questions_eval_fixture(metadata):
     from nanobot.agent.runner import AgentRunner
     from nanobot.providers.base import LLMResponse
 
-    from hearth_nb import calendar_read
+    from hearth_nb import calendar_read, research_ollama
     from hearth_nb.app import chat
     from hearth_nb.google import api, oauth_flow
     from hearth_nb.google.constants import RECONNECT_MSG
@@ -76,12 +76,23 @@ def use_mail_questions_eval_fixture(metadata):
             stack.enter_context(patch.object(api, "list_google_calendar_events", read))
         return stack
 
+    def ideas(turn):
+        """What the model suggests as a reply, one per try."""
+        if "suggests" not in turn:
+            return nullcontext()
+        left = list(turn["suggests"])
+
+        async def answer(*_args, model_cls, **_kwargs):
+            return model_cls(reply=left.pop(0)) if left else None
+
+        return patch.object(research_ollama, "ollama_json_chat", answer)
+
     def message(i, row):
         when = datetime.now(timezone.utc) - timedelta(days=row["day"], minutes=i + 1)
         return runtime.MailMessageRow(str(i), row["from"], row["subject"], when.isoformat(), read=not row.get("unread", False), body=row.get("body", ""))
 
     async def replay(settings, gate, chat_id):
-        """Turns: ``say``, ``looks`` (how often the mailbox was read), ``reply`` phrases to find, ``never`` phrases, ``off`` to turn Mail reading off, ``denied``, ``mac_fails`` and ``google``."""
+        """Turns: ``say``, ``looks`` (how often the mailbox was read), ``reply`` phrases to find, ``never`` phrases, ``off`` to turn Mail reading off, ``denied``, ``mac_fails``, ``google`` and ``suggests``."""
         mailbox = Mailbox(tuple(message(i, row) for i, row in enumerate(script["mail"])))
         before = mailbox.messages
         calendar = Calendar([event(row) for row in script.get("events", ())])
@@ -90,7 +101,7 @@ def use_mail_questions_eval_fixture(metadata):
         try:
             for turn in script["turns"]:
                 on = {"HEARTH_NB_MAIL_READ_ENABLED": "0" if turn.get("off") else "1", "HEARTH_NB_CALENDAR_READ_ENABLED": "1" if script.get("events") else "0", "HEARTH_NB_GOOGLE_CONNECT_ENABLED": "1" if "google" in turn else "0", "HEARTH_USER_TIMEZONE": "America/New_York"}
-                with patch.dict(os.environ, on), model(turn), google(turn):
+                with patch.dict(os.environ, on), model(turn), google(turn), ideas(turn):
                     reload_settings()
                     mailbox.looks = calendar.looks = 0
                     mailbox.permission = calendar.permission = "denied" if turn.get("denied") else "granted"
