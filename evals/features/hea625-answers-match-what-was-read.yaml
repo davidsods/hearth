@@ -24,6 +24,7 @@ cases:
           # Other wordings go to the model. It invents an answer, or says it has no access, without reading.
           - {say: "Which emails in my inbox look like bills?", looks: 1, draft: "One bill: Ada Phantom, “Project update”.", reply: ["I found 2 emails in Mail", "Dinner Friday?", "not the text"], never: ["Phantom", "Project"]}
           - {say: "Read the email from Dana and tell me what to cook", looks: 1, draft: "I don't have access to your email.", reply: ["I found 1 email in Mail", "Dinner Friday?"], never: ["access"]}
+          - {say: "Any emails from Dana about dinner, and what should I reply?", looks: 1, draft: "I couldn't find any emails from Dana about dinner.", reply: ["I found 1 email in Mail", "Dinner Friday?"], never: ["couldn't find"]}
           - {say: "Search my email for the boiler quote", looks: 1, draft: "Ada Phantom quoted 900 for the boiler.", reply: ["I found no messages in Mail that match"], never: ["Phantom", "900"]}
           - {say: "Which emails in my inbox look like bills?", looks: 1, denied: true, draft: "Ada Phantom sent a bill.", reply: ["allow"], never: ["Phantom", "no messages"]}
           - {say: "List my calendar events for tomorrow.", looks: 1, draft: "You have Marble rehearsal at 2 PM.", reply: ["Clover workshop", "3:00 PM"], never: ["Marble"]}

@@ -18,9 +18,8 @@ from hearth_nb.mail.runtime import (
     read_mail_message,
     reject_forbidden_mail_tool_name,
     search_mail,
+    sender_asked_about,
     user_message_requests_mail_read,
-    _EMAIL_FROM,
-    _WHAT_DID_SEND,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 
@@ -169,9 +168,7 @@ class MailSearchTool(Tool):
         subject_val = str(subject or "").strip()
         query_val = str(query or "").strip()
         if not sender_val and not subject_val and not query_val and user_text:
-            match = _EMAIL_FROM.search(user_text) or _WHAT_DID_SEND.search(user_text)
-            if match:
-                sender_val = match.group(1).strip()
+            sender_val = sender_asked_about(user_text)
         if not sender_val and not subject_val and not query_val:
             return ToolResult("TOOL_ERROR: Provide sender, subject, or query.")
         hours = int(since_hours if since_hours is not None else _default_since_hours(user_text))

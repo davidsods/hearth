@@ -98,7 +98,8 @@ def test_empty_denied_and_failed_reads_are_told_apart(source, results, said):
     assert rc.checked_reply(source, "x", INVENTED if source == "mail" else MARBLE, results) == said
 
 
-@pytest.mark.parametrize("reply", ["You have one event tomorrow:\n\n- **Clover workshop** — 3:00 PM to 4:00 PM", "Clover workshop runs from 3 to 4 PM."])
+@pytest.mark.parametrize("reply", ["You have one event tomorrow:\n\n- **Clover workshop** — 3:00 PM to 4:00 PM", "Clover workshop runs from 3 to 4 PM.",
+                                   "You have Clover workshop from 3 PM to 4 PM. To plan when to leave:\n- Where is the workshop located?\n- How long is your commute?"])
 def test_a_true_calendar_answer_is_kept(reply):
     assert rc.checked_reply("calendar", "list my calendar events for tomorrow", reply, [EVENTS]) == reply
 
@@ -150,15 +151,23 @@ def _run(monkeypatch, source, text, offered, *drafts, reads=()):
 
 
 @pytest.mark.parametrize(("text", "offered", "call"), [
-    ("Any emails from Dana about lunch and what should I say?", ["mail_search"], ("mail_search", None)),
+    ("Any emails from Dana about lunch and what should I say?", ["mail_search"], ("mail_search", {"sender": "Dana"})),
     ("Read the email from Dana and tell me what to cook", ["mail_list_recent", "mail_read", "mail_search"], ("mail_search", {"sender": "Dana"})),
     ("search my inbox for the boiler quote", ["mail_search"], ("mail_search", {"query": "boiler quote"})),
     ("Which emails in my inbox matter?", ["mail_list_recent"], ("mail_list_recent", {})),
 ])
 def test_code_makes_the_read_the_model_skipped(monkeypatch, text, offered, call):
     said, calls = _run(monkeypatch, "mail", text, offered, INVENTED, INVENTED, reads=[LISTED])
-    assert len(calls) == 1 and calls[0][0] == call[0] and call[1] in (None, calls[0][1])
+    assert len(calls) == 1 and calls[0][0] == call[0] and calls[0][1] == call[1]
     assert "Project" not in said and "Dinner Friday?" in said
+
+
+def test_a_search_that_was_too_narrow_is_made_again_by_sender(monkeypatch):
+    state = SimpleNamespace(tool_results=[ToolResultRecord("mail_search", EMPTY, "ok")])
+    runner = rc.LiveReadRunner("mail", "Any emails from Dana about dinner, and what should I reply?", state)
+    assert runner._missed(runner._results()) and runner._call({"mail_search"}).arguments == {"sender": "Dana"}
+    other = rc.LiveReadRunner("mail", "Search my email for the boiler quote", state)
+    assert not other._missed(other._results())
 
 
 def test_calendar_is_read_by_code_and_a_second_invention_is_dropped(monkeypatch):

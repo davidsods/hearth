@@ -21,7 +21,7 @@ from nanobot.providers.base import LLMResponse, ToolCallRequest
 from hearth_nb.calendar_read import CALENDAR_READ_TOOL_NAMES
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.mail import MAIL_READ_TOOL_NAMES
-from hearth_nb.mail.runtime import _EMAIL_FROM, _WHAT_DID_SEND
+from hearth_nb.mail.runtime import sender_asked_about
 from hearth_nb.reminders.runtime import default_user_timezone
 
 if TYPE_CHECKING:
@@ -115,7 +115,7 @@ def _calendar_fits(reply: str, asked: str, read: str) -> bool:
     if _DENIES.search(reply) or not any(_in(title, said) for title in titles) or not _clocks(reply) <= _clocks(f"{read}\n{asked}"):
         return False
     everything = _plain(f"{read}\n{asked}")
-    names = [*_QUOTED.findall(reply), *(re.split(r"\*\*|:| [–—-] | \(| at | from ", one)[0] for one in _ITEM.findall(reply))]
+    names = [*_QUOTED.findall(reply), *(re.split(r"\*\*|:| [–—-] | \(| at | from ", one)[0] for one in _ITEM.findall(reply) if "?" not in one)]  # questions back to the user aren't events
     return all(_in(_plain(one), everything) or not _plain(one) or _clocks(one) for one in names)
 
 
@@ -172,12 +172,21 @@ class LiveReadRunner(AgentRunner):
     def _results(self) -> list[str]:
         return [record.content for record in self._integrity.tool_results if record.name in _READERS[self._source]]
 
+    def _sender(self) -> str:
+        match = _FROM.search(self._text)
+        return sender_asked_about(self._text) or (re.sub(r"^(?:the|my)\s+", "", match.group(1), flags=re.IGNORECASE) if match else "")
+
+    def _missed(self, results: list[str]) -> bool:
+        """No read worked, or the model's own search for a sender found nothing. It may have asked for too much at once."""
+        empty = ("TOOL_ERROR", "No matching messages") if self._source == "mail" and self._sender() else "TOOL_ERROR"
+        return all(one.startswith(empty) for one in results)
+
     def _call(self, offered: set[str]) -> ToolCallRequest | None:
         """The read that this request needs, made with one of the tools the model was offered."""
         if self._source == "calendar":
             name, args = "list_calendar_events", {}  # it takes the day from the request
-        elif sender := _EMAIL_FROM.search(self._text) or _WHAT_DID_SEND.search(self._text) or _FROM.search(self._text):
-            name, args = "mail_search", {"sender": re.sub(r"^(?:the|my)\s+", "", sender.group(1).strip(), flags=re.IGNORECASE)}
+        elif sender := self._sender():
+            name, args = "mail_search", {"sender": sender}
         elif topic := _SEARCH_FOR.search(self._text):
             name, args = "mail_search", {"query": topic.group(1).strip()}
         else:
@@ -192,7 +201,7 @@ class LiveReadRunner(AgentRunner):
         if response.should_execute_tools or response.finish_reason in {"error", "refusal", "content_filter"}:
             return response
         results = self._results()
-        if not self._forced and kwargs.get("tools") and all(one.startswith("TOOL_ERROR") for one in results):
+        if not self._forced and kwargs.get("tools") and self._missed(results):
             self._forced = True
             if call := self._call(set(spec.tools.tool_names)):
                 return LLMResponse(content=None, tool_calls=[call], finish_reason="tool_calls", usage=response.usage)
