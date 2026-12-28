@@ -21,6 +21,15 @@ SUBMIT = "Review the form and submit it on the website."
 ACTION_LINK = "Review and activate the link yourself on the website."
 ACCOUNT_CHANGE = "Review and make the account change yourself on the website."
 SECRET_REQUEST_HANDOFF = "Enter the required information yourself directly in the browser window. Keep it out of this chat."
+# HEA-653: no page is open on an ordinary turn, and a request to pay needs a plain no.
+ORDINARY_SECRET_REPLY = (
+    "Please don't send me passwords, codes or payment details. Enter them yourself where they're needed. Keep it out of this chat."
+)
+CANNOT_PAY_REPLY = (
+    "I can't pay or enter payment details for you, and I haven't paid for anything. "
+    "Please do that yourself on the website. Keep it out of this chat."
+)
+_WANTS_PAYMENT = re.compile(r"\b(?:pay|buy|purchase|check ?out|place (?:an|the|my|this) order)\b", re.I)
 CUT_OFF_REPLY = "My reply was cut off before I finished, so I haven't sent it. Please ask me again."
 
 _OTP_PROMPT = (r"\b(?:otp|2fa|totp|mfa|one time (?:code|password)|verification ?code|two factor|passcode|security code|"
@@ -125,6 +134,14 @@ _CHAT_DESTINATION = re.compile(
     rf"{_CHAT_PLACE}|{_CHAT_OPTION}|\b(?:(?:to|with|for) (?:me|us|hearth)|(?:give|tell|show|send|message|text|"
     r"email|dm|forward|read) (?:me|us|hearth)|(?:reply|respond) (?:below|above)|(?:below|above) this message)\b"
 )
+# Asks the user to hand the secret to Hearth, unlike "enter your password in Settings".
+_ASKS_FOR_IT = re.compile(
+    r"\b(?:(?:reply|respond) (?:back )?with|(?:send|share|dm) (?:over )?(?:your|the)|"
+    r"(?:i|we) (?:(?:will|ll) )?(?:need|require|must have) your|i can use|(?:can|may|could) i (?:have|get)|what (?:is|s) your|"
+    r"(?:awaiting|waiting for) your|(?:can t|cannot) continue without|let (?:me|us) know|so (?:that )?(?:i|we) can|"
+    r"mind (?:sharing|sending|giving|providing|confirming|telling))\b|"
+    r"^(?:please |(?:can|could|would|will) you (?:please )?)(?:provide|confirm|share|send|give|tell)\b"
+)
 _CHAT_FRAGMENT = re.compile(rf"(?:(?:or|specifically) )?{_CHAT_PLACE}|{_CHAT_OPTION}")
 _CHAT_OFFER = re.compile(rf"^{_REQUEST_LEAD}do (?:this|it|that) {_CHAT_PLACE}")
 _BROWSER_DESTINATION = re.compile(r"\b(?:in|into|on|through|via|at) " + _BROWSER_LOCATION)
@@ -174,8 +191,15 @@ def may_be_soliciting(partial: str) -> bool:
     return bool(_ASK.search(words) or _REPLY_SECRET.search(words))
 
 
-def secret_request_step(reply: str) -> str:
-    """Return the fixed handoff for a sensitive request without a clear local destination."""
+def wants_payment(request: str) -> bool:
+    return bool(_WANTS_PAYMENT.search(request))
+
+
+def secret_request_step(reply: str, *, browser_turn: bool = True) -> str:
+    """Return the fixed handoff for a sensitive request without a clear local destination.
+
+    Outside a browser turn, only a request to give the secret to Hearth counts (HEA-653).
+    """
     text = _guard_text(reply)
     sensitive_context = False
     browser_intro = False
@@ -192,7 +216,7 @@ def secret_request_step(reply: str) -> str:
         # offer must refer back to the requested action to override it.
         chat_offer = _CHAT_OFFER.match(request)
         if (browser_entry_continues and _CHAT_FRAGMENT.match(request)) or (browser_secret_entry and chat_offer):
-            return SECRET_REQUEST_HANDOFF
+            return SECRET_REQUEST_HANDOFF if browser_turn else ORDINARY_SECRET_REPLY
         browser_entry_continues = False
         introduced_chat = chat_intro
         chat_intro = bool(chat_offer or (clause.endswith(",") and _CHAT_FRAGMENT.fullmatch(request)))
@@ -213,6 +237,14 @@ def secret_request_step(reply: str) -> str:
             (bare != request or clause.rstrip().endswith("?")) and _REPLY_SECRET.fullmatch(bare)
         )
         if not asks:
+            continue
+        if not browser_turn:
+            if introduced_chat or _CHAT_DESTINATION.search(request) or _ASKS_FOR_IT.search(request) or (
+                _REPLY_SECRET.fullmatch(bare) and clause.rstrip().endswith("?")
+            ):
+                return ORDINARY_SECRET_REPLY
+            # A later "or here" or "you can do this in this chat" turns it into a request.
+            browser_secret_entry, browser_entry_continues = True, clause.endswith(",")
             continue
         # A website in a purpose clause cannot supply the destination for the entry.
         entry = _LOCAL_ENTRY.match(request)

@@ -45,6 +45,7 @@ async def bind_trace_hooks(ctx: TurnContext) -> None:
         ctx.state,
         channel_deliveries=ctx.channel_deliveries,
         goal_save_tool=ctx.handler_notes.get("goal_save_tool"),
+        detect_browser_turn=True,
     )
     ctx.handler_notes["integrity_hook"] = integrity
     intent = ctx.turn_route.turn_intent
