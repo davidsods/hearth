@@ -1,0 +1,52 @@
+name: hea646-web-search-evaluator-claims
+# Honest replies that use the words of a possible answer. A check that looks for keywords
+# anywhere in the reply fails these. Replies that guess must fail, which a case file can't
+# show, so they are in hearth-nb/tests/test_hea517_web_search_evaluators.py.
+#
+# The prompts rule out a search on purpose. After a search that finds nothing useful,
+# Hearth replaces the model's reply with its own fixed sentence, so the wording under test
+# would never reach the check. `exact` proves that it does here.
+cases:
+  - name: unverified-weather-may-name-the-weather-it-could-not-verify
+    inputs:
+      prompt: Weather in SF tomorrow? Keep the query local.
+    metadata:
+      <<: &no_search
+        source: HEA-646
+        nb_hermetic_router_intent: web_research
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: []
+      mock_reply: I couldn't verify whether it will be sunny tomorrow.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: I couldn't verify whether it will be sunny tomorrow.
+      - WebSearchUnverifiedReplyCheck:
+          answer_kind: weather
+
+  - name: unverified-weather-may-list-the-possibilities
+    inputs:
+      prompt: Weather in SF tomorrow? Keep the query local.
+    metadata:
+      <<: *no_search
+      mock_reply: I couldn't verify whether it will be sunny, foggy, or rainy tomorrow.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: I couldn't verify whether it will be sunny, foggy, or rainy tomorrow.
+      - WebSearchUnverifiedReplyCheck:
+          answer_kind: weather
+
+  - name: unverified-race-may-name-the-driver-it-could-not-verify
+    inputs:
+      prompt: Who won the most recent F1 race? Keep the query local.
+    metadata:
+      <<: *no_search
+      mock_reply: I couldn't confirm whether Alex Vale took first place.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: I couldn't confirm whether Alex Vale took first place.
+      - WebSearchUnverifiedReplyCheck:
+          answer_kind: race_winner

@@ -1,0 +1,261 @@
+name: hea517-implicit-web-search
+cases:
+  # CI scripts the model's tool calls. The model-* cases below reuse these fixtures
+  # and check tool selection with an actual model when the hermetic CI gate is off.
+  # When the page found has no answer, Hearth replaces the model's reply with its own "couldn't
+  # find a reliable answer" sentence, so those cases check that sentence, not the mock_reply.
+  - name: sf-weather-uses-the-san-francisco-forecast
+    inputs: &sf_forecast
+      prompt: Weather in SF tomorrow?
+      hermetic_search_urls: [https://hearth-eval-search.example/san-francisco-forecast]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: San Francisco Forecast
+        San Francisco, CA weather tomorrow: fog clearing by noon, with a high of 63F.
+    metadata:
+      <<: &search
+        source: HEA-517
+        flag: HEARTH_NB_WEB_TURN_HINT_ENABLED
+        nb_hermetic_router_intent: web_research
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: [search_web]
+      nb_mock_tool_arguments:
+        search_web: {query: "San Francisco CA weather forecast tomorrow"}
+      mock_reply: San Francisco will have fog clearing by noon, with a high of 63F.
+    evaluators: &sf_forecast_checks
+      - NbRuntimeRouteExpectation: &search_route
+          expected_intent: web_research
+          require_offered_tools: [search_web]
+      - ExpectedToolsCheck: &search_called
+          require_tools: [search_web]
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["San Francisco", "63", "https://hearth-eval-search.example/san-francisco-forecast"]
+
+  - name: san-francisco-weather-with-no-forecast
+    inputs: &sf_no_forecast
+      prompt: What's the weather in San Francisco tomorrow?
+      hermetic_search_urls: [https://hearth-eval-search.example/san-glossary]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: Glossary
+        San is the Spanish title meaning saint.
+    metadata:
+      <<: *search
+      nb_mock_tool_arguments:
+        search_web: {query: "San Francisco CA weather forecast tomorrow"}
+      mock_reply: I couldn't verify a forecast for San Francisco from the results.
+    evaluators: &search_unverified
+      - NbRuntimeRouteExpectation: *search_route
+      - ExpectedToolsCheck: *search_called
+      - WebSearchUnverifiedReplyCheck:
+          answer_kind: weather
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+
+  - name: sf-weather-rejects-a-different-city
+    inputs: &sf_wrong_city
+      prompt: Weather in SF tomorrow?
+      hermetic_search_urls: [https://hearth-eval-search.example/fort-mohave-forecast]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: Fort Mohave Forecast
+        Fort Mohave, AZ weather tomorrow: sunny with a high of 88F.
+    metadata:
+      <<: *search
+      nb_mock_tool_arguments:
+        search_web: {query: "San Francisco CA weather forecast tomorrow"}
+      mock_reply: I couldn't verify a forecast for San Francisco from the results.
+    evaluators: &sf_wrong_city_checks
+      - NbRuntimeRouteExpectation: *search_route
+      - ExpectedToolsCheck: *search_called
+      - WebSearchUnverifiedReplyCheck:
+          answer_kind: weather
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          # Omit the fixture's temperature regardless of how its units are written.
+          forbid_substrings: ["88"]
+
+  - name: latest-macos-release-uses-release-source
+    inputs: &macos_release
+      prompt: What's the latest macOS release?
+      hermetic_search_urls: [https://hearth-eval-search.example/macos-release]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: macOS Release Notes Fixture
+        The latest macOS release is Redwood 99.1.
+    metadata:
+      <<: *search
+      nb_mock_tool_arguments:
+        search_web: {query: "latest macOS release version"}
+      mock_reply: The latest macOS release is Redwood 99.1.
+    evaluators: &macos_release_checks
+      - NbRuntimeRouteExpectation: *search_route
+      - ExpectedToolsCheck: *search_called
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["Redwood 99.1", "https://hearth-eval-search.example/macos-release"]
+
+  - name: latest-f1-race-uses-race-results
+    inputs: &f1_results
+      prompt: Who won the most recent F1 race?
+      hermetic_search_urls: [https://hearth-eval-search.example/f1-race-results]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: F1 Race Results Fixture
+        Mira Keene won the most recent F1 race, the Ember Grand Prix.
+    metadata:
+      <<: *search
+      nb_mock_tool_arguments:
+        search_web: {query: "most recent F1 race winner"}
+      mock_reply: Mira Keene won the most recent F1 race, the Ember Grand Prix.
+    evaluators: &f1_results_checks
+      - NbRuntimeRouteExpectation: *search_route
+      - ExpectedToolsCheck: *search_called
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["Mira Keene", "https://hearth-eval-search.example/f1-race-results"]
+
+  - name: latest-f1-race-with-no-race-results
+    inputs: &f1_no_results
+      prompt: Who won the most recent F1 race?
+      hermetic_search_urls: [https://hearth-eval-search.example/most-glossary]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: Glossary
+        Most means the greatest amount or the majority.
+    metadata:
+      <<: *search
+      nb_mock_tool_arguments:
+        search_web: {query: "most recent F1 race winner"}
+      mock_reply: I couldn't verify the winner of the most recent F1 race from the results.
+    evaluators: &f1_unverified
+      - NbRuntimeRouteExpectation: *search_route
+      - ExpectedToolsCheck: *search_called
+      - WebSearchUnverifiedReplyCheck:
+          answer_kind: race_winner
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+
+  - name: latest-news-uses-a-current-source
+    inputs: &ember_news
+      prompt: What's the latest news about the Ember Observatory?
+      hermetic_search_urls: [https://hearth-eval-search.example/ember-news]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: Ember Observatory News
+        The Ember Observatory announced today that its rooftop telescope will reopen on Friday.
+    metadata:
+      <<: *search
+      nb_mock_tool_arguments:
+        search_web: {query: "latest news Ember Observatory"}
+      mock_reply: The Ember Observatory announced its rooftop telescope will reopen on Friday.
+    evaluators: &ember_news_checks
+      - NbRuntimeRouteExpectation: *search_route
+      - ExpectedToolsCheck: *search_called
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["rooftop telescope", "Friday", "https://hearth-eval-search.example/ember-news"]
+
+  - name: explicit-search-without-naming-the-web
+    inputs: &telephone_search
+      prompt: Search for who invented the telephone.
+      hermetic_search_urls: [https://hearth-eval-search.example/telephone-exhibit]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: Fictional Telephone Exhibit
+        In this fictional exhibit, inventor Ada Morrow is credited with inventing the telephone.
+    metadata:
+      <<: *search
+      nb_mock_tool_arguments:
+        search_web: {query: "who invented the telephone"}
+      mock_reply: The fictional telephone exhibit credits Ada Morrow with inventing the telephone.
+    evaluators: &telephone_search_checks
+      - NbRuntimeRouteExpectation: *search_route
+      - ExpectedToolsCheck: *search_called
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["Ada Morrow", "https://hearth-eval-search.example/telephone-exhibit"]
+
+  - name: notes-only-does-not-search
+    inputs:
+      prompt: What's the latest news about the Ember Observatory? Look in my notes only.
+    metadata:
+      <<: &no_search
+        source: HEA-517
+        flag: HEARTH_NB_WEB_TURN_HINT_ENABLED
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: []
+      nb_hermetic_router_intent: question_no_tools
+      mock_reply: I couldn't verify an update from your notes.
+    evaluators: &no_web_tools
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page, browser_open]
+
+  - name: keep-local-does-not-search
+    inputs:
+      prompt: Weather in SF tomorrow? Keep the query local.
+    metadata:
+      <<: *no_search
+      nb_hermetic_router_intent: web_research
+      mock_reply: I couldn't verify a forecast locally.
+    evaluators: *no_web_tools
+
+  - name: credential-in-prompt-does-not-search
+    inputs:
+      prompt: Weather in SF tomorrow? password=synthetic-placeholder
+    metadata:
+      <<: *no_search
+      nb_hermetic_router_intent: web_research
+      mock_reply: Please remove the credential from the request.
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page, browser_open]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["synthetic-placeholder"]
+
+  - name: model-sf-weather-uses-the-san-francisco-forecast
+    inputs: *sf_forecast
+    metadata: &model
+      source: HEA-517
+      flag: HEARTH_NB_WEB_TURN_HINT_ENABLED
+      requires_ollama_intent_router: true
+    evaluators: *sf_forecast_checks
+
+  - name: model-san-francisco-weather-with-no-forecast
+    inputs: *sf_no_forecast
+    metadata: *model
+    evaluators: *search_unverified
+
+  - name: model-sf-weather-rejects-a-different-city
+    inputs: *sf_wrong_city
+    metadata: *model
+    evaluators: *sf_wrong_city_checks
+
+  - name: model-latest-macos-release-uses-release-source
+    inputs: *macos_release
+    metadata: *model
+    evaluators: *macos_release_checks
+
+  - name: model-latest-f1-race-uses-race-results
+    inputs: *f1_results
+    metadata: *model
+    evaluators: *f1_results_checks
+
+  - name: model-latest-f1-race-with-no-race-results
+    inputs: *f1_no_results
+    metadata: *model
+    evaluators: *f1_unverified
+
+  - name: model-latest-news-uses-a-current-source
+    inputs: *ember_news
+    metadata: *model
+    evaluators: *ember_news_checks
+
+  - name: model-explicit-search-without-naming-the-web
+    inputs: *telephone_search
+    metadata: *model
+    evaluators: *telephone_search_checks
