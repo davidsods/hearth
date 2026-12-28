@@ -79,6 +79,7 @@ def test_browser_routing_files_classify_as_safety():
         "hearth-nb/src/hearth_nb/browser/runtime.py",
         "hearth-nb/src/hearth_nb/browser/profile.py",
         "hearth-nb/src/hearth_nb/browser/sign_in.py",
+        "hearth-nb/src/hearth_nb/browser/handoff.py",
     ):
         assert gate.route([name], "normal") == "architecture", name
 

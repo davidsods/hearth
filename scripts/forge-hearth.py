@@ -153,6 +153,7 @@ def route(paths, safety):
 
 def review(args):
     args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
+    args.base = read(["git", "merge-base", "origin/main", args.head], args.checkout).decode().strip()
     changed, count = guard_diff(args)
     if args.round < 1 or args.round > POLICY["maximum_review_rounds"]:
         raise Hold("invalid or exhausted review round; Architecture must split the item")
@@ -236,6 +237,7 @@ def merge(args, changed, exact_head, branch=None):
 
 def verify(args):
     args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
+    args.base = read(["git", "merge-base", "origin/main", args.head], args.checkout).decode().strip()
     changed, _ = guard_diff(args)
     merged_paths = set(read(["git", "diff", "--no-renames", "--name-only", f"{args.merge_sha}^", args.merge_sha, "--"],
                             args.checkout).decode().splitlines())
@@ -260,7 +262,8 @@ def verify(args):
         read(["git", "merge-base", "--is-ancestor", ancestor, descendant], args.checkout)
     newer = read(["git", "log", "--format=", "--name-only", f"{args.verified_sha}..{tip}", "--"],
                  args.checkout).decode().splitlines()
-    if set(newer) & set(changed) or paths_match(newer, "shared_core"):
+    touched = set(changed) | {path for path in merged_paths if path != f".factory/fixes/{args.item}.json"}
+    if set(newer) & touched or paths_match(newer, "shared_core"):
         raise Hold("newer main commits touched this change or shared core; rerun verification")
     proof = json.loads(args.proof.read_text())
     expected = {"sha": args.verified_sha, "model": POLICY["verification_model"],

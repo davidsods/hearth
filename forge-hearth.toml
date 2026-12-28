@@ -22,7 +22,7 @@ shared_core = [
     "hearth-nb/src/hearth_nb/scheduled_tasks/guard.py",
 ]
 safety_paths = [
-    "**/send/**", "**/*send*.py", "**/*messag*.py", "**/*approval*.py", "**/*confirm*.py", "**/telegram*.py", "**/browser/actions.py", "**/browser/*approv*", "**/browser/route_policy.py", "**/browser/private_hosts.py", "**/browser/egress_log.py", "**/browser/scope.py", "**/browser/backend.py", "**/browser/prefetch.py", "**/browser/request_words.py", "**/browser/plain_open.py", "**/browser/form_post.py", "**/browser/runtime.py", "**/browser/profile.py", "**/browser/sign_in.py",
+    "**/send/**", "**/*send*.py", "**/*messag*.py", "**/*approval*.py", "**/*confirm*.py", "**/telegram*.py", "**/browser/actions.py", "**/browser/*approv*", "**/browser/route_policy.py", "**/browser/private_hosts.py", "**/browser/egress_log.py", "**/browser/scope.py", "**/browser/backend.py", "**/browser/prefetch.py", "**/browser/request_words.py", "**/browser/plain_open.py", "**/browser/form_post.py", "**/browser/runtime.py", "**/browser/profile.py", "**/browser/sign_in.py", "**/browser/handoff.py", "**/browser/**",
     "**/*write*.py", "**/*undo*.py", "**/*privacy*.py", "**/*egress*.py",
     "**/*sanitiz*.py", "**/*redact*.py", "**/*prompt*leak*.py",
 ]
