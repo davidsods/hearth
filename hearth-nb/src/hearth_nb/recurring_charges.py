@@ -71,12 +71,16 @@ def charge_exceptions(
     if not groups:
         return "No supplied due dates within statement coverage."
 
+    # Select IDs, then check every in-window posting for those IDs. A conflicting
+    # alias or currency must not disappear just because it fails the bill match.
+    window = [tx for tx in transactions if tx.status == "posted" and start <= tx.posted_on <= end]
+    relevant_ids = {
+        tx.transaction_id for tx in window
+        if (match := merchants.get(tx.merchant)) and (match.bill_id, tx.currency) in groups
+    }
     posted: dict[str, Transaction] = {}
-    for tx in sorted(transactions, key=lambda t: t.row):
-        if tx.status != "posted" or not start <= tx.posted_on <= end:
-            continue
-        match = merchants.get(tx.merchant)
-        if not match or (match.bill_id, tx.currency) not in groups:
+    for tx in sorted(window, key=lambda t: t.row):
+        if tx.transaction_id not in relevant_ids:
             continue
         _validate(tx)
         if not tx.transaction_id.strip() or not tx.merchant.strip() or tx.kind not in ("charge", "credit"):

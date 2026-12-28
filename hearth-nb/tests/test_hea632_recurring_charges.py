@@ -81,3 +81,13 @@ def test_two_unchanged_renewals_on_distinct_dates():
     first = replace(SAME, posted_on=START, row=4, transaction_id="first")
     assert report(first, SAME, bills=bills).startswith("No exceptions")
     assert "review allocation" in report(first, TX, bills=bills)
+
+
+@pytest.mark.parametrize("change", [{"merchant": "unmapped"}, {"currency": "USD"}])
+@pytest.mark.parametrize("row", [5, 12])
+def test_posted_id_conflict_before_matching(change, row):
+    conflicting = replace(TX, row=row, **change)
+    with pytest.raises(ValueError, match="Conflicting records for one transaction"):
+        report(TX, conflicting)
+    assert report(TX, replace(conflicting, status="pending")) == EXPECTED
+    assert report(TX, replace(conflicting, posted_on=date(2026, 4, 1))) == EXPECTED
