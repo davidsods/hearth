@@ -61,6 +61,7 @@ def chromium():
 @pytest.fixture
 def site(monkeypatch, chromium):
     hits: list[tuple[str, str]] = []
+    cookies: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
         def _serve(self):
@@ -69,6 +70,9 @@ def site(monkeypatch, chromium):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
+            if self.path == "/cookie":
+                self.send_header("Set-Cookie", "visit=fernway; Max-Age=9999")
+            cookies.append(self.headers.get("Cookie") or "")
             self.end_headers()
             self.wfile.write(body)
 
@@ -90,6 +94,7 @@ def site(monkeypatch, chromium):
 
         monkeypatch.setattr(browser_backend, "sys", MacOS())
     server.hits = hits
+    server.cookies = cookies
     server.base = f"http://127.0.0.1:{server.server_port}"
     yield server
     server.shutdown()
@@ -194,3 +199,27 @@ def test_note_needs_a_script_and_little_text():
     assert missing_content_note("<script></script>", "Hi", scripts_ran=False) == NO_SCRIPTS_NOTE
     assert missing_content_note("<script></script>", "word " * 40, scripts_ran=False) == ""
     assert missing_content_note("<script></script>", "Price is $42", scripts_ran=True) == ""
+
+
+def test_a_site_that_sets_a_cookie_does_not_hold_up_the_end_of_the_turn(site):
+    """HEA-640: with an on-disk profile, Chromium spent 10 seconds saving cookies that Hearth then deleted."""
+    async def run():
+        begin_browser_turn(f"Open {site.base}/cookie and {site.base}/now and tell me what they say")
+        try:
+            await BrowserOpenTool().execute(url=site.base + "/cookie")
+            await BrowserOpenTool().execute(url=site.base + "/now")
+            profile = browser_session()._profile_dir
+            on_disk = [path for path in profile.rglob("*") if path.is_file() and b"fernway" in path.read_bytes()]
+        finally:
+            started = time.monotonic()
+            await close_browser_turn_session()
+        return time.monotonic() - started, on_disk, profile.exists()
+
+    seconds, on_disk, left_behind = asyncio.run(run())
+    assert "visit=fernway" in site.cookies[-1]  # The cookie still works between pages of one turn.
+    assert seconds < 5
+    assert not on_disk and not left_behind
+
+    site.cookies.clear()
+    _chat(site, "/now", "Open PAGE and tell me what it says")
+    assert not any(site.cookies)  # The next turn starts clean.
