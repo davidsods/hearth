@@ -10,7 +10,7 @@ from hearth_nb.browser.actions import _action_barrier
 from hearth_nb.browser.backend import (
     BrowserPageState, FakeBrowserBackend, set_browser_backend_for_tests, visible_text_from_html,
 )
-from hearth_nb.browser.handoff import BOOKING, CAPTCHA, PASSWORD, PAYMENT, SIGN_IN
+from hearth_nb.browser.handoff import BOOKING, CAPTCHA, PASSWORD, PAYMENT, SIGN_IN, reading_barrier
 from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, browser_session, close_browser_turn_session
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool, BrowserReadTool
@@ -126,8 +126,9 @@ def test_words_in_the_address_are_not_a_request():
 
 
 def test_signed_in_pages_keep_the_full_stop():
-    html = CONTENT + WALLS["place-order"][0]
     scope = BrowserHostScope(user_turn_text=READ)
-    assert scope.reading_barrier(URL, html, visible_text_from_html(html))[0] == ""
+    assert scope.reading
     scope.signed_in_profile = True
-    assert scope.reading_barrier(URL, html, visible_text_from_html(html)) == (PAYMENT, "")
+    assert not scope.reading
+    html = CONTENT + WALLS["place-order"][0]
+    assert reading_barrier(URL, html, visible_text_from_html(html), reading=scope.reading) == (PAYMENT, "")

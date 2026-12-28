@@ -40,7 +40,7 @@ from hearth_nb.browser.evidence import (
     visible_char_count,
 )
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
-from hearth_nb.browser.handoff import PageControls, navigation_barrier
+from hearth_nb.browser.handoff import PageControls, navigation_barrier, reading_barrier
 from hearth_nb.browser.page_scripts import missing_content_note
 from hearth_nb.browser.runtime import (
     browser_host_scope,
@@ -227,7 +227,8 @@ async def _execute_page_tool(
         if scope.actions_enabled and url and scope.may_open_url(url)[0]:
             labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
             if step := navigation_barrier(
-                url, labels, signed_in_profile=scope.signed_in_profile or scope.is_site_link(url)
+                url, labels, signed_in_profile=scope.signed_in_profile or scope.is_site_link(url),
+                reading=scope.reading,
             ):
                 return ToolResult.error(scope.stop(url, step))
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
@@ -263,7 +264,7 @@ async def _execute_page_tool(
             return ToolResult(state)
         wall_note = ""
         if scope.actions_enabled:
-            step, wall_note = scope.reading_barrier(state.url, state.html, state.text)
+            step, wall_note = reading_barrier(state.url, state.html, state.text, reading=scope.reading)
             if step:
                 return ToolResult.error(scope.stop(state.url, step))
         queries: set[str] = set()
