@@ -58,7 +58,7 @@ def apply_calendar_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
         return wrote
     from hearth_nb.reminders.runtime import default_user_timezone
 
-    tz = ZoneInfo(default_user_timezone())
+    tz = ZoneInfo(meta.get("calendar_eval_zone") or default_user_timezone())
     events = [_parse_event(item, tz=tz) for item in raw_events if isinstance(item, dict)]
     raw_perm = str(meta.get("calendar_eval_permission") or "granted")
     permission = raw_perm if raw_perm in {"granted", "denied", "unavailable"} else "granted"  # type: ignore[assignment]
@@ -77,6 +77,33 @@ def apply_calendar_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
         _restore_availability_clock = clock.stop
     set_calendar_backend_for_tests(FakeCalendarBackend(events, permission=permission))
     return True
+
+
+async def calendar_owner_turn(meta, settings, prompt, gate, prior) -> str:
+    """Run a synthetic private chat against only the installed local calendar fixture."""
+    from dataclasses import replace
+    from datetime import date
+
+    from hearth_nb import calendar_read, calendar_travel, connection_scopes
+    from hearth_nb.app import chat
+    from hearth_nb.settings import get_settings
+
+    backend = calendar_read._TEST_BACKEND
+    if not meta.get("calendar_eval_events") or not isinstance(backend, FakeCalendarBackend):
+        raise ValueError("A synthetic calendar is required for owner turns")
+    day = date.fromisoformat(meta["calendar_eval_owner_day"])
+    local = get_settings().model_copy(update={"user_timezone": meta["calendar_eval_zone"]})
+    owner = 101
+    with (
+        patch("hearth_nb.settings.get_settings", return_value=local),
+        patch.object(calendar_travel, "_today", return_value=day),
+        patch.object(connection_scopes, "selection", lambda key: {"id": "synthetic"} if key == "calendar" else None),
+    ):
+        return await chat(
+            prompt, settings=replace(settings, telegram_allowed_chat_ids=(owner,)),
+            chat_id=str(owner), user_id=str(owner), trace_channel="telegram",
+            approval_gate=gate, prior_messages=prior, prefetch_eligible=True,
+        )
 
 
 def _apply_calendar_write_fixture(meta: Mapping[str, Any]) -> bool:

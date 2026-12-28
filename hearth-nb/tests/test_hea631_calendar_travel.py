@@ -20,7 +20,7 @@ CASE = yaml.safe_load((Path(__file__).resolve().parents[2] / "evals/features/hea
                       .read_text())["cases"][0]
 ASK = CASE["inputs"]["prompt"]
 PLAIN = "Can I make it today from 10:00 to 10:20 with 25 min travel and 10 min buffer?"
-EXPECTED = CASE["metadata"]["mock_reply"]
+EXPECTED = CASE["evaluators"][0]["HearthBehaviorCheck"]["exact_text"]
 ZONE = ZoneInfo("America/Toronto")
 END = datetime(2026, 3, 13, 10, tzinfo=ZONE)
 FIRST = CalendarEvent("Sensitive", END - timedelta(hours=12), END, location="Private")

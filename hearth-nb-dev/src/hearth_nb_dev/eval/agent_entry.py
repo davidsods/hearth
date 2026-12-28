@@ -416,6 +416,10 @@ async def run_nb_full_agent_turn(
                     return result.reply
 
                 turn_call = scheduled_browser_reply()
+            elif inbound_document is None and meta.get("calendar_eval_owner_day"):
+                from hearth_nb_dev.eval.calendar_fixture import calendar_owner_turn
+
+                turn_call = calendar_owner_turn(meta, nb_settings, prompt, gate, prior)
             elif inbound_document is None:
                 source_message_id = f"eval:{chat_id}:{uuid.uuid4()}"
                 turn_call = chat(
