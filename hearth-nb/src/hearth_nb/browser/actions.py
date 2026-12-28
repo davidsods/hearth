@@ -288,6 +288,8 @@ class _BrowserActionTool(Tool):
             except Exception:  # Browser failures can contain private field and page content.
                 result = scope.form_problem(target, UNVERIFIED, uncertain=True)
             return ToolResult.error(result) if scope.handoff or result.startswith("TOOL_ERROR:") else ToolResult(result)
+        if scope and scope.named_clicks and self.kind == "click" and (refusal := scope.named_box_refusal(url, target)):
+            return ToolResult.error(f"TOOL_ERROR: {refusal}")
         if scope and scope.actions_enabled and scope.edit_target_named(self.kind):
             key = scope.local_edit_key(url, self.kind, target, args.get("value"))
             if key is None:

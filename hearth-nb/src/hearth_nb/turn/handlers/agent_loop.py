@@ -52,6 +52,7 @@ class HearthAgentRunner(AgentRunner):
     def __init__(self, entry_hint: str | None = None) -> None:
         super().__init__()
         self._entry_hint = entry_hint
+        self._opened_named_page = False
 
     async def run(self, spec: AgentRunSpec) -> AgentRunResult:
         scope = browser_host_scope()
@@ -77,6 +78,11 @@ class HearthAgentRunner(AgentRunner):
             name = "browser_read" if "browser_read" in spec.tools.tool_names else "browser_open"
             args = {"url": browser_display_url(scope.last_page)} if name == "browser_open" else {}
             return LLMResponse(None, [ToolCallRequest(uuid4().hex, name, args)], finish_reason="tool_calls")
+        if scope is not None and scope.named_clicks and not self._opened_named_page and "browser_open" in spec.tools.tool_names:
+            # HEA-658: the user gave the address and what to click there, so opening it isn't the model's choice.
+            self._opened_named_page, self._entry_hint = True, None
+            call = ToolCallRequest(uuid4().hex, "browser_open", {"url": scope.named_clicks[0].page})
+            return LLMResponse(None, [call], finish_reason="tool_calls")
         entry_hint, self._entry_hint = self._entry_hint, None
         if entry_hint:
             # The first reply may be retried before delivery, so defer streaming its text.

@@ -38,6 +38,7 @@ LINK_OTHER_SITE = "It leads to a different site, and I only open other sites whe
 LINK_STAY_ON_PAGE = "You asked me to stay on the page you named." + _ASK
 LINK_NOT_REQUESTED = "You didn't ask me to open links from the page you named." + _ASK
 LINK_CLICK_UNSURE = "I can't tell if it's the link you asked me to click." + _ASK
+LINK_CLICK_MANY = "More than one thing on the page matches the name you gave, so I didn't click any. Which one do you mean?"
 LINK_NOT_SHOWN = "I didn't see a link to it on the page I had open." + _ASK
 LINK_NOT_NAMED = "It isn't an address you gave me." + _ASK
 LINK_INSECURE = "The link isn't secure (http), so I didn't follow it." + _ASK
