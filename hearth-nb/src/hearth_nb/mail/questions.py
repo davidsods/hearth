@@ -1,4 +1,5 @@
 """HEA-611: answer "check my email", "did the bank email me?" and "find the email about the boiler" by looking in the mailbox.
+HEA-625 adds "what did Dana send?", "read the email from Dana" and "summarize my inbox", which the model sometimes answered with invented emails.
 
 Read-only, and answered in code: the senders, subjects and dates in a reply are the ones that were found. The model's own mail tools stay as they are for other requests.
 """
@@ -8,8 +9,8 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -33,6 +34,8 @@ _INBOX_LIMIT = 50
 _SEARCH_LIMIT = 100
 _GMAIL_LIMIT = 20
 _SHOWN = 6
+_TEXT_LIMIT = 1500
+_UNDATED = datetime(1970, 1, 1, tzinfo=timezone.utc)  # a message without a readable date is still shown
 
 # --- What was asked -----------------------------------------------------------------------------------------------------------------------------
 
@@ -53,8 +56,12 @@ _ASKS = tuple((kind, re.compile(pattern + _SPAN, re.IGNORECASE)) for kind, patte
     ("from", rf"when did {_WHO} last e-?mail me"),
     ("from", rf"(?:did|has|have) {_WHO} (?:ever |already |just )?(?:(?P<reply>repl(?:y|ied)|respond(?:ed)?) to|(?P<answer>answer(?:ed)?)) my (?:last )?e-?mails?{_ABOUT}"),
     ("find", rf"(?:find|look for|search for|look up|show me|where(?:'s| is| are)|pull up) (?:me )?(?:the |that |an |any |my |all )?(?:last |latest )?e-?mails?(?: from {_WHO})?{_ABOUT}"),
+    ("read", rf"what (?:did|has|have) {_WHO} (?:just |last )?(?:(?:send|sent)(?: me)?|e-?mail(?:ed)? me|(?:write|written)(?: to)? me){_ABOUT}"),
+    ("read", rf"(?:read|open|summari[sz]e)(?: me)? (?:the |that |my |an? )?(?:new |last |latest |newest |most recent )?e-?mail from {_WHO}{_ABOUT}"),
+    ("read latest", r"(?:read|open|summari[sz]e)(?: me)? (?:my |the )(?:last|latest|newest|most recent) e-?mail"),
+    ("latest", r"(?:summari[sz]e|(?:give me )?a summary of|what(?:'s| is)(?: new)? in|show me|read|open|go through) (?:(?:my |the )?(?:e-?mail |mail )?inbox|my (?:recent |latest |new )?(?:e-?mails?|mail))"),
 ))
-_OPENING = re.compile(r"^(?:(?:hey|hi|ok|okay|so|and|please)[, ]+|(?:can|could|would|will) you (?:please )?(?=check|find|look|search|show|pull))+", re.IGNORECASE)
+_OPENING = re.compile(r"^(?:(?:hey|hi|ok|okay|so|and|please)[, ]+|(?:can|could|would|will) you (?:please )?(?=check|find|look|search|show|pull|read|open|summari|give|go))+", re.IGNORECASE)
 _VAGUE = frozenset({"anyone", "anybody", "someone", "somebody"})
 
 
@@ -66,6 +73,7 @@ class Ask:
     span: str = ""
     days: int = 0
     reply: bool = False  # whether they answered, not only wrote
+    read: bool = False  # the text of the newest one is wanted too
 
 
 def _plain(text: str) -> str:
@@ -90,15 +98,19 @@ def parse(text: str) -> Ask | None:
         ask = Ask(kind, span=span, days=int(parts["n"] or 0))
         if kind in {"unread", "latest"}:
             return ask
+        if kind == "read latest":
+            return replace(ask, kind="latest", read=True)
         who, topic = _bare(parts.get("who") or ""), _bare(re.sub(r" or (?:something|anything|whatever)\b.*$", "", parts.get("topic") or parts.get("thing") or "", flags=re.IGNORECASE))
         if " and " in f" {(parts.get('thing') or '').lower()} ":  # "email me the photos and book the hotel"
             return None
+        if re.search(r",| and (?:what|how|when|where|who|why|should|can|could|tell|let|give|help|then|draft|write|reply|add|book|remind|send|forward)\b", topic, re.IGNORECASE):
+            return None  # "about dinner, and what should I reply?"
         first = who.split()[0].lower() if who else ""
         if who and (first in _NOT_A_NAME | _VAGUE or first == "you" or len(who.split()) > 5 or " and " in f" {who.lower()} " or not _words(who)):
             return None
         if topic and not _words(topic) or not who and not topic:
             return None
-        return Ask("search", who, topic, span, ask.days, bool(parts.get("back") or parts.get("reply") or parts.get("answer")))
+        return Ask("search", who, topic, span, ask.days, bool(parts.get("back") or parts.get("reply") or parts.get("answer")), kind == "read")
     return None
 
 
@@ -125,6 +137,8 @@ class Row:
     when: datetime
     unread: bool
     source: str
+    message_id: str = ""
+    text: str = ""
 
 
 def _words(phrase: str) -> list[str]:
@@ -161,7 +175,7 @@ def _mail(ask: Ask, tz: ZoneInfo, missed: list[str]) -> list[Row]:
         return []
     if len(result.messages) >= limit:
         missed.append(f"Mail beyond the first {limit} messages")
-    return [Row(one.sender, one.subject, when, one.read is False, "Mail") for one in result.messages if (when := _when(one.date, tz))]
+    return [Row(one.sender, one.subject, when, one.read is False, "Mail", one.message_id) for one in result.messages for when in [_when(one.date, tz) or _UNDATED]]
 
 
 def _gmail(ask: Ask, tz: ZoneInfo, missed: list[str]) -> list[Row]:
@@ -177,7 +191,7 @@ def _gmail(ask: Ask, tz: ZoneInfo, missed: list[str]) -> list[Row]:
         return []
     if len(result) >= _GMAIL_LIMIT:
         missed.append(f"Gmail beyond the newest {_GMAIL_LIMIT} messages")
-    return [Row(one.sender, one.subject, when, one.unread, "Gmail") for one in result if (when := _when(one.date, tz))]
+    return [Row(one.sender, one.subject, when, one.unread, "Gmail", one.message_id, one.body) for one in result for when in [_when(one.date, tz) or _UNDATED]]
 
 
 def look(ask: Ask, tz: ZoneInfo, now: datetime) -> tuple[list[Row], list[str], list[str]]:
@@ -204,7 +218,7 @@ def look(ask: Ask, tz: ZoneInfo, now: datetime) -> tuple[list[Row], list[str], l
     found, seen = [], set()
     for one in sorted(rows, key=lambda one: one.when, reverse=True):
         copy = (parseaddr(one.sender)[1].casefold(), one.subject, one.when.replace(second=0, microsecond=0))
-        if copy in seen or since and one.when < since or until and one.when >= until:
+        if copy in seen or one.when != _UNDATED and (since and one.when < since or until and one.when >= until):
             continue
         if ask.kind == "search" and not (_has(ask.who, one.sender) if ask.who else _has(ask.topic, one.subject)):
             continue
@@ -213,30 +227,57 @@ def look(ask: Ask, tz: ZoneInfo, now: datetime) -> tuple[list[Row], list[str], l
     return found, checked, missed
 
 
+def _wanted(ask: Ask, found: list[Row]) -> list[Row]:
+    return [one for one in found if _has(ask.topic, one.subject)] if ask.who and ask.topic else found
+
+
+def text_of(ask: Ask, found: list[Row]) -> str:
+    """The text of the newest match, or "" when it wasn't asked for or can't be read."""
+    if not ask.read or not (wanted := _wanted(ask, found)):
+        return ""
+    text = wanted[0].text
+    if wanted[0].source == "Mail":
+        try:
+            result = runtime.read_mail_message(message_id=wanted[0].message_id)
+        except Exception as exc:  # the subject line can still be shown
+            logger.warning("mail_questions source=Mail text error=%s", type(exc).__name__)
+            return ""
+        text = result.messages[0].body if result.permission == "granted" and result.messages else ""
+    kept, size = [], 0
+    for line in filter(None, (_clean(part, 600) for part in text.splitlines())):
+        if size + len(line) > _TEXT_LIMIT:
+            kept.append("… (the rest is in the email)")
+            break
+        kept.append(line)
+        size += len(line)
+    return "\n".join(kept)
+
+
 # --- The answer ---------------------------------------------------------------------------------------------------------------------------------
 
 
 def _line(row: Row, now: datetime, *, mark: bool = False) -> str:
     name, address = parseaddr(row.sender)
     sender = _clean(name, 60) or _clean(address, 60) or "unknown sender"
-    return f"• {_day(row.when, now)}, {sender}: “{_clean(row.subject, 120) or 'no subject'}” ({row.source}{', unread' if mark and row.unread else ''})"
+    return f"• {_day(row.when, now) if row.when != _UNDATED else 'No date'}, {sender}: “{_clean(row.subject, 120) or 'no subject'}” ({row.source}{', unread' if mark and row.unread else ''})"
 
 
 def _count(n: int, kind: str = "") -> str:
     return f"{n} {kind}email{'s' if n != 1 else ''}"
 
 
-def render(ask: Ask, found: list[Row], checked: list[str], missed: list[str], now: datetime) -> str:
+def render(ask: Ask, found: list[Row], checked: list[str], missed: list[str], now: datetime, text: str = "") -> str:
     notes = f"Not checked: {', '.join(missed)}." if missed else ""
     if not checked:
-        return f"I couldn't read your mail, so I can't say. {notes}".strip()
+        fix = runtime._mail_denied_copy() if any("permission missing" in note for note in missed) else ""
+        return " ".join(filter(None, (f"I couldn't read your mail, so I can't say. {notes}".strip(), fix)))
     where = _join(checked)
     span = f" {ask.span if ask.span in {'today', 'yesterday', 'this morning', 'this afternoon', 'tonight'} else 'from ' + ask.span}" if any(_window(ask, now)) else ""
     if ask.kind == "search":
         what = " ".join(filter(None, (f"from “{_clean(ask.who, 60)}”" if ask.who else "", f"with “{_clean(ask.topic, 80)}” in the subject" if ask.topic else "")))
         theirs = found
         if ask.who and ask.topic:
-            found = [one for one in theirs if _has(ask.topic, one.subject)]
+            found = _wanted(ask, theirs)
         if theirs and not found:
             return "\n".join([f"I found no email {what}{span}. The newest from them:", *(_line(one, now) for one in theirs[:3]), "",
                               " ".join(filter(None, (f"I checked {where}, and only the subject lines, not the text or attachments.", notes)))])
@@ -257,6 +298,9 @@ def render(ask: Ask, found: list[Row], checked: list[str], missed: list[str], no
         lines = [lead, *(_line(one, now, mark=True) for one in found[:_SHOWN])]
     if len(found) > _SHOWN:
         lines.append(f"And {len(found) - _SHOWN} more.")
+    if ask.read:
+        which = "The newest one" if len(found) > 1 else "It"
+        lines += ["", f"{which} says:", *(f"> {line}" for line in text.splitlines())] if text else ["", f"I couldn't read the text of {'the newest one' if len(found) > 1 else 'it'}, only the line above."]
     return "\n".join([*lines, "", " ".join(filter(None, (f"I checked {where}.", notes)))])
 
 
@@ -284,4 +328,9 @@ async def handle_turn(ctx: TurnContext) -> str | None:
     tz = ZoneInfo(default_user_timezone())
     now = datetime.now(tz)
     found, checked, missed = await to_thread_with_context(look, ask, tz, now)
-    return render(ask, found, checked, missed, now)
+    text = await to_thread_with_context(text_of, ask, found)
+    if (hook := getattr(ctx, "tracing_hook", None)) is not None:
+        mailbox = ("mail_search" if ask.kind == "search" else "mail_list_recent",) if nb_mail_read_enabled() else ()
+        for name in (TOOL_NAME, *mailbox, *(("mail_read",) if text else ())):
+            hook.record_deterministic_tool(name, status="ok")
+    return render(ask, found, checked, missed, now, text)

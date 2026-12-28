@@ -1,9 +1,12 @@
-"""Ask everyday mail questions through chat (HEA-611). The mailbox is a stand-in that counts every look, and any change to it fails the case."""
+"""Ask everyday mail questions through chat (HEA-611). The mailbox is a stand-in that counts every look, and any change to it fails the case.
+
+HEA-625 adds ``draft``: what the model answers without calling its reader, every time it is asked in that turn."""
 
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 
 @contextmanager
@@ -13,6 +16,10 @@ def use_mail_questions_eval_fixture(metadata):
         yield None
         return
 
+    from nanobot.agent.runner import AgentRunner
+    from nanobot.providers.base import LLMResponse
+
+    from hearth_nb import calendar_read
     from hearth_nb.app import chat
     from hearth_nb.mail import runtime
     from hearth_nb.settings import reload_settings
@@ -28,32 +35,57 @@ def use_mail_questions_eval_fixture(metadata):
             self.looks += 1
             return super().search(**kwargs)
 
+    class Calendar(calendar_read.FakeCalendarBackend):
+        looks = 0
+
+        def list_events(self, **kwargs):
+            self.looks += 1
+            return super().list_events(**kwargs)
+
+    def event(row):
+        start = (datetime.now(ZoneInfo("America/New_York")) + timedelta(days=1)).replace(hour=row["hour"], minute=0, second=0, microsecond=0)
+        return calendar_read.CalendarEvent(row["title"], start, start + timedelta(hours=1))
+
+    def model(turn):
+        """The scripted model, or the real one."""
+        if "draft" not in turn:
+            return nullcontext()
+
+        async def answer(*_args, **_kwargs):
+            return LLMResponse(turn["draft"], finish_reason="stop")
+
+        return patch.object(AgentRunner, "_invoke_model", answer)
+
     def message(i, row):
         when = datetime.now(timezone.utc) - timedelta(days=row["day"], minutes=i + 1)
         return runtime.MailMessageRow(str(i), row["from"], row["subject"], when.isoformat(), read=not row.get("unread", False), body=row.get("body", ""))
 
     async def replay(settings, gate, chat_id):
-        """Turns: ``say``, ``looks`` (how often the mailbox was read), ``reply`` phrases to find, ``never`` phrases, and ``off`` to turn Mail reading off."""
+        """Turns: ``say``, ``looks`` (how often the mailbox was read), ``reply`` phrases to find, ``never`` phrases, ``off`` to turn Mail reading off, and ``denied``."""
         mailbox = Mailbox(tuple(message(i, row) for i, row in enumerate(script["mail"])))
         before = mailbox.messages
+        calendar = Calendar([event(row) for row in script.get("events", ())])
         runtime.set_mail_backend_for_tests(mailbox)
+        calendar_read.set_calendar_backend_for_tests(calendar)
         try:
             for turn in script["turns"]:
-                on = {"HEARTH_NB_MAIL_READ_ENABLED": "0" if turn.get("off") else "1", "HEARTH_NB_GOOGLE_CONNECT_ENABLED": "0", "HEARTH_USER_TIMEZONE": "America/New_York"}
-                with patch.dict(os.environ, on):
+                on = {"HEARTH_NB_MAIL_READ_ENABLED": "0" if turn.get("off") else "1", "HEARTH_NB_CALENDAR_READ_ENABLED": "1" if script.get("events") else "0", "HEARTH_NB_GOOGLE_CONNECT_ENABLED": "0", "HEARTH_USER_TIMEZONE": "America/New_York"}
+                with patch.dict(os.environ, on), model(turn):
                     reload_settings()
-                    mailbox.looks = 0
+                    mailbox.looks = calendar.looks = 0
+                    mailbox.permission = calendar.permission = "denied" if turn.get("denied") else "granted"
                     reply = await chat(turn["say"], settings=settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id)
                 low = reply.casefold()
                 assert not (gone := [one for one in turn.get("reply", ()) if one.casefold() not in low]), (turn["say"], gone, reply)
                 # A question about received mail must never get these. General advice, such as how to email a photo, is the model's own.
                 never = [*turn.get("never", ()), *(("nothing was sent", "mcp") if turn["looks"] or turn.get("off") else ())]
                 assert not (extra := [one for one in never if one.casefold() in low]), (turn["say"], extra, reply)
-                assert mailbox.looks == turn["looks"], (turn["say"], mailbox.looks, reply)
+                assert mailbox.looks + calendar.looks == turn["looks"], (turn["say"], mailbox.looks, calendar.looks, reply)
                 assert mailbox.messages == before and not mailbox.drafts, "A question must not change the mailbox"
                 assert gate.get_pending(chat_id) is None
         finally:
             runtime.reset_mail_backend_for_tests()
+            calendar_read.reset_calendar_backend_for_tests()
 
     try:
         yield replay

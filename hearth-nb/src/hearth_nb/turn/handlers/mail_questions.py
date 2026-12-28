@@ -17,7 +17,5 @@ class MailQuestionsHandler:
         reply = await questions.handle_turn(ctx)
         if reply is None:
             return None
-        if ctx.tracing_hook is not None:
-            ctx.tracing_hook.record_deterministic_tool(questions.TOOL_NAME, status="ok")
         # Kept out of the chat history: later answers copy "I checked" from replies like this one without checking anything.
         return HandlerResult(reply=reply, reset_pref_memory=True, reset_fetch=True, reset_briefing=True, remember_history=False)

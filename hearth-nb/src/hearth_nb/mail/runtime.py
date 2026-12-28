@@ -152,6 +152,13 @@ def user_message_requests_mail_read(text: str) -> bool:
     return bool(_READ_MAIL.search(stripped))
 
 
+def sender_asked_about(text: str) -> str:
+    """"Dana" in "any emails from Dana about dinner?" and "what did Dana send?", else ""."""
+    match = _EMAIL_FROM.search(text) or _WHAT_DID_SEND.search(text)
+    name = re.split(r"\s+(?:about|regarding|and|or|with|that|which|in|on|this|last|today|yesterday|lately|recently)\b", match.group(1), maxsplit=1, flags=re.IGNORECASE)[0] if match else ""
+    return re.sub(r"^(?:the|my)\s+", "", name.strip(" .'-"), flags=re.IGNORECASE)
+
+
 def mail_tool_allowlist(user_text: str) -> frozenset[str]:
     """Narrow tools per mail phrasing (HEA-66 constrained schema)."""
     text = (user_text or "").strip()

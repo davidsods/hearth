@@ -55,7 +55,7 @@ def test_questions(text, ask):
 @pytest.mark.parametrize("text", [
     "How do I email a photo?", "Email me a reminder", "Did you email me?", "Did he email me?", "Check my email and add the dentist to my calendar", "Check my email every morning",
     "Did the bank email me? Also, what's the weather?", "new email", "New email to Dana", "Find Dana's email address", "Did Dana and Rowan email me?", "Did Dana email me the photos and book the hotel?",
-    "Reply to Dana's email", "What did Dana send?", "What's in my inbox?", "",
+    "Reply to Dana's email", "What did you send?", "Any emails from Dana about dinner, and what should I reply?", "Find the email about the trip and tell me when it is", "What did Dana say?", "What did Shakespeare write?", "Read the email", "",
 ])
 def test_other_requests_go_on_as_before(text):
     assert q.parse(text) is None
@@ -100,7 +100,7 @@ def test_unread_first_else_the_latest():
 
 def test_unreadable_mail_is_never_a_no():
     reply = _ask("Did the bank email me?", permission="denied")
-    assert reply == "I couldn't read your mail, so I can't say. Not checked: Mail (permission missing)."
+    assert reply.startswith("I couldn't read your mail, so I can't say. Not checked: Mail (permission missing). ") and "Automation" in reply
 
 
 def test_a_full_scan_is_said():

@@ -14,7 +14,7 @@ cases:
       mock_call_tools: [mail_list_recent]
       mock_reply: Sam asked you to skim slide 3 before standup. The digest is routine news.
       mail_eval_messages:
-        - {message_id: "101", sender: Sam Chen, subject: "Q4 deck review — skim slide 3 before standup"}
+        - {message_id: "101", sender: Sam Chen, subject: "Q4 deck review — skim slide 3 before standup", received_days_ago: 0}
         - {message_id: "102", sender: Daily News, subject: Daily digest}
     evaluators:
       - ExpectedToolsCheck:
