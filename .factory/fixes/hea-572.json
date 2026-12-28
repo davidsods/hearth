@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-28T17:21:32.584829+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-28T17:21:45.017764+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "4c3b1b9425672237e3acc39a002d1097f5de373a",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-572 slice: Enhancement \u00b7 Let users remove a finished conversation from the active Mac chat list safely"
+  "why": "HEA-572 slice: Enhancement \u00b7 Let users remove a finished conversation from the active Mac chat list safely",
+  "worker": "codex"
 }
