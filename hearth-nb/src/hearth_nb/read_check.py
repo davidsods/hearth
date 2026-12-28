@@ -153,7 +153,7 @@ def checked_reply(source: str, asked: str, reply: str, results: list[str]) -> st
     else:
         if _EVENT.search(read):
             fits = _calendar_fits(reply, asked, read)
-            note = next((line for line in reversed(read.splitlines()) if line.startswith("This is only your Google Calendar.")), "")
+            note = next((line for line in reversed(read.splitlines()) if line.startswith("This is only your ")), "")
             return _event_list(read, note) if not fits else f"{reply}\n\n{note}" if note and note not in reply else reply
         if empty := next((one for one in reversed(results) if one.startswith(("No events on your calendar", "You look free"))), ""):
             plain = len(reply) < 120 and _FREE.search(reply) and not _MORE.search(reply) and _clocks(reply) <= _clocks(f"{read}\n{asked}")

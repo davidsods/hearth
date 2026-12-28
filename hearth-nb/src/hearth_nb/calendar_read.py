@@ -67,6 +67,8 @@ _MSG_GOOGLE_ONLY = (
     "This is only your Google Calendar. To include your Mac calendar, open System Settings → "
     "Privacy & Security → Calendars and allow Hearth."
 )
+_MAC_FAILED = "I couldn't read your Mac calendar just now."
+_GOOGLE_FAILED = "I couldn't read your Google Calendar just now."
 CALENDAR_DAY_UNRESOLVED_MSG = "which day do you mean?"
 _MONTHS = {
     "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
@@ -159,7 +161,7 @@ def _sanitize_calendar_fields(event: CalendarEvent) -> CalendarEvent:
 class CalendarListResult:
     events: tuple[CalendarEvent, ...]
     permission: PermissionState
-    detail: str | None = None
+    detail: str | None = None  # with "granted": which connected calendar is missing from the events
 
 
 def nb_calendar_read_enabled() -> bool:
@@ -566,7 +568,7 @@ class EventKitCalendarBackend:
             return CalendarListResult(tuple(sorted(out, key=lambda e: e.start_local)), "granted")
         except Exception:
             logger.exception("EventKit read failed")
-            return CalendarListResult((), "unavailable", "I couldn't read Calendar just now.")
+            return CalendarListResult((), "unavailable", _MAC_FAILED)
 
 _TEST_BACKEND: CalendarReadBackend | None = None
 
@@ -587,35 +589,47 @@ def list_events_for_query(
     result = backend.list_events(start=query.start_local, end=query.end_local)
     if connection_scopes.enabled() or not include_google or (require_complete and result.permission != "granted"):
         return result
+    connected = True  # until known, a failure is reported rather than hidden
     try:
         from hearth_nb.google.api import list_google_calendar_events
         from hearth_nb.google.flags import nb_google_connect_enabled
+        from hearth_nb.google.oauth_flow import is_google_connected
 
-        if nb_google_connect_enabled():
-            kwargs = {"start": query.start_local, "end": query.end_local}
-            if require_complete:
-                from hearth_nb.google.oauth_flow import is_google_connected
+        if not nb_google_connect_enabled():
+            return result
+        # Asked first: a failed refresh can sign the user out.
+        connected = is_google_connected()
+        if require_complete and not connected:
+            return result
+        kwargs = {"busy_only": True} if require_complete else {}
+        extra = list_google_calendar_events(start=query.start_local, end=query.end_local, **kwargs)
+    except Exception as exc:  # noqa: BLE001 — the other calendar can still be shown
+        logger.warning("google calendar not read: %s", type(exc).__name__)
+        extra = _GOOGLE_FAILED
+    if isinstance(extra, str):
+        return _without_google(result, extra, require_complete) if connected else result
+    if not extra:
+        return result
+    merged = tuple(sorted(result.events + extra, key=lambda e: e.start_local))
+    if result.permission == "granted":
+        return CalendarListResult(merged, "granted", result.detail)
+    detail = None  # a machine with no Mac calendar isn't missing one
+    if result.permission == "denied":
+        detail = _MSG_GOOGLE_ONLY
+    elif result.detail == _MAC_FAILED:
+        detail = f"This is only your Google Calendar. {_MAC_FAILED}"
+    return CalendarListResult(merged, "granted", detail)
 
-                if not is_google_connected():
-                    return result
-                extra = list_google_calendar_events(**kwargs, busy_only=True)
-            else:
-                extra = list_google_calendar_events(**kwargs)
-            if isinstance(extra, tuple) and extra:
-                merged = tuple(sorted(result.events + extra, key=lambda e: e.start_local))
-                perm = result.permission
-                detail = result.detail
-                if merged and perm != "granted":
-                    detail = _MSG_GOOGLE_ONLY if perm == "denied" else None
-                    perm = "granted"
-                return CalendarListResult(merged, perm, detail)
-            if isinstance(extra, str) and (require_complete or not result.events):
-                return CalendarListResult((), "unavailable", extra)
-    except Exception:
-        if require_complete:
-            return CalendarListResult((), "unavailable", "I couldn't check Google Calendar just now.")
-        logger.debug("google calendar merge skipped", exc_info=True)
-    return result
+
+def _without_google(result: CalendarListResult, why: str, require_complete: bool) -> CalendarListResult:
+    """The Mac calendar's events, saying Google's are missing. With no events, or when half isn't enough, only why."""
+    if result.permission != "granted":
+        return CalendarListResult((), result.permission, " ".join(filter(None, (result.detail, why))))
+    if require_complete:
+        return CalendarListResult((), "unavailable", why)
+    if not result.events:
+        return CalendarListResult((), "unavailable", f"{why} Your Mac calendar has nothing then, but I can't say that you're free.")
+    return CalendarListResult(result.events, "granted", f"This is only your Mac calendar. {why}")
 
 
 def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> str:
