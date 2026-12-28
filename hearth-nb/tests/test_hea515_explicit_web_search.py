@@ -11,6 +11,7 @@ from hearth_nb.intent_router import TurnIntent, build_turn_route
 from hearth_nb.secret_redaction import register_exact_secret
 from hearth_nb.send_turn import media_caption_turn
 from hearth_nb.tools import web
+from hearth_nb.web_turn_hint import web_turn_hint
 
 
 PROMPT = "What is the Ember Observatory access color? Look it up on the web."
@@ -137,8 +138,21 @@ def test_no_fallback_on_implicit_vetoed_or_quoted_requests(chat_setup, prompt):
     route = build_turn_route("Search the web for a synthetic topic.", TurnIntent.WEB_RESEARCH)
     assert run(prompt, turn_route=route) == DRAFT
     search.assert_not_called()
-    provider.assert_awaited_once()
+    # HEA-517: with the search hint, the model is asked once more. A vetoed request gets no hint.
+    assert provider.await_count == (2 if web_turn_hint(route, prompt) else 1)
     assert deliveries == [DRAFT]
+
+
+@pytest.mark.parametrize("prompt", [
+    "Look up the capital of France on the web but keep the query local.",
+    "Search the web for Ember Observatory, but ask me first.",
+    "Don't search the web, look in my notes only.",
+])
+def test_vetoed_request_reaches_the_model_only_once(chat_setup, prompt):
+    run, provider, search, _ = chat_setup
+    run(prompt, turn_route=build_turn_route("Search the web for a synthetic topic.", TurnIntent.WEB_RESEARCH))
+    provider.assert_awaited_once()
+    search.assert_not_called()
 
 
 @pytest.mark.parametrize(("prompt", "exact_secret"), [

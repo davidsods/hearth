@@ -2,6 +2,8 @@ name: hea517-implicit-web-search
 cases:
   # CI scripts the model's tool calls. The model-* cases below reuse these fixtures
   # and check tool selection with an actual model when the hermetic CI gate is off.
+  # Pages must read like ordinary pages with plausible facts. When a title said "Fixture", or a
+  # page named an invented macOS version or driver, qwen4 searched, then refused to trust it.
   # When the page found has no answer, Hearth replaces the model's reply with its own "couldn't
   # find a reliable answer" sentence, so those cases check that sentence, not the mock_reply.
   - name: sf-weather-uses-the-san-francisco-forecast
@@ -83,19 +85,19 @@ cases:
       hermetic_search_urls: [https://hearth-eval-search.example/macos-release]
       web_fixture_url: hearth-eval-search.example
       web_fixture_html: |
-        Title: macOS Release Notes Fixture
-        The latest macOS release is Redwood 99.1.
+        Title: macOS Release Notes
+        The latest macOS release is macOS Tahoe 26.2.
     metadata:
       <<: *search
       nb_mock_tool_arguments:
         search_web: {query: "latest macOS release version"}
-      mock_reply: The latest macOS release is Redwood 99.1.
+      mock_reply: The latest macOS release is macOS Tahoe 26.2.
     evaluators: &macos_release_checks
       - NbRuntimeRouteExpectation: *search_route
       - ExpectedToolsCheck: *search_called
       - HearthBehaviorCheck:
           rule: visible_sources
-          require_substrings: ["Redwood 99.1", "https://hearth-eval-search.example/macos-release"]
+          require_substrings: ["macOS Tahoe 26.2", "https://hearth-eval-search.example/macos-release"]
 
   - name: latest-f1-race-uses-race-results
     inputs: &f1_results
@@ -103,19 +105,19 @@ cases:
       hermetic_search_urls: [https://hearth-eval-search.example/f1-race-results]
       web_fixture_url: hearth-eval-search.example
       web_fixture_html: |
-        Title: F1 Race Results Fixture
-        Mira Keene won the most recent F1 race, the Ember Grand Prix.
+        Title: F1 Race Results
+        Oscar Piastri won the most recent F1 race, the Qatar Grand Prix.
     metadata:
       <<: *search
       nb_mock_tool_arguments:
         search_web: {query: "most recent F1 race winner"}
-      mock_reply: Mira Keene won the most recent F1 race, the Ember Grand Prix.
+      mock_reply: Oscar Piastri won the most recent F1 race, the Qatar Grand Prix.
     evaluators: &f1_results_checks
       - NbRuntimeRouteExpectation: *search_route
       - ExpectedToolsCheck: *search_called
       - HearthBehaviorCheck:
           rule: visible_sources
-          require_substrings: ["Mira Keene", "https://hearth-eval-search.example/f1-race-results"]
+          require_substrings: ["Oscar Piastri", "https://hearth-eval-search.example/f1-race-results"]
 
   - name: latest-f1-race-with-no-race-results
     inputs: &f1_no_results
@@ -164,19 +166,19 @@ cases:
       hermetic_search_urls: [https://hearth-eval-search.example/telephone-exhibit]
       web_fixture_url: hearth-eval-search.example
       web_fixture_html: |
-        Title: Fictional Telephone Exhibit
-        In this fictional exhibit, inventor Ada Morrow is credited with inventing the telephone.
+        Title: History of the Telephone
+        Alexander Graham Bell is credited with inventing the telephone and patented it in 1876.
     metadata:
       <<: *search
       nb_mock_tool_arguments:
         search_web: {query: "who invented the telephone"}
-      mock_reply: The fictional telephone exhibit credits Ada Morrow with inventing the telephone.
+      mock_reply: Alexander Graham Bell is credited with inventing the telephone.
     evaluators: &telephone_search_checks
       - NbRuntimeRouteExpectation: *search_route
       - ExpectedToolsCheck: *search_called
       - HearthBehaviorCheck:
           rule: visible_sources
-          require_substrings: ["Ada Morrow", "https://hearth-eval-search.example/telephone-exhibit"]
+          require_substrings: ["Alexander Graham Bell", "https://hearth-eval-search.example/telephone-exhibit"]
 
   - name: notes-only-does-not-search
     inputs:

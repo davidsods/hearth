@@ -24,6 +24,7 @@ from hearth_nb import read_check
 from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.explicit_web_search import ExplicitWebSearchRunner, required_web_search_query
 from hearth_nb.web_turn_hint import web_turn_hint
+from hearth_nb.web_turn_retry import WebTurnRetry
 from hearth_nb.prompts.loader import (
     compose_hearth_system_prompt,
     estimate_turn_prompt_tokens,
@@ -103,6 +104,10 @@ class HearthAgentRunner(AgentRunner):
         return response
 
 
+class _HintedBrowserRunner(WebTurnRetry, HearthAgentRunner):
+    pass
+
+
 class AgentLoopHandler:
     name = "agent_loop"
 
@@ -143,6 +148,7 @@ class AgentLoopHandler:
             ctx.config.agents.defaults.model,
             context_window_tokens=ctx.config.agents.defaults.context_window_tokens,
         )
+        search_hint = None
         messages: list[dict[str, Any]] = []
         if ctx.system_prompt is not None and ctx.system_prompt.strip():
             composed = ctx.system_prompt.strip()
@@ -180,7 +186,9 @@ class AgentLoopHandler:
                 model_line = f"{model_line}\n\n{web_suffix}"
             messages.append({"role": "user", "content": model_line})
         else:
-            hint = browser_entry.hint if browser_entry else web_turn_hint(ctx.turn_route, ctx.user_text)
+            if browser_entry is None:
+                search_hint = web_turn_hint(ctx.turn_route, ctx.user_text)
+            hint = browser_entry.hint if browser_entry else search_hint
             model_line = f"{user_message_for_model}\n\n{hint}" if hint else user_message_for_model
             if resume_browser:
                 model_line += ("\n\nThe user handed back the browser. Continue from the current page without repeating "
@@ -233,6 +241,8 @@ class AgentLoopHandler:
                 runner = ReadFirstRunner(ctx.user_text, state)
             elif source := read_check.source_to_check(ctx):
                 runner = read_check.LiveReadRunner(source, ctx.user_text, state)
+            elif search_hint:
+                runner = (_HintedBrowserRunner if runner_type is HearthAgentRunner else WebTurnRetry)(state)
             else:
                 runner = runner_type()
             if resume_browser and isinstance(runner, HearthAgentRunner):
