@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-28T14:28:27.509408+00:00",
   "base": "41731a8bf7d9f7f30cc6c054aff04bd64ac2d58c",
   "branch": "fix/hea-627",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bd1b-0dba-7343-b380-9fd87c953ec4",
+    "head": null,
+    "start": "75e4272d94c472feed49730717de47f571738ce9"
+  },
   "done_when": "Show a read-only 'Hearth browser: installed / not installed' status in the Mac app settings or debug view, using the existing browser install check. Do not download anything and do not add an Install button in this slice.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
