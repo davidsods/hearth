@@ -48,6 +48,13 @@ from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.browser.evidence import LINK_NOT_NAMED, LINK_NOT_SHOWN, LINK_OTHER_SITE, LINK_STAY_ON_PAGE
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
+@pytest.fixture(autouse=True)
+def _read_only_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the read-only browser; HEA-416 turned the rest on by default."""
+    for name in ("ACTIONS", "QWEN_ENTRY", "SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_BROWSER_{name}_ENABLED", "0")
+
+
 
 @pytest.fixture(autouse=True)
 def _reset_browser_backend() -> None:
@@ -62,7 +69,7 @@ def browser_flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_browser_flag_off_pool_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
     assert nb_browser_enabled() is False
     names = {t.name for t in build_hearth_tool_pool()}
     assert "browser_open" not in names
@@ -76,7 +83,7 @@ import os
 import sys
 
 sys.path.insert(0, {str(src)!r})
-os.environ.pop("HEARTH_NB_BROWSER_ENABLED", None)
+os.environ["HEARTH_NB_BROWSER_ENABLED"] = "0"
 before = set(sys.modules)
 from hearth_nb.tools.pool import build_hearth_tool_pool
 build_hearth_tool_pool()
@@ -836,7 +843,7 @@ def test_p3_follow_intent_known_refusal(text):
 
 
 def test_flag_off_tool_message(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
 
     async def _run() -> str:
         return str(await BrowserOpenTool().execute(url="https://shop.example/"))
@@ -1275,7 +1282,7 @@ def test_url_turn_flag_on_bare_url_still_offers_research_only(browser_flag_on: N
 def test_url_turn_flag_off_offers_research_only(
     monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
-    monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
     from hearth_nb.tool_prepare import offered_tools_for_user_turn
 
     names = offered_tools_for_user_turn(text, _WEB_AND_BROWSER_POOL)

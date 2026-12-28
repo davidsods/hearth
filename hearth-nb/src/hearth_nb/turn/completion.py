@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import TYPE_CHECKING, Any
 
 from hearth_nb.briefing.runtime import nb_briefing_enabled, set_briefing_turn_context
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.fetch_relevance import reset_fetch_turn_context
 from hearth_nb.finalize_reply import finalize_turn_reply
+from hearth_nb.flags import nb_browser_enabled
 from hearth_nb.preference_turn import reset_preference_turn_memory
 from hearth_nb.reminders.runtime import set_reminder_turn_context
 from hearth_nb.turn_trace import update_turn
@@ -20,17 +20,8 @@ if TYPE_CHECKING:
     from hearth_nb.turn.protocol import HandlerResult
 
 
-def _browser_turn_enabled() -> bool:
-    return (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
 async def _close_browser_turn_session_if_enabled() -> None:
-    if _browser_turn_enabled():
+    if nb_browser_enabled():
         from hearth_nb.browser.runtime import close_browser_turn_session
 
         await close_browser_turn_session()

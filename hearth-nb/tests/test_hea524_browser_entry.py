@@ -60,14 +60,12 @@ def test_qwen_retries_browser_entry_before_replying(monkeypatch, name):
 
 
 @pytest.mark.parametrize(("flag", "model", "expected_requests"), [
-    (None, _MODEL, 1),
+    ("0", _MODEL, 1),
     ("1", "gpt-oss:20b", 1),
     ("1", _MODEL, 2),
 ])
-def test_qwen_entry_is_default_off_and_retries_at_most_once(monkeypatch, flag, model, expected_requests):
-    monkeypatch.delenv(_FLAG, raising=False)
-    if flag:
-        monkeypatch.setenv(_FLAG, flag)
+def test_qwen_entry_can_be_turned_off_and_retries_at_most_once(monkeypatch, flag, model, expected_requests):
+    monkeypatch.setenv(_FLAG, flag)
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", model)
     case = _CASES[_SIGN_IN]
     backend = _route_replay(_BASE, case["metadata"])

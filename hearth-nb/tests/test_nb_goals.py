@@ -28,6 +28,7 @@ def test_goal_turn_routes_only_when_enabled(tmp_path, monkeypatch):
     monkeypatch.setattr("hearth_nb.intent_router.resolve_turn_route", model_route)
     settings = app.HearthSettings("http://localhost:11434", "fake", 4096, "", "", False, None, tmp_path)
     prompt = "Help me write a draft by Friday, check in on me"
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
     monkeypatch.delenv("HEARTH_NB_GOALS_ENABLED", raising=False)
     with pytest.raises(RuntimeError, match=prompt):
         asyncio.run(app.chat(prompt, settings=settings, source_message_id="1"))

@@ -40,6 +40,13 @@ from hearth_nb.secret_redaction import register_exact_secret, unregister_exact_s
 from hearth_nb.tracing import get_tracing
 from hearth_nb.web_citations import PAGE_READ_NOTE
 
+@pytest.fixture(autouse=True)
+def _read_only_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the read-only browser; HEA-416 turned the rest on by default."""
+    for name in ("ACTIONS", "QWEN_ENTRY", "SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_BROWSER_{name}_ENABLED", "0")
+
+
 _URL = "https://example.com"
 
 

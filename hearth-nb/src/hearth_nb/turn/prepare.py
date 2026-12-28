@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -17,7 +16,7 @@ from hearth_nb.approvals import (
     approval_appeared_mid_turn,
     resolve_approval_reply,
 )
-from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled
+from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled, nb_browser_enabled
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
     ReminderTurnContext,
@@ -76,6 +75,7 @@ async def prepare_turn_context(
         if settings.thread_history_enabled
         else None
     )
+    caller_gate = approval_gate is not None  # Without one, a plain "yes" with nothing pending is ordinary chat.
     if approval_gate is None:
         from hearth_nb.apple_reminders import nb_apple_reminders_enabled
         from hearth_nb.approvals import persisted_approvals_enabled
@@ -113,7 +113,7 @@ async def prepare_turn_context(
                 blocked_reply = _shortcut_confirm_reply(pending) if pending is not None else _FORGED_MESSAGE
             elif not caption_turn:
                 blocked_reply = "Approval requires a verified sender. I did not change the approval."
-        if write_request is not None or browser_reply or bound_id is not None or (not user_id and parsed_bound is not None):
+        if write_request is not None or browser_reply or bound_id is not None or (not user_id and (pending is not None or caller_gate) and parsed_bound is not None):
             redact_send_history = (
                 pending is not None and pending.action_type == "send_outbound_message"
             )
@@ -528,12 +528,7 @@ async def prepare_turn_context(
     state = integrity_state or TurnIntegrityState(user_text=user_text)
     if not state.user_text:
         state.user_text = user_text
-    if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }:
+    if nb_browser_enabled():
         from hearth_nb.browser.runtime import begin_browser_turn, set_browser_session, take_browser_session
 
         begin_browser_turn(

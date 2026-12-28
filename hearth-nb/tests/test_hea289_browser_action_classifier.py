@@ -256,7 +256,7 @@ def test_action_refuses_with_matching_delivered_pending_approval(enable_actions,
 
 def test_browser_action_registration(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
-    monkeypatch.delenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
     read_schemas = [tool.to_schema() for tool in browser_tools()]
     assert {schema["function"]["name"] for schema in read_schemas} == BROWSER_READ_INTENT_TOOLS
     assert not _ACTION_NAMES.intersection(tool.name for tool in build_hearth_tool_pool())

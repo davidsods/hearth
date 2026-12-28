@@ -65,10 +65,27 @@ _BLANK_CHARS = frozenset("ᅟᅠㅤﾠ͏឴឵⠀")
 _INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Cs", "Co", "Cn", "Zs", "Zl", "Zp", "Mn", "Me"})
 
 
+# Hearth's own words in a long page's excerpt (HEA-421).
+LONG_PAGE_NOTE = "[This page is long. These are the parts that best match the request, not the whole page.]"
+LONG_PAGE_GAP = "[… part of the page is left out here …]"
+
+
+def _without_hearth_notes(text: str) -> str:
+    from hearth_nb.browser.content import BROWSER_TRUNCATION_MARKER
+
+    for note in (LONG_PAGE_NOTE, LONG_PAGE_GAP, BROWSER_TRUNCATION_MARKER):
+        text = text.replace(note, "")
+        # A preview can end partway through a note.
+        start = text.rfind(note[:2])
+        if start >= 0 and note.startswith(text[start:]):
+            text = text[:start]
+    return text
+
+
 def visible_char_count(text: str) -> int:
-    """Count characters a reader can actually see, after NFKC."""
+    """Count characters a reader can actually see, after NFKC. Hearth's own notes are not page text (HEA-416)."""
     count = 0
-    for ch in unicodedata.normalize("NFKC", text or ""):
+    for ch in unicodedata.normalize("NFKC", _without_hearth_notes(text or "")):
         if ch.isspace() or ch in _BLANK_CHARS:
             continue
         if unicodedata.category(ch) in _INVISIBLE_CATEGORIES:

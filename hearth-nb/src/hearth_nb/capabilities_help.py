@@ -54,6 +54,10 @@ _CAPABILITY_LINES: dict[str, str] = {
         ("browser_open", "browser_read", "browser_extract", "browser_find_links"),
         "Open and read web pages in a browser",
     ),
+    **dict.fromkeys(
+        ("browser_click", "browser_fill", "browser_submit"),
+        "Fill in fields and pick options on web pages (you sign in, pay and submit)",
+    ),
     **dict.fromkeys(("travel_time", "search_nearby"), "Travel times, directions and nearby places"),
     **dict.fromkeys(("create_event", "update_event"), "Add or move Calendar events (after you approve)"),
     **dict.fromkeys(("list_shortcuts", "run_shortcut"), "Run your Shortcuts (after you approve)"),

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import re
 
+from hearth_nb.browser.evidence import LONG_PAGE_GAP as _GAP, LONG_PAGE_NOTE as _NOTE
 from hearth_nb.documents.retrieve import bm25_top_segment_indices
 
 MAX_FULL_TEXT_CHARS = 200_000
 _BLOCK_CHARS = 400
-_GAP = "[… part of the page is left out here …]"
-_NOTE = "[This page is long. These are the parts that best match the request, not the whole page.]"
 _URL = re.compile(r"\bhttps?://\S+", re.IGNORECASE)
 # Words about using the browser. They would match menus and help text instead of the answer.
 _COMMAND = re.compile(

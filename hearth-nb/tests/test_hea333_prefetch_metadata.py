@@ -37,6 +37,13 @@ from test_hea328_browser_prefetch import (  # noqa: F401  (fixtures)
 )
 from test_hea328_browser_prefetch import TurnCalls
 
+@pytest.fixture(autouse=True)
+def _read_only_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the read-only browser; HEA-416 turned the rest on by default."""
+    for name in ("ACTIONS", "QWEN_ENTRY", "SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_BROWSER_{name}_ENABLED", "0")
+
+
 
 def _inbound(channel: str, metadata: dict[str, Any], content: str = _ROUND_TRIP_PROMPT) -> InboundMessage:
     return InboundMessage(channel=channel, sender_id="42", chat_id="42", content=content, metadata=metadata)
