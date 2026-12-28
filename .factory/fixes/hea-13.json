@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-28T17:46:50.787736+00:00",
   "base": "3759a8cad2ddc7c374604603f8d62a12282822b8",
   "branch": "fix/hea-13",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bdc3-440e-7e91-8a6e-c4ae58e98823",
+    "head": null,
+    "start": "42589dfb81c69c64bd673f8cc45e85cc8c0d40d7"
+  },
   "done_when": "Add a small repo-side change so a merge to main can start the existing Mac verify script without a manual start. Do not restart the production daemon, do not print tokens, and keep the slice to scripts/hearth-mac-verify.sh and scripts/post-merge-verify.sh.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
