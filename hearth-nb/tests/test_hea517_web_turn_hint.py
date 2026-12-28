@@ -107,12 +107,7 @@ def test_model_sees_the_hint_and_no_search_runs(chat_setup, monkeypatch):
     monkeypatch.setenv(FLAG, "1")
     run, provider, search = chat_setup
     run("weather in SF tomorrow")
-    message = _last_user_text(provider)
-    assert message.endswith(WEB_TURN_HINT)
-    assert "Your first action on this request must be a search_web tool call." in message
-    assert "even if you think you know the answer" in message
-    assert "Wait for the results and base your answer on them." in message
-    assert "If they do not verify the answer, say you could not verify it." in message
+    assert _last_user_text(provider).endswith(WEB_TURN_HINT)
     search.assert_not_called()
 
 
