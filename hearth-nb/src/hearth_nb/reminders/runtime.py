@@ -120,6 +120,16 @@ def resolve_due_time(
     return ParsedDue(due.astimezone(timezone.utc), plain_time(due))
 
 
+def resolve_request_due_time(
+    *, user_text: str, due_iso: str | None, tz_name: str, repeats: bool = False
+) -> ParsedDue | str:
+    """Due time for a reminder tool call: the user's words first, then the model's time if it can be right."""
+    from hearth_nb.reminders.when import due_for_request, plain_time
+
+    due = due_for_request(user_text, due_iso, datetime.now(ZoneInfo(tz_name)), repeats=repeats)
+    return due if isinstance(due, str) else ParsedDue(due.astimezone(timezone.utc), plain_time(due))
+
+
 def format_reminder_list(items: list[Reminder], repeats: dict[str, str] | None = None) -> str:
     if not items:
         return "No open reminders."

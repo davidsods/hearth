@@ -18,7 +18,9 @@ from hearth_nb.reminders.runtime import (
     nb_reminders_enabled,
     resolve_due_time,
     resolve_reminder_source_message_id,
+    resolve_request_due_time,
 )
+from hearth_nb.reminders.when import mentions_new_time
 
 _OFF = "Reminders are disabled (set HEARTH_NB_REMINDERS_ENABLED=1 to enable)."
 
@@ -79,9 +81,11 @@ async def _list(**kw: Any):
 
 async def _add(title: str, due_iso: str | None = None, recurrence: str | None = None, **kw: Any):
     cid, txt, sid = _ctx(**kw)
-    due = resolve_due_time(user_text=txt, due_iso=due_iso, tz_name=default_user_timezone())
+    due = resolve_request_due_time(
+        user_text=txt, due_iso=due_iso, tz_name=default_user_timezone(), repeats=bool(recurrence and recurrence.strip())
+    )
     if isinstance(due, str):
-        return due.removeprefix("CLARIFY:").strip()
+        return due
     if recurrence and recurrence.strip():
         from zoneinfo import ZoneInfo
 
@@ -195,7 +199,12 @@ async def _update(
     target = _find(svc, cid, reminder_id, text_match)
     if target is None:
         return "TOOL_ERROR: No matching open reminder."
-    due = resolve_due_time(user_text=txt, due_iso=due_iso, tz_name=default_user_timezone())
+    due = resolve_request_due_time(
+        user_text=txt, due_iso=due_iso, tz_name=default_user_timezone(),
+        repeats=svc.store.get_recurrence(target.id) is not None,
+    )
+    if isinstance(due, str) and new_title and not mentions_new_time(txt):
+        due = resolve_due_time(user_text="", due_iso=target.due_at_utc, tz_name=default_user_timezone())
     if isinstance(due, str):
         return due.removeprefix("CLARIFY:").strip()
     tz = default_user_timezone()

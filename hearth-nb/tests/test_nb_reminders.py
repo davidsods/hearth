@@ -134,7 +134,7 @@ async def _test_add_reminder_tool_idempotent(tmp_path: Path, monkeypatch: pytest
     from hearth_nb.tools.reminders import reminder_tools
 
     add = next(t for t in reminder_tools() if t.name == "add_reminder")
-    due = (datetime(2026, 7, 1, 9, 0, tzinfo=timezone.utc)).isoformat()
+    due = (datetime(2099, 7, 1, 9, 0, tzinfo=timezone.utc)).isoformat()
     set_reminder_turn_context(
         ReminderTurnContext(chat_id="1", user_turn_text="remind me", source_message_id="dup-1")
     )

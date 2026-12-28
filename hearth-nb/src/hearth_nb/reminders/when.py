@@ -18,6 +18,7 @@ _WORDS = {
     "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
     "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty-five": 45,
 }
+_HOURS = tuple(word for word, number in _WORDS.items() if 1 <= number <= 12 and word not in {"a", "an"})
 _NEAR = {"today": 0, "tomorrow": 1, "day after tomorrow": 2}
 _N = rf"(?:\d{{1,4}}|{'|'.join(_WORDS)})"
 _WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
@@ -29,6 +30,8 @@ _DAY = r"\d{1,2}(?:st|nd|rd|th)?"
 _OFFSET = rf"in\s+(?:half\s+an\s+hour|{_N}\s+(?:minutes?|mins?|hours?|hrs?))"
 _CLOCK = (
     r"(?:(?:at|by)\s+)?(?:noon|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.?|p\.m\.?)(?![a-z])|\d{1,2}:\d{2})"
+    r"|(?:(?:at|by)\s+)?(?:half\s+past|quarter\s+(?:past|to))\s+"
+    rf"(?:\d{{1,2}}|{'|'.join(_HOURS)})(?:\s*(?:am|pm|a\.m\.?|p\.m\.?)(?![a-z]))?"
     r"|(?:at|by)\s+\d{1,2}(?:\s+o'?clock)?"
 )
 _PART = r"(?:in\s+the|this)\s+(?:morning|afternoon|evening)|tonight"
@@ -39,8 +42,8 @@ _DATE = (
     rf"|{_MONTH}\s+{_DAY}(?:,?\s+\d{{4}})?|(?:the\s+)?{_DAY}\s+(?:of\s+)?{_MONTH}(?:,?\s+\d{{4}})?)"
     rf"|in\s+{_N}\s+(?:days?|weeks?)"
 )
-_PIECE = rf"(?:{_DATE}|{_CLOCK}|{_PART})(?![\w/:-])"
-_WHEN = rf"(?:{_OFFSET}(?![\w/:-])|{_PIECE}(?:,?\s+{_PIECE}){{0,3}})"
+_PIECE = rf"(?:{_DATE}|{_CLOCK}|{_PART})(?![\w/-]|:\d)"
+_WHEN = rf"(?:{_OFFSET}(?![\w/-]|:\d)|{_PIECE}(?:,?\s+{_PIECE}){{0,3}})"
 _COURTESY = r"(?:,?\s+(?:please|thanks|thank\s+you))?"
 
 _BEFORE_TASK = re.compile(
@@ -54,6 +57,16 @@ _AFTER_TASK = re.compile(
 _ANYWHERE = re.compile(rf"(?<![\w/:.-]){_WHEN}(?=(?P<rest>\s+\w+)?)", re.IGNORECASE)
 _ENDS_WITH_TIME = re.compile(rf".*?(?<![\w/:.-]){_WHEN}", re.IGNORECASE)
 _REPEATS = re.compile(rf"\b(?:every|each|daily|weekly|monthly|yearly|annually|weekdays|weekends|{_WEEKDAY}s)\b", re.IGNORECASE)
+# Words that make the named time something other than the reminder's own local time.
+_SHIFTED = re.compile(
+    r"\b(?:before|after|earlier|later|until|utc|gmt|[ecmp][sd]?t|eastern|central|mountain|pacific|\w+\s+time"
+    r"|months?|monthly|years?|yearly|annually)\b",
+    re.IGNORECASE,
+)
+_TIME_WORD = re.compile(
+    rf"\b(?:today|tonight|tomorrow|noon|midnight|morning|afternoon|evening|weekend|{_WEEKDAY})\b", re.IGNORECASE
+)
+_OLD_TIME = re.compile(rf"\b(?:my|the)\s+{_WHEN}(?=\s+(?:reminder|one)\b)", re.IGNORECASE)
 _PARTS = re.compile(r"\b(morning|afternoon|evening|night|tonight)\b", re.IGNORECASE)
 
 
@@ -77,15 +90,44 @@ def due_from_text(text: str, now: datetime) -> datetime | str:
     text = (text or "").replace("’", "'")
     if (request := split_request(text)) is not None:
         return parse_when(request[1], now)
-    found = []
+    if _SHIFTED.search(text):
+        return ASK_WHEN
+    text = _OLD_TIME.sub(" ", text)  # "move the 3 pm reminder to 5 pm" names an old time first
+    found, unread = [], text
     for match in _ANYWHERE.finditer(text):
         phrase = match[0]
         if re.fullmatch(r"(?:at|by)\s+\d{1,2}", phrase, re.IGNORECASE) and match["rest"] and match["rest"].strip().lower() not in {
             "to", "about", "for", "and", "please", "instead",
         }:
             continue  # "look at 5 maps"
+        unread = unread.replace(phrase, " ", 1)
         found.append(phrase)
-    return parse_when(found[0], now, repeats=_REPEATS.search(text) is not None) if len(found) == 1 else ASK_WHEN
+    if len(found) != 1 or _TIME_WORD.search(unread):
+        return ASK_WHEN
+    return parse_when(found[0], now, repeats=_REPEATS.search(text) is not None)
+
+
+def mentions_new_time(text: str) -> bool:
+    """False for "rename my 3 pm reminder to checkup", where the reminder keeps its time."""
+    rest = _OLD_TIME.sub(" ", (text or "").replace("’", "'"))
+    return any(pattern.search(rest) for pattern in (_ANYWHERE, _TIME_WORD, _SHIFTED)) or re.search(r"\d", rest) is not None
+
+
+def due_for_request(text: str, due_iso: str | None, now: datetime, *, repeats: bool = False) -> datetime | str:
+    """The due time of a reminder tool call. The model has no clock, so the user's words come first.
+
+    The model's time is used only if the words name no single clear time and it isn't in the past.
+    A repeating reminder takes just the clock time and the day from it, so there an old date is fine.
+    """
+    said = due_from_text(text, now)
+    if isinstance(said, datetime) or said in {PASSED, SKIPPED} and not repeats:
+        return said
+    try:
+        due = datetime.fromisoformat((due_iso or "").replace("Z", "+00:00"))
+    except ValueError:
+        return said
+    due = due.replace(tzinfo=now.tzinfo) if due.tzinfo is None else due.astimezone(now.tzinfo)
+    return due if repeats or due.astimezone(timezone.utc) > now.astimezone(timezone.utc) else said
 
 
 def parse_when(phrase: str, now: datetime, *, repeats: bool = False) -> datetime | str:
@@ -99,7 +141,7 @@ def parse_when(phrase: str, now: datetime, *, repeats: bool = False) -> datetime
     while at < len(phrase):
         rest = phrase[at:]
         for kind, pattern in ((dates, _DATE), (clocks, _CLOCK), (parts, _PART)):
-            if match := re.match(rf"(?:{pattern})(?![\w/:-])", rest, re.IGNORECASE):
+            if match := re.match(rf"(?:{pattern})(?![\w/-]|:\d)", rest, re.IGNORECASE):
                 kind.append(match[0])
                 at += match.end()
                 break
@@ -187,6 +229,16 @@ def _date(phrase: str, now: datetime) -> tuple[date, int] | str:
 def _clock(phrase: str, part: str, *, dated: bool) -> tuple[int, int, bool] | None:
     """Hour, minute, and whether the hour could be either half of the day."""
     phrase = re.sub(r"^(?:at|by)\s+", "", phrase.lower()).replace(".", "")
+    if spoken := re.fullmatch(r"(half|quarter)\s+(past|to)\s+([\w]+?)\s*(am|pm)?", phrase):
+        hour = int(spoken[3]) if spoken[3].isdigit() else _WORDS[spoken[3]]
+        if not 1 <= hour <= 12:
+            return None
+        if spoken[2] == "to":
+            if spoken[4] and hour == 12:
+                return None  # "quarter to 12 pm" is in the morning
+            hour = hour - 1 or 12
+        minute = 30 if spoken[1] == "half" else 15 if spoken[2] == "past" else 45
+        phrase = f"{hour}:{minute} {spoken[4] or ''}".strip()
     if phrase == "noon":
         return (12, 0, False) if part in {"", "afternoon"} else None
     if phrase == "midnight":
