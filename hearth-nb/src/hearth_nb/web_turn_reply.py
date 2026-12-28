@@ -61,6 +61,10 @@ _CALLED_DEAD = re.compile(
     r"|\b(?:appears?|seems?)(?: to be)? (?:dead|down|offline|unreachable|not responding)\b"
     r"|\bpage (?:is|was) (?:dead|down|offline|unreachable|not responding)\b", re.I
 )
+# HEA-643: a reply that opens by saying a page Hearth left alone couldn't be loaded.
+_LOAD_FAILED_FIRST = re.compile(
+    r"\W*i (?:could(?:n['\u2019]t| not)|was(?:n['\u2019]t able| not able| unable) to) (?:fetch|load|reach|access)\b", re.I
+)
 
 
 def page_failure_reply(text: str, observations: Sequence[PageObservation]) -> str:
@@ -77,7 +81,7 @@ def page_failure_reply(text: str, observations: Sequence[PageObservation]) -> st
     generic = text.strip() in {MSG_WEB, MSG_PAGE, _PLAIN_FETCH_FAILURE}
     if (
         not problems or not all(obs.failure for obs in problems.values())
-        or not (generic or refused and _CALLED_DEAD.search(text))
+        or not (generic or refused and (_CALLED_DEAD.search(text) or _LOAD_FAILED_FIRST.match(text)))
         or not (refused or len(problems) == len(last))
     ):
         return text

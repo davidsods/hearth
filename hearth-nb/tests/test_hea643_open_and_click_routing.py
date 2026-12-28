@@ -5,7 +5,9 @@ from test_hea416_general_browser import flags  # noqa: F401 - autouse fixture
 
 from hearth_nb.browser.evidence import LINK_CLICK_UNSURE, LINK_NOT_REQUESTED, PageObservation
 from hearth_nb.browser.scope import BrowserHostScope
+from hearth_nb.browser.tools import BrowserOpenTool
 from hearth_nb.intent_router import route_from_intent
+from hearth_nb.prompts.loader import format_browser_read_tools_block
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS, WEB_FETCH_ONLY_TOOLS, web_research_tool_allowlist
 from hearth_nb.web_turn_reply import page_failure_reply
 
@@ -80,6 +82,8 @@ _OPENED = PageObservation("browser_open", "https://shop.example/", "https://shop
 @pytest.mark.parametrize("reply", [
     "I couldn't fetch the opening hours page \u2014 it appears to be unreachable or not responding.",
     "The hours page seems down.",
+    "I couldn't fetch the opening hours page. The link exists, but the page isn't reachable right now.",
+    "I wasn\u2019t able to access the hours page.",
     "That page is unreachable, so I don't have the hours.",
 ])
 def test_a_link_hearth_left_alone_is_not_called_dead(reply):
@@ -92,5 +96,15 @@ def test_a_link_hearth_left_alone_is_not_called_dead(reply):
 
 def test_an_answer_that_mentions_something_being_down_is_kept():
     refused = PageObservation("browser_open", _HOURS, None, "refused", failure=LINK_CLICK_UNSURE)
-    reply = "Prices appear to be going down, and the shop is open until 6 PM."
-    assert page_failure_reply(reply, [_OPENED, refused]) == reply
+    for reply in ("Prices appear to be going down, and the shop is open until 6 PM.",
+                  "The total is $24.50. I couldn't access the hours page."):
+        assert page_failure_reply(reply, [_OPENED, refused]) == reply
+
+
+def test_the_model_is_not_told_the_browser_is_read_only_or_the_page_dead(monkeypatch):
+    tools = ["browser_open", "browser_read", "browser_click"]
+    assert "read-only" not in BrowserOpenTool().description
+    assert "(dead or unreachable)" not in format_browser_read_tools_block(tools)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+    assert "read-only" in BrowserOpenTool().description
+    assert "(dead or unreachable)" in format_browser_read_tools_block(tools)
