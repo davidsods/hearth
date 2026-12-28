@@ -161,15 +161,20 @@ def review(args):
         last = history[-1]
         if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
             raise Hold("round four was not CLEAN; Architecture must split the item")
-        if args.round != last["round"] + 1:
+        retry_same = args.round == last["round"] and args.review_head == last["head"]
+        if args.round != last["round"] + 1 and not retry_same:
             raise Hold(f"review round must be {last['round'] + 1}; rounds cannot be reset or skipped")
     elif args.round != 1:
         raise Hold("the first recorded review round must be 1")
-    history.append({"round": args.round, "result": args.result, "head": args.review_head})
-    ledger.write_text(json.dumps(history))
+
     exact_head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     if args.review_head != exact_head:
         raise Hold("review applies to a different commit")
+    if history and history[-1]["round"] == args.round and history[-1]["head"] == args.review_head:
+        history[-1] = {"round": args.round, "result": args.result, "head": args.review_head}
+    else:
+        history.append({"round": args.round, "result": args.result, "head": args.review_head})
+    ledger.write_text(json.dumps(history))
     if args.result != "CLEAN":
         if args.round == POLICY["maximum_review_rounds"]:
             raise Hold("round four was not CLEAN; Architecture must split the item")
@@ -192,7 +197,7 @@ def merge(args, changed, exact_head, branch=None):
             or pr["baseRefName"] != "main" or pr["headRefOid"] != exact_head
             or pr["headRefName"] != (branch or f"fix/{args.item}")):
         raise Hold("the open PR must be an owned Forge branch targeting main at the reviewed head")
-    if {row["path"] for row in pr["files"]} != set(changed):
+    if {row["path"] for row in pr["files"] if row["path"] != f".factory/fixes/{args.item}.json"} != set(changed):
         raise Hold("the GitHub PR paths do not match the guarded diff")
     if paths_match(changed, "shared_core"):
         current_main = github("api", f"repos/{repository}/branches/main")["commit"]["sha"]
@@ -221,6 +226,11 @@ def verify(args):
     changed, _ = guard_diff(args)
     merged_paths = set(read(["git", "diff", "--no-renames", "--name-only", f"{args.merge_sha}^", args.merge_sha, "--"],
                             args.checkout).decode().splitlines())
+    if proof_merge := json.loads(args.proof.read_text()).get("merge_sha"):
+        if proof_merge != args.merge_sha:
+            raise Hold("verification proof names a different merge commit")
+    else:
+        raise Hold("verification proof must name the merge_sha of this item's merged PR")
     if not set(changed) <= merged_paths:
         raise Hold("the merge commit does not contain this item's guarded changes")
     tip = "origin/main"
@@ -250,7 +260,7 @@ def dispatch(args):
     record = Path(args.checkout) / ".factory" / "fixes" / f"{args.item}.json"
     if record.exists():
         data = json.loads(record.read_text())
-        declared = data.get("paths") or data.get("files")
+        declared = data.get("scope") or data.get("paths") or data.get("files")
         if declared and not set(declared) <= set(args.paths):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
     with ExitStack() as stack:

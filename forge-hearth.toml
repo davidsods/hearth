@@ -22,7 +22,7 @@ shared_core = [
     "hearth-nb/src/hearth_nb/scheduled_tasks/guard.py",
 ]
 safety_paths = [
-    "**/send/**", "**/*send*.py", "**/*messag*.py", "**/*approval*.py", "**/*confirm*.py", "**/telegram*.py",
+    "**/send/**", "**/*send*.py", "**/*messag*.py", "**/*approval*.py", "**/*confirm*.py", "**/telegram*.py", "**/browser/actions.py", "**/browser/*approv*",
     "**/*write*.py", "**/*undo*.py", "**/*privacy*.py", "**/*egress*.py",
     "**/*sanitiz*.py", "**/*redact*.py", "**/*prompt*leak*.py",
 ]
