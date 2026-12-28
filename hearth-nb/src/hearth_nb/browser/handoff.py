@@ -37,8 +37,8 @@ _SIGN_IN = r"\b(?:login|log in|signin|sign in|oauth2?|authenticate)\b"
 _SIGN_IN_SEGMENT = ((rf"^{_SIGN_IN}$", SIGN_IN),)
 # A whole path segment or link label that is itself a step, not an article that mentions one.
 _STEP_ADDRESS = (
-    (rf"^ ?{_SIGN_IN} ?$", SIGN_IN),
-    (r"^ ?(?:check ?out|pay|payment|pay now|(?:place|confirm) (?:your |the )?order|complete (?:purchase|checkout|order)) ?$", PAYMENT),
+    (rf"^ ?(?:(?:proceed|continue|go) to )?{_SIGN_IN} ?$", SIGN_IN),
+    (r"^ ?(?:(?:proceed|continue|go) to )?(?:check ?out|pay|payment|pay now|(?:place|confirm) (?:your |the )?order|complete (?:purchase|checkout|order)) ?$", PAYMENT),
     (rf"^ ?(?:book now|confirm ?(?:your |the )?{_BOOKING_KIND}|{_BOOKING_KIND} confirm(?:ation)?) ?$", BOOKING),
     (r"^ ?(?:submit|finalize|final submission|review (?:and )?submit) ?$", SUBMIT),
 )
@@ -253,7 +253,8 @@ def navigation_barrier(
         # HEA-629: "/wiki/Password" is an article, "/login" is a step. The page is checked again once it opens.
         settings = "&".join(pair for pair in parsed.query.split("&") if not _SEARCH_WORDS.match(pair))
         parts = [*parsed.path.split("/"), label]
-        return booking or next(filter(None, (control_barrier(part, _STEP_ADDRESS) for part in parts)), "") or control_barrier(settings)
+        return booking or next(filter(None, (control_barrier(part, _STEP_ADDRESS) for part in parts)), "") or (
+            control_barrier(settings) or (SUBMIT if final and re.search(r"\b(?:submit|finalize)\b", unquote(settings), re.I) else ""))
     return booking or control_barrier(f"{parsed.path} {label}") or control_barrier(parsed.query) or (
         SUBMIT if final and re.search(r"\b(?:submit|finalize)\b", f"{unquote(parsed.path)} {unquote(parsed.query)} {label}", re.I) else ""
     )

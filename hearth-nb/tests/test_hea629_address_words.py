@@ -20,6 +20,7 @@ ARTICLES = [
 STEPS = [
     "/login", "/account/sign-in", "/checkout", "/cart/checkout/", "/pay", "/payment", "/place-order", "/book-now",
     "/submit", "/confirm-booking", "/trip?action=confirm&booking=7", "/go?next=login", "/a?step=payment",
+    "/form?action=submit", "/complete-checkout", "/proceed-to-checkout",
 ]
 
 
@@ -60,7 +61,7 @@ def test_request_to_act_keeps_the_strict_rule(path):
 
 
 @pytest.mark.parametrize(("label", "stops"), [
-    ("Check out", True), ("Sign in", True), ("Pay now", True), ("Payment methods we take", False), ("Password tips", False),
+    ("Check out", True), ("Sign in", True), ("Continue to login", True), ("Pay now", True), ("Proceed to checkout", True), ("Payment methods we take", False), ("Password tips", False),
 ])
 def test_link_label_counts_only_when_it_is_the_step(label, stops):
     assert bool(navigation_barrier(SITE + "/page", label, reading=True)) is stops
