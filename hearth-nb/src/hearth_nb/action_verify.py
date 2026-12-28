@@ -1405,6 +1405,12 @@ def _link_only_answer_backed(
 
 
 _NO_LINKS_REPLY = "There are no links on this page."
+_NOT_ON_PAGE_REPLY = "I couldn't find that on this page."
+_TELLING_WORDS = frozenset(
+    "say says mention mentions mentioned list lists listed show shows shown state states stated include includes "
+    "included provide provides specify specifies specified give gives find see information details".split()
+)
+_NUMBER_WORDS = frozenset("two three four five six seven eight nine ten eleven twelve lifetime".split())
 # Words that may introduce a title ("The page title is ..."); only a leading run is dropped.
 _TITLE_LEAD_WORDS = frozenset("a called heading is its named page the title titles was".split())
 _PAGE_TEXT_TOOLS = frozenset({"browser_open", "browser_read", "browser_prefetch", "browser_extract"})
@@ -1661,6 +1667,61 @@ def _reached_by_listed_link(
     return False
 
 
+def _shown_page_words(tool_results: Sequence[ToolResultRecord]) -> set[str]:
+    """Words of every page text shown this turn."""
+    return {
+        word.casefold()
+        for rec in tool_results
+        if rec.name in _PAGE_TEXT_TOOLS and rec.status == "ok"
+        and (block := _record_page_block(rec)) is not None
+        for word in _words(block[1])
+    }
+
+
+def _says_page_lacks_answer(reply_words: Sequence[str]) -> bool:
+    """"The page doesn't say how long the warranty is": a negator just before a word for telling."""
+    return any(
+        word in _TELLING_WORDS and any(w in _NEGATORS for w in reply_words[max(0, i - 4) : i])
+        for i, word in enumerate(reply_words)
+    )
+
+
+def _answer_beside_empty_listing(
+    request_words_text: str,
+    text: str,
+    tool_results: Sequence[ToolResultRecord],
+    page_observations: Sequence[PageObservation],
+) -> bool | None:
+    """HEA-639: judge the answer to a question that wasn't about links, after an empty link listing.
+
+    None when this doesn't apply: the user mentioned links, no page text was shown, or they asked
+    for a heading, which _leaf_page_answer_grounded and _followed_link_answer_grounded judge. True when
+    the reply may stand: it says the page lacks the answer, or uses the page's words, and it has no
+    number, address or link that wasn't shown.
+    """
+    asked = {word.casefold() for word in _words(request_words_text or "")}
+    page_words = {w.casefold() for w in _current_page_words(tool_results, page_observations)}
+    if asked & {"link", "links", "heading", "headings"} or not page_words:
+        return None
+    reply_words = [word.casefold() for word in _words(text)]
+    opened = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
+    if any(_reply_url(text[a:b], text) not in opened for a, b in _reply_url_spans(text)):
+        return False
+    # The empty listing backs "there are no links"; any other mention of a link is unbacked.
+    if {"link", "links"} & set(reply_words) and not _claims_no_links(text):
+        return False
+    shown = _shown_page_words(tool_results) | asked
+    shown.update(word.casefold() for url in opened if url for word in _words(url))
+    if any(
+        word not in shown for word in reply_words
+        if word in _NUMBER_WORDS or any(ch.isdigit() for ch in word)
+    ):
+        return False
+    return _says_page_lacks_answer(reply_words) or bool(
+        (page_words - _TITLE_LEAD_WORDS - asked) & set(reply_words)
+    )
+
+
 def _followed_link_answer_grounded(
     user_text: str,
     text: str,
@@ -1698,13 +1759,7 @@ def _followed_link_answer_grounded(
         return bool(content_words & set(claim)) and set(claim) <= page_words | _TITLE_LEAD_WORDS
     if {"heading", "headings"} & set(asked_words):
         return False  # a bare heading answer is judged by _leaf_page_answer_grounded
-    shown = {
-        word.casefold()
-        for rec in tool_results
-        if rec.name in _PAGE_TEXT_TOOLS and rec.status == "ok"
-        and (block := _record_page_block(rec)) is not None
-        for word in _words(block[1])
-    }
+    shown = _shown_page_words(tool_results)
     shown.update(word.casefold() for url in opened if url for word in _words(url))
     return bool(content_words & set(reply_words)) and all(
         word in shown for word in reply_words if any(ch.isdigit() for ch in word)
@@ -1943,6 +1998,8 @@ def verify_claimed_actions(
             corrections.append(("save", corrected, "save_value_mismatch"))
 
     web_lookup_turn = last_browser is not None or user_message_requests_web_research(request)
+    beside_listing = _answer_beside_empty_listing(user_text, text, tool_results, page_observations)
+    no_links_reply = _NO_LINKS_REPLY if beside_listing is None else _NOT_ON_PAGE_REPLY
     if (
         last_browser is not None
         and last_browser.name == "browser_find_links"
@@ -1950,15 +2007,16 @@ def verify_claimed_actions(
         and last_browser.content == "No links found on the page."
     ):
         # HEA-335: queue instead of returning, so corrections queued above are not dropped.
-        message = _NO_LINKS_REPLY
+        message = no_links_reply
         if _asks_title_and_links(request):
             message = (
                 _title_with_no_links_answer(text, tool_results, page_observations) or message
             )
         if not (
-            message == _NO_LINKS_REPLY
+            message == no_links_reply
             and (
-                _leaf_page_answer_grounded(request, text, tool_results, page_observations)
+                beside_listing
+                or _leaf_page_answer_grounded(request, text, tool_results, page_observations)
                 or _followed_link_answer_grounded(request, text, tool_results, page_observations)
             )
         ):
@@ -2007,7 +2065,7 @@ def verify_claimed_actions(
                     # HEA-396: the last browser action failed after the zero-links listing; fail closed.
                     corrections.append(("lookup", MSG_WEB, "browser_zero_links_then_failed_read"))
                 else:
-                    corrections.append(("lookup", "There are no links on this page.", "browser_zero_links"))
+                    corrections.append(("lookup", no_links_reply, "browser_zero_links"))
     if page_observations and not any(
         obs.outcome == "text" and obs.text_chars > 0 for obs in page_observations
     ):

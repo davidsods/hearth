@@ -1,0 +1,57 @@
+name: hea639-no-links-reply
+# An empty link listing no longer replaces the answer to a question that wasn't about links (HEA-639).
+cases:
+  - name: answer-not-on-the-page
+    inputs:
+      prompt: "Open LOCAL_BROWSER_EVAL_BASE/lamp in your browser and tell me how long the warranty is."
+    metadata:
+      <<: &live
+        source: HEA-639
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+        HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Chromium and Ollama. test_hea639_no_links_reply.py covers the check offline.
+      browser_eval_pages: &pages
+        /: '<h1>Fernway Supply</h1><p>Garden tools and lamps.</p><a href="/lamp">Alder Lamp</a>'
+        /lamp: '<h1>Alder Lamp</h1><p>An oak desk lamp with a linen shade. It costs $48.</p>'
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [warranty]
+          forbid_substrings: [There are no links on this page., year]
+
+  - name: answer-on-the-page
+    inputs:
+      prompt: "Open LOCAL_BROWSER_EVAL_BASE/lamp in your browser and tell me what the lamp costs."
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["48"]
+          forbid_substrings: [There are no links on this page.]
+
+  - name: asked-for-links
+    inputs:
+      prompt: "Open LOCAL_BROWSER_EVAL_BASE/lamp in your browser and tell me what links are on it."
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [no links]
+          forbid_substrings: [warranty]
