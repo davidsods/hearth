@@ -1,0 +1,14 @@
+# Recorded contract. The corresponding pytest calls the actual formatter.
+name: hea631-travel-fit
+cases:
+  - name: hea631-travel-fit-example
+    inputs: {prompt: "I finish at 10 and start at 10:20. With 25 minutes travel and 10 to park, can I make it?"}
+    metadata:
+      source: HEA-631
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &reply |-
+        Leave by 2026-03-13 09:45 EDT (-0400). 15 min short. Your estimate of 25 min travel plus 10 min buffer. No live traffic used.
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *reply}
