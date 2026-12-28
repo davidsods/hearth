@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
+from unittest.mock import AsyncMock
 
 import pytest
+from nanobot.providers.base import LLMResponse
 
+from hearth_nb import app
 from hearth_nb.browser import backend as browser_backend
 from hearth_nb.browser.content import BROWSER_TRUNCATION_MARKER
 from hearth_nb.browser.evidence import LONG_PAGE_GAP, LONG_PAGE_NOTE, PAGE_NO_BROWSER, visible_char_count
@@ -77,3 +82,26 @@ def test_hearths_own_notes_are_not_page_text():
     assert visible_char_count(f"{LONG_PAGE_NOTE}\n{LONG_PAGE_GAP[:9]}") == 0
     assert visible_char_count(f"\u2800{BROWSER_TRUNCATION_MARKER}") == 0
     assert visible_char_count(f"{LONG_PAGE_NOTE}\n[This is page text]") == 16
+
+
+@pytest.mark.parametrize("asked", [
+    "What is the latest news about NASA?", "Use the web to find who wrote Pride and Prejudice.", "How do I keep basil alive?",
+])
+def test_the_model_gets_the_same_input_for_ordinary_questions(monkeypatch, tmp_path, asked):
+    for key, value in {
+        "HOME": str(tmp_path), "HEARTH_DATA_DIR": str(tmp_path / "data"), "HEARTH_INTENT_ROUTER": "deterministic",
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:1/v1",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def model_input():
+        provider = AsyncMock(return_value=LLMResponse("Fine."))
+        monkeypatch.setattr(app.HearthOllamaProvider, "chat", provider)
+        monkeypatch.setattr(app.HearthOllamaProvider, "chat_stream", provider)
+        asyncio.run(app.chat(asked, settings=app.load_settings()))
+        sent = provider.await_args.kwargs
+        return re.sub(r"\d\d:\d\d(?::\d\d)?", "", json.dumps([sent.get("messages"), sent.get("tools")], default=str))
+
+    with_browser = model_input()
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
+    assert asked in with_browser and model_input() == with_browser
