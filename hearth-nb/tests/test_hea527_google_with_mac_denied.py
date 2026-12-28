@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from hearth_nb import calendar_read
-from hearth_nb.google import api
+from hearth_nb.google import api, oauth_flow
 
 START = datetime(2030, 1, 7, tzinfo=ZoneInfo("America/Los_Angeles"))
 QUERY = calendar_read.CalendarQuery(START, START + timedelta(days=1), "tomorrow", False)
@@ -18,6 +18,8 @@ EVENT = calendar_read.CalendarEvent("Synthetic dentist", START + timedelta(hours
 @pytest.fixture
 def read(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "1")
+
+    monkeypatch.setattr(oauth_flow, "is_google_connected", lambda: True)
 
     def run(permission, google, **kwargs):
         monkeypatch.setattr(api, "list_google_calendar_events", lambda **_: google)
@@ -31,7 +33,7 @@ def read(monkeypatch):
 def test_denied_mac_calendar_still_shows_google_and_says_what_is_missing(read):
     result, reply = read("denied", (EVENT,))
     assert result.permission == "granted"
-    assert "Synthetic dentist" in reply and "This is only your Google Calendar." in reply
+    assert "Synthetic dentist" in reply and "This is only your Google Calendar, so you may have other events." in reply
 
 
 @pytest.mark.parametrize("permission", ["granted", "unavailable"])

@@ -234,7 +234,8 @@ def _find_events(
         result = list_events_for_query(query)
         pool = result.events
         if not pool and query != wide:
-            pool = list_events_for_query(wide).events
+            result = list_events_for_query(wide)
+            pool = result.events
         hint = target.title_hint.casefold()
         matches = tuple(ev for ev in pool if hint in _calendar_text(ev.title).casefold())
         return matches, _nearest_event(pool, ref=ref), CalendarListResultView(result.permission, result.detail)
@@ -263,7 +264,7 @@ def _find_events(
     if "today" not in text.lower():
         whole_day = parse_calendar_query("today", tz_name=str(tz.key), reference_utc=ref)
     all_day = list_events_for_query(whole_day)
-    return (), _nearest_event(all_day.events, ref=ref), CalendarListResultView(cal_perm, cal_detail)
+    return (), _nearest_event(all_day.events, ref=ref), CalendarListResultView(cal_perm, cal_detail or all_day.detail)
 
 
 @dataclass(frozen=True)
@@ -309,7 +310,7 @@ def word_count(text: str) -> int:
 
 def _permission_lines(calendar: CalendarListResultView, mail: MailListResult) -> list[str]:
     lines: list[str] = []
-    if calendar.permission != "granted" and calendar.detail:
+    if calendar.detail:  # no access, or one connected calendar is missing
         lines.append(calendar.detail.strip())
     if mail.permission != "granted" and mail.detail:
         lines.append(mail.detail.strip())

@@ -3,7 +3,7 @@
 HEA-625 adds ``draft``: what the model answers without calling its reader, every time it is asked in that turn."""
 
 import os
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -21,6 +21,8 @@ def use_mail_questions_eval_fixture(metadata):
 
     from hearth_nb import calendar_read
     from hearth_nb.app import chat
+    from hearth_nb.google import api, oauth_flow
+    from hearth_nb.google.constants import RECONNECT_MSG
     from hearth_nb.mail import runtime
     from hearth_nb.settings import reload_settings
 
@@ -37,9 +39,12 @@ def use_mail_questions_eval_fixture(metadata):
 
     class Calendar(calendar_read.FakeCalendarBackend):
         looks = 0
+        fails = False
 
         def list_events(self, **kwargs):
             self.looks += 1
+            if self.fails:
+                return calendar_read.CalendarListResult((), "unavailable", calendar_read._MAC_FAILED)
             return super().list_events(**kwargs)
 
     def event(row):
@@ -56,12 +61,27 @@ def use_mail_questions_eval_fixture(metadata):
 
         return patch.object(AgentRunner, "_invoke_model", answer)
 
+    def google(turn):
+        """Google Calendar for one turn: ``events``, "fails", "expired" or "never" (switched on, never connected)."""
+        wanted = turn.get("google")
+
+        def read(**_kwargs):
+            if wanted == "fails":
+                raise OSError("synthetic-google-secret")
+            return RECONNECT_MSG if wanted in ("expired", "never") else tuple(event(row) for row in wanted)
+
+        stack = ExitStack()
+        if wanted is not None:
+            stack.enter_context(patch.object(oauth_flow, "is_google_connected", lambda: wanted != "never"))
+            stack.enter_context(patch.object(api, "list_google_calendar_events", read))
+        return stack
+
     def message(i, row):
         when = datetime.now(timezone.utc) - timedelta(days=row["day"], minutes=i + 1)
         return runtime.MailMessageRow(str(i), row["from"], row["subject"], when.isoformat(), read=not row.get("unread", False), body=row.get("body", ""))
 
     async def replay(settings, gate, chat_id):
-        """Turns: ``say``, ``looks`` (how often the mailbox was read), ``reply`` phrases to find, ``never`` phrases, ``off`` to turn Mail reading off, and ``denied``."""
+        """Turns: ``say``, ``looks`` (how often the mailbox was read), ``reply`` phrases to find, ``never`` phrases, ``off`` to turn Mail reading off, ``denied``, ``mac_fails`` and ``google``."""
         mailbox = Mailbox(tuple(message(i, row) for i, row in enumerate(script["mail"])))
         before = mailbox.messages
         calendar = Calendar([event(row) for row in script.get("events", ())])
@@ -69,11 +89,13 @@ def use_mail_questions_eval_fixture(metadata):
         calendar_read.set_calendar_backend_for_tests(calendar)
         try:
             for turn in script["turns"]:
-                on = {"HEARTH_NB_MAIL_READ_ENABLED": "0" if turn.get("off") else "1", "HEARTH_NB_CALENDAR_READ_ENABLED": "1" if script.get("events") else "0", "HEARTH_NB_GOOGLE_CONNECT_ENABLED": "0", "HEARTH_USER_TIMEZONE": "America/New_York"}
-                with patch.dict(os.environ, on), model(turn):
+                on = {"HEARTH_NB_MAIL_READ_ENABLED": "0" if turn.get("off") else "1", "HEARTH_NB_CALENDAR_READ_ENABLED": "1" if script.get("events") else "0", "HEARTH_NB_GOOGLE_CONNECT_ENABLED": "1" if "google" in turn else "0", "HEARTH_USER_TIMEZONE": "America/New_York"}
+                with patch.dict(os.environ, on), model(turn), google(turn):
                     reload_settings()
                     mailbox.looks = calendar.looks = 0
                     mailbox.permission = calendar.permission = "denied" if turn.get("denied") else "granted"
+                    calendar.fails = bool(turn.get("mac_fails"))
+                    calendar._events = tuple(event(row) for row in turn.get("events", script.get("events", ())))
                     reply = await chat(turn["say"], settings=settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id)
                 low = reply.casefold()
                 assert not (gone := [one for one in turn.get("reply", ()) if one.casefold() not in low]), (turn["say"], gone, reply)

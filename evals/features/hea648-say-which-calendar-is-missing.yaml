@@ -1,0 +1,30 @@
+# HEA-648: when one connected calendar can't be read, the reply says which. Made-up events only.
+# "events" is the Mac calendar and "google" is Google Calendar. "looks" counts reads of the Mac calendar.
+name: hea648-say-which-calendar-is-missing
+cases:
+  - name: hea648-say-which-calendar-is-missing
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-648
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      mail_questions:
+        mail: []
+        events:
+          - {title: "Clover workshop", hour: 15}
+        turns:
+          - {say: "What's on my calendar tomorrow?", looks: 1, google: [{title: "Marble rehearsal", hour: 10}], reply: ["Clover workshop", "Marble rehearsal"], never: ["only your", "couldn't"]}
+          - {say: "What's on my calendar tomorrow?", looks: 1, google: fails, reply: ["Clover workshop", "only your Mac calendar", "couldn't read your Google Calendar"], never: ["synthetic-google-secret", "OSError"]}
+          - {say: "What's on my calendar tomorrow?", looks: 1, google: expired, reply: ["Clover workshop", "only your Mac calendar", "connect Google"]}
+          - {say: "What's on my calendar tomorrow?", looks: 1, google: fails, events: [], reply: ["couldn't read your Google Calendar"], never: ["No events", "look free"]}
+          - {say: "What's on my calendar tomorrow?", looks: 1, google: never, reply: ["Clover workshop"], never: ["Google"]}
+          - {say: "What's on my calendar tomorrow?", looks: 1, google: never, events: [], reply: ["No events"], never: ["Google"]}
+          - {say: "What's on my calendar tomorrow?", looks: 1, mac_fails: true, google: [{title: "Marble rehearsal", hour: 10}], reply: ["Marble rehearsal", "only your Google Calendar", "couldn't read your Mac calendar"], never: ["Clover"]}
+          - {say: "What's on my calendar tomorrow?", looks: 1, mac_fails: true, google: fails, reply: ["your Mac calendar", "your Google Calendar"], never: ["No events", "look free"]}
+          # Free time needs both calendars.
+          - {say: "When am I free tomorrow?", looks: 1, google: fails, reply: ["couldn't read your Google Calendar"], never: ["Free windows"]}
+          # Answered by the model. It leaves the gap out, or says the day is free.
+          - {say: "List my calendar events for tomorrow.", looks: 1, google: fails, draft: "You have Clover workshop at 3 PM.", reply: ["Clover workshop", "only your Mac calendar", "couldn't read your Google Calendar"]}
+          - {say: "List my calendar events for tomorrow.", looks: 1, google: fails, events: [], draft: "You look free tomorrow.", reply: ["couldn't read your Google Calendar"], never: ["You look free"]}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}
