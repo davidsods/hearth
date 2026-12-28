@@ -105,6 +105,7 @@ def test_the_model_is_not_told_the_browser_is_read_only_or_the_page_dead(monkeyp
     tools = ["browser_open", "browser_read", "browser_click"]
     assert "read-only" not in BrowserOpenTool().description
     assert "(dead or unreachable)" not in format_browser_read_tools_block(tools)
+    assert "never does those steps, even if the user approves" in format_browser_read_tools_block(tools)
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
     reading = format_browser_read_tools_block(tools[:2])
     assert "Read-only browser mode" in reading and "(dead or unreachable)" in reading
