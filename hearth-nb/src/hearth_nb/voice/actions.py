@@ -39,7 +39,10 @@ _ACTION_CUE = re.compile(
 _AUDIO_SUFFIXES = {".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav"}
 _MAX_REVIEW_CHARS = 1500
 _REVIEW_TTL_SECONDS = 300
-_RESTRICTED_REPLY = "I kept this voice request local because it contains a lookup or sharing restriction."
+_RESTRICTED_REPLY = (
+    "I kept this voice request local because it contains a lookup or sharing restriction. "
+    "I did not run it. Type the request instead if you want me to do it in this chat."
+)
 
 
 def voice_audio_suffix(filename: str | None, *, audio: bool) -> str:

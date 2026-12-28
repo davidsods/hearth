@@ -542,6 +542,16 @@ def reset_reminder_service_for_tests() -> None:
     _ACTIVE = None
 
 
+async def ensure_reminder_timers(settings: Any, deliver: Callable[[str, str], Awaitable[None]]) -> None:
+    """Make sure reminders will be delivered, without starting anything that may use the web."""
+    svc = get_reminder_service(settings)
+    if svc is None:
+        return
+    if svc._deliver is None:  # noqa: SLF001
+        svc._deliver = deliver  # noqa: SLF001
+    await svc.start()
+
+
 async def ensure_reminder_delivery(
     settings: Any,
     deliver: Callable[[str, str], Awaitable[None]],
