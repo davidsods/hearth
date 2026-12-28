@@ -3,10 +3,11 @@
 import pytest
 from test_hea416_general_browser import flags  # noqa: F401 - autouse fixture
 
-from hearth_nb.browser.evidence import LINK_CLICK_UNSURE, LINK_NOT_REQUESTED
+from hearth_nb.browser.evidence import LINK_CLICK_UNSURE, LINK_NOT_REQUESTED, PageObservation
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.intent_router import route_from_intent
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS, WEB_FETCH_ONLY_TOOLS, web_research_tool_allowlist
+from hearth_nb.web_turn_reply import page_failure_reply
 
 _URL = "https://shop.example/cart"
 
@@ -70,3 +71,26 @@ def test_an_unopened_link_is_not_blamed_on_the_user(request_, reason):
     scope.note_page("https://shop.example/", ["https://shop.example/hours"])
     assert not scope.may_open_url("https://shop.example/hours")[0]
     assert scope.refusal_reason("https://shop.example/hours") == reason
+
+
+_HOURS = "https://shop.example/hours"
+_OPENED = PageObservation("browser_open", "https://shop.example/", "https://shop.example/", "text", 40)
+
+
+@pytest.mark.parametrize("reply", [
+    "I couldn't fetch the opening hours page \u2014 it appears to be unreachable or not responding.",
+    "The hours page seems down.",
+    "That page is unreachable, so I don't have the hours.",
+])
+def test_a_link_hearth_left_alone_is_not_called_dead(reply):
+    refused = PageObservation("browser_open", _HOURS, None, "refused", failure=LINK_CLICK_UNSURE)
+    assert page_failure_reply(reply, [_OPENED, refused]) == f"I didn't open {_HOURS}. {LINK_CLICK_UNSURE}"
+    # A page that really failed keeps the model's words.
+    failed = PageObservation("browser_open", _HOURS, None, "failed", failure="It timed out.")
+    assert page_failure_reply(reply, [_OPENED, failed]) == reply
+
+
+def test_an_answer_that_mentions_something_being_down_is_kept():
+    refused = PageObservation("browser_open", _HOURS, None, "refused", failure=LINK_CLICK_UNSURE)
+    reply = "Prices appear to be going down, and the shop is open until 6 PM."
+    assert page_failure_reply(reply, [_OPENED, refused]) == reply

@@ -57,7 +57,9 @@ _EMPTY_PAGE_REPLY = (
 
 
 _CALLED_DEAD = re.compile(
-    r"\b(?:dead|down|offline) or unreachable\b|\b(?:may|might|could) be (?:dead|down|offline|unreachable)\b", re.I
+    r"\b(?:dead|down|offline) or unreachable\b|\b(?:may|might|could) be (?:dead|down|offline|unreachable)\b"
+    r"|\b(?:appears?|seems?)(?: to be)? (?:dead|down|offline|unreachable|not responding)\b"
+    r"|\bpage (?:is|was) (?:dead|down|offline|unreachable|not responding)\b", re.I
 )
 
 
