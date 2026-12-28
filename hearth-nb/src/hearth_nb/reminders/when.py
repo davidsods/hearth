@@ -103,6 +103,14 @@ _OLD_TIME = re.compile(rf"\b(?:my|the)\s+{_WHEN}(?=\s+(?:reminder|one)\b)", re.I
 _PARTS = re.compile(r"\b(morning|afternoon|evening|night|tonight)\b", re.IGNORECASE)
 
 
+# More than one request in a message. Read as one task, the second would vanish into the reminder's title.
+_SECOND_REQUEST = re.compile(
+    rf"\bremind\s+me\b|\band\b.*\breminders?\b|(?<![\w/:.-]){_WHEN},?\s+and\b"
+    r"|[.!?;]\s+(?:also|and|then|what|who|when|where|why|how|is|are|do|does|can|could|will|would|please|tell|show|find)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def as_remind_me(text: str) -> str | None:
     """An everyday request for a reminder, reworded to start with "remind me", or None."""
     text = (text or "").replace("’", "'").strip()
@@ -140,7 +148,7 @@ def split_series(text: str, now: datetime) -> tuple[str, str, datetime] | None:
     if match is None:
         return None
     task = match["task"].strip(" .,")
-    if not task or _REPEATS.search(task) or _ENDS_WITH_TIME.fullmatch(task):
+    if not task or _REPEATS.search(task) or _ENDS_WITH_TIME.fullmatch(task) or _SECOND_REQUEST.search(task):
         return None
     days = (match["days"] or match["days2"]).lower()
     part = named[0] if (named := _PARTS.findall(days)) else ""
@@ -180,7 +188,7 @@ def split_request(text: str) -> tuple[str, str] | None:
     if match is None:
         return None
     task = match["task"].strip(" .,")
-    return (task, match["when"]) if task else None
+    return (task, match["when"]) if task and not _SECOND_REQUEST.search(task) else None
 
 
 def due_from_text(text: str, now: datetime) -> datetime | str:

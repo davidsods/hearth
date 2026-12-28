@@ -85,6 +85,38 @@ def test_other_messages_do_not_become_reminders(text):
     assert split_series(text, NOW) is None
 
 
+@pytest.mark.parametrize("text", [
+    "Remind me at 5 pm to call Ana and remind me at 6 pm to call Ben",
+    "Remind me to call Ana at 5 pm and to call Ben at 6 pm",
+    "Remind me at 5 pm to call Ana and cancel my dentist reminder",
+    "Remind me every day at 5 pm to call Ana and cancel my dentist reminder",
+    "Remind me tomorrow at 9 to call Ana. Also what's the weather?",
+    "Remind me tomorrow at 9 to call Ana. What is the capital of France?",
+])
+def test_a_second_request_is_not_hidden_in_the_title(text):
+    assert parse_create_reminder(text) is None
+    assert parse_create_reminder_missing_time(text) is None
+    assert split_series(text, NOW) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Remind me at 5 pm to call Ana and remind me at 6 pm to call Ben",
+    "Remind me to call Ana at 5 pm and to call Ben at 6 pm",
+])
+def test_the_tool_does_not_pick_one_of_two_times(text):
+    assert isinstance(runtime.resolve_due_time(user_text=text, due_iso=None, tz_name="America/New_York"), str)
+
+
+@pytest.mark.parametrize(("text", "task"), [
+    ("Remind me at 5 pm to call Dr. Smith and email Ben", "call Dr. Smith and email Ben"),
+    ("Remind me at 5 pm to send the reminder email", "send the reminder email"),
+    ("Remind me at 5 pm to pack salt and pepper", "pack salt and pepper"),
+    ("Remind me at 5 pm to cancel my gym membership", "cancel my gym membership"),
+])
+def test_a_task_with_two_parts_is_still_one_reminder(text, task):
+    assert parse_create_reminder(text) == task
+
+
 @pytest.mark.parametrize(("text", "expected"), [
     ("Remind me every day at 9 am to take my vitamins", ("take my vitamins", "daily", 9)),
     ("Set a reminder every Monday at 5 pm to submit my timesheet", ("submit my timesheet", "monday", 17)),
