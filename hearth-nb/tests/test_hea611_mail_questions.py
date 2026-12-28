@@ -53,7 +53,7 @@ def test_questions(text, ask):
 
 @pytest.mark.parametrize("text", [
     "How do I email a photo?", "Email me a reminder", "Did you email me?", "Did he email me?", "Check my email and add the dentist to my calendar", "Check my email every morning",
-    "Did the bank email me? Also, what's the weather?", "new email", "New email to Dana", "Find Dana's email address", "Did Dana and Rowan email me?", "Did Dana email me the photos?",
+    "Did the bank email me? Also, what's the weather?", "new email", "New email to Dana", "Find Dana's email address", "Did Dana and Rowan email me?", "Did Dana email me the photos and book the hotel?",
     "Reply to Dana's email", "Any emails from Dana?", "What's in my inbox?", "",
 ])
 def test_other_requests_go_on_as_before(text):
@@ -72,6 +72,15 @@ def test_a_sender_is_matched_by_word_and_newest_first():
     assert "2 emails from “Ann”" in reply and "Joanna" not in reply and reply.index("“New”") < reply.index("“Old”")
     assert "1 email from “Ann” from this week" in _ask("Did Ann email me this week?", *rows)
     assert "no email from “Dana Quill” in Mail" in _ask("Did Dana Quill email me?", _row(1, "Dana Other <d@o.example>"))
+
+
+def test_a_sender_without_that_topic_still_shows_their_mail():
+    rows = (_row(1, "Dana Example <d@x.example>", "Friday dinner"), _row(2, "Rowan <r@x.example>", "Photos"))
+    for text in ("Did Dana email me the photos?", "Did Dana email me about photos or something like that?", "Find the email from Dana about the photos"):
+        reply = _ask(text, *rows)
+        assert reply.startswith("I found no email from “Dana” with “photos” in the subject. The newest from them:") and "Friday dinner" in reply and "Rowan" not in reply
+    assert "1 email from “Dana” with “photos” in the subject" in _ask("Did Dana email me the photos?", *rows, _row(3, "Dana Example <d@x.example>", "Photos from Sunday"))
+    assert "tell me that one" in _ask("Did Dana email me the photos?", rows[1])
 
 
 def test_nothing_found_says_where_it_looked():

@@ -40,13 +40,14 @@ _MAIL = r"(?:e-?mails?|mail|inbox)"
 _SPAN = r"(?:,? (?P<span>today|yesterday|this morning|this afternoon|tonight|this week|this month|(?:in |over |from )?the (?:last|past) (?:week|month|day|(?P<n>\d{1,2}) days)|lately|recently|yet|so far|already))?"
 _WHO = r"(?P<who>[^?!:;,]{1,60}?)"
 _ABOUT = r"(?: (?:about|regarding) (?P<topic>[^?!:;]{2,80}?))?"
+_THING = r"(?: (?:(?:about|regarding) (?P<topic>[^?!:;]{2,80}?)|(?P<thing>(?:the|that|those|a|an|my|any|some) [^?!:;]{2,80}?)))?"
 _ASKS = tuple((kind, re.compile(pattern + _SPAN, re.IGNORECASE)) for kind, pattern in (
     ("unread", rf"check (?:my |the )?{_MAIL}"),
     ("unread", rf"(?:(?:do i have |have i got |are there |is there |did i get |got |show me )(?:any |my |some )?|any |my )(?:new|unread) {_MAIL}"),
     ("latest", rf"(?:did|has|have) (?:anyone|anybody|someone|somebody) (?:e-?mail(?:ed)?|written to|write to|write) me"),
     ("latest", r"who (?:has |have )?(?:just )?e-?mailed me"),
     ("latest", rf"(?:did|have) i (?:get|got|received?|had) any {_MAIL}"),
-    ("from", rf"(?:did|has|have) {_WHO} (?:ever |already |just )?(?:e-?mail(?:ed)?|written to|write to|write|wrote) me(?P<back> back)?{_ABOUT}"),
+    ("from", rf"(?:did|has|have) {_WHO} (?:ever |already |just )?(?:e-?mail(?:ed)?|written to|write to|write|wrote) me(?P<back> back)?{_THING}"),
     ("from", rf"when did {_WHO} last e-?mail me"),
     ("from", rf"(?:did|has|have) {_WHO} (?:ever |already |just )?(?:(?P<reply>repl(?:y|ied)|respond(?:ed)?) to|(?P<answer>answer(?:ed)?)) my (?:last )?e-?mails?{_ABOUT}"),
     ("find", rf"(?:find|look for|search for|look up|show me|where(?:'s| is| are)|pull up) (?:me )?(?:the |that |an |any |my |all )?(?:last |latest )?e-?mails?(?: from {_WHO})?{_ABOUT}"),
@@ -87,7 +88,9 @@ def parse(text: str) -> Ask | None:
         ask = Ask(kind, span=span, days=int(parts["n"] or 0))
         if kind in {"unread", "latest"}:
             return ask
-        who, topic = _bare(parts.get("who") or ""), _bare(parts.get("topic") or "")
+        who, topic = _bare(parts.get("who") or ""), _bare(re.sub(r" or (?:something|anything|whatever)\b.*$", "", parts.get("topic") or parts.get("thing") or "", flags=re.IGNORECASE))
+        if " and " in f" {(parts.get('thing') or '').lower()} ":  # "email me the photos and book the hotel"
+            return None
         first = who.split()[0].lower() if who else ""
         if who and (first in _NOT_A_NAME | _VAGUE or first == "you" or len(who.split()) > 5 or " and " in f" {who.lower()} " or not _words(who)):
             return None
@@ -146,7 +149,7 @@ def _mail(ask: Ask, tz: ZoneInfo, missed: list[str]) -> list[Row]:
     if ask.kind == "search":
         # Mail looks for one piece of text, so it gets the longest word and the rest is checked here.
         result = runtime.search_mail(
-            sender=max(_words(ask.who), key=len, default=""), subject=max(_words(ask.topic), key=len, default=""), limit=_SEARCH_LIMIT,
+            sender=max(_words(ask.who), key=len, default=""), subject="" if ask.who else max(_words(ask.topic), key=len, default=""), limit=_SEARCH_LIMIT,
         )
         limit = _SEARCH_LIMIT
     else:
@@ -163,7 +166,7 @@ def _gmail(ask: Ask, tz: ZoneInfo, missed: list[str]) -> list[Row]:
     from hearth_nb.google.api import list_gmail_recent
 
     if ask.kind == "search":
-        query = " ".join(f"{field}:({' '.join(_words(value))})" for field, value in (("from", ask.who), ("subject", ask.topic)) if value)
+        query = f"from:({' '.join(_words(ask.who))})" if ask.who else f"subject:({' '.join(_words(ask.topic))})"
         result = list_gmail_recent(limit=_GMAIL_LIMIT, query=query)
     else:
         result = list_gmail_recent(limit=_GMAIL_LIMIT)
@@ -176,7 +179,7 @@ def _gmail(ask: Ask, tz: ZoneInfo, missed: list[str]) -> list[Row]:
 
 
 def look(ask: Ask, tz: ZoneInfo, now: datetime) -> tuple[list[Row], list[str], list[str]]:
-    """What was found, newest first, the sources that were read, and what was left out."""
+    """What was found, newest first, the sources that were read, and what was left out. With a sender and a topic, it is all mail from that sender."""
     since, until = _window(ask, now)
     rows: list[Row] = []
     checked: list[str] = []
@@ -201,7 +204,7 @@ def look(ask: Ask, tz: ZoneInfo, now: datetime) -> tuple[list[Row], list[str], l
         copy = (parseaddr(one.sender)[1].casefold(), one.subject, one.when.replace(second=0, microsecond=0))
         if copy in seen or since and one.when < since or until and one.when >= until:
             continue
-        if ask.kind == "search" and not (_has(ask.who, one.sender) and _has(ask.topic, one.subject)):
+        if ask.kind == "search" and not (_has(ask.who, one.sender) if ask.who else _has(ask.topic, one.subject)):
             continue
         seen.add(copy)
         found.append(one)
@@ -229,6 +232,12 @@ def render(ask: Ask, found: list[Row], checked: list[str], missed: list[str], no
     span = f" {ask.span if ask.span in {'today', 'yesterday', 'this morning', 'this afternoon', 'tonight'} else 'from ' + ask.span}" if any(_window(ask, now)) else ""
     if ask.kind == "search":
         what = " ".join(filter(None, (f"from “{_clean(ask.who, 60)}”" if ask.who else "", f"with “{_clean(ask.topic, 80)}” in the subject" if ask.topic else "")))
+        theirs = found
+        if ask.who and ask.topic:
+            found = [one for one in theirs if _has(ask.topic, one.subject)]
+        if theirs and not found:
+            return "\n".join([f"I found no email {what}{span}. The newest from them:", *(_line(one, now) for one in theirs[:3]), "",
+                              " ".join(filter(None, (f"I checked {where}, and only the subject lines, not the text or attachments.", notes)))])
         if not found:
             hint = ("I went by sender names and addresses, so if they write under another name, tell me that one." if ask.who else
                     "I only searched subject lines, not the text of the emails.")
