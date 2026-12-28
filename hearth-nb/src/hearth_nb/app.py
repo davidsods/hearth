@@ -805,6 +805,18 @@ async def chat(
     )) is not None:
         return takeover_reply
 
+    from hearth_nb.browser.follow_up import full_request
+
+    request, follow_up_reply = full_request(
+        user_text, data_dir=settings.data_dir, channel=trace_channel, chat_id=chat_id, user_id=user_id,
+        typed=model_user_text is None and inbound_document_view is None and not uploaded_file_context
+        and reply_target_text is None,
+    )
+    if follow_up_reply:
+        return follow_up_reply
+    if request:
+        user_text, turn_route = request, None
+
     from hearth_nb.approvals import _TELEGRAM_REPLY_IDS, bind_approval_user_id
     from hearth_nb.scheduled_tasks.turn import (
         UNSAFE_REQUEST, routine_text_safe, scheduled_turn_should_run, take_routine_choice,

@@ -170,6 +170,10 @@ async def teardown_turn(
     if ctx.turn_torn_down:
         return
     ctx.turn_torn_down = True
+    if cancellation is None and nb_browser_enabled():
+        from hearth_nb.browser.follow_up import remember_page
+
+        remember_page(ctx)
     await teardown_browser_then_provider(
         ctx,
         close_provider=True,

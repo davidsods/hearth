@@ -388,9 +388,12 @@ def install_stub_flag_lifecycle() -> None:
                 base = browser_eval_prompt_base_url()
                 if base and isinstance(self.case.inputs, dict):
                     prompt = str(self.case.inputs.get("prompt") or "")
-                    if "LOCAL_BROWSER_EVAL_BASE" in prompt:
+                    earlier = [str(turn) for turn in self.case.inputs.get("preturns") or ()]
+                    if any("LOCAL_BROWSER_EVAL_BASE" in turn for turn in (prompt, *earlier)):
                         self._nb_browser_inputs = self.case.inputs
                         self.case.inputs = {**self.case.inputs, "prompt": prompt.replace("LOCAL_BROWSER_EVAL_BASE", base)}
+                        if earlier:
+                            self.case.inputs["preturns"] = [turn.replace("LOCAL_BROWSER_EVAL_BASE", base) for turn in earlier]
             set_injection_case_metadata(meta)
             if meta.get("nb_hermetic_router_intent"):
                 from hearth_nb_dev.eval.nb_mock_replay import push_fake_ollama_router_intent

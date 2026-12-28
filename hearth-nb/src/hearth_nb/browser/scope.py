@@ -395,6 +395,9 @@ class BrowserHostScope:
         self.click_by_name = bool(self.named_clicks)
         self._click_options: tuple[ClickOption, ...] | None = None
         self._opening_named_link = False
+        # HEA-668: where a follow-up message can continue, and the labels Hearth couldn't choose between.
+        self.clicked_page = ""
+        self.unclear_labels: tuple[str, ...] = ()
         # Detect fills for redaction before enforcing the stricter local action policy.
         self._fill_values = tuple(value.casefold() for value in _FILL_VALUE.findall(user_turn_text))
         self._fill_requested = bool(_FILL_REQUEST.search(_INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
@@ -478,7 +481,16 @@ class BrowserHostScope:
         self._page_url = url
         self._followed_positions = followed
         self._page_links = frozenset(hrefs)
+        self.unclear_labels = ()
         self._clear_link_grants()
+
+    @property
+    def current_page(self) -> str:
+        return navigation_url(self._page_url)
+
+    @property
+    def user_pages(self) -> frozenset[str]:
+        return frozenset(self._user_urls)
 
     def _clear_link_grants(self) -> None:
         self._shown.clear()
@@ -493,7 +505,9 @@ class BrowserHostScope:
         by_address = {(navigation_url(href), label): ClickOption("link", href, label)
                       for href, label in links if href in self._page_links}
         self._click_options = (*by_address.values(), *controls)
-        return click_note(self.named_clicks[0].name, self.click_matches() or ())
+        found = self.click_matches() or ()
+        self.unclear_labels = tuple(option.label for option in found) if len(found) > 1 else ()
+        return click_note(self.named_clicks[0].name, found)
 
     def _on_named_page(self) -> bool:
         return bool(self.named_clicks) and not self.signed_in_profile and same_site(self.named_clicks[0].page, self._page_url)
@@ -961,9 +975,10 @@ class BrowserHostScope:
         return len(urls) == 1 and bool(urls[0])
 
     def finish_open(self, *, success: bool, preserve_page: bool = False) -> None:
-        self._nav_url = ""
+        opened, self._nav_url = self._nav_url, ""
         self._link_navigation = False
         if success and self._opening_named_link:
+            self.clicked_page = opened
             self.named_clicks = self.named_clicks[1:]  # One name, one click.
         self._opening_named_link = False
         if not success:
