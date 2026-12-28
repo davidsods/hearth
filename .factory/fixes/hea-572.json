@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-28T17:21:32.611872+00:00",
   "base": "1186681d2e40f952fa2aec5731cc4ab5419e8eba",
   "branch": "fix/hea-572",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bdac-2be5-77a1-9c5f-700db4c6ed5f",
+    "head": null,
+    "start": "425f82cfa83d3455862471a20bcf0c6e13e35291"
+  },
   "done_when": "Add a reversible way to put a finished Mac chat away from the active list and recover it later with the same history. Do not delete chats or change scheduled checks. Keep the slice to WorkspaceChats.swift, MacWorkspace.swift and tests/test_hea506_mac_workspace.py.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
