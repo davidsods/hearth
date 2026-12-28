@@ -12,10 +12,12 @@ from hearth_nb.claim_audit import audit_model_reply
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.handoff import (
+    CANNOT_PAY_REPLY,
     CUT_OFF_REPLY,
     SECRET_REQUEST_HANDOFF,
     may_be_soliciting,
     secret_request_step,
+    wants_payment,
 )
 from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
@@ -49,10 +51,12 @@ def _research_url_for_tool(name: str, params: Any) -> str:
         return raw
 
 
-def _secret_request_handoff(content: str | None, *, truncated: bool = False) -> str:
+def _secret_request_handoff(content: str | None, *, truncated: bool = False, browser_turn: bool = True) -> str:
     try:
         if not nb_browser_enabled():
             return ""
+        if not browser_turn:
+            return secret_request_step(content or "", browser_turn=False)
         if content and secret_request_step(content) != "":
             return SECRET_REQUEST_HANDOFF
         # A later continuation can turn a partial sentence into a solicitation, so a
@@ -88,6 +92,7 @@ class HearthIntegrityHook(AgentHook):
         channel_deliveries: list[str] | None = None,
         system_prompt: str | None = None,
         goal_save_tool: GoalSaveTool | None = None,
+        detect_browser_turn: bool = False,
     ) -> None:
         super().__init__()
         self._registry = registry
@@ -95,6 +100,21 @@ class HearthIntegrityHook(AgentHook):
         self._channel_deliveries = channel_deliveries
         self._system_prompt = system_prompt
         self._goal_save_tool = goal_save_tool
+        self._detect_browser_turn = detect_browser_turn
+
+    def _guard(self, content: str | None, *, truncated: bool = False) -> str:
+        """The reply that replaces ``content`` when it asks for a secret, else ''."""
+        scope = browser_host_scope()
+        names = [*self._registry.tool_names, *(rec.name for rec in self._state.tool_results)]
+        browser_turn = (
+            not self._detect_browser_turn
+            or any(name.startswith("browser_") for name in names)
+            or bool(scope is not None and (scope.last_page or scope.handoff))
+        )
+        handoff = _secret_request_handoff(content, truncated=truncated, browser_turn=browser_turn)
+        if handoff == SECRET_REQUEST_HANDOFF and browser_turn and wants_payment(self._state.user_text):
+            return CANNOT_PAY_REPLY
+        return handoff
 
     def wants_streaming(self) -> bool:
         # Keep the provider on the non-streaming path; nothing reaches a channel
@@ -107,7 +127,7 @@ class HearthIntegrityHook(AgentHook):
 
     async def before_execute_tools(self, context: AgentHookContext) -> None:
         response = context.response
-        if response is not None and (handoff := _secret_request_handoff(response.content)):
+        if response is not None and (handoff := self._guard(response.content)):
             response.content = handoff
             # Nanobot appends the assistant message before this callback, then
             # uses it for the next model request and the iteration trace.
@@ -176,14 +196,14 @@ class HearthIntegrityHook(AgentHook):
         self._state.finalize_calls += 1
         response = getattr(context, "response", None)
         truncated = response is not None and getattr(response, "finish_reason", None) == "length"
-        handoff = _secret_request_handoff(content, truncated=truncated)
+        handoff = self._guard(content, truncated=truncated)
         if not handoff and response is not None and getattr(response, "should_execute_tools", False):
             return content
         scope = browser_scope or browser_host_scope()
         incomplete = scope.incomplete_reply() if scope is not None and not handoff else ""
         form_reply = bool(incomplete and scope and (scope.form_values or scope.form_problems))
         if form_reply:
-            handoff = _secret_request_handoff(incomplete)
+            handoff = self._guard(incomplete)
         if handoff:
             finalized = handoff
         elif incomplete and not form_reply:
@@ -210,7 +230,7 @@ class HearthIntegrityHook(AgentHook):
             )
             if scope is not None:
                 finalized = scope.mask_reply(finalized)
-            handoff = _secret_request_handoff(finalized)
+            handoff = self._guard(finalized)
             if handoff:
                 finalized = handoff
         if handoff and response is not None:
