@@ -16,7 +16,7 @@ import idna
 
 from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import (
-    LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
+    LINK_CLICK_UNSURE, LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
     LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
 )
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, WALL_REQUEST, handoff_url, manual_handoff
@@ -25,7 +25,7 @@ from hearth_nb.browser.private_hosts import host_name_is_public
 from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
-from hearth_nb.flags import nb_browser_form_controls_enabled
+from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
 
 PAGE_UNAVAILABLE = "The current browser page is no longer available."
 
@@ -190,6 +190,40 @@ def _mask_intent_address(match: re.Match[str]) -> str:
     return "\0" + match[0][len(address):]
 
 
+# HEA-643: "Open https://… and click X" is a command to use the page, even when "browser" isn't named.
+_PAGE_ACTION = r"(?:browser_)?(click(?![- ](?:through|rates?)\b)|fill(?! (?:me|us) in\b)|submit)\b"
+_COMMAND_LEAD = (
+    r"(?:^|[.!\n])\s*(?:(?:please|now|hey|hi|hello|hearth|ok|okay|first|(?:can|could|would|will) you"
+    r"|i(?:'d like| want| need) you to)[,:]?\s+)*"
+)
+_ACTION_CLAUSE = re.compile(
+    rf"(?:[.,;!\n]\s*|\b(?:and|then)\s+)(?:(?:and|then|please|now|next|finally)[,:]?\s+)*{_PAGE_ACTION}"
+)
+_OPEN_THEN_ACT = re.compile(
+    rf"{_COMMAND_LEAD}(?:open|visit|load|pull up|on|at|(?:go|browse|navigate|head) to)\b[^.!?\n\0]{{0,40}}\0"
+)
+_ACT_ON_ADDRESS = re.compile(rf"{_COMMAND_LEAD}{_PAGE_ACTION}[^!?\n\0]{{1,120}}\b(?:on|at|in)\b[^.!?\n\0]{{0,20}}\0")
+
+
+def page_actions_requested(text: str) -> frozenset[str]:
+    """The actions the user commands on a page whose address they gave, or an empty set.
+
+    This only chooses tools. Each action still passes the checks in ``browser/actions.py``.
+    """
+    from hearth_nb.turn_policy import user_message_contains_https_url
+
+    if not nb_browser_actions_enabled() or not user_message_contains_https_url(text):
+        return frozenset()
+    body = text.replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION).lower()
+    if "\0" in body or _NON_PLAIN_TEXT.search(body):
+        return frozenset()
+    masked = _INTENT_ADDRESS.sub(_mask_intent_address, body)
+    found = {match[1] for match in _ACT_ON_ADDRESS.finditer(masked)}
+    if opened := _OPEN_THEN_ACT.search(masked):
+        found.update(match[1] for match in _ACTION_CLAUSE.finditer(masked, opened.end()))
+    return frozenset(found)
+
+
 def browser_form_request(text: str) -> bool:
     if not nb_browser_form_controls_enabled():
         return False
@@ -336,8 +370,6 @@ class BrowserHostScope:
         # the calling tool. Prefetch reads the filtering signal acquisition recorded.
         self.page_acquisitions: list[PageObservation] = []
         self._user_hosts = hosts_named_in_user_turn(user_turn_text)
-        from hearth_nb.flags import nb_browser_actions_enabled
-
         self.actions_enabled = nb_browser_actions_enabled()
         self.request = user_turn_text
         intent_text = user_turn_text
@@ -739,7 +771,9 @@ class BrowserHostScope:
             return LINK_NOT_SHOWN
         if normalized.startswith("http:") and (self._follow_intent or self._page_url.startswith("https:")):
             return LINK_INSECURE
-        return LINK_NOT_REQUESTED if same_site(self._page_url, url) else LINK_OTHER_SITE
+        if not same_site(self._page_url, url):
+            return LINK_OTHER_SITE
+        return LINK_CLICK_UNSURE if "click" in page_actions_requested(self.request) else LINK_NOT_REQUESTED
 
     def note_open(self, url: str, *, tool: str = "browser_open") -> str | None:
         ok, detail = self.may_open_url(url)

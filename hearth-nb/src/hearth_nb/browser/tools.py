@@ -404,7 +404,7 @@ class BrowserOpenTool(Tool):
 
     @property
     def description(self) -> str:
-        return "Open a web page in the Hearth read-only browser (GET only)."
+        return "Open a web page in Hearth's browser."  # HEA-643: "read-only" made the model say it can't click.
 
     @property
     def parameters(self) -> dict[str, Any]:

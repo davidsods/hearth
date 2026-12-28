@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Repo-local Forge wrapper. Native `forge work` is refused in this repo."""
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+REAL = ROOT.parent / ".venv/bin/forge"
+MESSAGE = (
+    "Refusing native `forge work` in this repo. "
+    "Run `python3 scripts/forge-hearth.py dispatch` so the three-build and shared-core locks are held."
+)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args and args[0] == "work" and os.environ.get("HEARTH_FORGE_DISPATCH") != "1":
+        print(MESSAGE, file=sys.stderr)
+        return 2
+    if not REAL.is_file():
+        print(f"Forge is not installed at {REAL}", file=sys.stderr)
+        return 127
+    os.execv(str(REAL), [str(REAL), *args])
+    return 127
+
+
+if __name__ == "__main__":
+    sys.exit(main())
