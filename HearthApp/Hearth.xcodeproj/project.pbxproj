@@ -227,6 +227,7 @@
 				E10000000000000000000049 /* Frameworks */,
 				E10000000000000000000042 /* Resources */,
 				E10000000000000000000083 /* Copy chat guards */,
+				E100000000000000000000AB /* Stamp source revision */,
 			);
 			buildRules = (
 			);
@@ -326,6 +327,16 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		E100000000000000000000AB /* Stamp source revision */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			name = "Stamp source revision";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/source-revision.txt");
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nrepo=\"$SRCROOT/..\"\nmkdir -p \"$(dirname \"$SCRIPT_OUTPUT_FILE_0\")\"\n# A source archive can sit inside an unrelated Git checkout.\nif [ -e \"$repo/.git\" ]; then\n  /usr/bin/git -C \"$repo\" rev-parse --verify HEAD 2>/dev/null || true\nfi > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 		E10000000000000000000083 /* Copy chat guards */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;

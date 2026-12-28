@@ -30,7 +30,7 @@ struct MacDebugContent {
     enum Section: String, CaseIterable { case runtime = "Runtime", model = "Model", access = "Access", checks = "Checks", delivery = "Delivery", events = "Event Log" }
     struct Row: Hashable { let label, value: String }
     static let fields: [Section: [String]] = [
-        .runtime: ["App version", "Service version", "Platform", "Launch state", "Process", "Last heartbeat", "Restarts", "Last exit code",
+        .runtime: ["App version", "Source revision", "Service version", "Platform", "Launch state", "Process", "Last heartbeat", "Restarts", "Last exit code",
                    "Recent errors", "Storage location", "Storage health", "Disk available"],
         .model: ["Provider", "Endpoint", "Model", "Context window", "Last call", "Last duration", "Tokens in / out", "Last tool", "Last error"],
         .access: ["Calendar permission", "Mail permission", "Files permission", "Notification permission",
@@ -41,7 +41,7 @@ struct MacDebugContent {
                     "Notification failure", "Backlog", "Telegram"],
     ]
     var report: MacDebugReport?
-    /// What only the app knows: its version, macOS permissions and the Telegram link.
+    /// What only the app knows: its version and revision, macOS permissions and the Telegram link.
     var app: [String: String] = [:]
 
     /// One group of rows, or one per check.
@@ -85,6 +85,10 @@ struct MacDebugContent {
         var content = Self(report: try? JSONDecoder().decode(MacDebugReport.self, from: await report()))
         let info = Bundle.main.infoDictionary
         content.app["App version"] = (info?["CFBundleShortVersionString"] as? String).map { "\($0) (\(info?["CFBundleVersion"] as? String ?? "?")) · development" } ?? "Unknown"
+        let revision = Bundle.main.url(forResource: "source-revision", withExtension: "txt")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) }?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        content.app["Source revision"] = revision.isEmpty ? "Not stamped" : revision
         for (connection, label) in [(FirstLaunchConnection.calendar, "Calendar"), (.email, "Mail"), (.files, "Files"), (.notifications, "Notification")] {
             content.app["\(label) permission"] = await status(connection, false).rawValue
         }
