@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-28T17:21:32.611872+00:00",
+  "base": "1186681d2e40f952fa2aec5731cc4ab5419e8eba",
+  "branch": "fix/hea-572",
+  "done_when": "Add a reversible way to put a finished Mac chat away from the active list and recover it later with the same history. Do not delete chats or change scheduled checks. Keep the slice to WorkspaceChats.swift, MacWorkspace.swift and tests/test_hea506_mac_workspace.py.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-28T17:21:32.584829+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-572 slice: Enhancement \u00b7 Let users remove a finished conversation from the active Mac chat list safely"
+}
