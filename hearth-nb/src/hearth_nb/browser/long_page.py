@@ -67,6 +67,9 @@ def relevant_page_text(text: str, request: str, *, max_chars: int) -> str:
     for index in order:
         cost = len(blocks[index]) + len(_GAP) + 2
         if cost > room:
+            if not picked and room > len(_GAP) + 2:  # Part of one block is better than only our notes (HEA-628).
+                blocks[index] = blocks[index][: room - len(_GAP) - 2].rsplit(" ", 1)[0]
+                picked.add(index)
             break
         room -= cost
         picked.add(index)
