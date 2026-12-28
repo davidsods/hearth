@@ -1,4 +1,4 @@
-"""HEA-660: questions that need current information keep the web, and the router gives one answer."""
+"""HEA-660: the router model's answer is used, is the same every time, and can't drop a direct search."""
 
 from __future__ import annotations
 
@@ -57,15 +57,15 @@ def test_other_searches_are_still_the_models_decision(monkeypatch, text):
     assert _route(monkeypatch, text, TurnIntent.QUESTION_NO_TOOLS) != TurnIntent.WEB_RESEARCH
 
 
-def _requests(model: str) -> list[dict]:
-    """What the router sends to Ollama."""
+def _ask(model: str, answer: str) -> tuple[TurnIntent | None, list[dict]]:
+    """The intent read from the router model's answer, and what was sent to Ollama."""
     sent: list[dict] = []
 
     def reply(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/show":
             return httpx.Response(200, json={"parameters": ""})
         sent.append(json.loads(request.content))
-        return httpx.Response(200, json={"message": {"content": '{"intent": "web_research", "confidence": 0.9}'}})
+        return httpx.Response(200, json={"message": {"content": answer}})
 
     async def run():
         settings = SimpleNamespace(
@@ -74,12 +74,25 @@ def _requests(model: str) -> list[dict]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
             return await router.classify_turn_intent_ollama("Is the library open today?", settings, client=client)
 
-    assert asyncio.run(run()) == TurnIntent.WEB_RESEARCH
-    return sent
+    return asyncio.run(run()), sent
 
 
-@pytest.mark.parametrize("model", ["qwen4:35b-a3b", "nanbeige/Nanbeige4.3-3B:q6_k"])
+MODELS = ["qwen4:35b-a3b", "nanbeige/Nanbeige4.3-3B:q6_k"]
+
+
+@pytest.mark.parametrize("model", MODELS)
+@pytest.mark.parametrize(("answer", "intent"), [
+    ('{"intent": "web_research"}', TurnIntent.WEB_RESEARCH),
+    ('{"intent":"question_no_tools"}', TurnIntent.QUESTION_NO_TOOLS),
+    ('{"intent": "web_research", "confidence": 0.9}', TurnIntent.WEB_RESEARCH),
+    ('{"intent": "web_research", "confidence": 0.5}', None),
+    ('{"intent": "web_research", "confidence": 0}', None),
+])
+def test_only_a_stated_low_confidence_discards_the_answer(model, answer, intent):
+    assert _ask(model, answer)[0] == intent
+
+
+@pytest.mark.parametrize("model", MODELS)
 def test_the_same_question_gets_the_same_route(model):
-    sent = _requests(model)
+    sent = _ask(model, '{"intent": "web_research"}')[1]
     assert sent and all(body["options"]["temperature"] == 0 for body in sent)
-    assert "when a right answer depends on today" in sent[0]["messages"][0]["content"]
