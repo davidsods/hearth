@@ -348,7 +348,7 @@ def _content_barrier(html: str, text: str) -> str:
 
 
 _BOT_CHECK = re.compile(
-    r"\b(?:verify(?:ing)? (?:that )?you(?: are|['\u2019]re) (?:a )?human|just a moment|checking your browser|"
+    r"\b(?:(?:verify(?:ing)?|confirm|prove|make sure|check) (?:that )?you(?: are|['\u2019]re) (?:(?:a )?human|not a (?:ro)?bot)|just a moment|checking your browser|"
     r"are you a robot|i['\u2019]?m not a robot|complete the captcha|unusual traffic)\b", re.I,
 )
 _BOT_CHECK_MAX_CHARS = 600  # A longer page is content that mentions a check.

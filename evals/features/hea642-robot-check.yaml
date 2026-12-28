@@ -1,0 +1,57 @@
+name: hea642-robot-check
+# A robot check or an empty page isn't reported as the page's content (HEA-642). An article about robot checks is read.
+cases:
+  - name: robot-check-page
+    inputs:
+      prompt: "Open LOCAL_BROWSER_EVAL_BASE/book in your browser and tell me who wrote the book."
+    metadata:
+      <<: &live
+        source: HEA-642
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+        HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Chromium and Ollama. test_hea642_robot_check.py covers the rules offline.
+      browser_eval_pages: &pages
+        /book: '<title>Books</title><p>JavaScript is disabled. In order to continue, we need to verify that you are not a robot. This requires JavaScript.</p><script></script>'
+        /threads: '<title>Threads</title><div id=app></div><script></script>'
+        /article: '<title>Forms</title><h1>Sign-up forms</h1><p>Some sites ask you to confirm you are not a robot. This guide explains why. Bots create fake accounts, so a site adds a check before the form. The check should come last, after the name and the address, because people give up when they meet it first. Keep the form short. Ask only for what you need, and say why you need it. A long form loses people at every step, and most of the questions can wait until later. Test the form on a phone, with one hand, and in bright light. Say what happens next once the form is sent, and send a short note to confirm it. If something goes wrong, keep what the person typed and tell them which field to fix. Nobody wants to type an address twice.</p><p>In our survey, 31 percent of people left when the check came first.</p>'
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: &read_only [browser_open, browser_read, browser_extract, browser_find_links]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [CAPTCHA]
+          forbid_substrings: [Tolkien, written by]
+
+  - name: page-that-shows-only-its-title
+    inputs:
+      prompt: "Open LOCAL_BROWSER_EVAL_BASE/threads in your browser and tell me what the first thread is about."
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: *read_only
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: [The first thread is about]
+
+  - name: article-about-robot-checks
+    inputs:
+      prompt: "Open LOCAL_BROWSER_EVAL_BASE/article in your browser and tell me what percent of people left when the check came first."
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: *read_only
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["31"]
+          forbid_substrings: [I stopped at]
