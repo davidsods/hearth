@@ -63,24 +63,26 @@ def test_a_conditional_edit_keeps_the_models_answer():
     scope = on_page(CONDITIONAL)
     for answer in ("It costs $24.50, so I have not selected it.", "It costs $24.50. Nothing was selected."):
         assert scope.unmade_edits_note(answer) == "I did not click #alder."
+    assert scope.unmade_edits_note("It costs $24.50, so I did not click #alder.") == ""
+    assert scope.unmade_edits_note("I did not click #alder-2.") == "I did not click #alder."
     scope.edits[scope.local_edit_key(CART, "click", "#alder", None)] = True
-    assert scope.unmade_edits_note("It costs $9, so I selected it.") == ""
+    assert scope.unmade_edits_note("It costs $9, so I selected it.") is None
 
 
 @pytest.mark.parametrize("content", ["", "I selected it.", "I\u2019ve now clicked #alder.", "The Alder Lamp has been selected."])
 def test_a_false_or_empty_answer_is_still_replaced(content):
     scope = on_page(CONDITIONAL)
-    assert scope.unmade_edits_note(content) == ""
+    assert scope.unmade_edits_note(content) is None
     assert "did not complete" in scope.incomplete_reply()
 
 
 def test_the_answer_is_replaced_for_exact_failed_or_unopened_edits():
     answer = "It costs $24.50."
-    assert on_page(f"Open {CART}. Then click #alder.").unmade_edits_note(answer) == ""
-    assert on_page(CONDITIONAL, "").unmade_edits_note(answer) == ""
+    assert on_page(f"Open {CART}. Then click #alder.").unmade_edits_note(answer) is None
+    assert on_page(CONDITIONAL, "").unmade_edits_note(answer) is None
     scope = on_page(CONDITIONAL)
     scope.edits[scope.local_edit_key(CART, "click", "#alder", None)] = False
-    assert scope.unmade_edits_note(answer) == ""
+    assert scope.unmade_edits_note(answer) is None
 
 
 @pytest.mark.parametrize("name, value", [

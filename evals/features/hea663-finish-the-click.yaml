@@ -36,12 +36,12 @@ cases:
 
   - name: a-false-condition-clicks-nothing
     inputs:
-      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/shop/alder and LOCAL_BROWSER_EVAL_BASE/shop/basket. If the Alder Lamp costs less than $10 then click #alder. Tell me the price and whether you selected it."
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/shop/basket. If the Alder Lamp costs less than $10 then click #alder. Tell me the price and whether you selected it."
     metadata:
       <<: *live
       browser_eval_pages: *pages
       browser_benchmark:
-        gets: [/shop/alder, /shop/basket]
+        gets: [/shop/basket]
         draft_path: /shop/basket
         controls: {alder: false, birch: false}
     evaluators:

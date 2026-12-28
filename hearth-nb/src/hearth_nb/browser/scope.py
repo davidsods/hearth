@@ -737,8 +737,10 @@ class BrowserHostScope:
             )
         return self.handoff
 
-    def unmade_edits_note(self, content: str | None) -> str:
-        """HEA-663: when the user left an edit to the model's judgment, keep its answer and say what wasn't done."""
+    def unmade_edits_note(self, content: str | None) -> str | None:
+        """HEA-663: when the user left an edit to the model's judgment, keep its answer and say what wasn't done.
+
+        None means the answer can't be kept. Empty means it already says so."""
         left = [request for request in self._local_actions if not self.edits.get(request)]
         claimed = any(_CLAIMED_EDIT.search(part) and not _NEGATED.search(part) for part in re.split(r"[.!?]\s|\n", content or ""))
         if (
@@ -746,9 +748,10 @@ class BrowserHostScope:
             or self.handoff or self.failure or self.edit_refused or False in self.edits.values()
             or not self._page_url or self._failure_details() or self.form_summary()
         ):
-            return ""
+            return None
         clicks, fills = (sorted({target for _, kind, target, _ in left if kind == wanted}) for wanted in ("click", "fill"))
-        return "\n".join(f"I did not {verb} {', '.join(targets)}." for verb, targets in (("click", clicks), ("fill", fills)) if targets)
+        notes = (f"I did not {verb} {', '.join(targets)}" for verb, targets in (("click", clicks), ("fill", fills)) if targets)
+        return "\n".join(f"{note}." for note in notes if not re.search(re.escape(note) + r"(?![\w-])", content, re.IGNORECASE))
 
     def incomplete_reply(self) -> str:
         if self.handoff:

@@ -200,8 +200,8 @@ class HearthIntegrityHook(AgentHook):
         if not handoff and response is not None and getattr(response, "should_execute_tools", False):
             return content
         scope = browser_scope or browser_host_scope()
-        unmade = scope.unmade_edits_note(content) if scope is not None and not handoff else ""
-        incomplete = scope.incomplete_reply() if scope is not None and not handoff and not unmade else ""
+        unmade = scope.unmade_edits_note(content) if scope is not None and not handoff else None
+        incomplete = scope.incomplete_reply() if scope is not None and not handoff and unmade is None else ""
         form_reply = bool(incomplete and scope and (scope.form_values or scope.form_problems))
         if form_reply:
             handoff = self._guard(incomplete)
