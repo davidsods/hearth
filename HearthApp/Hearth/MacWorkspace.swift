@@ -47,6 +47,13 @@ struct MacWorkspace: View {
     }
     private let connectionStatus: FirstLaunchFlow.Permission
 
+    @State private var failedCopy: SearchHit.ID?
+    var writeReply: (String) -> Bool = { text in
+        let board = NSPasteboard.general
+        board.prepareForNewContents(with: .currentHostOnly)
+        return board.setString(text, forType: .string)
+    }
+
     private let navigation: SettingsNavigation?
 
     init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
@@ -80,6 +87,7 @@ struct MacWorkspace: View {
             destination = .chat(target.chat)
         }
         .onChange(of: destination) { _, next in
+            failedCopy = nil
             if let passage, next != .chat(passage.id.chat) { self.passage = nil }
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
@@ -412,6 +420,17 @@ struct MacWorkspace: View {
         }
     }
 
+    // A retained action must still refer to this exact displayed turn when activated.
+    static func copyReply(_ message: FirstLocalChatMessage, at offset: Int, in chat: URL,
+                          selected: URL?, chats: [WorkspaceChats.Chat], write: (String) -> Bool) -> Bool {
+        guard selected == chat, let current = chats.first(where: { $0.id == chat }), current.readable,
+              current.messages.indices.contains(offset) else { return false }
+        let row = current.messages[offset]
+        guard message.role == "assistant", row.role == message.role, row.update == message.update,
+              row.content.utf8.elementsEqual(message.content.utf8) else { return false }
+        return write(ReplyText(row)?.bodyText.string ?? row.content)
+    }
+
     private struct TranscriptResize: ViewModifier {
         private struct Viewport: Equatable {
             let size: CGSize
@@ -517,6 +536,23 @@ struct MacWorkspace: View {
                             }
                             .accessibilityElement(children: .combine)
                             .accessibilityFocused($focusedHit, equals: SearchHit.ID(chat: chat.id, offset: offset))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .overlay(alignment: .topTrailing) {
+                                if chat.readable, message.role == "assistant" {
+                                    let id = SearchHit.ID(chat: chat.id, offset: offset)
+                                    let failed = failedCopy == id
+                                    Button(failed ? "Copy failed · Retry" : "Copy reply") {
+                                        guard case let .chat(selected) = destination else { return }
+                                        let copied = Self.copyReply(message, at: offset, in: chat.id,
+                                                                    selected: selected, chats: store.chats, write: writeReply)
+                                        failedCopy = copied ? nil : id
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                    .accessibilityLabel(failed ? "Copy failed, retry message \(offset + 1)" :
+                                                                "Copy reply, message \(offset + 1)")
+                                }
+                            }
                             .id(message.update ?? "message-\(offset)")
                         }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)

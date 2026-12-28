@@ -1,0 +1,13 @@
+name: hea624-mac-copy-reply
+cases:
+  - name: hea624-copy-reply
+    inputs: {prompt: "What should I pack?"}
+    metadata:
+      source: HEA-624
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Pack the turquoise notebook"
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Pack the turquoise notebook"}
