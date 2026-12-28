@@ -1,0 +1,35 @@
+# Additional Hearth gates for scripts/forge-hearth.py.
+repository = "davidsods/hearth"
+maximum_open_non_draft_prs = 5
+maximum_concurrent_builds = 3
+maximum_review_rounds = 4
+maximum_files = 5
+maximum_non_test_lines = 400
+normal_merge = "agent"
+safety_merge = "architecture"
+verification_model = "qwen4:35b-a3b"
+shared_core = [
+    "hearth-nb/src/hearth_nb/app.py",
+    "hearth-nb/src/hearth_nb/turn/pipeline.py",
+    "hearth-nb/src/hearth_nb/turn/prepare.py",
+    "hearth-nb/src/hearth_nb/intent_router*.py",
+    "hearth-nb/src/hearth_nb/tools/catalog.py",
+    "hearth-nb/src/hearth_nb/tools/registry.py",
+    "hearth-nb/src/hearth_nb/flags.py",
+    "hearth-nb/src/hearth_nb/settings.py",
+    "hearth-nb/src/hearth_nb/**/config.py",
+    "hearth-nb/src/hearth_nb/channels/telegram.py",
+    "hearth-nb/src/hearth_nb/scheduled_tasks/guard.py",
+]
+safety_paths = [
+    "**/send/**", "**/*send*.py", "**/*messag*.py", "**/*approval*.py",
+    "**/*write*.py", "**/*undo*.py", "**/*privacy*.py", "**/*egress*.py",
+    "**/*sanitiz*.py", "**/*redact*.py", "**/*prompt*leak*.py",
+]
+telegram_live_paths = [
+    "**/channels/telegram.py", "**/channels/telegram_approvals.py",
+    "**/channels/telegram_batching.py", "**/channels/telegram_attachments.py",
+    "**/channels/telegram_group*.py", "**/attachments/telegram*.py",
+    "**/photos/telegram_photo.py", "**/voice/telegram_voice.py",
+]
+frozen_paths = ["src/hearth_daemon", "src/hearth_daemon/**", "**/.env*", ".env*"]
