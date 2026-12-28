@@ -158,7 +158,7 @@ class _NoChromiumBackend(PlaywrightBrowserBackend):
         self._browser_missing = True
         self._pages = pages
 
-    async def _open_without_browser(self, url: str, **kwargs: Any) -> Any:
+    async def open_url(self, url: str, **kwargs: Any) -> Any:
         from hearth_nb.web_search_runtime import _EVAL_FETCH, HttpsFetchResult
 
         async def fetch(target: str) -> HttpsFetchResult:
@@ -167,7 +167,7 @@ class _NoChromiumBackend(PlaywrightBrowserBackend):
 
         token = _EVAL_FETCH.set(fetch)
         try:
-            return await super()._open_without_browser(url, **kwargs)
+            return await super().open_url(url, **kwargs)
         finally:
             _EVAL_FETCH.reset(token)
 

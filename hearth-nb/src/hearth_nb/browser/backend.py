@@ -41,7 +41,13 @@ from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
 from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
 from hearth_nb.browser.page_scripts import SCRIPT_WAIT_SECONDS, is_placeholder
-from hearth_nb.browser.plain_open import chromium_missing, fetch_without_browser
+from hearth_nb.browser.plain_open import (
+    READER_MAX_HTML_CHARS,
+    chromium_missing,
+    fetch_without_browser,
+    reader_text_is_enough,
+    reads_plainly_first,
+)
 from hearth_nb.browser.profile import (
     lock_signed_in_profile,
     new_ephemeral_browser_profile_dir,
@@ -553,6 +559,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._action_doc = None
         self._inert = False
         self._browser_missing = False
+        self._reader_page = False  # HEA-654: today's reader supplied the current page.
+        self._read_plainly: set[str] = set()  # Opening one of these again uses Chromium.
         self.takeover = takeover and signed_in
         self.manual_control = False
         self._page_cdp: Any = None
@@ -859,6 +867,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
         try:
             if scope.note_open(url, tool=tool):
                 return page_fetch_failed_tool_message(url)
+            if self._context is None and url not in self._read_plainly and reads_plainly_first(scope):
+                state = await self._open_with_reader(url, tool=tool, scope=scope)
+                if state is not None:
+                    success = isinstance(state, BrowserPageState)
+                    return state
+            self._reader_page = False
             boot = await self._ensure_primary_page()
             if boot == _NO_BROWSER:
                 state = await self._open_without_browser(url, tool=tool, scope=scope)
@@ -981,9 +995,36 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.page = BrowserPageState(url=final_url, html=html, text=text, links=tuple(extract_links(final_url, html)))
         return self.page
 
+    async def _open_with_reader(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str | None:
+        """HEA-654: the page from today's reader, its HTTP error, or None when Chromium should open it."""
+        from hearth_nb.watch.extract import main_text
+
+        self._reader_page = True
+        fetched = await fetch_without_browser(url, tool=tool, scope=scope, max_chars=READER_MAX_HTML_CHARS)
+        if fetched is None and scope.open_failure != PAGE_NO_BROWSER:
+            return page_fetch_failed_tool_message(url)
+        if fetched is not None:
+            final_url, html = fetched
+            text, links = main_text(html, min_share=0.3), tuple(extract_links(final_url, html))
+            if (
+                reader_text_is_enough(html, text, " ".join(label for _, label in links), scope.request)
+                and not is_bot_check(text)
+                and not (scope.actions_enabled and reading_barrier(final_url, html, text, reading=scope.reading)[0])
+            ):
+                self._read_plainly.add(url)
+                self.page = BrowserPageState(
+                    url=final_url, html=html, text=cap_browser_visible_text(text), links=links[:_MAX_PAGE_LINKS],
+                    title=document_title_from_html(html), full_text=text[:MAX_FULL_TEXT_CHARS],
+                )
+                return self.page
+        # Chromium decides about sign-ins, robot checks and pages that need their scripts.
+        scope.open_failure = ""
+        scope.reopen_in_browser(url)
+        return None
+
     @property
     def scripts_ran(self) -> bool:
-        return not self._inert and not self._browser_missing
+        return not (self._inert or self._browser_missing or self._reader_page)
 
     async def _wait_for_scripts(self) -> None:
         """Give a page that still shows only a loading message a moment to fill in (HEA-607)."""
@@ -1132,7 +1173,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         return None
 
     def current_page(self) -> BrowserPageState | None:
-        if self._browser_missing:
+        if self._browser_missing or self._reader_page:
             return self.page
         if self._primary_page_closed() or (self.page and self._page.url != self.page.url):
             self.page = None

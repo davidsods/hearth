@@ -70,15 +70,20 @@ def _clip(text: str, limit: int) -> str:
     return head[: max(head.rfind(" "), head.rfind("\n"), 0)]
 
 
-def main_text(html: str, *, excluded_tags: frozenset[str] = frozenset()) -> str:
-    """Redacted readable lines of the page: ``<main>``, else ``<article>``, else the body."""
+def main_text(html: str, *, excluded_tags: frozenset[str] = frozenset(), min_share: float = 0.0) -> str:
+    """Redacted readable lines of the page: ``<main>``, else ``<article>``, else the body.
+
+    ``min_share`` skips a ``<main>`` or ``<article>`` that holds less than that share of the page's text.
+    """
     if "<" in html:
         parser = _Text(excluded_tags)
         parser.feed(html)
         parser.close()
+        texts = {key: "".join(parts) for key, parts in parser.parts.items()}
+        least = min_share * len("".join(texts["all"].split()))
         for key in ("main", "article", "all"):
-            html = "".join(parser.parts[key])
-            if html.strip():
+            html = texts[key]
+            if html.strip() and len("".join(html.split())) >= least:
                 break
     lines = (" ".join(line.split()) for line in html.splitlines())
     text = "\n".join(line for line in lines if line)
