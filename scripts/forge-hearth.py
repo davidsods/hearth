@@ -182,7 +182,7 @@ def review(args):
         if args.round == POLICY["maximum_review_rounds"]:
             raise Hold("round four was not CLEAN; Architecture must split the item")
         raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
-    print(f"CLEAN review for {exact_head}; {count} non-test lines; merge route: {route(changed, args.safety)}")
+    print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; advisory only, not a merge approval")
     if args.pr:
         merge(args, changed, exact_head)
     elif args.execute:
@@ -190,6 +190,10 @@ def review(args):
 
 
 def merge(args, changed, exact_head, branch=None):
+    # Advisory only while deferred findings remain: sticky FINDINGS across commits,
+    # and verification keyed on the source repository plus the PR head.
+    # The gate may record verdicts. It must not approve or perform a merge.
+    raise Hold("the Forge gate is advisory only; merge only after the normal Pip review and green CI")
     if route(changed, args.safety) != "agent":
         raise Hold("Architecture owns this merge")
     read(["gh", "auth", "status", "--hostname", "github.com"])
@@ -289,8 +293,8 @@ def dispatch(args):
         local_ok = origin == push and Path(origin).is_absolute() and Path(origin).is_dir()
         if not local_ok and not (origin in real and push in real):
             raise Hold("native Forge pilot builds require davidsods/hearth or a disposable local origin")
-        subprocess.run([str(FORGE_ROOT / ".venv/bin/forge"), "work", args.item, "--tool", args.tool],
-                       cwd=args.checkout, env=FORGE_ENV, check=True)
+        subprocess.run([str(ROOT / "scripts/forge"), "work", args.item, "--tool", args.tool],
+                       cwd=args.checkout, env={**FORGE_ENV, "HEARTH_FORGE_DISPATCH": "1"}, check=True)
 
 
 def main():
