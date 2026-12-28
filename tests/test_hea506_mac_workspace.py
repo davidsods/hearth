@@ -233,6 +233,10 @@ def test_workspace_ui_relaunch(workspace_host, workspace_fixture, tmp_path):
 @requires_swift
 @pytest.mark.timeout(225)
 def test_hea572_archived_chat_restores_history_after_relaunch(tmp_path):
+    dataset = ROOT / "evals/features/hea572-mac-chat-archive.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    prompt = case["inputs"]["prompt"]
+    reply = case["metadata"]["mock_reply"]
     driver = tmp_path / "ArchiveJourney.swift"
     driver.write_text("""
 import Foundation
@@ -241,13 +245,15 @@ import Foundation
     @MainActor static func main() throws {
         let operation = CommandLine.arguments[1]
         let support = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+        let prompt = CommandLine.arguments[3]
+        let reply = CommandLine.arguments[4]
         let store = WorkspaceChats(support: support, runtime: .init(enabled: { false }))
         store.load()
         let original = try Data(contentsOf: FirstLocalChatHistory.file(in: support))
 
         switch operation {
         case "archive":
-            precondition(store.activeChats.map(\\.title) == ["Finished conversation"])
+            precondition(store.activeChats.map(\\.title) == [prompt])
             store.setDraft("Still writing", in: support)
             precondition(!store.setArchived(true, in: support))
             precondition(store.error == "Finish or clear the draft before archiving this chat.")
@@ -257,14 +263,14 @@ import Foundation
             precondition(store.activeChats.isEmpty && store.archivedChats.first?.id == support)
         case "restore":
             precondition(store.activeChats.isEmpty, "Archived chat returned after relaunch")
-            precondition(store.archivedChats.first?.messages.last?.content == "Original reply")
+            precondition(store.archivedChats.first?.messages.last?.content == reply)
             store.open(chat: "first", update: "check-update")
             precondition(store.target?.chat == support, "Check notification lost its chat")
             precondition(store.setArchived(false, in: support))
-            precondition(store.activeChats.first?.messages.last?.content == "Original reply")
+            precondition(store.activeChats.first?.messages.last?.content == reply)
             precondition(store.archivedChats.isEmpty)
         case "reopen", "flag-off":
-            precondition(store.activeChats.first?.messages.last?.content == "Original reply")
+            precondition(store.activeChats.first?.messages.last?.content == reply)
             precondition(store.archivedChats.isEmpty)
         default:
             fatalError("Unexpected operation")
@@ -281,12 +287,13 @@ import Foundation
     support.mkdir()
     history = support / "local-chat-v3.json"
     original = json.dumps([
-        {"role": "user", "content": "Finished conversation"},
-        {"role": "assistant", "content": "Original reply"},
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": reply},
     ]).encode()
     history.write_bytes(original)
     env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path))
     for operation in ("archive", "flag-off", "restore", "reopen"):
         flags = [] if operation == "flag-off" else ["-hearth.macChatArchive.enabled", "YES"]
-        subprocess.run([str(binary), operation, str(support), *flags], check=True, timeout=10, env=env)
+        subprocess.run([str(binary), operation, str(support), prompt, reply, *flags],
+                       check=True, timeout=10, env=env)
     assert history.read_bytes() == original
