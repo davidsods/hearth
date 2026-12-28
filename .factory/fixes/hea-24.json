@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-28T17:59:04.213747+00:00",
   "base": "3759a8cad2ddc7c374604603f8d62a12282822b8",
   "branch": "fix/hea-24",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bdce-7aff-7580-8f3b-f66703312deb",
+    "head": null,
+    "start": "438d5586cae07bd205c4787019c42a20989b8087"
+  },
   "done_when": "Update docs/AFTER-EVERY-TASK.md so the after-every-task checklist says to check Actions, run verify, pick the next Product-ordered item, and record the next wake source. Change only that doc.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
