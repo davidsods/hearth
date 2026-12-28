@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-28T14:30:02.047403+00:00",
+  "base": "41731a8bf7d9f7f30cc6c054aff04bd64ac2d58c",
+  "branch": "fix/hea-627-2",
+  "done_when": "Show a read-only 'Hearth browser: installed / not installed' status in the Mac app settings or debug view, using the existing browser install check. Do not download anything and do not add an Install button in this slice.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-28T14:30:01.999489+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-627 slice: the Mac app does not show whether Hearth's browser is installed"
+}
