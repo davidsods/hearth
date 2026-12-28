@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-28T17:59:04.213747+00:00",
+  "base": "3759a8cad2ddc7c374604603f8d62a12282822b8",
+  "branch": "fix/hea-24",
+  "done_when": "Update docs/AFTER-EVERY-TASK.md so the after-every-task checklist says to check Actions, run verify, pick the next Product-ordered item, and record the next wake source. Change only that doc.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-28T17:59:04.182777+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-24 slice: Pip never goes idle: every open task has a wake source and a next step"
+}
