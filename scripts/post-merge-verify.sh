@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# post-merge-verify.sh — on new origin/main commits: ff-only pull, then hearth-mac-verify --no-pull.
+# post-merge-verify.sh — on new origin/main commits: ff-only pull, then hearth-mac-verify --no-pull --post-merge.
 # Also imports eval jobs from origin/eval-inbox (HEA-84) and drains the local SQLite
 # queue one job at a time. Cloud agents publish to that ref; this poller does not use SSH.
 #
@@ -142,7 +142,7 @@ fi
 
 set +e
 # stdout/stderr only to console (launchd captures); summary line goes to log file.
-bash "$VERIFY_SCRIPT" --no-pull 2>&1 | redact
+HEARTH_REPO="$REPO" bash "$VERIFY_SCRIPT" --no-pull --post-merge 2>&1 | redact
 verify_rc=${PIPESTATUS[0]}
 set -e
 

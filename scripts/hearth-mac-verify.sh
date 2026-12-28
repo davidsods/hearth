@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hearth-mac-verify.sh — one-shot post-merge Mac verification (eval + Telegram E2E).
 #
-# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull] [--repeat N] [--checks-only]
+# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull] [--repeat N] [--checks-only] [--post-merge]
 # Exit codes: 10 locked, 11 permission UI, 12 display asleep, 13 battery low,
 #   14 telegram chat, 15 telegram focus, 16 tg-tool build, 20 git, 30 daemon/ollama, 40 eval,
 #   41 eval fixture, 50 telegram, 51 telegram log policy, 52 telegram model turn.
@@ -14,6 +14,7 @@ VERIFY_START=$(date +%s)
 NO_PULL=0
 EVAL_REPEAT=1
 CHECKS_ONLY=0
+POST_MERGE=0
 CAFF_PID=""
 VERIFY_CAFF_PID=""
 
@@ -25,12 +26,6 @@ SUP="$(hearth_default_app_support)"
 ERRLOG="$SUP/logs/hearth-daemon.stderr.log"
 D="gui/$(id -u)/com.hearth.daemon"
 ENV_FILE="$SUP/.env"
-if [ -f "$ENV_FILE" ]; then
-  ENV_MODEL="$(grep -E '^HEARTH_OLLAMA_MODEL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
-  ENV_CTX="$(grep -E '^HEARTH_OLLAMA_NUM_CTX=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
-else
-  ENV_MODEL=""; ENV_CTX=""
-fi
 redact() { sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/<REDACTED>/g'; }
 fail() { local code="$1"; shift; echo "FAIL: $*" | redact >&2; exit "$code"; }
 lp() { launchctl print "$D" 2>/dev/null | awk -v k="$1" '$1==k && $2=="=" {print $3; exit}'; }
@@ -40,6 +35,7 @@ is_macos() { [ "$(uname -s)" = "Darwin" ]; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-pull) NO_PULL=1 ;;
+    --post-merge) POST_MERGE=1 ;;
     --checks-only) CHECKS_ONLY=1 ;;
     --repeat)
       shift
@@ -48,14 +44,25 @@ while [ $# -gt 0 ]; do
         || fail 1 "usage: --repeat N (positive integer)"
       ;;
     --help|-h)
-      echo "usage: hearth-mac-verify.sh [--no-pull] [--repeat N] [--checks-only]"
+      echo "usage: hearth-mac-verify.sh [--no-pull] [--repeat N] [--checks-only] [--post-merge]"
       echo "  --checks-only  preflight + git sync + daemon/Ollama (no eval, no Telegram send)"
+      echo "  --post-merge   unattended eval and test-bot smoke on the current checkout"
       exit 0
       ;;
-    *) fail 1 "unknown arg: $1 (usage: [--no-pull] [--repeat N] [--checks-only])" ;;
+    *) fail 1 "unknown arg: $1 (usage: [--no-pull] [--repeat N] [--checks-only] [--post-merge])" ;;
   esac
   shift
 done
+
+if [ "$POST_MERGE" -eq 0 ] && [ -f "$ENV_FILE" ]; then
+  ENV_MODEL="$(grep -E '^HEARTH_OLLAMA_MODEL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+  ENV_CTX="$(grep -E '^HEARTH_OLLAMA_NUM_CTX=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+else
+  ENV_MODEL=""; ENV_CTX=""
+fi
+if [ "$POST_MERGE" -eq 1 ] && [ "$CHECKS_ONLY" -eq 1 ]; then
+  fail 1 "--post-merge requires full verification"
+fi
 
 stop_keep_awake() {
   if [ -n "${CAFF_PID}" ]; then
@@ -101,6 +108,85 @@ start_keep_awake() {
 
 echo "=== hearth-mac-verify ==="
 echo "started: $(date '+%Y-%m-%d %H:%M:%S %Z')"
+
+print_eval_table() {
+  echo "    --- $1 (per case) ---"
+  awk -F '\t' '$1 ~ /^(PASS|FAIL|FLAKY)$/ {print "    " $0}' "$2"
+}
+
+run_evals() {
+  local eval_default eval_fixture default_rc fixture_rc default_sum fixture_sum flaky=0
+  # ----- step 4: eval -----
+  echo ""
+  echo "[4] hearth-eval (local Ollama, repeat=$EVAL_REPEAT)"
+  export HEARTH_PYTHON="$PY"
+  if [ "$EVAL_REPEAT" -gt 1 ]; then
+    set -- --repeat "$EVAL_REPEAT"
+  fi
+  eval_default="$(mktemp)"
+  eval_fixture="$(mktemp)"
+  set +e
+  (cd "$REPO" && "$REPO/scripts/hearth-eval.sh" "$@") 2>&1 | redact | tee "$eval_default"
+  default_rc=${PIPESTATUS[0]}
+  (cd "$REPO" && "$REPO/scripts/hearth-eval.sh" --with-history-from-fixture "$@") 2>&1 | redact | tee "$eval_fixture"
+  fixture_rc=${PIPESTATUS[0]}
+  set -e
+  default_sum=$(grep -E '^[0-9]+/[0-9]+ passed' "$eval_default" | tail -1 || true)
+  fixture_sum=$(grep -E '^[0-9]+/[0-9]+ passed' "$eval_fixture" | tail -1 || true)
+  echo "    eval default: ${default_sum:-ok}"
+  print_eval_table "default" "$eval_default"
+  echo "    eval fixture: ${fixture_sum:-ok}"
+  print_eval_table "fixture" "$eval_fixture"
+  if [ "$EVAL_REPEAT" -gt 1 ] && grep -q $'^FLAKY\t' "$eval_default" "$eval_fixture"; then
+    flaky=1
+  fi
+  rm -f "$eval_default" "$eval_fixture"
+  [ "$default_rc" -eq 0 ] || fail 40 "hearth-eval default suite failed (exit $default_rc) $default_sum"
+  [ "$fixture_rc" -eq 0 ] || fail 41 "hearth-eval --with-history-from-fixture failed (exit $fixture_rc) $fixture_sum"
+  [ "$flaky" -eq 0 ] || fail 40 "eval flaky case(s) with repeat=$EVAL_REPEAT (need ${EVAL_REPEAT}/${EVAL_REPEAT})"
+}
+
+if [ "$POST_MERGE" -eq 1 ]; then
+  is_macos || fail 1 "hearth-mac-verify requires macOS (Darwin)"
+  hearth_resolve_python || fail 30 "$(hearth_python_missing_message)"
+  PY="$HEARTH_PYTHON"
+  sha="$(git -C "$REPO" rev-parse HEAD)" || fail 20 "cannot resolve the checked-out commit"
+  echo "    HEAD=$sha"
+  run_evals
+  echo ""
+  echo "[5] Telegram test-bot smoke"
+  pool="$HOME/hearth-workers/rtpool/rtpool.py"
+  pool_repo="$HOME/hearth-workers/claude"
+  target="mac-verify-$sha"
+  model="qwen4:35b-a3b"
+  [ -f "$pool" ] || fail 50 "Telegram test-bot pool is missing"
+  # The pool builds the requested commit from its own checkout.
+  if ! git -C "$pool_repo" cat-file -e "$sha^{commit}" 2>/dev/null; then
+    git -C "$pool_repo" fetch -q --no-write-fetch-head "$REPO" "$sha" \
+      || fail 50 "could not make the verified commit available to the test-bot pool"
+  fi
+  "$PY" "$pool" enqueue --source targeted --sha "$sha" --suites smoke \
+    --models "$model" --flags HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED=0 \
+    --target-id "$target" --kick >/dev/null 2>&1 \
+    || fail 50 "could not start Telegram test-bot smoke"
+  # The pool's wait command exits successfully for completed failures too.
+  if ! result="$("$PY" "$pool" wait --target "$target" --timeout 900 2>/dev/null)" \
+    || ! printf '%s\n' "$result" | "$PY" -c '
+import json
+import sys
+
+report = json.load(sys.stdin)
+target = report["target"]
+passed = (target["sha"] == sys.argv[1] and target["status"] == "done"
+          and report["results"].get("smoke@" + sys.argv[2]) == "PASS")
+sys.exit(0 if passed else 1)
+' "$sha" "$model" 2>/dev/null; then
+    fail 50 "Telegram test-bot smoke did not pass; see test-bot pool target $target"
+  fi
+  echo "    telegram test-bot smoke: PASS"
+  echo "RESULT: PASS"
+  exit 0
+fi
 
 # ----- step 0: build tg tools -----
 if is_macos; then
@@ -218,42 +304,7 @@ if [ "$CHECKS_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-# ----- step 4: eval -----
-echo ""
-echo "[4] hearth-eval (local Ollama, repeat=$EVAL_REPEAT)"
-export HEARTH_PYTHON="$PY"
-EVAL_ARGS=()
-[ "$EVAL_REPEAT" -gt 1 ] && EVAL_ARGS+=(--repeat "$EVAL_REPEAT")
-EVAL1_OUT="$(mktemp)"
-EVAL2_OUT="$(mktemp)"
-set +e
-(cd "$REPO" && "$REPO/scripts/hearth-eval.sh" "${EVAL_ARGS[@]}") 2>&1 | tee "$EVAL1_OUT"
-EVAL1_RC=${PIPESTATUS[0]}
-(cd "$REPO" && "$REPO/scripts/hearth-eval.sh" --with-history-from-fixture "${EVAL_ARGS[@]}") 2>&1 | tee "$EVAL2_OUT"
-EVAL2_RC=${PIPESTATUS[0]}
-set -e
-EVAL1_SUM=$(grep -E '^[0-9]+/[0-9]+ passed' "$EVAL1_OUT" | tail -1 || true)
-EVAL2_SUM=$(grep -E '^[0-9]+/[0-9]+ passed' "$EVAL2_OUT" | tail -1 || true)
-print_eval_table() {
-  local label="$1"
-  local f="$2"
-  echo "    --- $label (per case) ---"
-  grep -E '^(PASS|FAIL|FLAKY)\t' "$f" | while IFS= read -r line; do
-    echo "    $line"
-  done
-}
-[ "$EVAL1_RC" -eq 0 ] || fail 40 "hearth-eval default suite failed (exit $EVAL1_RC) $EVAL1_SUM"
-[ "$EVAL2_RC" -eq 0 ] || fail 41 "hearth-eval --with-history-from-fixture failed (exit $EVAL2_RC) $EVAL2_SUM"
-echo "    eval default: ${EVAL1_SUM:-ok}"
-print_eval_table "default" "$EVAL1_OUT"
-echo "    eval fixture: ${EVAL2_SUM:-ok}"
-print_eval_table "fixture" "$EVAL2_OUT"
-if [ "$EVAL_REPEAT" -gt 1 ]; then
-  if grep -qE '^FLAKY\t' "$EVAL1_OUT" "$EVAL2_OUT"; then
-    fail 40 "eval flaky case(s) with repeat=$EVAL_REPEAT (need ${EVAL_REPEAT}/${EVAL_REPEAT})"
-  fi
-fi
-rm -f "$EVAL1_OUT" "$EVAL2_OUT"
+run_evals
 
 assert_turn_log() {
   local label="$1"
