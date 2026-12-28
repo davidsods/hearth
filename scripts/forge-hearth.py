@@ -161,7 +161,9 @@ def review(args):
         last = history[-1]
         if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
             raise Hold("round four was not CLEAN; Architecture must split the item")
-        if last["result"] != "CLEAN" and args.review_head == last["head"] and args.result == "CLEAN":
+        if args.result == "CLEAN" and any(
+            row["head"] == args.review_head and row["result"] != "CLEAN" for row in history
+        ):
             raise Hold("a FINDINGS verdict is recorded for this head; fix the findings and review the new head")
         retry_same = (args.round == last["round"] and args.review_head == last["head"]
                       and last["result"] == "CLEAN")
@@ -182,7 +184,7 @@ def review(args):
         if args.round == POLICY["maximum_review_rounds"]:
             raise Hold("round four was not CLEAN; Architecture must split the item")
         raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
-    print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; advisory only, not a merge approval")
+    print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: {route(changed, args.safety)}")
     if args.pr:
         merge(args, changed, exact_head)
     elif args.execute:
@@ -190,10 +192,6 @@ def review(args):
 
 
 def merge(args, changed, exact_head, branch=None):
-    # Advisory only while deferred findings remain: sticky FINDINGS across commits,
-    # and verification keyed on the source repository plus the PR head.
-    # The gate may record verdicts. It must not approve or perform a merge.
-    raise Hold("the Forge gate is advisory only; merge only after the normal Pip review and green CI")
     if route(changed, args.safety) != "agent":
         raise Hold("Architecture owns this merge")
     read(["gh", "auth", "status", "--hostname", "github.com"])
@@ -240,10 +238,13 @@ def verify(args):
         raise Hold("verification proof must name the merge_sha of this item's merged PR")
     if not set(changed) <= merged_paths:
         raise Hold("the merge commit does not contain this item's guarded changes")
+    guarded_head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     merged = github("pr", "list", "--repo", POLICY["repository"], "--state", "merged", "--head", f"fix/{args.item}",
-                    "--json", "number,mergeCommit,headRefName")
+                    "--json", "number,mergeCommit,headRefName,headRefOid,isCrossRepository")
     own = [pr for pr in merged if pr["headRefName"] == f"fix/{args.item}"
-           and (pr.get("mergeCommit") or {}).get("oid") == args.merge_sha]
+           and (pr.get("mergeCommit") or {}).get("oid") == args.merge_sha
+           and pr.get("headRefOid") == guarded_head
+           and pr.get("isCrossRepository") is False]
     if len(own) != 1:
         raise Hold("merge_sha is not the merge commit of this item's own merged PR")
     tip = "origin/main"

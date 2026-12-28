@@ -81,12 +81,120 @@ def test_browser_routing_files_classify_as_safety():
         assert gate.route([name], "normal") == "architecture", name
 
 
-def test_forge_gate_does_not_approve_or_perform_a_merge():
+def test_safety_path_merge_still_waits_for_architecture():
     gate = _gate()
+    args = type("Args", (), {"safety": "normal", "pr": 1, "item": "hea-605", "execute": False})()
     try:
-        gate.merge(None, [], "0" * 40)
+        gate.merge(args, ["hearth-nb/src/hearth_nb/browser/runtime.py"], "0" * 40)
     except gate.Hold as error:
-        assert "advisory only" in str(error)
-        assert "Pip review" in str(error)
+        assert "Architecture owns this merge" in str(error)
     else:
-        raise AssertionError("merge gate approved or performed a merge")
+        raise AssertionError("safety-path merge was not held for Architecture")
+
+
+def test_non_safety_merge_gate_is_enabled(monkeypatch):
+    gate = _gate()
+    calls = []
+
+    def fake_read(command, cwd=None):
+        calls.append(command)
+        return b""
+
+    def fake_github(*args):
+        if args[:2] == ("pr", "view"):
+            return {
+                "state": "OPEN",
+                "isDraft": False,
+                "isCrossRepository": False,
+                "baseRefName": "main",
+                "headRefOid": "a" * 40,
+                "headRefName": "fix/hea-605",
+                "files": [{"path": "HearthApp/Hearth/MacDebug.swift"}],
+            }
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "read", fake_read)
+    monkeypatch.setattr(gate, "github", fake_github)
+    args = type("Args", (), {"safety": "normal", "pr": 836, "item": "hea-605", "execute": False})()
+    gate.merge(args, ["HearthApp/Hearth/MacDebug.swift"], "a" * 40)
+    assert any(command[:3] == ["gh", "auth", "status"] for command in calls)
+
+
+def test_findings_stays_sticky_across_later_commits(tmp_path, monkeypatch):
+    gate = _gate()
+    ledger_dir = tmp_path
+    monkeypatch.setattr(gate, "policy_directory", lambda: ledger_dir)
+    head_a = "a" * 40
+    head_b = "b" * 40
+    ledger = ledger_dir / "review-rounds-hea-605.json"
+    ledger.write_text(
+        '[{"round": 1, "result": "FINDINGS", "head": "' + head_a + '"},'
+        '{"round": 2, "result": "FINDINGS", "head": "' + head_b + '"}]'
+    )
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["HearthApp/Hearth/MacDebug.swift"], 1))
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: head_a.encode())
+    args = type("Args", (), {
+        "round": 3,
+        "item": "hea-605",
+        "review_head": head_a,
+        "result": "CLEAN",
+        "head": head_a,
+        "checkout": tmp_path,
+        "safety": "normal",
+        "pr": None,
+        "execute": False,
+    })()
+    try:
+        gate.review(args)
+    except gate.Hold as error:
+        assert "FINDINGS verdict is recorded for this head" in str(error)
+    else:
+        raise AssertionError("CLEAN replaced a FINDINGS verdict recorded earlier for this head")
+    saved = ledger.read_text()
+    assert "FINDINGS" in saved
+    assert saved.count("CLEAN") == 0
+
+
+def test_verify_lookup_requires_source_repo_and_pr_head(monkeypatch, tmp_path):
+    gate = _gate()
+    guarded = "c" * 40
+    merge_sha = "d" * 40
+    proof = tmp_path / "proof.json"
+    proof.write_text('{"merge_sha": "' + merge_sha + '", "sha": "' + merge_sha + '", "model": "qwen4:35b-a3b", "feature_eval_pass": true, "focused_pytest_pass": true}')
+
+    def fake_read(command, cwd=None):
+        if command[:2] == ["git", "rev-parse"]:
+            return guarded.encode()
+        if command[:3] == ["git", "diff", "--no-renames"]:
+            return b"HearthApp/Hearth/MacDebug.swift\n"
+        return b""
+
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["HearthApp/Hearth/MacDebug.swift"], 1))
+    monkeypatch.setattr(gate, "read", fake_read)
+
+    def fork_list(*args):
+        return [{
+            "number": 1,
+            "headRefName": "fix/hea-605",
+            "headRefOid": "e" * 40,
+            "isCrossRepository": True,
+            "mergeCommit": {"oid": merge_sha},
+        }]
+
+    monkeypatch.setattr(gate, "github", fork_list)
+    args = type("Args", (), {
+        "item": "hea-605",
+        "head": guarded,
+        "checkout": tmp_path,
+        "merge_sha": merge_sha,
+        "verified_sha": merge_sha,
+        "proof": proof,
+        "release": False,
+        "telegram": False,
+    })()
+    try:
+        gate.verify(args)
+    except gate.Hold as error:
+        assert "own merged PR" in str(error)
+    else:
+        raise AssertionError("verification accepted a fork PR or a different PR head")
