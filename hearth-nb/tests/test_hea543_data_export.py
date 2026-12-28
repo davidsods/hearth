@@ -178,7 +178,22 @@ def test_turning_the_flag_off_after_asking_saves_nothing(local, monkeypatch):
 # ---------------------------------------------------------------- secrets
 
 
+def _assert_card_hidden(contents):
+    # Eight leading digits catch even a partial leak, unlike four digits
+    # which can occur in the microseconds of an unrelated timestamp.
+    assert "41111111" not in re.sub(r"[\s-]", "", contents)
+
+
+@pytest.mark.parametrize("separator", [" ", "", "-", "\u00a0"])
+def test_hea666_rejects_unmasked_card(separator):
+    card = separator.join(["4111", "1111", "1111", "1111"])
+    with pytest.raises(AssertionError):
+        _assert_card_hidden(f"my card number is {card}")
+
+
 def test_no_secret_reaches_the_zip(local, monkeypatch):
+    timestamp = "2026-05-01T09:00:00.411123+00:00"
+    monkeypatch.setattr("hearth_nb.document_memory._utc_now", lambda: timestamp)
     monkeypatch.setenv("HEARTH_TELEGRAM_BOT_TOKEN", _TOKEN)
     fill(local)
     store = hearth_db_store(local.data)
@@ -191,8 +206,13 @@ def test_no_secret_reaches_the_zip(local, monkeypatch):
     _note(local, "Budget is 100000000 pesos")
     done, files = _export(local)
     everything = "\n".join(files.values())
-    leaked = [s for s in (_TOKEN, _PLAIN, "tulip-fixture", "4111", "abcdefabcdef", "sk-fixture") if s in everything]
+    leaked = [s for s in (_TOKEN, _PLAIN, "tulip-fixture", "abcdefabcdef", "sk-fixture") if s in everything]
     assert not leaked
+    _assert_card_hidden(everything)
+    [bank] = [row for row in json.loads(files["data/preferences.json"]) if row["key"] == "bank"]
+    assert bank["updated_at"] == timestamp and bank["value"] == data_export.HIDDEN
+    readable = files["readable/preferences.md"]
+    assert timestamp in readable and f"## bank\n\n- Value: {data_export.HIDDEN}\n" in readable
     assert "Budget is 100000000 pesos" in everything  # a number in a setting named TOKEN_BUDGET isn't a secret
     assert json.loads(files["manifest.json"])["entries_with_hidden_values"] == 6 and "in 6 of them" in done
     assert "Service login" in everything and "for the fixture" in everything
