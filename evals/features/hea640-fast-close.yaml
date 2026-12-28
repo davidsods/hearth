@@ -10,6 +10,7 @@ cases:
       HEARTH_NB_BROWSER_ENABLED: true
       HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
       HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+      HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: true
       ci_skip_hermetic: true
       expected_skip_reason: Requires local Chromium and Ollama. test_hea607_page_scripts.py times the close with real Chromium.
       browser_eval_pages:
