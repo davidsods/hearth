@@ -77,16 +77,281 @@ def test_browser_routing_files_classify_as_safety():
         "hearth-nb/src/hearth_nb/browser/plain_open.py",
         "hearth-nb/src/hearth_nb/browser/form_post.py",
         "hearth-nb/src/hearth_nb/browser/runtime.py",
+        "hearth-nb/src/hearth_nb/browser/profile.py",
+        "hearth-nb/src/hearth_nb/browser/sign_in.py",
+        "hearth-nb/src/hearth_nb/browser/handoff.py",
     ):
         assert gate.route([name], "normal") == "architecture", name
 
 
-def test_forge_gate_does_not_approve_or_perform_a_merge():
+def test_safety_path_merge_still_waits_for_architecture():
     gate = _gate()
+    args = type("Args", (), {"safety": "normal", "pr": 1, "item": "hea-605", "execute": False})()
     try:
-        gate.merge(None, [], "0" * 40)
+        gate.merge(args, ["hearth-nb/src/hearth_nb/browser/runtime.py"], "0" * 40)
     except gate.Hold as error:
-        assert "advisory only" in str(error)
-        assert "Pip review" in str(error)
+        assert "Architecture owns this merge" in str(error)
     else:
-        raise AssertionError("merge gate approved or performed a merge")
+        raise AssertionError("safety-path merge was not held for Architecture")
+
+
+def test_non_safety_merge_gate_is_enabled(monkeypatch):
+    gate = _gate()
+    calls = []
+
+    def fake_read(command, cwd=None):
+        calls.append(command)
+        return b""
+
+    def fake_github(*args):
+        if args[:2] == ("pr", "view"):
+            return {
+                "state": "OPEN",
+                "isDraft": False,
+                "isCrossRepository": False,
+                "baseRefName": "main",
+                "headRefOid": "a" * 40,
+                "headRefName": "fix/hea-605",
+                "files": [{"path": "HearthApp/Hearth/MacDebug.swift"}],
+            }
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "read", fake_read)
+    monkeypatch.setattr(gate, "github", fake_github)
+    args = type("Args", (), {"safety": "normal", "pr": 836, "item": "hea-605", "execute": True})()
+    gate.merge(args, ["HearthApp/Hearth/MacDebug.swift"], "a" * 40)
+    assert any(command[:3] == ["gh", "auth", "status"] for command in calls)
+    assert any(len(command) >= 2 and command[0] == "bash" and str(command[1]).endswith("ci-check-sha.sh") for command in calls)
+    assert any(command[:3] == ["gh", "pr", "merge"] and "--match-head-commit" in command for command in calls)
+
+
+def test_findings_stays_sticky_across_later_commits(tmp_path, monkeypatch):
+    gate = _gate()
+    ledger_dir = tmp_path
+    monkeypatch.setattr(gate, "policy_directory", lambda: ledger_dir)
+    head_a = "a" * 40
+    head_b = "b" * 40
+    ledger = ledger_dir / "review-rounds-hea-605.json"
+    ledger.write_text(
+        '[{"round": 1, "result": "FINDINGS", "head": "' + head_a + '"},'
+        '{"round": 2, "result": "FINDINGS", "head": "' + head_b + '"}]'
+    )
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["HearthApp/Hearth/MacDebug.swift"], 1))
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: head_a.encode())
+    args = type("Args", (), {
+        "round": 3,
+        "item": "hea-605",
+        "review_head": head_a,
+        "result": "CLEAN",
+        "head": head_a,
+        "checkout": tmp_path,
+        "safety": "normal",
+        "pr": None,
+        "execute": False,
+    })()
+    try:
+        gate.review(args)
+    except gate.Hold as error:
+        assert "FINDINGS verdict is recorded for this head" in str(error)
+    else:
+        raise AssertionError("CLEAN replaced a FINDINGS verdict recorded earlier for this head")
+    saved = ledger.read_text()
+    assert "FINDINGS" in saved
+    assert saved.count("CLEAN") == 0
+
+
+def test_verify_lookup_requires_source_repo_and_pr_head(monkeypatch, tmp_path):
+    gate = _gate()
+    guarded = "c" * 40
+    merge_sha = "d" * 40
+    proof = tmp_path / "proof.json"
+    proof.write_text('{"merge_sha": "' + merge_sha + '", "sha": "' + merge_sha + '", "model": "qwen4:35b-a3b", "feature_eval_pass": true, "focused_pytest_pass": true}')
+
+    def fake_read(command, cwd=None):
+        if command[:2] == ["git", "rev-parse"]:
+            return guarded.encode()
+        if command[:3] == ["git", "diff", "--no-renames"]:
+            return b"HearthApp/Hearth/MacDebug.swift\n"
+        return b""
+
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["HearthApp/Hearth/MacDebug.swift"], 1))
+    monkeypatch.setattr(gate, "read", fake_read)
+
+    cases = [
+        {"headRefOid": guarded, "isCrossRepository": True},
+        {"headRefOid": "e" * 40, "isCrossRepository": False},
+    ]
+
+    def fork_list(*args):
+        case = cases[0]
+        return [{
+            "number": 1,
+            "headRefName": "fix/hea-605",
+            "headRefOid": case["headRefOid"],
+            "isCrossRepository": case["isCrossRepository"],
+            "mergeCommit": {"oid": merge_sha},
+        }]
+
+    monkeypatch.setattr(gate, "github", fork_list)
+    args = type("Args", (), {
+        "item": "hea-605",
+        "head": guarded,
+        "checkout": tmp_path,
+        "merge_sha": merge_sha,
+        "verified_sha": merge_sha,
+        "proof": proof,
+        "release": False,
+        "telegram": False,
+    })()
+    for index in range(2):
+        cases[0] = cases[index]
+        try:
+            gate.verify(args)
+        except gate.Hold as error:
+            assert "own merged PR" in str(error)
+        else:
+            raise AssertionError("verification accepted a fork PR or a different PR head")
+
+
+def test_review_merge_requires_clean_and_green_ci(tmp_path, monkeypatch):
+    gate = _gate()
+    monkeypatch.setattr(gate, "policy_directory", lambda: tmp_path)
+    head = "a" * 40
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["HearthApp/Hearth/MacDebug.swift"], 1))
+    calls = []
+    ci_ok = {"ok": True}
+
+    def fake_read(command, cwd=None):
+        calls.append(command)
+        if command[:2] == ["git", "rev-parse"]:
+            return head.encode()
+        if command[:2] == ["bash", str(gate.ROOT / "scripts/ci-check-sha.sh")]:
+            assert command[2] == head
+            if not ci_ok["ok"]:
+                raise gate.Hold("CI is not green")
+        return b""
+
+    def fake_github(*args):
+        if args[:2] == ("pr", "view"):
+            return {
+                "state": "OPEN",
+                "isDraft": False,
+                "isCrossRepository": False,
+                "baseRefName": "main",
+                "headRefOid": head,
+                "headRefName": "fix/hea-605",
+                "files": [{"path": "HearthApp/Hearth/MacDebug.swift"}],
+            }
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "read", fake_read)
+    monkeypatch.setattr(gate, "github", fake_github)
+
+    def args(result):
+        return type("Args", (), {
+            "round": 1,
+            "item": "hea-605",
+            "review_head": head,
+            "result": result,
+            "head": "HEAD",
+            "checkout": tmp_path,
+            "safety": "normal",
+            "pr": 836,
+            "execute": True,
+            "paths": ["HearthApp/Hearth/MacDebug.swift"],
+            "base": "origin/main",
+        })()
+
+    try:
+        gate.review(args("FINDINGS"))
+    except gate.Hold:
+        pass
+    else:
+        raise AssertionError("a FINDINGS review merged")
+    assert not any(command[:3] == ["gh", "pr", "merge"] for command in calls)
+
+    ledger = tmp_path / "review-rounds-hea-605.json"
+    if ledger.exists():
+        ledger.unlink()
+    ci_ok["ok"] = False
+    calls.clear()
+    try:
+        gate.review(args("CLEAN"))
+    except gate.Hold as error:
+        assert "CI is not green" in str(error)
+    else:
+        raise AssertionError("failed CI did not block the merge")
+    assert any(command[:2] == ["bash", str(gate.ROOT / "scripts/ci-check-sha.sh")] and command[2] == head for command in calls)
+    assert not any(command[:3] == ["gh", "pr", "merge"] for command in calls)
+
+    if ledger.exists():
+        ledger.unlink()
+    ci_ok["ok"] = True
+    calls.clear()
+    gate.review(args("CLEAN"))
+    assert any(command[:3] == ["gh", "pr", "merge"] and "--match-head-commit" in command and head in command for command in calls)
+
+
+def test_settings_py_routes_to_architecture():
+    gate = _gate()
+    assert gate.route(["hearth-nb/src/hearth_nb/settings.py"], "normal") == "architecture"
+
+
+def test_newer_rename_does_not_miss_original_path(tmp_path, monkeypatch):
+    gate = _gate()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    original = repo / "feature.txt"
+    original.write_text("one\n")
+    git("add", "feature.txt")
+    git("commit", "-q", "-m", "base")
+    original.write_text("two\n")
+    git("commit", "-q", "-am", "change feature")
+    merge_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    git("mv", "feature.txt", "renamed.txt")
+    git("commit", "-q", "-m", "rename feature")
+    tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    git("update-ref", "refs/remotes/origin/main", tip)
+
+    proof = tmp_path / "proof.json"
+    proof.write_text(
+        '{"merge_sha": "' + merge_sha + '", "sha": "' + merge_sha
+        + '", "model": "qwen4:35b-a3b", "feature_eval_pass": true, "focused_pytest_pass": true}'
+    )
+
+    def fake_github(*args):
+        return [{
+            "number": 1,
+            "headRefName": "fix/hea-605",
+            "headRefOid": merge_sha,
+            "isCrossRepository": False,
+            "mergeCommit": {"oid": merge_sha},
+        }]
+
+    monkeypatch.setattr(gate, "github", fake_github)
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["feature.txt"], 1))
+    args = type("Args", (), {
+        "item": "hea-605",
+        "head": merge_sha,
+        "base": "origin/main",
+        "paths": ["feature.txt"],
+        "checkout": repo,
+        "merge_sha": merge_sha,
+        "verified_sha": merge_sha,
+        "proof": proof,
+        "release": False,
+        "telegram": False,
+    })()
+    try:
+        gate.verify(args)
+    except gate.Hold as error:
+        assert "newer main commits touched" in str(error)
+    else:
+        raise AssertionError("verification missed the original path of a later rename")

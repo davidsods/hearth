@@ -57,6 +57,15 @@ _LOCAL_ACTION = re.compile(
     r'(?(fill) with (?:"(?P<value>[^"\n]*)"|saved detail (?P<detail>[a-z][a-z0-9_]{0,63})))(?=\s*(?:[.,;]|$|(?:and|then)\b))',
     re.IGNORECASE,
 )
+# HEA-663: with a condition or a choice in the request, whether to make the edit is the model's decision.
+_CONDITIONAL = re.compile(
+    r"\b(?:if|unless|whether|when(?:ever)?|until|once|which(?:ever)?|whatever|or|otherwise|else|only|depending|provided"
+    r"|assuming|as long as|in case|should|except|cheap(?:er|est)|better|best|maybe|perhaps|ask me|check with me|wait)\b"
+)
+_CLAIMED_EDIT = re.compile(
+    r"\b(?:I(?:['\u2019]ve| have)?|has been|have been|was|were|is now|are now) (?:now |also |successfully |already )*"
+    r"(?:clicked|selected|ticked|filled|chose|chosen|added|marked)\b", re.IGNORECASE)
+_NEGATED = re.compile(r"\b(?:no|not|none|nothing|neither|never|without|whether|if)\b|n['\u2019]t\b", re.IGNORECASE)
 _EditKey = tuple[str, str, str, str | None]
 _EditRequest = tuple[str | int, str, str, str | None]
 _SAVED_FILL_FIELDS = frozenset({"display_name", "home_city", "favorite_color"})
@@ -400,6 +409,8 @@ class BrowserHostScope:
         # Integer origins refer to a position on the source page. Zero means any followed link.
         self._local_actions: set[_EditRequest] = set()
         self._saved_details: dict[_EditRequest, str] = {}
+        self._edit_order: list[_EditRequest] = []  # HEA-663: in the user's order, when nothing in the request is conditional.
+        self._conditional = False
         self._filled_details: list[str] = []
         if self.actions_enabled:
             local_context = _USER_HOST.sub("\0", user_turn_text).lower().translate(_APOSTROPHE_TRANSLATION)
@@ -425,13 +436,19 @@ class BrowserHostScope:
                     if detail:
                         self._saved_details[request] = detail.lower()
                     self._local_actions.add(request)
+                    self._edit_order.append(request)
                     start = edit.end()
+                named = [request[1:] for request in self._edit_order]
+                self._conditional = bool(_CONDITIONAL.search(local_context))
+                if len(set(named)) != len(named) or self._conditional:
+                    self._edit_order = []
         # HEA-607: edits need a page that can't change by itself. A read-only request may run the page's scripts.
         self.edits_requested = bool(self._local_actions or self._fill_requested or self.form_source) or asks_for_change(
             _NAMED_LINK_FOLLOW.sub(" ", _INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
         self.last_page = ""
         self.completed_actions: list[str] = []
         self.edits: dict[_EditKey, bool] = {}
+        self.edit_refused = False  # The model tried a control or value the user didn't name.
         self.handoff = ""
         self.takeover_url = self.takeover_step = ""
         self.takeover_recovery = False
@@ -525,6 +542,25 @@ class BrowserHostScope:
                 self._local_actions.remove(candidate)
                 self._local_actions.add(key)
         return key if key in self._local_actions else None
+
+    def untried_edit(self) -> tuple[str, dict[str, str]] | None:
+        """HEA-663: the next exact edit the user named for the page now open, if nothing has tried it yet.
+
+        With no page open, it's opening the page, when the user gave one address."""
+        if self.handoff or self.failure or self.edit_refused or self.signed_in_profile:
+            return None
+        if not self._page_url:
+            page = self._edit_order[0][0] if self._edit_order and not self._saved_details else ""
+            return ("browser_open", {"url": page}) if page and not self.page_acquisitions and self._user_urls == {page} else None
+        tried = {key[1:] for key in self.edits}
+        last = max((index for index, request in enumerate(self._edit_order) if request[1:] in tried), default=-1)
+        if last + 1 >= len(self._edit_order):
+            return None
+        request = self._edit_order[last + 1]
+        _, kind, target, value = request
+        if request in self._saved_details or self.local_edit_key(self._page_url, kind, target, value) is None:
+            return None
+        return f"browser_{kind}", {"target": target} | ({"value": value} if value is not None else {})
 
     def edit_target_named(self, kind: str) -> bool:
         return any(action == kind for _, action, _, _ in self._local_actions)
@@ -700,6 +736,22 @@ class BrowserHostScope:
                 signed_in_profile=self.signed_in_profile,
             )
         return self.handoff
+
+    def unmade_edits_note(self, content: str | None) -> str | None:
+        """HEA-663: when the user left an edit to the model's judgment, keep its answer and say what wasn't done.
+
+        None means the answer can't be kept. Empty means it already says so."""
+        left = [request for request in self._local_actions if not self.edits.get(request)]
+        claimed = any(_CLAIMED_EDIT.search(part) and not _NEGATED.search(part) for part in re.split(r"[.!?]\s|\n", content or ""))
+        if (
+            not self._conditional or not left or not (content or "").strip() or claimed
+            or self.handoff or self.failure or self.edit_refused or False in self.edits.values()
+            or not self._page_url or self._failure_details() or self.form_summary()
+        ):
+            return None
+        clicks, fills = (sorted({target for _, kind, target, _ in left if kind == wanted}) for wanted in ("click", "fill"))
+        notes = (f"I did not {verb} {', '.join(targets)}" for verb, targets in (("click", clicks), ("fill", fills)) if targets)
+        return "\n".join(f"{note}." for note in notes if not re.search(re.escape(note) + r"(?![\w-])", content, re.IGNORECASE))
 
     def incomplete_reply(self) -> str:
         if self.handoff:

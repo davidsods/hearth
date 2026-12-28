@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-28T14:28:27.509408+00:00",
+  "base": "41731a8bf7d9f7f30cc6c054aff04bd64ac2d58c",
+  "branch": "fix/hea-627",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bd1b-0dba-7343-b380-9fd87c953ec4",
+    "head": null,
+    "start": "75e4272d94c472feed49730717de47f571738ce9"
+  },
+  "done_when": "Show a read-only 'Hearth browser: installed / not installed' status in the Mac app settings or debug view, using the existing browser install check. Do not download anything and do not add an Install button in this slice.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "fed1bfe0f21bc1f70b0914dddc1b3a64531c8fed44b2900869a047147c84a0a4",
+    "changed": "5e0bfa871e8a74473ce79a53c6708da6363383fea7c95f76c75ad7f315f3d248",
+    "commit": "2041f3ea3edeb4bf288a18691e82de994082c60b",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "8fab42cd-0001-483e-bd3c-516497308194",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "c76b8d5a7aba4ec0ad51b95ac2b7b5b4724abc52f29b25503690c34fd9dfcb21",
+      "proof": "970e90a3a9f513f592db15f9040494c8cbd7e6466f858588a5bf5344624270c1",
+      "requirements": "1468f4c02b533cc260158f7815d3be9445b8f9d096365499ab00711665e22325",
+      "review_level": "P1",
+      "tests_workflows": "9550ff99cc4e2b9d66cf57e51de608719f393528ad1ab36914e5fa065a3b0b72"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-28T14:28:27.481244+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-28T14:43:15.029726+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-28T15:26:45.660984+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "88b7695cfc0a89f61e82f3a48e5364af16bbbb2e",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-627 slice: the Mac app does not show whether Hearth's browser is installed",
+  "worker": "codex"
+}
