@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 
@@ -121,6 +122,14 @@ def test_ordinary_redirect_is_followed(chat, final_url):
     assert f"{final_url.rpartition('/')[0]}/returns" in links
 
 
+def test_contacted_hosts_are_logged(chat, monkeypatch, tmp_path):
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    chat(f"Open {_SITE}/ and summarize it", f"{_SITE}/", "<p>Hello</p>", final_url="https://www.fernway.example/")
+    hosts = [row["host"] for row in map(json.loads, log.read_text().splitlines()) if row["kind"] == "browser_request"]
+    assert hosts == ["fernway.example", "www.fernway.example"]
+
+
 def test_sign_in_page_still_hands_off(chat):
     opened, = chat(f"Open {_SITE}/members and read it", f"{_SITE}/members",
                    '<h1>Member area</h1><form method="post"><input name="user"><input type="password" name="pw"></form>')
@@ -130,6 +139,17 @@ def test_sign_in_page_still_hands_off(chat):
 def test_other_launch_errors_are_not_treated_as_missing():
     assert chromium_missing(RuntimeError(_MISSING))
     assert not chromium_missing(RuntimeError("Target page, context or browser has been closed"))
+
+
+def test_every_browser_part_must_be_installed(monkeypatch, tmp_path):
+    parts = [tmp_path / "chromium-1", tmp_path / "chromium_headless_shell-1"]
+    plan = "".join(f"browser: x\n  Install location:    {part}\n" for part in parts)
+    monkeypatch.setattr(install.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, stdout=plan))
+    for part in parts:
+        assert not install.chromium_installed()
+        part.mkdir()
+        (part / "INSTALLATION_COMPLETE").touch()
+    assert install.chromium_installed()
 
 
 def test_install_command(monkeypatch, capsys):

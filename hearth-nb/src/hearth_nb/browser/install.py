@@ -10,12 +10,16 @@ INSTALL_COMMAND = "python -m hearth_nb browser install"
 
 
 def chromium_installed() -> bool:
-    from hearth_nb.browser.sign_in import chromium_executable
-
+    """Whether every part Playwright needs is there: Chromium and its separate headless build. Works offline."""
     try:
-        return os.path.exists(chromium_executable())
-    except Exception:  # Playwright is missing or its driver can't start.
+        plan = subprocess.run(
+            [sys.executable, "-m", "playwright", "install", "--dry-run", "chromium"],
+            check=False, capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
         return False
+    folders = [line.split(":", 1)[1].strip() for line in plan.stdout.splitlines() if "Install location:" in line]
+    return bool(folders) and all(os.path.exists(os.path.join(folder, "INSTALLATION_COMPLETE")) for folder in folders)
 
 
 def run_browser_cli(args: list[str]) -> int:
