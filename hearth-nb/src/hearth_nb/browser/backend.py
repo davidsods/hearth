@@ -970,7 +970,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return page_fetch_failed_tool_message(url)
         final_url, html = fetched
         text = visible_text_from_html(html)
-        if scope.actions_enabled and (step := page_barrier(final_url, html, text)):
+        if scope.actions_enabled and (step := scope.reading_barrier(final_url, html, text)[0]):
             return scope.stop(final_url, step)
         if is_bot_check(text):
             scope.open_failure = PAGE_BOT_CHECK

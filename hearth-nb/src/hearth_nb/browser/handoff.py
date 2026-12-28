@@ -341,6 +341,30 @@ def is_bot_check(text: str, html: str = "") -> bool:
     return len(text) <= _BOT_CHECK_MAX_CHARS and bool(_BOT_CHECK.search(text))
 
 
+# HEA-628: a request to do any of these still gets the hand-off.
+_WALL_REQUEST = re.compile(
+    r"\b(?:(?:sign|log)(?:ging|ing)? ?(?:(?:me|us) )?(?:in|on|up)|authenticate|check(?:ing)? ?out|pay|purchase|"
+    r"complete|finish|finali[sz]e|confirm|verify|apply|subscribe|download|upload|solve)\b", re.I,
+)
+_WALL_PAGE_MAX_CHARS = 600  # A longer page has content of its own besides the wall.
+
+
+def reading_barrier(url: str, html: str, text: str, *, strict: bool, request: str) -> tuple[str, str]:
+    """HEA-628: (the step that stops the turn, a note for a page that can still be read).
+
+    Clicks, fills and submits check page_barrier again themselves, so a page read this way stays read-only.
+    """
+    step = page_barrier(url, html, text)
+    if (not step or strict or navigation_barrier(url) or _WALL_REQUEST.search(request)
+            or len(" ".join((text or "").split())) <= _WALL_PAGE_MAX_CHARS):
+        return step, ""
+    more = " and that signing in might" if step in {SIGN_IN, PASSWORD} else ""
+    return "", (
+        f"This page also has a step only the user can do: {step} Answer from the text above. "
+        f"If the answer isn't there, say the page doesn't show it{more}. Never ask for passwords, codes or card details."
+    )
+
+
 def handoff_url(url: str, *, origin_only: bool = False) -> str:
     page = safe_browser_url(url)
     # A fill value can appear in a path, including before a query delimiter.

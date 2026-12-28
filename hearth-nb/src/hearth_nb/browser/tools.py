@@ -40,7 +40,7 @@ from hearth_nb.browser.evidence import (
     visible_char_count,
 )
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
-from hearth_nb.browser.handoff import PageControls, navigation_barrier, page_barrier
+from hearth_nb.browser.handoff import PageControls, navigation_barrier
 from hearth_nb.browser.page_scripts import missing_content_note
 from hearth_nb.browser.runtime import (
     browser_host_scope,
@@ -142,13 +142,13 @@ def _fit_long_page(state: BrowserPageState, scope: BrowserHostScope, *, extra: i
 
 
 def _list_page_links(
-    state: BrowserPageState, scope: BrowserHostScope, *, text: str = "", opened: str = ""
+    state: BrowserPageState, scope: BrowserHostScope, *, text: str = "", opened: str = "", closing: str = ""
 ) -> tuple[str | None, int]:
     if not state.links:
         return None, 0
     prefix = f"{text}\n\nLinks:\n" if text else ""
     # HEA-402: budget against the effective runner cap so every listed row reaches the model.
-    limit = _model_result_limit(scope) - len(opened)
+    limit = _model_result_limit(scope) - len(opened) - len(closing)
     remaining = limit - len(wrap_browser_page_for_tool(state.url, "-")) + 1
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
@@ -190,7 +190,7 @@ def _list_page_links(
         rows = [row for row in body.splitlines() if row.startswith("- ")]
         scope.note_link_listing(state.url, (
             href for href in shown
-            if href == browser_display_url(href) and any(row.endswith(f": {href}") for row in rows)), opened + body)
+            if href == browser_display_url(href) and any(row.endswith(f": {href}") for row in rows)), opened + body + closing)
     return body, len(shown)
 
 
@@ -261,8 +261,11 @@ async def _execute_page_tool(
                     )
                 return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)
-        if scope.actions_enabled and (step := page_barrier(state.url, state.html, state.text)):
-            return ToolResult.error(scope.stop(state.url, step))
+        wall_note = ""
+        if scope.actions_enabled:
+            step, wall_note = scope.reading_barrier(state.url, state.html, state.text)
+            if step:
+                return ToolResult.error(scope.stop(state.url, step))
         queries: set[str] = set()
         if takeover_turn_active():
             queries = {urlsplit(candidate).query for candidate in (url or "", state.url)}
@@ -308,12 +311,13 @@ async def _execute_page_tool(
         raw_text, source_text = (pattern.sub("••••", text) for text in (raw_text, source_text))
         body, link_count = None, 0
         opened_prefix = ""
+        closing = "".join(f"\n\n{line}" for line in (note, wall_note) if line)
         if tool == "browser_open":
             safe_url = sanitize_document_text(browser_display_url(state.url)) or "[page]"
             opened_prefix = f"Opened {safe_url}\n\n"
         if scope.actions_enabled and tool != "browser_extract":
             controls_room = 700 if tool == "browser_read" and "<form" in state.html.lower() else 0
-            if fitted := _fit_long_page(state, scope, extra=len(opened_prefix) + controls_room):
+            if fitted := _fit_long_page(state, scope, extra=len(opened_prefix) + controls_room + len(closing)):
                 raw_text = source_text = pattern.sub("••••", fitted)
         if tool == "browser_read":
             if scope.signed_in_profile and isinstance(session, PlaywrightBrowserBackend):
@@ -328,16 +332,14 @@ async def _execute_page_tool(
                 controls = [scope.mask_filled(redact_secrets(line)) for line in form_controls + controls]
             if targets := controls:
                 raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + pattern.sub("••••", "\n".join(targets[:8]))
-            body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text))
+            body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text), closing=closing)
         if tool == "browser_open":
             if scope.actions_enabled and (scope.stay_on_page or scope.site_links):
                 # HEA-594, HEA-421: give the real links now. Without them the model makes up addresses.
                 body, link_count = _list_page_links(
-                    state, scope, text=sanitize_document_text(raw_text), opened=opened_prefix,
+                    state, scope, text=sanitize_document_text(raw_text), opened=opened_prefix, closing=closing,
                 )
-        body = opened_prefix + (body or wrap_browser_page_for_tool(state.url, raw_text))
-        if note:
-            body += f"\n\n{note}"
+        body = opened_prefix + (body or wrap_browser_page_for_tool(state.url, raw_text)) + closing
 
         visible = sanitize_browser_text(source_text)
         shown_chars = visible_char_count(visible)
