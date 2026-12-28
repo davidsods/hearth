@@ -156,40 +156,46 @@ def review(args):
     if args.round < 1 or args.round > POLICY["maximum_review_rounds"]:
         raise Hold("invalid or exhausted review round; Architecture must split the item")
     ledger = policy_directory() / f"review-rounds-{args.item}.json"
-    history = json.loads(ledger.read_text()) if ledger.exists() else []
-    if history:
-        last = history[-1]
-        if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
-            raise Hold("round four was not CLEAN; Architecture must split the item")
-        if args.result == "CLEAN" and any(
-            row["head"] == args.review_head and row["result"] != "CLEAN" for row in history
-        ):
-            raise Hold("a FINDINGS verdict is recorded for this head; fix the findings and review the new head")
-        retry_same = (args.round == last["round"] and args.review_head == last["head"]
-                      and last["result"] == "CLEAN")
-        if args.round != last["round"] + 1 and not retry_same:
-            raise Hold(f"review round must be {last['round'] + 1}; rounds cannot be reset or skipped")
-    elif args.round != 1:
-        raise Hold("the first recorded review round must be 1")
+    ledger_lock = ledger.with_suffix(".lock")
+    ledger_handle = ledger_lock.open("a")
+    fcntl.flock(ledger_handle, fcntl.LOCK_EX)
+    try:
+        history = json.loads(ledger.read_text()) if ledger.exists() else []
+        if history:
+            last = history[-1]
+            if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
+                raise Hold("round four was not CLEAN; Architecture must split the item")
+            if args.result == "CLEAN" and any(
+                row["head"] == args.review_head and row["result"] != "CLEAN" for row in history
+            ):
+                raise Hold("a FINDINGS verdict is recorded for this head; fix the findings and review the new head")
+            retry_same = (args.round == last["round"] and args.review_head == last["head"]
+                          and last["result"] == "CLEAN")
+            if args.round != last["round"] + 1 and not retry_same:
+                raise Hold(f"review round must be {last['round'] + 1}; rounds cannot be reset or skipped")
+        elif args.round != 1:
+            raise Hold("the first recorded review round must be 1")
 
-    exact_head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
-    if args.review_head != exact_head:
-        raise Hold("review applies to a different commit")
-    if history and history[-1]["round"] == args.round and history[-1]["head"] == args.review_head:
-        history[-1] = {"round": args.round, "result": args.result, "head": args.review_head}
-    else:
-        history.append({"round": args.round, "result": args.result, "head": args.review_head})
-    ledger.write_text(json.dumps(history))
-    if args.result != "CLEAN":
-        if args.round == POLICY["maximum_review_rounds"]:
-            raise Hold("round four was not CLEAN; Architecture must split the item")
-        raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
-    print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: {route(changed, args.safety)}")
-    if args.pr:
-        merge(args, changed, exact_head)
-    elif args.execute:
-        raise Hold("--execute requires --pr")
+        exact_head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
+        if args.review_head != exact_head:
+            raise Hold("review applies to a different commit")
+        if history and history[-1]["round"] == args.round and history[-1]["head"] == args.review_head:
+            history[-1] = {"round": args.round, "result": args.result, "head": args.review_head}
+        else:
+            history.append({"round": args.round, "result": args.result, "head": args.review_head})
+        ledger.write_text(json.dumps(history))
+        if args.result != "CLEAN":
+            if args.round == POLICY["maximum_review_rounds"]:
+                raise Hold("round four was not CLEAN; Architecture must split the item")
+            raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
+        print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: {route(changed, args.safety)}")
+        if args.pr:
+            merge(args, changed, exact_head)
+        elif args.execute:
+            raise Hold("--execute requires --pr")
 
+    finally:
+        ledger_handle.close()
 
 def merge(args, changed, exact_head, branch=None):
     if route(changed, args.safety) != "agent":
@@ -228,6 +234,7 @@ def merge(args, changed, exact_head, branch=None):
 
 
 def verify(args):
+    args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     changed, _ = guard_diff(args)
     merged_paths = set(read(["git", "diff", "--no-renames", "--name-only", f"{args.merge_sha}^", args.merge_sha, "--"],
                             args.checkout).decode().splitlines())
@@ -238,7 +245,7 @@ def verify(args):
         raise Hold("verification proof must name the merge_sha of this item's merged PR")
     if not set(changed) <= merged_paths:
         raise Hold("the merge commit does not contain this item's guarded changes")
-    guarded_head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
+    guarded_head = args.head
     merged = github("pr", "list", "--repo", POLICY["repository"], "--state", "merged", "--head", f"fix/{args.item}",
                     "--json", "number,mergeCommit,headRefName,headRefOid,isCrossRepository")
     own = [pr for pr in merged if pr["headRefName"] == f"fix/{args.item}"

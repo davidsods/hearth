@@ -77,6 +77,7 @@ def test_browser_routing_files_classify_as_safety():
         "hearth-nb/src/hearth_nb/browser/plain_open.py",
         "hearth-nb/src/hearth_nb/browser/form_post.py",
         "hearth-nb/src/hearth_nb/browser/runtime.py",
+        "hearth-nb/src/hearth_nb/browser/profile.py",
     ):
         assert gate.route([name], "normal") == "architecture", name
 
@@ -115,9 +116,11 @@ def test_non_safety_merge_gate_is_enabled(monkeypatch):
 
     monkeypatch.setattr(gate, "read", fake_read)
     monkeypatch.setattr(gate, "github", fake_github)
-    args = type("Args", (), {"safety": "normal", "pr": 836, "item": "hea-605", "execute": False})()
+    args = type("Args", (), {"safety": "normal", "pr": 836, "item": "hea-605", "execute": True})()
     gate.merge(args, ["HearthApp/Hearth/MacDebug.swift"], "a" * 40)
     assert any(command[:3] == ["gh", "auth", "status"] for command in calls)
+    assert any(len(command) >= 2 and command[0] == "bash" and str(command[1]).endswith("ci-check-sha.sh") for command in calls)
+    assert any(command[:3] == ["gh", "pr", "merge"] and "--match-head-commit" in command for command in calls)
 
 
 def test_findings_stays_sticky_across_later_commits(tmp_path, monkeypatch):
@@ -172,12 +175,18 @@ def test_verify_lookup_requires_source_repo_and_pr_head(monkeypatch, tmp_path):
     monkeypatch.setattr(gate, "guard_diff", lambda args: (["HearthApp/Hearth/MacDebug.swift"], 1))
     monkeypatch.setattr(gate, "read", fake_read)
 
+    cases = [
+        {"headRefOid": guarded, "isCrossRepository": True},
+        {"headRefOid": "e" * 40, "isCrossRepository": False},
+    ]
+
     def fork_list(*args):
+        case = cases[0]
         return [{
             "number": 1,
             "headRefName": "fix/hea-605",
-            "headRefOid": "e" * 40,
-            "isCrossRepository": True,
+            "headRefOid": case["headRefOid"],
+            "isCrossRepository": case["isCrossRepository"],
             "mergeCommit": {"oid": merge_sha},
         }]
 
@@ -192,9 +201,11 @@ def test_verify_lookup_requires_source_repo_and_pr_head(monkeypatch, tmp_path):
         "release": False,
         "telegram": False,
     })()
-    try:
-        gate.verify(args)
-    except gate.Hold as error:
-        assert "own merged PR" in str(error)
-    else:
-        raise AssertionError("verification accepted a fork PR or a different PR head")
+    for index in range(2):
+        cases[0] = cases[index]
+        try:
+            gate.verify(args)
+        except gate.Hold as error:
+            assert "own merged PR" in str(error)
+        else:
+            raise AssertionError("verification accepted a fork PR or a different PR head")
