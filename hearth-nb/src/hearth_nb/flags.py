@@ -128,13 +128,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
     ),
     FlagSpec("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-292"),
-    FlagSpec(
-        "HEARTH_NB_BROWSER_SITE_LINKS_ENABLED",
-        FlagKind.OPT_OUT_UNSET,
-        True,
-        "HEA-576",
-        default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
-    ),
+    FlagSpec("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-576"),
     FlagSpec("HEARTH_NB_BROWSER_TAKEOVER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-424"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-459"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-434"),
@@ -571,13 +565,7 @@ def nb_browser_form_controls_enabled() -> bool:
 
 
 def nb_browser_site_links_enabled() -> bool:
-    """On by default only for Qwen 4 (HEA-416): other models may answer without opening the page."""
-    from hearth_nb.ollama_defaults import configured_model_is_qwen4
-
-    name = "HEARTH_NB_BROWSER_SITE_LINKS_ENABLED"
-    return nb_browser_actions_enabled() and flag_env_value(name) and (
-        _raw_env(name) is not None or configured_model_is_qwen4()
-    )
+    return nb_browser_actions_enabled() and flag_env_value("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED")
 
 
 def nb_browser_takeover_enabled() -> bool:

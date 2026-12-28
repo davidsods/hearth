@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import os
 import subprocess
 from typing import Literal
@@ -168,18 +167,6 @@ def ollama_reasoning_effort_from_env() -> str | None:
         return None
     value = os.environ.get("HEARTH_OLLAMA_REASONING_EFFORT", "").strip()
     return value or None
-
-
-def configured_model_is_qwen4() -> bool:
-    """Whether the runtime model, set by name or picked from installed RAM, is Qwen 4."""
-    return is_qwen4_model(
-        ollama_model_from_env() or ollama_base_model_from_env() or default_base_ollama_model_for_ram(_physical_ram_gib())
-    )
-
-
-@functools.cache
-def _physical_ram_gib() -> int:
-    return detect_physical_ram_gib()
 
 
 def detect_physical_ram_gib() -> int:

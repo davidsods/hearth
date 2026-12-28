@@ -21,9 +21,8 @@ _FLAGS = [name for name in FLAG_REGISTRY if name.startswith("HEARTH_NB_BROWSER_"
 
 @pytest.fixture(autouse=True)
 def unset(monkeypatch):
-    for name in [*_FLAGS, "HEARTH_WEB_RESEARCH_ENABLED", "HEARTH_OLLAMA_BASE_MODEL"]:
+    for name in [*_FLAGS, "HEARTH_WEB_RESEARCH_ENABLED"]:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "qwen4:35b-a3b")
 
 
 def _offered() -> set[str]:
@@ -32,11 +31,12 @@ def _offered() -> set[str]:
 
 def test_defaults():
     on = {name for name in _FLAGS if FLAG_REGISTRY[name].default}
-    assert on == {f"HEARTH_NB_BROWSER_{part}ENABLED" for part in ("", "ACTIONS_", "QWEN_ENTRY_", "SITE_LINKS_")}
+    assert on == {f"HEARTH_NB_BROWSER_{part}ENABLED" for part in ("", "ACTIONS_", "QWEN_ENTRY_")}
     assert all("HEA-416" in FLAG_REGISTRY[name].default_on_approval for name in on)
-    assert nb_browser_enabled() and nb_browser_actions_enabled() and nb_browser_site_links_enabled()
+    assert nb_browser_enabled() and nb_browser_actions_enabled()
     assert not (
-        nb_browser_form_controls_enabled() or nb_browser_signed_in_profile_enabled() or nb_browser_takeover_enabled()
+        nb_browser_site_links_enabled() or nb_browser_form_controls_enabled()
+        or nb_browser_signed_in_profile_enabled() or nb_browser_takeover_enabled()
     )
     assert {"browser_open", "browser_fill"} <= _offered()
 
@@ -44,13 +44,13 @@ def test_defaults():
 @pytest.mark.parametrize("value", ["0", "false", "no", "off"])
 def test_browser_off_removes_every_browser_tool(monkeypatch, value):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", value)
-    assert not (nb_browser_enabled() or nb_browser_actions_enabled() or nb_browser_site_links_enabled())
+    assert not (nb_browser_enabled() or nb_browser_actions_enabled())
     assert _offered() == set()
 
 
 def test_actions_off_keeps_reading(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
-    assert nb_browser_enabled() and not nb_browser_site_links_enabled()
+    assert nb_browser_enabled() and not nb_browser_actions_enabled()
     assert _offered() == {"browser_open", "browser_read", "browser_extract", "browser_find_links"}
 
 
@@ -59,13 +59,6 @@ def test_web_research_off_keeps_the_browser_off_unless_it_was_turned_on(monkeypa
     assert not (nb_browser_enabled() or nb_browser_actions_enabled()) and _offered() == set()
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     assert nb_browser_enabled() and nb_browser_actions_enabled()
-
-
-def test_site_links_default_on_only_for_qwen4(monkeypatch):
-    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "nanbeige4.3:3b")
-    assert nb_browser_actions_enabled() and not nb_browser_site_links_enabled()
-    monkeypatch.setenv("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED", "1")
-    assert nb_browser_site_links_enabled()
 
 
 def test_missing_playwright_uses_the_page_reader(monkeypatch):

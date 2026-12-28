@@ -82,9 +82,7 @@ def chat(monkeypatch, tmp_path):
     return run
 
 
-def test_reads_a_page_and_its_links(chat, monkeypatch):
-    # Otherwise the reader goes first and Chromium is never tried (HEA-654).
-    monkeypatch.setenv("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED", "0")
+def test_reads_a_page_and_its_links(chat):
     opened, read, links = chat(
         f"Open {_SITE}/ and tell me the hours", f"{_SITE}/",
         '<h1>Fernway Supply</h1><p>Open 9 to 6</p><a href="/returns">Return policy</a>', BrowserReadTool, BrowserFindLinksTool,
