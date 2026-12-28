@@ -41,6 +41,7 @@ from hearth_nb.browser.evidence import (
 )
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.handoff import PageControls, navigation_barrier, page_barrier
+from hearth_nb.browser.page_scripts import missing_content_note
 from hearth_nb.browser.runtime import (
     browser_host_scope,
     signed_in_profile_turn_refusal,
@@ -273,12 +274,16 @@ async def _execute_page_tool(
         pattern = re.compile("|".join(map(re.escape, sorted(echoes - {""}, key=len, reverse=True))) or r"(?!)")
         if queries - {""} and state.links:
             state = replace(state, links=tuple((href, pattern.sub("••••", label)) for href, label in state.links))
+        note = ""
+        if scope.actions_enabled and isinstance(session, PlaywrightBrowserBackend):
+            note = missing_content_note(state.html, state.text, scripts_ran=session.scripts_ran)
         if tool == "browser_find_links":
             if state.links is None:
                 return ToolResult("Links unavailable on this page")
             body, link_count = _list_page_links(state, scope)
             observation = replace(observation, link_count=link_count)
-            return ToolResult(body or "No links found on the page.")
+            # HEA-607: a page that didn't fill in can't show that it has no links.
+            return ToolResult(body or note or "No links found on the page.")
 
         raw_text = scope.mask_filled(state.text)
         source_text = browser_source_text(raw_text)
@@ -331,6 +336,8 @@ async def _execute_page_tool(
                     state, scope, text=sanitize_document_text(raw_text), opened=opened_prefix,
                 )
         body = opened_prefix + (body or wrap_browser_page_for_tool(state.url, raw_text))
+        if note:
+            body += f"\n\n{note}"
 
         visible = sanitize_browser_text(source_text)
         shown_chars = visible_char_count(visible)
