@@ -33,6 +33,7 @@ _OPTIONAL_NB_FLAG_ENVS = (
 def _clear_optional_nb_feature_flags(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _OPTIONAL_NB_FLAG_ENVS:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
 
 
 def _main_equivalent_tool_names() -> list[str]:

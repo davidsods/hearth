@@ -14,6 +14,13 @@ from hearth_nb.browser.backend import FakeBrowserBackend
 from hearth_nb.browser.handoff import SECRET_REQUEST_HANDOFF, SIGN_IN_FRAME, secret_request_step
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 
+@pytest.fixture(autouse=True)
+def _read_only_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the read-only browser; HEA-416 turned the rest on by default."""
+    for name in ("ACTIONS", "QWEN_ENTRY", "SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_BROWSER_{name}_ENABLED", "0")
+
+
 
 @pytest.fixture(autouse=True)
 def enable_guard(monkeypatch):
@@ -141,8 +148,8 @@ def test_guard_failure_or_indeterminate_decision_fails_closed(monkeypatch, caplo
     assert "synthetic-guard-error-detail" not in caplog.text
 
 
-def test_feature_flag_remains_default_off(monkeypatch):
-    monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED")
+def test_guard_is_off_when_the_browser_is_turned_off(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
     reply = "Please send me your password."
     hook, _, context, _ = make_hook(reply)
     assert hook.finalize_content(context, reply) == reply

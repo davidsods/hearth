@@ -644,10 +644,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         try:
             from playwright.async_api import async_playwright  # type: ignore[import-not-found]
         except ImportError:
-            return (
-                "TOOL_ERROR: Playwright is not installed. "
-                "Install hearth-nb with the browser extra on macOS."
-            )
+            self._browser_missing = True
+            return _NO_BROWSER
         if self._playwright is None:
             if self.signed_in_profile:
                 if playwright_debugging_enabled():

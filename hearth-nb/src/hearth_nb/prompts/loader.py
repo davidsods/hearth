@@ -111,9 +111,13 @@ def format_browser_read_tools_block(offered_tool_names: list[str] | None) -> str
     if "research_web_page" in offered or "search_web" in offered:
         return None
     actions = offered.intersection({"browser_click", "browser_fill", "browser_submit"})
-    from hearth_nb.flags import nb_browser_form_controls_enabled
+    from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
 
     mode = "Browser workflow" if actions else "Read-only browser mode"
+    if not actions and nb_browser_actions_enabled():
+        # HEA-416: "read-only" made the model say Hearth can never fill in a form.
+        mode = ("Browser reading mode (Hearth can also click or fill in fields the user names, "
+                "but the user signs in, pays, books and submits)")
     return (
         f"{mode}: use browser_open, browser_find_links, and browser_read "
         "(or browser_extract). Call tools via the tool interface, not plain-text call syntax. "

@@ -17,6 +17,13 @@ from hearth_nb.browser.actions import BrowserFillTool
 from hearth_nb.thread_history import ThreadHistory
 from hearth_nb.tracing_hook import TracingHook
 
+@pytest.fixture(autouse=True)
+def _read_only_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the read-only browser; HEA-416 turned the rest on by default."""
+    for name in ("ACTIONS", "QWEN_ENTRY", "SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_BROWSER_{name}_ENABLED", "0")
+
+
 _FILL_START = "PrivateFillStart"
 _FILL_END = "PrivateFillEnd"
 _FILL = _FILL_START + _FILL_END

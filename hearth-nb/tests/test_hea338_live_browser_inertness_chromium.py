@@ -119,7 +119,7 @@ async def _browser(monkeypatch, *, inert=True):
                 raise
             unavailable(f"Chromium cannot launch: {exc}")
         if error is not None:
-            if "not installed" not in error and "requires macos" not in error.lower():
+            if not any(text in error.lower() for text in ("not installed", "isn't installed", "requires macos")):
                 pytest.fail(f"Chromium startup failed: {error}")
             unavailable(f"Chromium cannot launch: {error}")
         assert backend._inert is inert

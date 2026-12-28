@@ -9,7 +9,6 @@ flags are on.
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING
 
 from nanobot.agent.tools.base import Tool
@@ -17,6 +16,7 @@ from nanobot.agent.tools.base import Tool
 from hearth_nb.briefing.runtime import nb_briefing_enabled
 from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 from hearth_nb.everyday_runtime import nb_everyday_enabled
+from hearth_nb.flags import nb_browser_enabled
 from hearth_nb.lists.runtime import nb_lists_enabled
 from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.preference_turn import preference_tools, preference_turn_enabled
@@ -123,12 +123,7 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(file_organize_tools())
     if sheets_enabled_from_env():
         tools.extend(sheets_tools())
-    if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }:
+    if nb_browser_enabled():
         from hearth_nb.browser.tools import browser_tools
 
         tools.extend(browser_tools())

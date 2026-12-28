@@ -40,6 +40,13 @@ from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
+@pytest.fixture(autouse=True)
+def _read_only_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the read-only browser; HEA-416 turned the rest on by default."""
+    for name in ("ACTIONS", "QWEN_ENTRY", "SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_BROWSER_{name}_ENABLED", "0")
+
+
 _PLANTED_TOKEN = "7123456789:abcdefghijklmnopqrstuvwxyzABCD"
 
 

@@ -23,6 +23,13 @@ from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool
 from hearth_nb.browser.evidence import LINK_NOT_SHOWN, LINK_PRIVATE, LINK_STAY_ON_PAGE
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
+@pytest.fixture(autouse=True)
+def _read_only_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the read-only browser; HEA-416 turned the rest on by default."""
+    for name in ("ACTIONS", "QWEN_ENTRY", "SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_BROWSER_{name}_ENABLED", "0")
+
+
 
 class _Server(ThreadingHTTPServer):
     def __init__(self, address, host, tls):

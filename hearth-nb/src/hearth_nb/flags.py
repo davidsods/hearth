@@ -105,10 +105,28 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_BACKUP_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-105"),
     FlagSpec("HEARTH_NB_BILLS_LEDGER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-542"),
     FlagSpec("HEARTH_NB_BRIEFING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-61"),
-    FlagSpec("HEARTH_NB_BROWSER_ACTIONS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-289"),
-    FlagSpec("HEARTH_NB_BROWSER_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-227"),
+    FlagSpec(
+        "HEARTH_NB_BROWSER_ACTIONS_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-289",
+        default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
+    ),
+    FlagSpec(
+        "HEARTH_NB_BROWSER_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-227",
+        default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
+    ),
     FlagSpec("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-426"),
-    FlagSpec("HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-524"),
+    FlagSpec(
+        "HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-524",
+        default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
+    ),
     FlagSpec("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-292"),
     FlagSpec("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-576"),
     FlagSpec("HEARTH_NB_BROWSER_TAKEOVER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-424"),
@@ -528,8 +546,14 @@ def goals_enabled() -> bool:
     return flag_env_value("HEARTH_NB_GOALS_ENABLED")
 
 
+def nb_browser_enabled() -> bool:
+    """On by default (HEA-416), but turning web research off also keeps the browser off unless it was turned on by name."""
+    name = "HEARTH_NB_BROWSER_ENABLED"
+    return flag_env_value(name) and (_raw_env(name) is not None or flag_env_value("HEARTH_WEB_RESEARCH_ENABLED"))
+
+
 def nb_browser_actions_enabled() -> bool:
-    return flag_env_value("HEARTH_NB_BROWSER_ENABLED") and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
+    return nb_browser_enabled() and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
 
 
 def nb_browser_signed_in_profile_enabled() -> bool:

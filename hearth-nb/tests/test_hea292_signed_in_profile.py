@@ -111,7 +111,7 @@ def test_both_launch_paths_require_the_signed_in_profile_opt_in(monkeypatch, mis
     for flag in REQUIRED_FLAGS:
         monkeypatch.setenv(flag, "1")
     if missing_flag:
-        monkeypatch.delenv(missing_flag)
+        monkeypatch.setenv(missing_flag, "0")
     monkeypatch.setattr(sign_in, "sys", SimpleNamespace(platform="darwin", stderr=sys.stderr))
     open_window = Mock()
     monkeypatch.setattr(sign_in, "open_sign_in_window", open_window)

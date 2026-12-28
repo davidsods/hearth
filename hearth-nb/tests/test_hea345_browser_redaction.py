@@ -16,6 +16,13 @@ from hearth_nb.browser.runtime import (
 from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool, BrowserReadTool
 from hearth_nb.tools.gated import ApprovalGatedTool
 
+@pytest.fixture(autouse=True)
+def _read_only_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the read-only browser; HEA-416 turned the rest on by default."""
+    for name in ("ACTIONS", "QWEN_ENTRY", "SITE_LINKS"):
+        monkeypatch.setenv(f"HEARTH_NB_BROWSER_{name}_ENABLED", "0")
+
+
 
 def test_john_smith_fill_has_usable_redacted_prompt(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")

@@ -690,6 +690,7 @@ def test_prepare_undo_skips_registry_skill_and_approval_gate(
         return MagicMock()
 
     monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
     monkeypatch.delenv("HEARTH_NB_SKILLS_ENABLED", raising=False)
     monkeypatch.setattr("hearth_nb.undo_turn.try_undo_turn_reply", lambda *a, **k: "undone")
     monkeypatch.setattr("hearth_nb.app.build_hearth_tool_pool", _pool)

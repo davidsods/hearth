@@ -366,7 +366,10 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_contacts_fixture = apply_contacts_eval_fixture(meta)
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)
             self._nb_notes_fixture = apply_notes_eval_fixture(meta)
-            self._nb_browser_fixture = apply_browser_eval_fixture(meta)
+            # HEA-416: a page given to the web fetch is the same page when Hearth opens it in the browser.
+            inputs = self.case.inputs if isinstance(self.case.inputs, dict) else {}
+            web_page = {key: inputs[key] for key in ("web_fixture_url", "web_fixture_html") if inputs.get(key)}
+            self._nb_browser_fixture = apply_browser_eval_fixture({**web_page, **meta})
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)
             self._nb_shortcuts_fixture = apply_shortcuts_eval_fixture(meta)
             self._nb_apple_reminders_fixture = apply_apple_reminders_eval_fixture(meta)
