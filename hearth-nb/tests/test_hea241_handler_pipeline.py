@@ -458,7 +458,8 @@ async def _exercise_handler(
         await complete_handler_path(ctx, outcome, handler_name=handler_name)
 
     turn = rt.store.recent_turns(1)[0]
-    assert (turn.get("final_reply") or "").strip()
+    quotes_mail = handler_name in {"newsletters_early", "relationship_context_early"}  # kept out of the trace (HEA-625)
+    assert bool((turn.get("final_reply") or "").strip()) is not quotes_mail
     if handler_name == "calendar_write_early":
         assert "'haircut'" in turn["final_reply"]
         assert "yes" in turn["final_reply"].lower()

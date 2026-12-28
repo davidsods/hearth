@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hearth_nb.mail import MAIL_READ_TOOL_NAMES
+from hearth_nb.mail import MAIL_REPLY_TOOL_NAMES
 from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 
 logger = logging.getLogger(__name__)
@@ -849,7 +849,7 @@ class TurnTrace:
     def to_row(self) -> dict[str, Any]:
         red = self.runtime.redactor if self.runtime else Redactor()
         # A completed reply can quote or summarize the mailbox.
-        hide_reply = self.browser_fill_private or not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked)
+        hide_reply = self.browser_fill_private or not MAIL_REPLY_TOOL_NAMES.isdisjoint(self.tools_invoked)
         return {
             "trace_id": self.trace_id,
             "started_at": self.started_at,

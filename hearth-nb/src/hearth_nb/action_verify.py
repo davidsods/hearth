@@ -958,6 +958,19 @@ def _lookup_records(records: Sequence[ToolResultRecord]) -> list[ToolResultRecor
     ]
 
 
+def _tells_what_was_received(user_text: str, reply: str, tool_results: Sequence[ToolResultRecord]) -> bool:
+    """HEA-625: "Dana sent an email about dinner", after reading the mailbox, isn't a claim that Hearth sent one."""
+    from hearth_nb.mail import MAIL_READ_TOOL_NAMES
+    from hearth_nb.mail.runtime import user_message_requests_mail_read
+
+    return (
+        user_message_requests_mail_read(user_text)
+        and any(rec.name in MAIL_READ_TOOL_NAMES and rec.status == "ok" for rec in tool_results)
+        and not re.search(r"\b(?:i|i['’]?ve|i have)(?: just)? (?:sent|emailed)\b|\b(?:message|email) was sent\b", reply, re.IGNORECASE)
+        and not _bare_done(reply)
+    )
+
+
 def _user_wants_send(text: str) -> bool:
     if user_message_is_in_chat_reply_instruction(text):
         return False
@@ -1787,6 +1800,7 @@ def verify_claimed_actions(
         and not send_ok
         and not _honest(text, "send")
         and not _only_explains(user_text, text, _SEND_CLAIM)
+        and not _tells_what_was_received(user_text, text, tool_results)
     ):
         from hearth_nb.mail.questions import about_received_mail
 

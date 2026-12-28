@@ -23,7 +23,7 @@ _SENDER_NAME = "Fixture Sender"
 _SENDER = f"{_SENDER_NAME} <fixture-sender@example.test>"
 _SUBJECT = "Fixture invoice 306"
 _MAIL_TURNS = (
-    ("Summarize my inbox", "mail_list_recent", {}),
+    ("Which emails in my inbox are invoices?", "mail_list_recent", {}),  # "Summarize my inbox" is answered in code (HEA-625)
     ("Search my mail for invoice", "mail_search", {"subject": _SUBJECT}),
     ("Read the email with message_id 306", "mail_read", {"message_id": "306"}),
 )
@@ -68,7 +68,7 @@ def mailbox(tmp_path, monkeypatch, caplog):
         trace_runtime.store.close()
 
 
-def _run_mail_turns(monkeypatch, check_result, *, reply_for):
+def _run_mail_turns(monkeypatch, check_result, *, reply_for, reader_words=None):
     async def run():
         for index, (prompt, tool, arguments) in enumerate(_MAIL_TURNS):
             reply = reply_for(tool)
@@ -86,7 +86,9 @@ def _run_mail_turns(monkeypatch, check_result, *, reply_for):
 
             with monkeypatch.context() as model:
                 model.setattr(app.HearthOllamaProvider, "chat_stream_with_retry", respond)
-                assert await app.chat(prompt, chat_id=f"hea306-{index}") == reply
+                said = await app.chat(prompt, chat_id=f"hea306-{index}")
+                # When Mail can't be read, the reply is the reader's own words (HEA-625).
+                assert reader_words in said if reader_words else said == reply
 
     asyncio.run(run())
 
@@ -156,7 +158,8 @@ def test_mail_logs_contain_only_metadata(mailbox, mode, monkeypatch, caplog):
             return f"The synthetic email says {sentinel}."
         return f"I found {_SUBJECT} from {_SENDER_NAME}."
 
-    _run_mail_turns(monkeypatch, check_result, reply_for=reply_for)
+    reader_words = None if mode in {"fixture", "ok"} else "Automation" if mode == "denied" else "can't read Mail"
+    _run_mail_turns(monkeypatch, check_result, reply_for=reply_for, reader_words=reader_words)
     _assert_log_privacy(data_dir, caplog, sentinel)
 
     mail_lines = [
@@ -173,3 +176,18 @@ def test_mail_logs_contain_only_metadata(mailbox, mode, monkeypatch, caplog):
             assert re.fullmatch(
                 rf"mail tool={tool} status={mode} count={count} duration_ms=\d+", line
             )
+
+
+def test_mail_answered_in_code_is_not_logged_either(mailbox, caplog):
+    message, sentinel, data_dir = mailbox
+    fixture = data_dir.parent / "mailbox.json"
+    fixture.write_text(json.dumps([{**message, "date": "2026-06-14T10:00:00+00:00"}]), encoding="utf-8")
+    for prompt in ("Read the email from Fixture Sender", "What did Fixture Sender send?"):
+        said = asyncio.run(app.chat(prompt, chat_id="306", user_id="306"))
+        assert _SUBJECT in said and sentinel in said
+    with closing(sqlite3.connect(data_dir / "traces.db")) as db:
+        sinks = [caplog.text, "\n".join(db.iterdump())]
+    for path in (data_dir / "logs").glob("**/*"):
+        if path.is_file():
+            sinks.append(path.read_text(encoding="utf-8", errors="replace"))
+    assert not any(private in sink for sink in sinks for private in (sentinel, _SUBJECT))

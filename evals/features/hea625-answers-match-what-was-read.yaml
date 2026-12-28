@@ -1,0 +1,34 @@
+# HEA-625: a live answer about mail or calendar matches what was read in that turn. Made-up mail and events only.
+# ``draft`` is a model that never calls its reader. "looks" counts reads of the mailbox and calendar.
+name: hea625-answers-match-what-was-read
+cases:
+  - name: hea625-answers-match-what-was-read
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-625
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      mail_questions:
+        mail:
+          - {from: "Dana Example <dana@example.com>", subject: "Dinner Friday?", day: 1, unread: true, body: "Can you bring the salad? Rowan is coming too."}
+          - {from: "Sample Bank <alerts@bank.example>", subject: "Your statement is ready", day: 2, body: "Your statement is ready to view."}
+        events:
+          - {title: "Clover workshop", hour: 15}
+        turns:
+          # Answered in code, with the text of the email.
+          - {say: "What did Dana send?", looks: 1, reply: ["I found 1 email from “Dana”", "Dinner Friday?", "> Can you bring the salad?"]}
+          - {say: "Read the email from Dana", looks: 1, reply: ["Dinner Friday?", "> Can you bring the salad?"]}
+          - {say: "What did Priya send?", looks: 1, reply: ["I found no email from “Priya”"], never: ["Dana"]}
+          - {say: "Summarize my inbox", looks: 1, reply: ["Dinner Friday?", "Your statement is ready"]}
+          - {say: "What did Dana send?", looks: 1, denied: true, reply: ["permission missing", "so I can't say"], never: ["Dinner"]}
+          # Other wordings go to the model. It invents an answer, or says it has no access, without reading.
+          - {say: "Which emails in my inbox look like bills?", looks: 1, draft: "One bill: Ada Phantom, “Project update”.", reply: ["I found 2 emails in Mail", "Dinner Friday?", "not the text"], never: ["Phantom", "Project"]}
+          - {say: "Read the email from Dana and tell me what to cook", looks: 1, draft: "I don't have access to your email.", reply: ["I found 1 email in Mail", "Dinner Friday?"], never: ["access"]}
+          - {say: "Search my email for the boiler quote", looks: 1, draft: "Ada Phantom quoted 900 for the boiler.", reply: ["I found no messages in Mail that match"], never: ["Phantom", "900"]}
+          - {say: "Which emails in my inbox look like bills?", looks: 1, denied: true, draft: "Ada Phantom sent a bill.", reply: ["allow"], never: ["Phantom", "no messages"]}
+          - {say: "List my calendar events for tomorrow.", looks: 1, draft: "You have Marble rehearsal at 2 PM.", reply: ["Clover workshop", "3:00 PM"], never: ["Marble"]}
+          - {say: "List my calendar events for tomorrow.", looks: 1, denied: true, draft: "You have Marble rehearsal at 2 PM.", reply: ["allow"], never: ["Marble", "No events"]}
+          # Advice is still the model's own.
+          - {say: "How do I search my email on a phone?", looks: 0, draft: "Pull down in the inbox and type a word.", reply: ["Pull down in the inbox"]}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}
