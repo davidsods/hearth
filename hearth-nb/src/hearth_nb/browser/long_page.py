@@ -70,7 +70,8 @@ def relevant_page_text(text: str, request: str, *, max_chars: int) -> str:
             if not picked and room > len(_GAP) + 2:  # Part of one block is better than only our notes (HEA-628).
                 blocks[index] = blocks[index][: room - len(_GAP) - 2].rsplit(" ", 1)[0]
                 picked.add(index)
-            break
+                break
+            continue  # HEA-641: a shorter block further down may still fit.
         room -= cost
         picked.add(index)
     out = [_NOTE]

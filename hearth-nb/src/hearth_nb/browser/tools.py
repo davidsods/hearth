@@ -133,10 +133,10 @@ def _preview_page_text_chars(
     return visible_char_count(head)
 
 
-def _fit_long_page(state: BrowserPageState, scope: BrowserHostScope, *, extra: int) -> str:
+def _fit_long_page(state: BrowserPageState, scope: BrowserHostScope, *, extra: int, list_links: bool) -> str:
     """HEA-421: the parts of a long page that match the request, sized so the model sees all of it."""
     text = sanitize_browser_text(scope.mask_filled(state.full_text or state.text))
-    links = sum(len(browser_display_url(href)) + len(label) + 5 for href, label in state.links or ())
+    links = sum(len(browser_display_url(href)) + len(label) + 5 for href, label in state.links or ()) if list_links else 0
     room = _model_result_limit(scope) - len(wrap_browser_page_for_tool(state.url, "-")) - extra - 60
     return relevant_page_text(text, scope.request, max_chars=max(400, room - min(links, _LONG_PAGE_LINK_CHARS)))
 
@@ -318,7 +318,11 @@ async def _execute_page_tool(
             opened_prefix = f"Opened {safe_url}\n\n"
         if scope.actions_enabled and tool != "browser_extract":
             controls_room = 700 if tool == "browser_read" and "<form" in state.html.lower() else 0
-            if fitted := _fit_long_page(state, scope, extra=len(opened_prefix) + controls_room + len(closing)):
+            # HEA-641: keep room for links only when this result lists them.
+            list_links = tool == "browser_read" or scope.stay_on_page or scope.site_links
+            if fitted := _fit_long_page(
+                state, scope, extra=len(opened_prefix) + controls_room + len(closing), list_links=list_links,
+            ):
                 raw_text = source_text = pattern.sub("••••", fitted)
         if tool == "browser_read":
             if scope.signed_in_profile and isinstance(session, PlaywrightBrowserBackend):
@@ -335,7 +339,7 @@ async def _execute_page_tool(
                 raw_text = sanitize_document_text(raw_text) + "\n\nControls:\n" + pattern.sub("••••", "\n".join(targets[:8]))
             body, link_count = _list_page_links(state, scope, text=raw_text if targets else sanitize_document_text(raw_text), closing=closing)
         if tool == "browser_open":
-            if scope.actions_enabled and (scope.stay_on_page or scope.site_links):
+            if scope.actions_enabled and list_links:
                 # HEA-594, HEA-421: give the real links now. Without them the model makes up addresses.
                 body, link_count = _list_page_links(
                     state, scope, text=sanitize_document_text(raw_text), opened=opened_prefix, closing=closing,
