@@ -35,6 +35,14 @@ _BOOKING_QUERY = _BOOKING_PROMPT + r"|^(?=.*\b(?:booking|reservation)\b)(?=.*\bc
 _FINAL_PROMPT = r"\b(?:review (?:and )?submit|final submission)\b"
 _SIGN_IN = r"\b(?:login|log in|signin|sign in|oauth2?|authenticate)\b"
 _SIGN_IN_SEGMENT = ((rf"^{_SIGN_IN}$", SIGN_IN),)
+# A whole path segment or link label that is itself a step, not an article that mentions one.
+_STEP_ADDRESS = (
+    (rf"^ ?(?:(?:proceed|continue|go) to )?{_SIGN_IN} ?$", SIGN_IN),
+    (r"^ ?(?:(?:proceed|continue|go) to )?(?:check ?out|pay|payment|pay now|(?:place|confirm) (?:your |the )?order|complete (?:purchase|checkout|order)) ?$", PAYMENT),
+    (rf"^ ?(?:book now|confirm ?(?:your |the )?{_BOOKING_KIND}|{_BOOKING_KIND} confirm(?:ation)?) ?$", BOOKING),
+    (r"^ ?(?:submit|finalize|final submission|review (?:and )?submit) ?$", SUBMIT),
+)
+_SEARCH_WORDS = re.compile(r"(?:q|query|search|s|k|keywords?|term)=", re.I)
 _ACCOUNT_CHANGE = (
     r"\b(?:(?:sign|log) ?(?:out|off)|unsubscribe|delete|remove|revoke|deactivate|"
     r"(?:end|revoke|destroy|terminate) ?session|"
@@ -231,7 +239,9 @@ def is_sign_in_path(path: str) -> bool:
     return any(control_barrier(segment, _SIGN_IN_SEGMENT) for segment in path.split("/"))
 
 
-def navigation_barrier(url: str, label: str = "", *, final: bool = True, signed_in_profile: bool = False) -> str:
+def navigation_barrier(
+    url: str, label: str = "", *, final: bool = True, signed_in_profile: bool = False, reading: bool = False,
+) -> str:
     try:
         parsed = urlsplit(url)
     except ValueError:
@@ -239,6 +249,12 @@ def navigation_barrier(url: str, label: str = "", *, final: bool = True, signed_
     if signed_in_profile and control_barrier(f"{parsed.path} {parsed.query} {label}", ((_ACCOUNT_CHANGE, ACCOUNT_CHANGE),)):
         return ACCOUNT_CHANGE
     booking = control_barrier(f"{parsed.path} {parsed.query}", ((_BOOKING_QUERY, BOOKING),)) if parsed.query else ""
+    if reading:
+        # HEA-629: "/wiki/Password" is an article, "/login" is a step. The page is checked again once it opens.
+        settings = "&".join(pair for pair in parsed.query.split("&") if not _SEARCH_WORDS.match(pair))
+        parts = [*parsed.path.split("/"), label]
+        return booking or next(filter(None, (control_barrier(part, _STEP_ADDRESS) for part in parts)), "") or (
+            control_barrier(settings) or (SUBMIT if final and re.search(r"\b(?:submit|finalize)\b", unquote(settings), re.I) else ""))
     return booking or control_barrier(f"{parsed.path} {label}") or control_barrier(parsed.query) or (
         SUBMIT if final and re.search(r"\b(?:submit|finalize)\b", f"{unquote(parsed.path)} {unquote(parsed.query)} {label}", re.I) else ""
     )
@@ -319,7 +335,11 @@ class PageControls(HTMLParser):
 
 
 def page_barrier(url: str, html: str, text: str = "") -> str:
-    return navigation_barrier(url) or PageControls(html).barrier or control_barrier(text, (
+    return navigation_barrier(url) or _content_barrier(html, text)
+
+
+def _content_barrier(html: str, text: str) -> str:
+    return PageControls(html).barrier or control_barrier(text, (
         (_SIGN_IN_PROMPT, SIGN_IN),
         (r"\b(?:verify (?:that )?you(?: are| re) human|complete the captcha)\b", CAPTCHA),
         (_OTP_PROMPT, OTP), (_PAYMENT_PROMPT, PAYMENT), (_BOOKING_PROMPT, BOOKING), (_FINAL_PROMPT, SUBMIT),
@@ -342,21 +362,24 @@ def is_bot_check(text: str, html: str = "") -> bool:
 
 
 # HEA-628: a request to do any of these still gets the hand-off.
-_WALL_REQUEST = re.compile(
+WALL_REQUEST = re.compile(
     r"\b(?:(?:sign|log)(?:ging|ing)? ?(?:(?:me|us) )?(?:in|on|up)|authenticate|check(?:ing)? ?out|pay|purchase|"
     r"complete|finish|finali[sz]e|confirm|verify|apply|subscribe|download|upload|solve)\b", re.I,
 )
 _WALL_PAGE_MAX_CHARS = 600  # A longer page has content of its own besides the wall.
 
 
-def reading_barrier(url: str, html: str, text: str, *, strict: bool, request: str) -> tuple[str, str]:
+def reading_barrier(url: str, html: str, text: str, *, reading: bool) -> tuple[str, str]:
     """HEA-628: (the step that stops the turn, a note for a page that can still be read).
 
     Clicks, fills and submits check page_barrier again themselves, so a page read this way stays read-only.
     """
-    step = page_barrier(url, html, text)
-    if (not step or strict or navigation_barrier(url) or _WALL_REQUEST.search(request)
-            or len(" ".join((text or "").split())) <= _WALL_PAGE_MAX_CHARS):
+    if not reading:
+        return page_barrier(url, html, text), ""
+    if step := navigation_barrier(url, reading=True):
+        return step, ""
+    step = _content_barrier(html, text)
+    if not step or len(" ".join((text or "").split())) <= _WALL_PAGE_MAX_CHARS:
         return step, ""
     more = " and that signing in might" if step in {SIGN_IN, PASSWORD} else ""
     return "", (

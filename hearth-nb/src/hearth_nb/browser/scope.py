@@ -19,8 +19,7 @@ from hearth_nb.browser.evidence import (
     LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
     LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
 )
-from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, handoff_url, manual_handoff
-from hearth_nb.browser.handoff import reading_barrier as _reading_barrier
+from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, WALL_REQUEST, handoff_url, manual_handoff
 from hearth_nb.browser.page_scripts import asks_for_change
 from hearth_nb.browser.private_hosts import host_name_is_public
 from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
@@ -597,9 +596,11 @@ class BrowserHostScope:
             for url in chain(unresolved, unresolved.values(), acquired_urls, (stopped_url,))
         )
 
-    def reading_barrier(self, url: str, html: str, text: str) -> tuple[str, str]:
-        strict = self.edits_requested or self.signed_in_profile  # The user's own account pages keep the full stop.
-        return _reading_barrier(url, html, text, strict=strict, request=_INTENT_ADDRESS.sub(" ", self.request))
+    @property
+    def reading(self) -> bool:
+        """The user only asked to read (HEA-628). Their own account pages keep the full stop."""
+        return not (self.edits_requested or self.signed_in_profile
+                    or WALL_REQUEST.search(_INTENT_ADDRESS.sub(" ", self.request)))
 
     def stop(self, url: str, manual_step: str, *, origin_only: bool = False) -> str:
         if not self.handoff:

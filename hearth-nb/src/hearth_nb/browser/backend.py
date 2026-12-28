@@ -39,7 +39,7 @@ from hearth_nb.browser.evidence import (
 )
 from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
-from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier
+from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
 from hearth_nb.browser.page_scripts import SCRIPT_WAIT_SECONDS, is_placeholder
 from hearth_nb.browser.plain_open import chromium_missing, fetch_without_browser
 from hearth_nb.browser.profile import (
@@ -902,7 +902,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 if target is None:
                     break
                 if (scope.actions_enabled or self.signed_in_profile) and (step := navigation_barrier(
-                    target, signed_in_profile=self.signed_in_profile,
+                    target, signed_in_profile=self.signed_in_profile, reading=scope.reading,
                 )):
                     return scope.stop(target, step)
                 if is_sign_in_path(urlsplit(target).path) and not is_sign_in_path(urlsplit(url).path):
@@ -970,7 +970,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return page_fetch_failed_tool_message(url)
         final_url, html = fetched
         text = visible_text_from_html(html)
-        if scope.actions_enabled and (step := scope.reading_barrier(final_url, html, text)[0]):
+        if scope.actions_enabled and (step := reading_barrier(final_url, html, text, reading=scope.reading)[0]):
             return scope.stop(final_url, step)
         if is_bot_check(text):
             scope.open_failure = PAGE_BOT_CHECK
