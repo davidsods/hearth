@@ -290,3 +290,68 @@ def test_review_merge_requires_clean_and_green_ci(tmp_path, monkeypatch):
     calls.clear()
     gate.review(args("CLEAN"))
     assert any(command[:3] == ["gh", "pr", "merge"] and "--match-head-commit" in command and head in command for command in calls)
+
+
+def test_settings_py_routes_to_architecture():
+    gate = _gate()
+    assert gate.route(["hearth-nb/src/hearth_nb/settings.py"], "normal") == "architecture"
+
+
+def test_newer_rename_does_not_miss_original_path(tmp_path, monkeypatch):
+    gate = _gate()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    original = repo / "feature.txt"
+    original.write_text("one\n")
+    git("add", "feature.txt")
+    git("commit", "-q", "-m", "base")
+    original.write_text("two\n")
+    git("commit", "-q", "-am", "change feature")
+    merge_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    git("mv", "feature.txt", "renamed.txt")
+    git("commit", "-q", "-m", "rename feature")
+    tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    git("update-ref", "refs/remotes/origin/main", tip)
+
+    proof = tmp_path / "proof.json"
+    proof.write_text(
+        '{"merge_sha": "' + merge_sha + '", "sha": "' + merge_sha
+        + '", "model": "qwen4:35b-a3b", "feature_eval_pass": true, "focused_pytest_pass": true}'
+    )
+
+    def fake_github(*args):
+        return [{
+            "number": 1,
+            "headRefName": "fix/hea-605",
+            "headRefOid": merge_sha,
+            "isCrossRepository": False,
+            "mergeCommit": {"oid": merge_sha},
+        }]
+
+    monkeypatch.setattr(gate, "github", fake_github)
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["feature.txt"], 1))
+    args = type("Args", (), {
+        "item": "hea-605",
+        "head": merge_sha,
+        "base": "origin/main",
+        "paths": ["feature.txt"],
+        "checkout": repo,
+        "merge_sha": merge_sha,
+        "verified_sha": merge_sha,
+        "proof": proof,
+        "release": False,
+        "telegram": False,
+    })()
+    try:
+        gate.verify(args)
+    except gate.Hold as error:
+        assert "newer main commits touched" in str(error)
+    else:
+        raise AssertionError("verification missed the original path of a later rename")

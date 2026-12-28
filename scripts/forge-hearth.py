@@ -260,7 +260,7 @@ def verify(args):
     tip = "origin/main"
     for ancestor, descendant in ((args.merge_sha, args.verified_sha), (args.verified_sha, tip)):
         read(["git", "merge-base", "--is-ancestor", ancestor, descendant], args.checkout)
-    newer = read(["git", "log", "--format=", "--name-only", f"{args.verified_sha}..{tip}", "--"],
+    newer = read(["git", "log", "--no-renames", "--format=", "--name-only", f"{args.verified_sha}..{tip}", "--"],
                  args.checkout).decode().splitlines()
     touched = set(changed) | {path for path in merged_paths if path != f".factory/fixes/{args.item}.json"}
     if set(newer) & touched or paths_match(newer, "shared_core"):
