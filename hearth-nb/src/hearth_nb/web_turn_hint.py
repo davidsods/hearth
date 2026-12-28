@@ -12,8 +12,11 @@ from hearth_nb.tool_prepare import SEARCH_WEB_TOOL_NAME
 from hearth_nb.turn_policy import TurnRoute
 
 WEB_TURN_HINT = (
-    "This question needs current information. Call search_web first, then answer from its "
-    "results, not from memory."
+    "Your first action on this request must be a search_web tool call. In query, use only "
+    "the public topic from the request, including its location or timeframe if specified. "
+    "Search even if you think you know the answer. This includes weather forecasts, latest "
+    "releases, recent race results, news, and direct requests to search. Wait for the results "
+    "and base your answer on them. If they do not verify the answer, say you could not verify it."
 )
 
 

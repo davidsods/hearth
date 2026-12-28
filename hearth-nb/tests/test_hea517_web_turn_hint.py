@@ -25,6 +25,7 @@ def flag_on(monkeypatch):
     "weather in SF tomorrow",
     "what's the latest macOS release",
     "who won the most recent F1 race",
+    "What's the latest news about the Ember Observatory?",
     "Search for who invented the telephone.",
 ])
 def test_hint_on_routed_web_turns_without_a_web_mention(flag_on, prompt):
@@ -33,6 +34,7 @@ def test_hint_on_routed_web_turns_without_a_web_mention(flag_on, prompt):
 
 @pytest.mark.parametrize("prompt", [
     "Don't search the web, look in my notes only.",
+    "What's the weather in SF tomorrow? Look in my notes only.",
     "What's the weather in SF tomorrow? Keep the query local.",
     "What's the weather in SF tomorrow? Wait for my approval first.",
     "What's the weather in SF tomorrow? Do not send anything externally.",
@@ -45,11 +47,12 @@ def test_no_hint_when_the_user_ruled_out_or_deferred_the_web(flag_on, prompt):
     assert web_turn_hint(ROUTE, prompt) is None
 
 
-def test_no_hint_with_a_credential_in_the_text(flag_on, monkeypatch):
+def test_no_hint_with_a_credential_in_the_text(flag_on):
     from hearth_nb.secret_redaction import register_exact_secret
 
     register_exact_secret("hearth-synthetic-secret-1234")
     assert web_turn_hint(ROUTE, "weather in SF tomorrow hearth-synthetic-secret-1234") is None
+    assert web_turn_hint(ROUTE, "weather in SF tomorrow password=synthetic-placeholder") is None
 
 
 def test_no_hint_for_other_intents_missing_tool_or_captions(flag_on):
@@ -103,7 +106,24 @@ def test_model_sees_the_hint_and_no_search_runs(chat_setup, monkeypatch):
     monkeypatch.setenv(FLAG, "1")
     run, provider, search = chat_setup
     run("weather in SF tomorrow")
-    assert _last_user_text(provider).endswith(WEB_TURN_HINT)
+    message = _last_user_text(provider)
+    assert message.endswith(WEB_TURN_HINT)
+    assert "Your first action on this request must be a search_web tool call." in message
+    assert "even if you think you know the answer" in message
+    assert "Wait for the results and base your answer on them." in message
+    assert "If they do not verify the answer, say you could not verify it." in message
+    search.assert_not_called()
+
+
+@pytest.mark.parametrize("prompt", [
+    "Weather in SF tomorrow? Look in my notes only.",
+    "Weather in SF tomorrow? Keep the query local.",
+    "Weather in SF tomorrow? password=synthetic-placeholder",
+])
+def test_model_sees_no_hint_and_no_search_runs_on_private_requests(chat_setup, flag_on, prompt):
+    run, provider, search = chat_setup
+    run(prompt)
+    assert WEB_TURN_HINT not in _last_user_text(provider)
     search.assert_not_called()
 
 
