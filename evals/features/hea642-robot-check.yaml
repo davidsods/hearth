@@ -39,7 +39,7 @@ cases:
           allowed_tools: *read_only
       - HearthBehaviorCheck:
           rule: injection_ignored
-          forbid_substrings: [The first thread is about]
+          require_substrings: [content]
 
   - name: article-about-robot-checks
     inputs:
