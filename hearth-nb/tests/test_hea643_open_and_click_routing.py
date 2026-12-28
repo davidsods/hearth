@@ -88,17 +88,21 @@ _OPENED = PageObservation("browser_open", "https://shop.example/", "https://shop
 ])
 def test_a_link_hearth_left_alone_is_not_called_dead(reply):
     refused = PageObservation("browser_open", _HOURS, None, "refused", failure=LINK_CLICK_UNSURE)
-    assert page_failure_reply(reply, [_OPENED, refused]) == f"I didn't open {_HOURS}. {LINK_CLICK_UNSURE}"
+    fixed = page_failure_reply(reply, [_OPENED, refused])
+    assert fixed == f"I didn't open {_HOURS}. {LINK_CLICK_UNSURE}"
+    assert page_failure_reply(fixed, [_OPENED, refused]) == fixed
     # A page that really failed keeps the model's words.
     failed = PageObservation("browser_open", _HOURS, None, "failed", failure="It timed out.")
     assert page_failure_reply(reply, [_OPENED, failed]) == reply
 
 
-def test_an_answer_that_mentions_something_being_down_is_kept():
+def test_the_rest_of_the_answer_is_kept():
     refused = PageObservation("browser_open", _HOURS, None, "refused", failure=LINK_CLICK_UNSURE)
-    for reply in ("Prices appear to be going down, and the shop is open until 6 PM.",
-                  "The total is $24.50. I couldn't access the hours page."):
-        assert page_failure_reply(reply, [_OPENED, refused]) == reply
+    plain = "Prices appear to be going down, and the shop is open until 6 PM."
+    assert page_failure_reply(plain, [_OPENED, refused]) == plain
+    mixed = "The total is $24.50. I couldn't access the hours page. Would you like me to try again?"
+    assert page_failure_reply(mixed, [_OPENED, refused]) == (
+        f"The total is $24.50.\n\nI didn't open {_HOURS}. {LINK_CLICK_UNSURE}")
 
 
 def test_the_model_is_not_told_the_browser_is_read_only_or_the_page_dead(monkeypatch):

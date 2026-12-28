@@ -59,11 +59,13 @@ _EMPTY_PAGE_REPLY = (
 _CALLED_DEAD = re.compile(
     r"\b(?:dead|down|offline) or unreachable\b|\b(?:may|might|could) be (?:dead|down|offline|unreachable)\b"
     r"|\b(?:appears?|seems?)(?: to be)? (?:dead|down|offline|unreachable|not responding)\b"
-    r"|\bpage (?:is|was) (?:dead|down|offline|unreachable|not responding)\b", re.I
+    r"|\bpage (?:is|was) (?:dead|down|offline|unreachable|not responding)\b|\b(?:is|was)(?:n['\u2019]t| not) reachable\b", re.I
 )
-# HEA-643: a reply that opens by saying a page Hearth left alone couldn't be loaded.
-_LOAD_FAILED_FIRST = re.compile(
-    r"\W*i (?:could(?:n['\u2019]t| not)|was(?:n['\u2019]t able| not able| unable) to) (?:fetch|load|reach|access)\b", re.I
+# HEA-643: a sentence that says a page didn't load, when Hearth chose not to open it.
+_LOAD_FAILED = re.compile(
+    r"\b(?:could(?:n['\u2019]t| not)|can(?:['\u2019]t|not)|unable to|(?:wasn['\u2019]t|not) able to)\b.{0,60}?"
+    r"\b(?:fetch|load|reach|access|open|navigate)\b|\bfetch(?:ing)?\b.{0,60}\bfailed\b|\bfailed to (?:fetch|load|open)\b",
+    re.I,
 )
 
 
@@ -81,14 +83,21 @@ def page_failure_reply(text: str, observations: Sequence[PageObservation]) -> st
     generic = text.strip() in {MSG_WEB, MSG_PAGE, _PLAIN_FETCH_FAILURE}
     if (
         not problems or not all(obs.failure for obs in problems.values())
-        or not (generic or refused and (_CALLED_DEAD.search(text) or _LOAD_FAILED_FIRST.match(text)))
+        or not (generic or refused and (_CALLED_DEAD.search(text) or _LOAD_FAILED.search(text)))
         or not (refused or len(problems) == len(last))
+        or all(obs.failure in text for obs in problems.values())
     ):
         return text
-    return "\n".join(
+    reasons = "\n".join(
         f"I {'didn' if obs.outcome == 'refused' else 'couldn'}'t open {safe_browser_url(url)}. {obs.failure}"
         for url, obs in problems.items()
     )
+    if generic or any(obs.outcome != "refused" for obs in problems.values()):
+        return reasons
+    # Keep the rest of the answer, such as a total the user also asked for.
+    kept = [part for part in re.split(r"(?<=[.!?])\s+", text.strip())
+            if not (_LOAD_FAILED.search(part) or _CALLED_DEAD.search(part) or part.endswith("?"))]
+    return "\n\n".join(filter(None, (" ".join(kept), reasons)))
 
 
 _LEAKED_TOOL_CALL = re.compile(
