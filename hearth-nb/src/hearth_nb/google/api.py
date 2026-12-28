@@ -36,6 +36,7 @@ class GmailMessage:
     to: str = ""
     sent: bool = False  # by the user
     bulk: bool = False  # it has a List-Unsubscribe header
+    unread: bool = False
 
 
 class FakeGmailBackend:
@@ -123,6 +124,7 @@ def list_gmail_recent(*, limit: int = 10, query: str = "") -> tuple[GmailMessage
                     sanitize_document_text(headers.get("to", "")),
                     "SENT" in (detail.get("labelIds") or ()),
                     bool(headers.get("list-unsubscribe")),
+                    "UNREAD" in (detail.get("labelIds") or ()),
                 )
             )
         return tuple(out)

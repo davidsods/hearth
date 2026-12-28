@@ -40,6 +40,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "clipboard_early",
         "relationship_context_early",
         "newsletters_early",
+        "mail_questions_early",
         "saved_articles_early",
         "meeting_notes_early",
         "quiet_hours",
@@ -205,6 +206,9 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         # Before the general inbox summary and spending mail.
         if (early := await _run_matched_handler(ctx, by_name["newsletters_early"])) is not None:
+            return early
+
+        if (early := await _run_matched_handler(ctx, by_name["mail_questions_early"])) is not None:
             return early
 
         if (early := await _run_matched_handler(ctx, by_name["quiet_hours"])) is not None:

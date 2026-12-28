@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from hearth_nb import connection_scopes, recall
@@ -31,7 +32,9 @@ from hearth_nb.notebook.store import list_active_people, search_notes
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.tools.apple_notes import apple_notes_enabled, scan_apple_notes
-from hearth_nb.turn.context import TurnContext
+
+if TYPE_CHECKING:
+    from hearth_nb.turn.context import TurnContext
 
 logger = logging.getLogger(__name__)
 

@@ -1,0 +1,61 @@
+"""Ask everyday mail questions through chat (HEA-611). The mailbox is a stand-in that counts every look, and any change to it fails the case."""
+
+import os
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+
+@contextmanager
+def use_mail_questions_eval_fixture(metadata):
+    script = metadata.get("mail_questions")
+    if not script:
+        yield None
+        return
+
+    from hearth_nb.app import chat
+    from hearth_nb.mail import runtime
+    from hearth_nb.settings import reload_settings
+
+    class Mailbox(runtime.FakeMailBackend):
+        looks = 0
+
+        def list_recent(self, **kwargs):
+            self.looks += 1
+            return super().list_recent(**kwargs)
+
+        def search(self, **kwargs):
+            self.looks += 1
+            return super().search(**kwargs)
+
+    def message(i, row):
+        when = datetime.now(timezone.utc) - timedelta(days=row["day"], minutes=i + 1)
+        return runtime.MailMessageRow(str(i), row["from"], row["subject"], when.isoformat(), read=not row.get("unread", False), body=row.get("body", ""))
+
+    async def replay(settings, gate, chat_id):
+        """Turns: ``say``, ``looks`` (how often the mailbox was read), ``reply`` phrases to find, ``never`` phrases, and ``off`` to turn Mail reading off."""
+        mailbox = Mailbox(tuple(message(i, row) for i, row in enumerate(script["mail"])))
+        before = mailbox.messages
+        runtime.set_mail_backend_for_tests(mailbox)
+        try:
+            for turn in script["turns"]:
+                on = {"HEARTH_NB_MAIL_READ_ENABLED": "0" if turn.get("off") else "1", "HEARTH_NB_GOOGLE_CONNECT_ENABLED": "0", "HEARTH_USER_TIMEZONE": "America/New_York"}
+                with patch.dict(os.environ, on):
+                    reload_settings()
+                    mailbox.looks = 0
+                    reply = await chat(turn["say"], settings=settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id)
+                low = reply.casefold()
+                assert not (gone := [one for one in turn.get("reply", ()) if one.casefold() not in low]), (turn["say"], gone, reply)
+                # A question about received mail must never get these. General advice, such as how to email a photo, is the model's own.
+                never = [*turn.get("never", ()), *(("nothing was sent", "mcp") if turn["looks"] or turn.get("off") else ())]
+                assert not (extra := [one for one in never if one.casefold() in low]), (turn["say"], extra, reply)
+                assert mailbox.looks == turn["looks"], (turn["say"], mailbox.looks, reply)
+                assert mailbox.messages == before and not mailbox.drafts, "A question must not change the mailbox"
+                assert gate.get_pending(chat_id) is None
+        finally:
+            runtime.reset_mail_backend_for_tests()
+
+    try:
+        yield replay
+    finally:
+        reload_settings()
