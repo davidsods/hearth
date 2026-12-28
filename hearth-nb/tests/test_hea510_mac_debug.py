@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from hearth_nb import calendar_read, mac_checks as mc, mac_debug, status_cli
 from hearth_nb.app import load_settings
+from hearth_nb.browser import install
 from hearth_nb.store.db import drop_hearth_db_handle, get_hearth_db, resolve_hearth_db_path
 from hearth_nb.tracing import TraceStore
 
@@ -30,6 +33,7 @@ def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
     monkeypatch.setattr(status_cli, "read_launchd_snapshot", lambda: status_cli.LaunchdSnapshot(True, 4812, 3, 1))
+    monkeypatch.setattr(install, "chromium_installed", lambda: False)
     yield Mac(tmp_path, monkeypatch)
     calendar_read.set_calendar_backend_for_tests(None)
     drop_hearth_db_handle(resolve_hearth_db_path(tmp_path))
@@ -151,7 +155,8 @@ def test_unknown_values_are_none_and_nothing_is_created(mac):
     assert sorted(p.name for p in mac.dir.rglob("*")) == before
 
 
-def test_reading_twice_changes_no_data(mac):
+def test_reading_twice_changes_no_data(mac, monkeypatch):
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=20_000_000_000))
     mac.turn_on()
     mac.meetings(("Standup", "2030-01-08T08:30"))
     mac.tick("2030-01-07T19:01")
@@ -169,7 +174,13 @@ def test_reading_twice_changes_no_data(mac):
 
 
 def test_command_prints_one_json_line(tmp_path):
-    result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-debug"], capture_output=True, text=True, timeout=60, check=True, env={
+    command = (
+        "import runpy\n"
+        "from hearth_nb.browser import install\n"
+        "install.chromium_installed = lambda: False\n"
+        "runpy.run_module('hearth_nb', run_name='__main__', alter_sys=True)\n"
+    )
+    result = subprocess.run([sys.executable, "-c", command, "mac-debug"], capture_output=True, text=True, timeout=60, check=True, env={
         "PATH": "/usr/bin:/bin", "PYTHONPATH": ":".join(sys.path), "HEARTH_DATA_DIR": str(tmp_path), "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:9/v1",
         "HEARTH_OLLAMA_MODEL": "synthetic:model", "HEARTH_LAUNCH_AGENT_LABEL": "com.hearth.synthetic-test"})
     shown = json.loads(result.stdout.splitlines()[-1])
