@@ -1,0 +1,19 @@
+# Recorded contract. The corresponding pytest calls the actual formatter.
+name: hea630-obligation-review
+cases:
+  - name: hea630-obligation-review-example
+    inputs: {prompt: "What did I miss this week and what is still due today?"}
+    metadata:
+      source: HEA-630
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &reply |-
+        Overdue
+        - 2026-03-11 · Send quote (Studio)
+        Due today
+        - 2026-03-13 · Buy paint (Home)
+        - 2026-03-13 16:00 EDT · Call Jo (reminder)
+        Coverage — lists checked, reminders checked.
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *reply}
