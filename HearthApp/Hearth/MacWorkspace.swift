@@ -25,6 +25,7 @@ struct MacWorkspace: View {
 
     @State private var store: WorkspaceChats
     @State private var destination: Destination?
+    @State private var showArchived = false
     @State private var finding = false
     @State private var jump: SearchHit?
     @State private var passage: SearchHit?
@@ -77,7 +78,7 @@ struct MacWorkspace: View {
         .preferredColorScheme(.light)
         .task {
             store.load()
-            if destination == nil, let chat = store.chats.last { destination = .chat(chat.id) }
+            if destination == nil, let chat = store.activeChats.last { destination = .chat(chat.id) }
         }
         .onChange(of: store.target, initial: true) { _, target in
             guard let target else { return }
@@ -89,6 +90,9 @@ struct MacWorkspace: View {
         .onChange(of: destination) { _, next in
             failedCopy = nil
             if let passage, next != .chat(passage.id.chat) { self.passage = nil }
+            if case let .chat(id) = next, store.archivedChats.contains(where: { $0.id == id }) {
+                showArchived = true
+            }
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
             navigation?.consume(request) { destination = .connections }
@@ -342,14 +346,16 @@ struct MacWorkspace: View {
                 ScrollView {
                     VStack(spacing: 2) {
                         let positions = Self.duplicatePositions(in: store.chats)
-                        ForEach(store.chats.reversed()) { chat in
-                            row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
-                                target: .chat(chat.id), position: positions[chat.id], working: chat.sending,
-                                draft: chat.canSend)
+                        chatRows(store.activeChats, positions: positions)
+                        if !store.archivedChats.isEmpty {
+                            DisclosureGroup("Archived Chats", isExpanded: $showArchived) {
+                                chatRows(store.archivedChats, positions: positions)
+                            }
+                            .padding(.top, 8)
                         }
                     }
                 }
-                .onChange(of: store.chats.last?.id) { _, id in
+                .onChange(of: store.activeChats.last?.id) { _, id in
                     guard let id, destination == .chat(id) else { return }
                     reader.scrollTo(id, anchor: .top)
                 }
@@ -371,6 +377,14 @@ struct MacWorkspace: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chat sidebar")
         .accessibilityIdentifier("workspace-sidebar")
+    }
+
+    private func chatRows(_ chats: [WorkspaceChats.Chat], positions: [URL: SidebarPosition]) -> some View {
+        ForEach(chats.reversed()) { chat in
+            row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
+                target: .chat(chat.id), position: positions[chat.id], working: chat.sending,
+                draft: chat.canSend)
+        }
     }
 
     private func row(_ title: String, icon: String, target: Destination,
@@ -480,9 +494,24 @@ struct MacWorkspace: View {
 
     private func conversation(_ chat: WorkspaceChats.Chat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(Self.displayTitle(chat)).font(.title2.weight(.semibold)).lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.vertical, 16)
+            HStack {
+                Text(Self.displayTitle(chat)).font(.title2.weight(.semibold)).lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                if store.archiveEnabled {
+                    Spacer()
+                    if chat.archived {
+                        Button("Restore Chat") { _ = store.setArchived(false, in: chat.id) }
+                    } else if chat.readable, !chat.messages.isEmpty {
+                        Button("Archive Chat") {
+                            guard store.setArchived(true, in: chat.id) else { return }
+                            destination = store.activeChats.last.map { .chat($0.id) }
+                        }
+                        .disabled(chat.archiveIssue != nil)
+                        .help(chat.archiveIssue ?? "Move this chat to Archived Chats.")
+                    }
+                }
+            }
+            .padding(.vertical, 16)
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
