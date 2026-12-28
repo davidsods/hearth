@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-28T17:46:50.787736+00:00",
+  "base": "3759a8cad2ddc7c374604603f8d62a12282822b8",
+  "branch": "fix/hea-13",
+  "done_when": "Add a small repo-side change so a merge to main can start the existing Mac verify script without a manual start. Do not restart the production daemon, do not print tokens, and keep the slice to scripts/hearth-mac-verify.sh and scripts/post-merge-verify.sh.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-28T17:46:50.771532+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-13 slice: Run verify and a real Telegram round trip automatically after every merge"
+}
