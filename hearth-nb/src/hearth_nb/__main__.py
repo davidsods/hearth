@@ -27,7 +27,7 @@ def main() -> None:
         from hearth_nb.connection_scopes import enabled as connection_scopes_enabled
         from hearth_nb.store.backup import nb_backup_enabled
 
-        parts = ["telegram", "status", "doctor", "keychain …", "--version"]
+        parts = ["telegram", "status", "doctor", "keychain …", "browser install", "--version"]
         if nb_backup_enabled():
             parts.extend(["backup", "restore"])
         if connection_scopes_enabled():
@@ -96,6 +96,10 @@ def main() -> None:
         from hearth_nb.backup_cli import run_backup_cli
 
         raise SystemExit(run_backup_cli(sys.argv[2:]))
+    if command == "browser":
+        from hearth_nb.browser.install import run_browser_cli
+
+        raise SystemExit(run_browser_cli(sys.argv[2:]))
     if command == "index-clear":
         import sqlite3
 
