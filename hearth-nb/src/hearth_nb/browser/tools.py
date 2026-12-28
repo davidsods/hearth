@@ -14,6 +14,7 @@ from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.browser.long_page import relevant_page_text
 from hearth_nb.browser.backend import (
+    _MAX_PAGE_LINKS,
     PROFILE_BUSY,
     PROFILE_DEBUG_DISABLED,
     PROFILE_UNAVAILABLE,
@@ -153,9 +154,7 @@ def _list_page_links(
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
     candidates: list[tuple[str, str, int]] = []
-    # HEA-658: the link the user named must not be the one a long list leaves out.
-    named = {option.target for option in scope.click_matches() or ()}
-    for href, label in sorted(state.links, key=lambda link: link[0] not in named) if named else state.links:
+    for href, label in state.links:
         # HEA-346: scrub labels like page text; a trailing "?" or "#" would eat the ": " separator.
         safe_label = " ".join(sanitize_browser_text(label).split()).rstrip("?#").strip() or "(link)"
         line = f"- {safe_label}: {href}"
@@ -290,6 +289,10 @@ async def _execute_page_tool(
             named = await session.named_controls() if isinstance(session, PlaywrightBrowserBackend) else []
             if named is not None:
                 click_note = scope.note_click_options(state.url, state.links, named)
+        if scope.click_by_name and state.links:
+            # The link the user named must not be the one a long list leaves out.
+            wanted = {option.target for option in scope.click_matches() or ()}
+            state = replace(state, links=tuple(sorted(state.links, key=lambda link: link[0] not in wanted))[:_MAX_PAGE_LINKS])
         if tool == "browser_find_links":
             if state.links is None:
                 return ToolResult("Links unavailable on this page")

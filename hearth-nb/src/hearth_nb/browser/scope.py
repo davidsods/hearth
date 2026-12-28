@@ -383,6 +383,7 @@ class BrowserHostScope:
         self._site_navigation = False
         # HEA-658: names still to click, in the user's order. "Click the … link" keeps its own rules.
         self.named_clicks = () if self._follow_intent else named_clicks(user_turn_text)
+        self.click_by_name = bool(self.named_clicks)
         self._click_options: tuple[ClickOption, ...] | None = None
         self._opening_named_link = False
         # Detect fills for redaction before enforcing the stricter local action policy.

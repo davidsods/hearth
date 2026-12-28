@@ -72,6 +72,8 @@ _NAV_TIMEOUT_MS = 25_000
 _NAV_RETRY_TIMEOUT_MS = 15_000
 _MAX_PAGE_BYTES = 2_000_000
 _MAX_PAGE_LINKS = 40
+# HEA-658: look through the whole page for a name the user gave. The model still sees at most 40 links.
+_MAX_NAMED_OPTIONS = 5000
 _MAX_TITLE_CHARS = 300
 
 _TEST_BACKEND: BrowserBackend | None = None
@@ -451,7 +453,7 @@ _LIVE_CONTROL_STATES = r"""() => {
 
 
 # HEA-658: visible names of boxes and buttons, so a name the user gave can be matched to one of them.
-_NAMED_CONTROLS = r"""() => {
+_NAMED_CONTROLS = r"""limit => {
     const out = [];
     for (const el of document.querySelectorAll('input,button')) {
         const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
@@ -462,7 +464,7 @@ _NAMED_CONTROLS = r"""() => {
         const text = (box ? label?.textContent : el.localName === 'button' ? el.textContent : el.value) || '';
         out.push([box ? 'box' : 'button', /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) ? el.id : '',
             (text.trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200)]);
-        if (out.length === 500) break;
+        if (out.length === limit) break;
     }
     return out;
 }"""
@@ -1147,7 +1149,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if not self._page or self._reader_page or self._primary_page_closed():
             return None
         try:
-            return [ClickOption(kind, control, label) for kind, control, label in await self._page.evaluate(_NAMED_CONTROLS)]
+            return [ClickOption(kind, control, label) for kind, control, label in await self._page.evaluate(_NAMED_CONTROLS, _MAX_NAMED_OPTIONS)]
         except Exception:  # Browser errors can include private page data.
             return None
 
@@ -1191,7 +1193,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                         }
                         collect(document);
                         return links;
-                    })(%d)""" % _MAX_PAGE_LINKS,
+                    })(%d)""" % (_MAX_NAMED_OPTIONS if self._scope and self._scope.click_by_name else _MAX_PAGE_LINKS),
                 })
                 if "exceptionDetails" not in snapshot:
                     return tuple((href, label) for href, label in snapshot["result"]["value"])

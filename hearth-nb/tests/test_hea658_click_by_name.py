@@ -221,6 +221,18 @@ def test_chromium_opens_the_named_link(monkeypatch, shop):
     assert "Open 9 AM to 6 PM" in results[1] and "6 PM" in reply
 
 
+def test_chromium_long_list_still_shows_the_named_link(monkeypatch, shop):
+    many = "".join(f'<a href="/item/{n}">Garden item number {n} with a long name</a> ' for n in range(300))
+    monkeypatch.setitem(_PAGES, "/", many + '<a href="/hours">Opening hours</a>')
+    clear_browser_eval_fixture()
+    assert apply_browser_eval_fixture({"browser_eval_pages": _PAGES})
+    base = browser_eval_prompt_base_url()
+    _, _, results = _turn(monkeypatch, f"Open {base}/ and click Opening hours", [opening(base + "/hours"), "Done."])
+    assert "One link on this page matches" in results[0]
+    assert results[0].count("\n- ") <= 40 and "/item/299" not in results[0]
+    assert "Open 9 AM to 6 PM" in results[1]
+
+
 def test_chromium_opens_the_page_even_if_the_model_would_not(monkeypatch, shop):
     reply, state, results = _turn(monkeypatch, f"Open {shop}/ and click Checkout", ["There's a Buy button instead."])
     assert "One link on this page matches" in results[0]
