@@ -192,7 +192,7 @@ async def _disabled_feature_preserves_existing_reminder_handling(settings, monke
     runtime.reset_reminder_service_for_tests()
     try:
         reply = await app.chat("Remind me to follow up on the lease", settings=settings, chat_id="17")
-        assert "date and time" in reply.lower()
+        assert reply == "When should I remind you to follow up on the lease?"
         with runtime.get_hearth_db(settings.data_dir).lock:
             assert runtime.get_hearth_db(settings.data_dir).conn.execute(
                 "SELECT name FROM sqlite_master WHERE name LIKE 'follow_through%'"

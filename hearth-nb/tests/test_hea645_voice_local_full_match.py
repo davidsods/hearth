@@ -29,6 +29,10 @@ def reminders_on(monkeypatch):
     "Please remind me at 21 to check the compass and the map.",
     "Remind me to check the compass at 9",
     "Remind me to check the compass.",
+    "Remind me to check the box on the shelf at 9.",
+    "Remind me at 3 pm to check the compass.",
+    "Remind me on Friday at 9:30 to check the compass.",
+    "Remind me to check the compass in 20 minutes.",
     "Remind me at 9 to charge the laptop.",
     "Cancel my reminder about the compass.",
     "Cancel the compass reminder",
@@ -58,15 +62,9 @@ def test_whole_supported_commands_are_offered(command):
     "Remind me at 9 to check the compass if it rains.",
     "Remind me at 9 to check the compass, don't message me.",
     "Cancel my compass reminder unless it already rang.",
-    # Words that the reminder parser would drop, or a time that it would get wrong.
+    # Words that the reminder parser would drop, or a second time.
     "Remind me to check the compass at 9 and tell Sam.",
-    "Remind me to check the box on the shelf at 9.",
-    "Remind me at 3 pm to check the compass.",
-    "Remind me at 9:30 to check the compass.",
-    "Remind me on Friday at 9 to check the compass.",
-    "Remind me at 25 to check the compass.",
     "Remind me at 9 to check the compass tomorrow.",
-    "Remind me to check the compass in 20 minutes.",
 ])
 def test_anything_else_is_refused(command):
     assert restricted_action_text(VETO + command) is None

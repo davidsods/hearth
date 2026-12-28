@@ -11,7 +11,7 @@ import time
 import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, time as dt_time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from zoneinfo import ZoneInfo
@@ -103,27 +103,21 @@ def get_reminder_turn_context() -> ReminderTurnContext | None:
 def resolve_due_time(
     *, user_text: str, due_iso: str | None, tz_name: str, reference_utc: datetime | None = None
 ) -> ParsedDue | str:
+    from hearth_nb.reminders.when import due_from_text, plain_time
+
+    tz = ZoneInfo(tz_name)
     if due_iso:
         try:
             dt = datetime.fromisoformat(due_iso.replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=ZoneInfo(tz_name))
-            loc = dt.astimezone(ZoneInfo(tz_name))
-            return ParsedDue(
-                due_at_utc=dt.astimezone(timezone.utc),
-                display_local=loc.strftime("%a %b %d, %Y at %I:%M %p %Z"),
-            )
+                dt = dt.replace(tzinfo=tz)
+            return ParsedDue(dt.astimezone(timezone.utc), plain_time(dt.astimezone(tz)))
         except ValueError:
             pass
-    m = re.search(r"\bat\s+(\d{1,2})\b", user_text, re.I)
-    if m:
-        ref = (reference_utc or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz_name))
-        hour = int(m.group(1))
-        cand = datetime.combine(ref.date(), dt_time(hour=hour), tzinfo=ZoneInfo(tz_name))
-        if cand <= ref:
-            cand += timedelta(days=1)
-        return ParsedDue(due_at_utc=cand.astimezone(timezone.utc), display_local=cand.isoformat())
-    return "CLARIFY: What date and time should I set for this reminder?"
+    due = due_from_text(user_text, (reference_utc or datetime.now(timezone.utc)).astimezone(tz))
+    if isinstance(due, str):
+        return f"CLARIFY: {due}"
+    return ParsedDue(due.astimezone(timezone.utc), plain_time(due))
 
 
 def format_reminder_list(items: list[Reminder], repeats: dict[str, str] | None = None) -> str:

@@ -1,0 +1,34 @@
+# HEA-661: the time that was said is the time that is set, and the reply states it.
+# These requests are answered without the model, so a reply from it is a failure.
+name: hea661-reminder-times
+cases:
+  - name: afternoon-time-on-a-date
+    inputs: {prompt: "Remind me on January 12, 2035 at 3:15 pm to check the compass"}
+    metadata: &hermetic
+      source: HEA-661
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected model fallback.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["check the compass", "Jan 12, 2035 at 3:15 PM"]
+          forbid_substrings: [Unexpected model fallback.]
+  - name: day-after-the-task-keeps-the-task-whole
+    inputs: {prompt: "Remind me to check the box on the shelf on January 12, 2035 at 9"}
+    metadata: *hermetic
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["check the box on the shelf", "Jan 12, 2035 at 9:00 AM"]
+          forbid_substrings: [Unexpected model fallback.]
+  - name: impossible-time-gets-a-question
+    inputs: {prompt: "Remind me at 25 to check the compass"}
+    metadata: *hermetic
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["What date and time should I set"]
+          forbid_substrings: ["Reminder set", Unexpected model fallback.]
