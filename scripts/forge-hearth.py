@@ -161,7 +161,10 @@ def review(args):
         last = history[-1]
         if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
             raise Hold("round four was not CLEAN; Architecture must split the item")
-        retry_same = args.round == last["round"] and args.review_head == last["head"]
+        if last["result"] != "CLEAN" and args.review_head == last["head"] and args.result == "CLEAN":
+            raise Hold("a FINDINGS verdict is recorded for this head; fix the findings and review the new head")
+        retry_same = (args.round == last["round"] and args.review_head == last["head"]
+                      and last["result"] == "CLEAN")
         if args.round != last["round"] + 1 and not retry_same:
             raise Hold(f"review round must be {last['round'] + 1}; rounds cannot be reset or skipped")
     elif args.round != 1:
@@ -233,6 +236,12 @@ def verify(args):
         raise Hold("verification proof must name the merge_sha of this item's merged PR")
     if not set(changed) <= merged_paths:
         raise Hold("the merge commit does not contain this item's guarded changes")
+    merged = github("pr", "list", "--repo", POLICY["repository"], "--state", "merged", "--head", f"fix/{args.item}",
+                    "--json", "number,mergeCommit,headRefName")
+    own = [pr for pr in merged if pr["headRefName"] == f"fix/{args.item}"
+           and (pr.get("mergeCommit") or {}).get("oid") == args.merge_sha]
+    if len(own) != 1:
+        raise Hold("merge_sha is not the merge commit of this item's own merged PR")
     tip = "origin/main"
     for ancestor, descendant in ((args.merge_sha, args.verified_sha), (args.verified_sha, tip)):
         read(["git", "merge-base", "--is-ancestor", ancestor, descendant], args.checkout)
@@ -258,11 +267,15 @@ def dispatch(args):
     if route(args.paths, args.safety) != "agent":
         raise Hold("the pilot accepts only non-safety work")
     record = Path(args.checkout) / ".factory" / "fixes" / f"{args.item}.json"
+    if not record.exists() and not args.check:
+        raise Hold("start the fix first so its recorded scope can be checked before dispatch")
     if record.exists():
         data = json.loads(record.read_text())
         declared = data.get("scope") or data.get("paths") or data.get("files")
         if declared and not set(declared) <= set(args.paths):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
+        if declared and route(list(declared), args.safety) != "agent":
+            raise Hold("the Forge item's recorded scope touches a safety path")
     with ExitStack() as stack:
         acquire_build(args.paths, stack)
         count = preflight(args.paths, args.item)
