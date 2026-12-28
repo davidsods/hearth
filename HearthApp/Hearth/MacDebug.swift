@@ -31,7 +31,7 @@ struct MacDebugContent {
     struct Row: Hashable { let label, value: String }
     static let fields: [Section: [String]] = [
         .runtime: ["App version", "Source revision", "Service version", "Platform", "Launch state", "Process", "Last heartbeat", "Restarts", "Last exit code",
-                   "Recent errors", "Storage location", "Storage health", "Disk available"],
+                   "Recent errors", "Storage location", "Storage health", "Disk available", "Hearth browser"],
         .model: ["Provider", "Endpoint", "Model", "Context window", "Last call", "Last duration", "Tokens in / out", "Last tool", "Last error"],
         .access: ["Calendar permission", "Mail permission", "Files permission", "Notification permission",
                   "Calendar scope", "Mail scope", "Files scope", "Pending approvals"],

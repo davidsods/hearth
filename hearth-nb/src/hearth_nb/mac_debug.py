@@ -81,6 +81,7 @@ def _events(db: Path, data_dir: Path) -> list[dict]:
 
 
 def _runtime(db: Path, events: list[dict], now: datetime) -> dict:
+    from hearth_nb.browser.install import chromium_installed
     from hearth_nb.status_cli import read_launchd_snapshot
 
     service, beat = read_launchd_snapshot(), _rows(db, "SELECT at_s FROM mac_check_beat")
@@ -99,6 +100,7 @@ def _runtime(db: Path, events: list[dict], now: datetime) -> dict:
         "Recent errors": f"{len(failures)} in the last day" + (f" · last: {failures[-1]['step']} {failures[-1]['outcome']}" if failures else ""),
         "Storage location": "~" + str(db)[len(home):] if db.is_relative_to(home) else "Outside the home folder",
         "Storage health": f"Readable · schema {schema[0]['v']} · {mode[0][0]}" if schema and mode else None, "Disk available": disk,
+        "Hearth browser": "installed" if chromium_installed() else "not installed",
     }
 
 

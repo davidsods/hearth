@@ -39,6 +39,14 @@ private struct Fixture: Decodable {
             try await checkExperience(arguments)
             return
         }
+        if arguments[0] == "debug-browser-status" {
+            let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            let content = await MacDebugContent.load(support: support, status: { _, _ in .pending }) {
+                FileHandle.standardInput.readDataToEndOfFile()
+            }
+            print(content.lines(.runtime).joined(separator: "\n"))
+            return
+        }
         if arguments[0] == "debug" {
             try await checkDebug(arguments)
             return
