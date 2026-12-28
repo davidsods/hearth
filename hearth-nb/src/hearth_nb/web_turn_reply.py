@@ -100,6 +100,32 @@ def page_failure_reply(text: str, observations: Sequence[PageObservation]) -> st
     return "\n\n".join(filter(None, (" ".join(kept), reasons)))
 
 
+# HEA-658: the model says what a page holds, or that it is down.
+_PAGE_SEEN = re.compile(
+    r"\bI(?:['\u2019]ve| have)? (?:just )?(?:opened|visited|loaded|checked) (?:the|that|this|your|it|http)"
+    r"|\bI (?:can |do not |don['\u2019]t |didn['\u2019]t )?(?:see|find|found|saw)\b"
+    r"|\bthe (?:web ?)?(?:page|site)(?: \S+)? (?:shows?|says?|lists?|has|contains?|doesn['\u2019]t (?:show|have|list))\b"
+    r"|\b(?:can(?:['\u2019]t|not)|unable to) (?:open|reach|load|fetch) (?:that|this|the) (?:page|url|link|site)\b"
+    r"|\breturned an error\b", re.I,
+)
+_PAGE_TOOLS = ("browser_", "research_web_page", "search_web")
+
+
+def unopened_page_reply(user_text: str, text: str, tool_results: Sequence[ToolResultRecord],
+                        observations: Sequence[PageObservation]) -> str:
+    """Say the page wasn't opened when the reply describes it but nothing was opened or tried (HEA-658)."""
+    from hearth_nb.browser.content import safe_browser_url
+    from hearth_nb.browser.scope import page_actions_requested
+
+    if (
+        observations or any(result.name.startswith(_PAGE_TOOLS) for result in tool_results)
+        or not (_PAGE_SEEN.search(text) or _CALLED_DEAD.search(text)) or not page_actions_requested(user_text)
+    ):
+        return text
+    urls = " or ".join(filter(None, map(safe_browser_url, urls_from_user_text(user_text)))) or "that page"
+    return f"I didn't open {urls}, so I can't say what's there, and I didn't click anything. Ask me again and I'll open it."
+
+
 _LEAKED_TOOL_CALL = re.compile(
     r"\{\s*\"name\"\s*:|\"parameters\"\s*:|<tool_call>|\bsearch_web\s*\(|"
     r"\b(?:i['\u2019]ll|i will|let me|i can)\s+(?:try|search)\s+again\b",

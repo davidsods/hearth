@@ -153,7 +153,9 @@ def _list_page_links(
     remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
     candidates: list[tuple[str, str, int]] = []
-    for href, label in state.links:
+    # HEA-658: the link the user named must not be the one a long list leaves out.
+    named = {option.target for option in scope.click_matches() or ()}
+    for href, label in sorted(state.links, key=lambda link: link[0] not in named) if named else state.links:
         # HEA-346: scrub labels like page text; a trailing "?" or "#" would eat the ": " separator.
         safe_label = " ".join(sanitize_browser_text(label).split()).rstrip("?#").strip() or "(link)"
         line = f"- {safe_label}: {href}"
@@ -227,7 +229,7 @@ async def _execute_page_tool(
         if scope.actions_enabled and url and scope.may_open_url(url)[0]:
             labels = " ".join(label for href, label in (session.page.links or ()) if href == url) if session.page else ""
             if step := navigation_barrier(
-                url, labels, signed_in_profile=scope.signed_in_profile or scope.is_site_link(url),
+                url, labels, signed_in_profile=scope.signed_in_profile or scope.is_site_link(url) or scope.is_named_link(url),
                 reading=scope.reading,
             ):
                 return ToolResult.error(scope.stop(url, step))
@@ -283,13 +285,19 @@ async def _execute_page_tool(
             note = missing_content_note(
                 state.html, state.text, scripts_ran=session.scripts_ran, title=state.title,
             )
+        click_note = ""
+        if scope.named_clicks and tool != "browser_extract" and state.links is not None:
+            named = await session.named_controls() if isinstance(session, PlaywrightBrowserBackend) else []
+            if named is not None:
+                click_note = scope.note_click_options(state.url, state.links, named)
         if tool == "browser_find_links":
             if state.links is None:
                 return ToolResult("Links unavailable on this page")
-            body, link_count = _list_page_links(state, scope)
+            closing = f"\n\n{click_note}" if click_note else ""
+            body, link_count = _list_page_links(state, scope, closing=closing)
             observation = replace(observation, link_count=link_count)
             # HEA-607: a page that didn't fill in can't show that it has no links.
-            return ToolResult(body or note or "No links found on the page.")
+            return ToolResult((body or note or "No links found on the page.") + closing)
 
         raw_text = scope.mask_filled(state.text)
         source_text = browser_source_text(raw_text)
@@ -314,14 +322,14 @@ async def _execute_page_tool(
         raw_text, source_text = (pattern.sub("••••", text) for text in (raw_text, source_text))
         body, link_count = None, 0
         opened_prefix = ""
-        closing = "".join(f"\n\n{line}" for line in (note, wall_note) if line)
+        closing = "".join(f"\n\n{line}" for line in (note, wall_note, click_note) if line)
         if tool == "browser_open":
             safe_url = sanitize_document_text(browser_display_url(state.url)) or "[page]"
             opened_prefix = f"Opened {safe_url}\n\n"
         if scope.actions_enabled and tool != "browser_extract":
             controls_room = 700 if tool == "browser_read" and "<form" in state.html.lower() else 0
             # HEA-641: keep room for links only when this result lists them.
-            list_links = tool == "browser_read" or scope.stay_on_page or scope.site_links
+            list_links = tool == "browser_read" or scope.stay_on_page or scope.site_links or bool(scope.named_clicks)
             if fitted := _fit_long_page(
                 state, scope, extra=len(opened_prefix) + controls_room + len(closing), list_links=list_links,
             ):

@@ -111,7 +111,9 @@ def format_browser_read_tools_block(offered_tool_names: list[str] | None) -> str
     if "research_web_page" in offered or "search_web" in offered:
         return None
     actions = offered.intersection({"browser_click", "browser_fill", "browser_submit"})
-    from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
+    from hearth_nb.flags import (
+        nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled,
+    )
 
     mode = "Browser workflow" if actions else "Read-only browser mode"
     if not actions and nb_browser_actions_enabled():
@@ -132,6 +134,8 @@ def format_browser_read_tools_block(offered_tool_names: list[str] | None) -> str
            " Stop at sign-in, verification, payment, booking confirmation, or final submission."
            " Hearth never does those steps, even if the user approves, so never offer to. Say the user must do them."
            if actions else "")
+        + (" When the user names a link or box by its text, do what the note under the page says about that name."
+           if "browser_click" in offered and nb_browser_click_by_name_enabled() else "")
         + (" For native form controls, use browser_fill with target label:<exact visible label>. "
            "Use the visible option text for dropdowns, checked or unchecked for checkboxes, and checked "
            "for a radio option named by its label. Send date values as given or as an unambiguous ISO date. "
