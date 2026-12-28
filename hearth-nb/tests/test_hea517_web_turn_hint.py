@@ -98,7 +98,8 @@ def chat_setup(tmp_path, monkeypatch):
 
 
 def _last_user_text(provider):
-    messages = provider.call_args.kwargs.get("messages") or provider.call_args.args[0]
+    first = provider.call_args_list[0]  # a reply without a search is asked once more
+    messages = first.kwargs.get("messages") or first.args[0]
     return [m["content"] for m in messages if m["role"] == "user"][-1]
 
 
