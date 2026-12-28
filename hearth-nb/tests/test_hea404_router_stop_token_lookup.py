@@ -267,6 +267,7 @@ def test_distinct_variants_and_bases_get_separate_cached_stop_lists(show: FakeSh
     stopped_object = '{"intent":"question_no_tools","confidence":0.9'
     assert _classify(NANBEIGE_BASE_MODEL, content=stopped_object) == {
         "num_ctx": 4096,
+        "temperature": 0,
         "num_predict": 128,
         "stop": _DEFAULT_STOPS,
     }

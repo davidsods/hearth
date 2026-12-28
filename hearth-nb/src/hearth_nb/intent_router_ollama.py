@@ -32,7 +32,11 @@ _ROUTER_PROMPT = (
     "Use web_research when the user wants live web lookup (e.g. check the web, "
     "search the web, on the web for something). "
     "Use stub_capability for calendar or email. Use reminder for remind/set/cancel/list. "
-    "Use question_no_tools for plain facts unless web is explicit. "
+    # HEA-660: "plain facts unless web is explicit" kept questions about today off the web.
+    "Also use web_research, even if the web isn't mentioned, when a right answer depends on today: "
+    "weather, scores, news, prices, what is open, on, out or playing, opening hours, release dates, "
+    "the newest version or model of something, or who holds a job or title now. "
+    "Use question_no_tools for facts that don't change, chat, advice, writing, and text the user gives you. "
     # HEA-375: private/internal lookup targets vs public web topics.
     "First decide where the answer lives. "
     "Private/internal target: the user wants you to look in their own files, notes, chat, "
@@ -46,6 +50,7 @@ _ROUTER_PROMPT = (
     "'Look up what \'search our chat\' means' -> web_research. "
     "'Who wrote Hamlet? Look it up.' -> web_research. "
     "'Look up reviews of backup apps that run on my Mac' -> web_research. "
+    "'Is the library open on Monday?' -> web_research. 'Who discovered gravity?' -> question_no_tools. "
     "Multi-part messages: read every sentence and follow the user's final instruction. "
     "A later 'Don't search for X' that excludes only part of the topic still wants the web "
     "search: answer web_research. A later 'Don't look it up' or 'Don't search for' the same "
@@ -271,7 +276,7 @@ def _chat_request_body(
     brace_stop: bool = True,
     model_stops: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    options: dict[str, Any] = {"num_ctx": settings.ollama_num_ctx}
+    options: dict[str, Any] = {"num_ctx": settings.ollama_num_ctx, "temperature": 0}
     if is_nanbeige_model(settings.ollama_model):
         options["num_predict"] = ROUTER_NUM_PREDICT
         if brace_stop:

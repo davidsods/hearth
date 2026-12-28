@@ -87,6 +87,9 @@ _PUBLIC_WEB_PHRASE = re.compile(
 )
 
 
+_CREDENTIAL = re.compile(r"\b(?:passwords?|passcodes?|pin|credentials?|log-?ins?|api\s+keys?|access\s+tokens?|secrets?)\b", re.IGNORECASE)
+
+
 def _public_freshness_question(text: str) -> bool:
     """HEA-144: news/score/price style question with nothing private or negated in it."""
     from hearth_nb.turn_policy import _IMPLICIT_WEB_FRESHNESS, _LOOK_UP_PRIVATE_TARGET
@@ -94,10 +97,40 @@ def _public_freshness_question(text: str) -> bool:
     unquoted = _unquoted_lookup(text)
     return bool(
         _IMPLICIT_WEB_FRESHNESS.search(unquoted)
+        and not _CREDENTIAL.search(unquoted)
         and not _LOOK_UP_PRIVATE_TARGET.search(unquoted)
         and not _private_source_referenced(text)
         and not _LOOKUP_NEGATED.search(unquoted)
         and not _chat_redirect(text)
+        and not web_lookup_vetoed(text)
+    )
+
+
+# HEA-660: "Search for X" with nothing of the user's own in it.
+_DIRECT_SEARCH = re.compile(
+    r"^\s*(?:(?:hey|hi|ok|okay)(?:\s+hearth)?[,!]?\s+|hearth[,:]?\s+)?(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"search\s+for\s+\S",
+    re.IGNORECASE,
+)
+_NOT_A_WEB_SEARCH = re.compile(
+    r"\b(?:don't|do\s+not|not|never|without|until|approv\w*|permission|ask|my|our|mine|ours|we|i|us|this|these"
+    r"|above|below|earlier|handbook|wiki|intranet|internal|chats?|conversations?|local(?:ly)?|offline|files?|folders?|documents?)\b|:",
+    re.IGNORECASE,
+)
+
+
+def _direct_public_search(text: str) -> bool:
+    """HEA-660: a request to search for something public, which the model may not turn into no search."""
+    from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET
+
+    unquoted = _unquoted_lookup(text)
+    return bool(
+        _DIRECT_SEARCH.match(unquoted)
+        and not _NOT_A_WEB_SEARCH.search(unquoted)
+        and not _CREDENTIAL.search(unquoted)
+        and not _LOOK_UP_PRIVATE_TARGET.search(unquoted)
+        and not _private_source_referenced(text)
+        and not _LOOKUP_NEGATED.search(unquoted)
         and not web_lookup_vetoed(text)
     )
 
@@ -750,7 +783,7 @@ async def resolve_turn_route(
             if (
                 det == TurnIntent.WEB_RESEARCH
                 and ollama_intent == TurnIntent.QUESTION_NO_TOOLS
-                and _public_freshness_question(stripped)
+                and (_public_freshness_question(stripped) or _direct_public_search(stripped))
             ):
                 # HEA-144: a small router model answers "who won the most recent F1 race" from
                 # memory. The recheck is for private lookups; a public freshness question with no

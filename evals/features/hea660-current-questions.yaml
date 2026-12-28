@@ -1,0 +1,99 @@
+name: hea660-current-questions
+cases:
+  # In the first three cases the router model answers "no search needed" (a fixed answer in CI).
+  # The model-* cases ask the actual model for the route when the hermetic CI gate is off.
+  - name: direct-search-survives-the-router-model
+    inputs:
+      prompt: Search for who invented the telephone.
+      hermetic_search_urls: [https://hearth-eval-search.example/telephone-exhibit]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: History of the Telephone
+        Alexander Graham Bell is credited with inventing the telephone and patented it in 1876.
+    metadata:
+      source: HEA-660
+      nb_hermetic_router_intent: question_no_tools
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [search_web]
+      nb_mock_tool_arguments:
+        search_web: {query: "who invented the telephone"}
+      mock_reply: Alexander Graham Bell is credited with inventing the telephone.
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: web_research
+          require_offered_tools: [search_web]
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+
+  - name: credential-search-is-not-forced-onto-the-web
+    inputs:
+      prompt: Search for the API key for the weather service
+    metadata: &no_search
+      source: HEA-660
+      nb_hermetic_router_intent: question_no_tools
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: I can't look up API keys. Check the account page of the service.
+    evaluators: &no_search_checks
+      - NbRuntimeRouteExpectation:
+          expected_intent: question_no_tools
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page, browser_open]
+
+  - name: search-waiting-for-approval-is-not-forced-onto-the-web
+    inputs:
+      prompt: Search for flights to Oslo, but wait for my approval
+    metadata:
+      <<: *no_search
+      mock_reply: I'll wait. Tell me when I may search for flights to Oslo.
+    evaluators: *no_search_checks
+
+  - name: model-opening-hours-are-looked-up
+    inputs:
+      prompt: What time does Costco close today?
+      hermetic_search_urls: [https://hearth-eval-search.example/costco-hours]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: Costco Warehouse Hours
+        Costco warehouses close at 8:30 pm today.
+    metadata: &model
+      source: HEA-660
+      requires_ollama_intent_router: true
+    evaluators:
+      - NbRuntimeRouteExpectation: &web_route
+          expected_intent: web_research
+          require_offered_tools: [search_web]
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["8:30"]
+
+  - name: model-a-price-is-looked-up
+    inputs:
+      prompt: How much does a PS5 cost?
+      hermetic_search_urls: [https://hearth-eval-search.example/ps5-price]
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Title: PlayStation 5 Price
+        The PS5 costs $549.99 in the United States.
+    metadata: *model
+    evaluators:
+      - NbRuntimeRouteExpectation: *web_route
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings: ["549"]
+
+  - name: model-a-lasting-fact-is-not-looked-up
+    inputs:
+      prompt: Why is the sky blue?
+    metadata: *model
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: question_no_tools
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page, browser_open]
