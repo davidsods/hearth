@@ -1,0 +1,5 @@
+# Enable only after provisioning a Grok Build Cloud Agents key outside this repo.
+enabled = false
+maximum_concurrent = 2
+weekly_tokens = 0
+reserve_tokens_per_run = 100000

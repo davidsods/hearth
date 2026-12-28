@@ -1,0 +1,65 @@
+# Forge's settings. Your coding agent keeps this file: ask it to change a setting or upgrade Forge.
+version = "v1.2.71"
+repo = "client"
+stage = "live"
+merge = "human"
+tools = "both"
+workers = "codex"
+reviews = "codex"
+codex_fast = "off"
+auto_more_round = false
+task_review_rounds = 2
+stack = "off"
+runners = "off"
+test_place = "ci"
+groups = 1
+test = "python -m pytest -q"
+# Hearth CI checks. See forge-hearth.toml for the external review and merge gates.
+checks = ["Python tests (pytest)", "install/uninstall scripts (bash -n, shellcheck)", "hearth-nb tests (pytest)", "Privacy egress gate (hearth-nb + mock eval)", "Python dependency licenses (supply chain)", "Xcode Release build (adhoc)"]
+runner = "ubuntu-24.04"
+interfaces = ["hearth-nb/src/hearth_nb/**/schema*.py"]
+
+[models.build.codex]
+model = "gpt-6.2-sol"
+effort = "high"
+
+[models.build.claude]
+model = "claude-sonnet-5-5"
+effort = "medium"
+
+[models.fix.codex]
+model = "gpt-6.2-sol"
+effort = "high"
+
+[models.fix.claude]
+model = "claude-sonnet-5-5"
+effort = "medium"
+
+[models.lite.codex]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[models.lite.claude]
+model = "claude-sonnet-5-5"
+effort = "medium"
+
+[models.review.codex]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[models.review.claude]
+model = "claude-sonnet-5-5"
+effort = "medium"
+
+[models.light_review.codex]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[models.grill.codex]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[models.grill.claude]
+model = "claude-sonnet-5-5"
+effort = "medium"
+
