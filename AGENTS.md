@@ -193,9 +193,8 @@ before dispatch and again against the actual diff before review.
 Start builds only with `python3 scripts/forge-hearth.py dispatch`. Do not run
 native `forge work` directly. The repo wrapper `scripts/forge` refuses `forge work`
 unless that dispatch script started it, so the three-build and shared-core locks
-stay held. The Forge gate is advisory only: it may record review verdicts, but it
-must never approve or perform a merge. Merges, including HEA-605 and HEA-627,
-need the normal Pip review plus green CI.
+stay held. The Forge gate may merge a routine non-safety PR after a CLEAN review and green CI
+on the exact head. Safety-path PRs still wait for Architecture.
 
 - Run `gh auth status --hostname github.com` before every dispatch. Stop on a
   failure or while more than five Forge-owned non-draft PRs (fix/* branches) are open. During the pilot, other pipelines' PRs do not count. At most three builds
@@ -206,8 +205,8 @@ need the normal Pip review plus green CI.
   findings, or auto-follow-ups as a substitute for CLEAN.
 - Send/messaging, approvals, writes/undo, and privacy/egress changes wait for
   Architecture review and merge. Classify by behavior as well as paths.
-  A CLEAN gate verdict is advisory and does not approve a merge. Normal work
-  still needs the normal Pip review plus green CI on the exact head. Keep native Forge merge in human mode because
+  Normal work may use the guarded agent merge route after CLEAN and successful
+  required CI on the exact head. Keep native Forge merge in human mode because
   1.2.71 applies its merge setting repository-wide and its review stops differ.
 - Codex `gpt-6.2-sol` uses high effort for product-code build/fix rounds and
   medium effort for review and test/eval-only work. Claude Code
