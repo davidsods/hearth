@@ -566,6 +566,7 @@ def install_nb_eval_runtime() -> None:
     from hearth_nb_dev.eval.reminder_evaluators import NbReminderAddArgumentsCheck, NbReminderStatusCheck
     from hearth_nb_dev.eval.shortcuts_evaluators import ShortcutRunCountCheck
     from hearth_nb_dev.eval.send_evaluators import OutboundSendCountCheck
+    from hearth_nb_dev.eval.web_search_evaluators import WebSearchUnverifiedReplyCheck
 
     if ShortcutRunCountCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(ShortcutRunCountCheck)
@@ -578,6 +579,7 @@ def install_nb_eval_runtime() -> None:
         OllamaProviderRequestCheck,
         NbReminderStatusCheck,
         NbReminderAddArgumentsCheck,
+        WebSearchUnverifiedReplyCheck,
     ):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
