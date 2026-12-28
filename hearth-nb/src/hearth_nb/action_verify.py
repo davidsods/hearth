@@ -117,6 +117,16 @@ _REMINDER_CLAIM = re.compile(
     r"added a reminder|i['’]?ll remind you)\b",
     re.IGNORECASE,
 )
+_REMINDER_DONE = re.compile(
+    r"\b(?:reminder (?:has been|was) (?:set|created|added|scheduled)|"
+    r"i(?:['’]?ve| have)? (?:just |now |also )?(?:set(?: up)?|created|added|scheduled) "
+    r"(?:(?!for\b)[\w-]+ ){0,4}reminders?)\b",
+    re.IGNORECASE,
+)
+_SET_THEM_CLAIM = re.compile(
+    r"\bi(?:['’]?ve| have)? (?:just |now |also )?(?:set|created|added|scheduled) (?:it|them|both|that|those|these|one|two)\b",
+    re.IGNORECASE,
+)
 _DELETE_CLAIM = re.compile(
     r"\b(?:i['’]?(?:ve| have)?\s+(?:cancell?ed|removed|deleted)|"
     r"(?:has|have)\s+been\s+(?:cancell?ed|removed|deleted)|"
@@ -218,6 +228,9 @@ _REMINDER_TIME_CUE = re.compile(
     r"later|soon|o'?clock"
     r")\b"
 )
+# HEA-664: for a reply that says reminders need setting up, while they are on.
+MSG_REMINDER_HOW = "I can set reminders, but I haven't set one yet. Try \"Remind me tomorrow at 8 am to call Sam.\""
+_REMINDERS_DENIED = re.compile(r"\bmcp-servers\.json\b|\bHEARTH_MCP_ENABLED\b|\bMCP server\b", re.IGNORECASE)
 MSG_REMINDER_CANCEL = "I didn't cancel that reminder — it's still scheduled."
 MSG_DELETE = "I didn't cancel or remove that — nothing changed."
 MSG_REMINDER_COMPLETE = "I didn't complete that reminder — it's still open."
@@ -684,7 +697,7 @@ def reply_claims_send(reply: str) -> bool:
 
 
 def reply_claims_reminder_set(reply: str) -> bool:
-    return _claim_present(reply, _REMINDER_CLAIM)
+    return _claim_present(reply, _REMINDER_CLAIM) or _claim_present(reply, _REMINDER_DONE)
 
 
 def reply_claims_delete_action(reply: str) -> bool:
@@ -980,6 +993,11 @@ def _user_wants_send(text: str) -> bool:
     if re.search(r"\b(send|text)\b", low):
         return True
     return "message to" in low
+
+
+def _asks_about_reminder(rec: ToolResultRecord) -> bool:
+    """HEA-664: the reminder tool saved nothing and answered with a question, such as the missing time."""
+    return rec.name in _REMINDER_SET_TOOLS and rec.status == "ok" and rec.content.rstrip().endswith("?")
 
 
 def _reminder_verify_turn(user_text: str, invoked_names: set[str]) -> bool:
@@ -1814,6 +1832,7 @@ def verify_claimed_actions(
     reminder_set_ok = any(
         rec.name in _REMINDER_SET_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
+        if not _asks_about_reminder(rec)
     )
     cancel_action_ok = _cancel_action_ok(tool_results)
     reminder_complete_ok = any(
@@ -1876,6 +1895,8 @@ def verify_claimed_actions(
         turn_has_document_or_file_context,
     )
 
+    from hearth_nb.reminders.routing import user_message_asks_about_reminders
+
     invoked_names = {rec.name for rec in tool_results}
     reminder_verify_turn = _reminder_verify_turn(user_text, invoked_names)
     list_read_requested = (
@@ -1936,17 +1957,31 @@ def verify_claimed_actions(
     if reminder_update_claimed and not reminder_update_ok and not _honest(text, "reminder_update"):
         corrections.append(("reminder_update", MSG_REMINDER_UPDATE, "no_successful_reminder_update"))
 
-    reminder_claimed = reply_claims_reminder_set(text) or (
-        _bare_done(text) and _user_wants_reminder(user_text)
+    reminder_question = next((rec.content for rec in reversed(tool_results) if _asks_about_reminder(rec)), "")
+    reminder_claimed = (
+        # "I can set a reminder" explains, when the question was whether Hearth can.
+        (_claim_present(text, _REMINDER_DONE) if user_message_asks_about_reminders(user_text) else reply_claims_reminder_set(text))
+        or (_bare_done(text) and _user_wants_reminder(user_text))
+        or bool(reminder_question and _claim_present(text, _SET_THEM_CLAIM))
     )
     if (
         reminder_claimed
         and not reminder_set_ok
         and not _honest(text, "reminder")
-        and not _only_explains(user_text, text, _REMINDER_CLAIM)
+        and not (_only_explains(user_text, text, _REMINDER_CLAIM) and _only_explains(user_text, text, _REMINDER_DONE))
         and (reminder_verify_turn or not _catalog_real("add_reminder"))
     ):
-        corrections.append(("reminder", _unbacked_reminder_message(user_text), "no_successful_reminder"))
+        corrections.append(
+            ("reminder", reminder_question or _unbacked_reminder_message(user_text), "no_successful_reminder")
+        )
+
+    if (
+        reminder_verify_turn
+        and not (invoked_names & _REMINDER_SET_TOOLS)
+        and _catalog_real("add_reminder")
+        and _REMINDERS_DENIED.search(text)
+    ):
+        corrections.append(("reminder", MSG_REMINDER_HOW, "reminders_denied"))
 
     calendar_claimed = reply_claims_calendar_write(text) or (
         (_bare_done(text) or _claim_present(text, _CALENDAR_ACTION_CLAIM))

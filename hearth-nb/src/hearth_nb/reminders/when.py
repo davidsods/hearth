@@ -47,11 +47,44 @@ _WHEN = rf"(?:{_OFFSET}(?![\w/-]|:\d)|{_PIECE}(?:,?\s+{_PIECE}){{0,3}})"
 _COURTESY = r"(?:,?\s+(?:please|thanks|thank\s+you))?"
 
 _BEFORE_TASK = re.compile(
-    rf"\s*(?:please\s+)?remind\s+me\s+(?P<when>{_WHEN}),?\s+(?:to|about)\s+(?P<task>.+?){_COURTESY}\s*[.!?]*\s*",
+    rf"remind\s+me\s+(?P<when>{_WHEN}),?\s+(?:to|about)\s+(?P<task>.+?){_COURTESY}\s*[.!?]*\s*",
     re.IGNORECASE,
 )
 _AFTER_TASK = re.compile(
-    rf"\s*(?:please\s+)?remind\s+me\s+(?:to|about)\s+(?P<task>.+?),?\s+(?P<when>{_WHEN}){_COURTESY}\s*[.!?]*\s*",
+    rf"remind\s+me\s+(?:to|about)\s+(?P<task>.+?),?\s+(?P<when>{_WHEN}){_COURTESY}\s*[.!?]*\s*",
+    re.IGNORECASE,
+)
+# HEA-664: the ways people ask for a reminder, each read as "remind me ...".
+_HEARTH = r"\s*(?:(?:hey|hi|ok|okay)(?:\s+hearth)?[,!]?\s+|hearth[,:]?\s+)?"
+_ASK = (
+    r"(?:(?:please\s+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?|i(?:\s+need|\s+want|'d\s+like)\s+you\s+to\s+"
+    r"|(?:please\s+)?(?:make\s+sure|be\s+sure|don't\s+forget)\s+(?:to\s+|you\s+)|please\s+)?"
+)
+_VERB = re.compile(
+    rf"{_HEARTH}(?:(?P<lead>{_WHEN}),?\s+)?(?:(?:{_ASK}(?:remind|ping|nudge)|would\s+you\s+mind\s+reminding)\s+me"
+    r"|i(?:'ll|\s+will)?\s+need\s+reminding)\s+(?P<rest>.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+_NOUN = re.compile(
+    rf"{_HEARTH}(?:{_ASK}(?:set|add|create|make|schedule)(?:\s+up)?\s+(?:me\s+)?"
+    r"|i(?:\s+need|\s+want|'d\s+like)\s+|(?:can|could|may)\s+i\s+(?:get|have)\s+)"
+    r"(?:a\s+|an\s+)?reminder(?:\s+for\s+me)?(?:\s+|(?=[:,]))(?P<rest>.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+_FORGET = re.compile(rf"{_HEARTH}(?:please\s+)?(?:don't|do\s+not)\s+let\s+me\s+forget\s+(?P<rest>.+)", re.IGNORECASE | re.DOTALL)
+_EVERY = (
+    rf"(?:every\s?day|daily|every\s+weekday|(?:on\s+)?weekdays|every\s+(?:morning|afternoon|evening|night)"
+    rf"|every\s+{_WEEKDAY}s?(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){_WEEKDAY}s?)*"
+    rf"|(?:on\s+)?{_WEEKDAY}s(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){_WEEKDAY}s)*)"
+)
+_SERIES = rf"(?:(?P<days>{_EVERY}),?\s+(?P<clock>{_CLOCK})|(?P<clock2>{_CLOCK}),?\s+(?P<days2>{_EVERY}))(?![\w/-]|:\d)"
+_SERIES_BEFORE = re.compile(rf"remind\s+me\s+{_SERIES},?\s+(?:to|about)\s+(?P<task>.+?){_COURTESY}\s*[.!?]*\s*", re.IGNORECASE)
+_SERIES_AFTER = re.compile(rf"remind\s+me\s+(?:to|about)\s+(?P<task>.+?),?\s+{_SERIES}{_COURTESY}\s*[.!?]*\s*", re.IGNORECASE)
+_STARTS_WITH_TIME = re.compile(rf"(?:(?:{_WHEN})(?![\w/-]|:\d)|{_EVERY}\b)", re.IGNORECASE)
+_NAMES_TIME = re.compile(rf".*(?<![\w/:.-])(?:{_WHEN}|{_EVERY})(?![\w/-]|:\d)", re.IGNORECASE | re.DOTALL)
+_ANSWER = re.compile(
+    rf"\s*(?:(?:how\s+about|let's\s+(?:say|do)|make\s+it|say|maybe)\s+)?(?:for\s+)?"
+    rf"(?:(?P<when>{_WHEN})|(?P<hour>\d{{1,2}}(?:\s+o'?clock)?))(?:\s+(?:works|is\s+(?:fine|good)|sounds\s+good))?{_COURTESY}\s*[.!?]*\s*",
     re.IGNORECASE,
 )
 _ANYWHERE = re.compile(rf"(?<![\w/:.-]){_WHEN}(?=(?P<rest>\s+\w+)?)", re.IGNORECASE)
@@ -70,9 +103,82 @@ _OLD_TIME = re.compile(rf"\b(?:my|the)\s+{_WHEN}(?=\s+(?:reminder|one)\b)", re.I
 _PARTS = re.compile(r"\b(morning|afternoon|evening|night|tonight)\b", re.IGNORECASE)
 
 
+# A second reminder, or a change to another one. Read as one task, it would vanish into the title.
+# A question after the request ("... Also what's the weather?") stays there: the reminder is still
+# saved for the right time, which qwen4 didn't manage in live runs.
+_SECOND_REQUEST = re.compile(
+    rf"\bremind\s+me\b|\band\b.*\breminders?\b|(?<![\w/:.-]){_WHEN},?\s+and\b", re.IGNORECASE | re.DOTALL
+)
+
+
+def as_remind_me(text: str) -> str | None:
+    """An everyday request for a reminder, reworded to start with "remind me", or None."""
+    text = (text or "").replace("’", "'").strip()
+    if match := _VERB.fullmatch(text):
+        rest = match["rest"]
+        if match["lead"]:  # "Tomorrow at 10, remind me to call the bank"
+            return f"remind me {match['lead']} {rest}" if re.match(r"(?:to|about)\b", rest, re.IGNORECASE) else None
+        polite = re.match(r"(?:please\s+)?remind\b", text, re.IGNORECASE) is None
+        if re.match(r"to\b", rest, re.IGNORECASE) or _STARTS_WITH_TIME.match(rest):
+            return f"remind me {rest}"
+        # "Could you remind me about the lease?" asks what Hearth knows, unless there is a time.
+        if re.match(r"about\b", rest, re.IGNORECASE) and (not polite or _NAMES_TIME.match(rest)):
+            return f"remind me {rest}"
+        return None
+    match = _NOUN.fullmatch(text)
+    rest = (match or _FORGET.fullmatch(text) or {"rest": ""})["rest"].lstrip(" :,-")
+    if not rest or re.search(r"\bapple\b|\breminders\s+app\b", text, re.IGNORECASE):
+        return None
+    if match is not None:
+        rest = re.sub(r"^for\s+(?=\d{1,2}(?::\d{2})?\s+(?:to|about)\b)", "at ", rest, flags=re.IGNORECASE)
+        timed = re.sub(r"^for\s+", "", rest, flags=re.IGNORECASE)
+        if when := _STARTS_WITH_TIME.match(timed):
+            task = timed[when.end():].lstrip(" ")
+            task = re.sub(r"^[:,-]\s*(?!(?:to|about)\b)", "to ", task, flags=re.IGNORECASE)
+            return f"remind me {when[0]} {task.lstrip(':,- ')}".rstrip()
+        rest = re.sub(r"^for\b", "about", rest, flags=re.IGNORECASE)
+        return f"remind me {rest}" if re.match(r"(?:to|about)\b", rest, re.IGNORECASE) else None
+    return f"remind me {rest}" if re.match(r"(?:to|about)\b", rest, re.IGNORECASE) else f"remind me about {rest}"
+
+
+def split_series(text: str, now: datetime) -> tuple[str, str, datetime] | None:
+    """Task, repeat rule and clock time (today) of "remind me every weekday at 9 to ...", if that is all of it."""
+    asked = as_remind_me(text) or ""
+    match = _SERIES_BEFORE.fullmatch(asked) or _SERIES_AFTER.fullmatch(asked)
+    if match is None:
+        return None
+    task = match["task"].strip(" .,")
+    if not task or _REPEATS.search(task) or _ENDS_WITH_TIME.fullmatch(task) or _SECOND_REQUEST.search(task):
+        return None
+    days = (match["days"] or match["days2"]).lower()
+    part = named[0] if (named := _PARTS.findall(days)) else ""
+    clock = _clock(match["clock"] or match["clock2"], part, dated=True)
+    if clock is None:
+        return None
+    if part or re.fullmatch(r"every\s?day|daily", days):
+        rule = "daily"
+    elif "weekday" in days:
+        rule = "weekdays"
+    else:
+        rule = ", ".join(re.findall(_WEEKDAY, days))
+    return task, rule, now.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
+
+
+def without_time(title: str) -> str:
+    """A title from the model without the day or time that it put at the end ("Pay the bill (Friday at 9)")."""
+    short = re.sub(rf"[\s,(–—-]+{_WHEN}\)?\s*$", "", title or "", flags=re.IGNORECASE).strip()
+    return short or title
+
+
+def read_answer(text: str) -> str | None:
+    """The time phrase of a message that is nothing but a time, such as "tomorrow at 3 pm" or "9"."""
+    match = _ANSWER.fullmatch((text or "").replace("’", "'"))
+    return None if match is None else match["when"] or f"at {match['hour']}"
+
+
 def split_request(text: str) -> tuple[str, str] | None:
     """The task and the time phrase of a one-time "remind me" request, if together they are all of it."""
-    text = (text or "").replace("’", "'")
+    text = as_remind_me(text) or ""
     if _REPEATS.search(text):
         return None
     match = _BEFORE_TASK.fullmatch(text)
@@ -82,7 +188,7 @@ def split_request(text: str) -> tuple[str, str] | None:
     if match is None:
         return None
     task = match["task"].strip(" .,")
-    return (task, match["when"]) if task else None
+    return (task, match["when"]) if task and not _SECOND_REQUEST.search(task) else None
 
 
 def due_from_text(text: str, now: datetime) -> datetime | str:

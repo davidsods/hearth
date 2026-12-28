@@ -1,0 +1,43 @@
+# HEA-664: everyday ways to ask for a reminder are handled without the model, so a reply from it is a failure.
+name: hea664-reminder-wordings
+cases:
+  - name: could-you-remind-me
+    inputs: {prompt: "Could you remind me to email Priya on January 12, 2035 at 2 pm?"}
+    metadata: &hermetic
+      source: HEA-664
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I can't set reminders yet."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Reminder set for Fri, Jan 12, 2035 at 2:00 PM", "email Priya"]
+          forbid_substrings: ["can't set reminders"]
+  - name: dont-let-me-forget
+    inputs: {prompt: "Don't let me forget to feed the cat on January 12, 2035 at 7 pm"}
+    metadata: *hermetic
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Reminder set for Fri, Jan 12, 2035 at 7:00 PM", "feed the cat"]
+          forbid_substrings: ["can't set reminders"]
+  - name: every-day
+    inputs: {prompt: "Remind me every day at 9 am to take my vitamins"}
+    metadata: *hermetic
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Recurring reminder set, every day at 9:00 AM", "take my vitamins"]
+          forbid_substrings: ["can't set reminders"]
+  - name: false-daily-claim-is-corrected
+    inputs: {prompt: "Remind me every other day at 9 am to water the fern"}
+    metadata:
+      <<: *hermetic
+      mock_reply: "I've set a daily reminder for you to water the fern at 9 AM."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I didn't set a reminder"]
+          forbid_substrings: ["I've set"]
