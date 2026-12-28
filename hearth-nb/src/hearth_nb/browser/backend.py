@@ -682,6 +682,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 )
                 if self.takeover:
                     launch_kwargs["args"].extend(["--disable-breakpad", "--disable-logging"])
+            elif not self.takeover:
+                # HEA-640: an on-disk profile holds shutdown for 10 seconds to save cookies that Hearth then deletes.
+                launch_kwargs["args"] = ["--incognito"]
             proxy_url = egress_http_proxy_url()
             if proxy_url is not None:
                 launch_kwargs["proxy"] = {"server": proxy_url}
