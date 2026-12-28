@@ -1,6 +1,6 @@
 """Compare two supplied calendar events without looking up locations or traffic."""
 
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 
 from hearth_nb.calendar_read import CalendarEvent
 
@@ -35,10 +35,17 @@ def travel_fit(
     if any(type(value) is not int or value < 0 for value in (travel_minutes, buffer_minutes)):
         return "Please supply nonnegative whole minutes for travel and buffer."
 
-    end = first.end_local.astimezone(UTC)
+    return travel_margin(first.end_local, second.start_local, travel_minutes, buffer_minutes,
+                         remote_destination=remote_destination)
+
+
+def travel_margin(finish: datetime, start: datetime, travel_minutes: int, buffer_minutes: int,
+                  *, remote_destination: bool = False) -> str:
+    """Compute from validated instants without inventing event durations."""
+    end = finish.astimezone(UTC)
     try:
-        deadline = second.start_local.astimezone(UTC) - timedelta(minutes=travel_minutes + buffer_minutes)
-        local = deadline.astimezone(first.end_local.tzinfo)
+        deadline = start.astimezone(UTC) - timedelta(minutes=travel_minutes + buffer_minutes)
+        local = deadline.astimezone(finish.tzinfo)
     except OverflowError:
         return "Please check the supplied durations."
     difference = deadline - end

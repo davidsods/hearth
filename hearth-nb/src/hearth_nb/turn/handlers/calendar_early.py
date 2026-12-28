@@ -24,6 +24,7 @@ from hearth_nb.calendar_read import (
     parse_calendar_query,
     user_message_whats_on_calendar,
 )
+from hearth_nb.calendar_travel import travel_answer, travel_question
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.turn.context import TurnContext
@@ -104,6 +105,8 @@ class CalendarReadEarlyHandler:
     name = "calendar_read_early"
 
     def match(self, ctx: TurnContext) -> bool:
+        if travel_question(ctx.user_text):
+            return True
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
         return availability_request(ctx.user_text) is not None or (
@@ -111,6 +114,8 @@ class CalendarReadEarlyHandler:
         )
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
+        if travel_question(ctx.user_text):
+            return HandlerResult(reply=travel_answer(ctx), remember_history=False, run_finalize_reply=True)
         if (booking := booking_availability_request(ctx.user_text)) is not None:
             return await _check_availability(ctx, booking, book=True)
         if (request := availability_request(ctx.user_text)) is not None:

@@ -667,6 +667,19 @@ async def resolve_turn_route(
     """Deterministic-first routing with optional Ollama JSON schema (HEA-47)."""
     stripped = user_text.strip()
     mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
+    from hearth_nb.calendar_travel import requests_calendar, travel_question
+
+    if travel_question(stripped):
+        # Retain the ordinary calendar route only for explicit Calendar requests.
+        # Supplied times and ambiguous requests need no tools or model routing.
+        from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+
+        if requests_calendar(stripped) and not scheduled_run_active():
+            route = route_from_intent(user_text, reply_target_text=reply_target_text)
+            if route.turn_intent == TurnIntent.CALENDAR_READ:
+                return route
+        return TurnRoute(tool_profile="none")
+
     semantic_preferences = nb_semantic_preference_routing_enabled()
     checked_preference = semantic_preferences and has_memory_cue(user_text)
     preference_intent = None

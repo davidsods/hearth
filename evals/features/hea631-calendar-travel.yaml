@@ -1,0 +1,34 @@
+# HEA-631 recorded contract. test_hea631_calendar_travel.py runs this exact prompt through app.chat.
+name: hea631-calendar-travel
+cases:
+  - name: hea631-calendar-travel-example
+    inputs: {prompt: "Check my calendar today: can I make it from 10:00 to 10:20 with 25 min travel and 10 min buffer?"}
+    metadata:
+      source: HEA-631
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+      HEARTH_NB_GOOGLE_CONNECT_ENABLED: "0"
+      calendar_eval_events: &events
+        - {title: "Synthetic A", start_iso: "2026-03-13T09:00:00", end_iso: "2026-03-13T10:00:00"}
+        - {title: "Synthetic B", start_iso: "2026-03-13T10:20:00", end_iso: "2026-03-13T11:00:00"}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &reply |-
+        Leave by 2026-03-13 09:45 EDT (-0400). 15 min short. Your estimate of 25 min travel plus 10 min buffer. No live traffic used.
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *reply}
+  - name: hea631-reject-unverified-channel
+    inputs: {prompt: "Check my calendar today: can I make it from 10:00 to 10:20 with 25 min travel and 10 min buffer?"}
+    metadata:
+      source: HEA-631
+      flag: HEARTH_NB_CALENDAR_FREE_TIME_ENABLED
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+      HEARTH_NB_GOOGLE_CONNECT_ENABLED: "0"
+      calendar_eval_events: *events
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Unexpected fallback."
+    evaluators:
+      - ExpectedToolsCheck: {forbidden_tools: [list_calendar_events, travel_time, create_event, update_event]}
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Please ask directly in your private owner chat."}
