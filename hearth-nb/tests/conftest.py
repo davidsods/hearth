@@ -118,3 +118,12 @@ def _reset_hearth_store_caches_between_tests() -> None:
     reset_journal_store_for_tests()
     reset_send_delivery_tokens_for_tests()
     reset_sent_keys_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _clear_reminder_turn_after_test() -> Iterator[None]:
+    """Direct tool tests can leave a turn in the parent context of asyncio.run."""
+    yield
+    from hearth_nb.reminders.runtime import set_reminder_turn_context
+
+    set_reminder_turn_context(None)
