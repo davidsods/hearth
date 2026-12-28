@@ -191,7 +191,7 @@ alone can waive the line cap. Run the local gate in `scripts/forge-hearth.py`
 before dispatch and again against the actual diff before review or merge.
 
 - Run `gh auth status --hostname github.com` before every dispatch. Stop on a
-  failure or while more than five non-draft PRs are open. At most three builds
+  failure or while more than five Forge-owned non-draft PRs (fix/* branches) are open. During the pilot, other pipelines' PRs do not count. At most three builds
   may run. Serialize shared-core work against Forge builds and open PRs. After the
   first shared-core PR merges, rebase the second on the new main before resuming.
 - Stop after review round four unless the exact head is CLEAN. Hand the item to

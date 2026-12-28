@@ -155,6 +155,18 @@ def review(args):
     changed, count = guard_diff(args)
     if args.round < 1 or args.round > POLICY["maximum_review_rounds"]:
         raise Hold("invalid or exhausted review round; Architecture must split the item")
+    ledger = policy_directory() / f"review-rounds-{args.item}.json"
+    history = json.loads(ledger.read_text()) if ledger.exists() else []
+    if history:
+        last = history[-1]
+        if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
+            raise Hold("round four was not CLEAN; Architecture must split the item")
+        if args.round != last["round"] + 1:
+            raise Hold(f"review round must be {last['round'] + 1}; rounds cannot be reset or skipped")
+    elif args.round != 1:
+        raise Hold("the first recorded review round must be 1")
+    history.append({"round": args.round, "result": args.result, "head": args.review_head})
+    ledger.write_text(json.dumps(history))
     exact_head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     if args.review_head != exact_head:
         raise Hold("review applies to a different commit")
@@ -186,7 +198,17 @@ def merge(args, changed, exact_head, branch=None):
         current_main = github("api", f"repos/{repository}/branches/main")["commit"]["sha"]
         if read(["git", "merge-base", exact_head, current_main], args.checkout).decode().strip() != current_main:
             raise Hold("rebase this shared-core branch on current main after the previous PR merges")
-    read(["bash", str(ROOT / "scripts/ci-check-sha.sh"), exact_head], ROOT)
+    saved = {k: os.environ.get(k) for k in ("HEARTH_GITHUB_REPO", "GITHUB_REPOSITORY")}
+    os.environ["HEARTH_GITHUB_REPO"] = repository
+    os.environ["GITHUB_REPOSITORY"] = repository
+    try:
+        read(["bash", str(ROOT / "scripts/ci-check-sha.sh"), exact_head], ROOT)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     if args.execute:
         read(["gh", "pr", "merge", str(args.pr), "--repo", repository, "--squash",
               "--match-head-commit", exact_head])
@@ -197,6 +219,10 @@ def merge(args, changed, exact_head, branch=None):
 
 def verify(args):
     changed, _ = guard_diff(args)
+    merged_paths = set(read(["git", "diff", "--no-renames", "--name-only", f"{args.merge_sha}^", args.merge_sha, "--"],
+                            args.checkout).decode().splitlines())
+    if not set(changed) <= merged_paths:
+        raise Hold("the merge commit does not contain this item's guarded changes")
     tip = "origin/main"
     for ancestor, descendant in ((args.merge_sha, args.verified_sha), (args.verified_sha, tip)):
         read(["git", "merge-base", "--is-ancestor", ancestor, descendant], args.checkout)
@@ -221,6 +247,12 @@ def dispatch(args):
         raise Hold("use a lowercase HEA ticket as the fix slug")
     if route(args.paths, args.safety) != "agent":
         raise Hold("the pilot accepts only non-safety work")
+    record = Path(args.checkout) / ".factory" / "fixes" / f"{args.item}.json"
+    if record.exists():
+        data = json.loads(record.read_text())
+        declared = data.get("paths") or data.get("files")
+        if declared and not set(declared) <= set(args.paths):
+            raise Hold("declared --paths do not cover the Forge item's recorded paths")
     with ExitStack() as stack:
         acquire_build(args.paths, stack)
         count = preflight(args.paths, args.item)

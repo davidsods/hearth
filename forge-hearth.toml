@@ -22,12 +22,12 @@ shared_core = [
     "hearth-nb/src/hearth_nb/scheduled_tasks/guard.py",
 ]
 safety_paths = [
-    "**/send/**", "**/*send*.py", "**/*messag*.py", "**/*approval*.py",
+    "**/send/**", "**/*send*.py", "**/*messag*.py", "**/*approval*.py", "**/*confirm*.py", "**/telegram*.py",
     "**/*write*.py", "**/*undo*.py", "**/*privacy*.py", "**/*egress*.py",
     "**/*sanitiz*.py", "**/*redact*.py", "**/*prompt*leak*.py",
 ]
 telegram_live_paths = [
-    "**/channels/telegram.py", "**/channels/telegram_approvals.py",
+    "**/telegram*.py", "**/*approval*.py", "**/*confirm*.py", "**/channels/telegram.py", "**/channels/telegram_approvals.py",
     "**/channels/telegram_batching.py", "**/channels/telegram_attachments.py",
     "**/channels/telegram_group*.py", "**/attachments/telegram*.py",
     "**/photos/telegram_photo.py", "**/voice/telegram_voice.py",
