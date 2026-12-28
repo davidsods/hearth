@@ -33,6 +33,11 @@ def _with_rare_number(query: str, blocks: list[str]) -> list[int]:
     return found
 
 
+def request_topic(request: str) -> str:
+    """The request without web addresses and words about using the browser."""
+    return _COMMAND.sub(" ", _URL.sub(" ", request))
+
+
 def _blocks(text: str) -> list[str]:
     """Whole lines grouped to about ``_BLOCK_CHARS``. Only a longer line is ever split, between words."""
     lines: list[str] = []
@@ -58,7 +63,7 @@ def relevant_page_text(text: str, request: str, *, max_chars: int) -> str:
     if len(text) <= max_chars:
         return text
     blocks = _blocks(text)
-    query = _COMMAND.sub(" ", _URL.sub(" ", request))
+    query = request_topic(request)
     ranked = bm25_top_segment_indices(query, blocks, top_k=len(blocks))
     # The opening names the page and holds a table's column headings.
     order = dict.fromkeys([0, *_with_rare_number(query, blocks), *ranked, *range(len(blocks))])

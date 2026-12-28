@@ -777,6 +777,11 @@ class BrowserHostScope:
         self._nav_url = normalized
         return True
 
+    def reopen_in_browser(self, url: str) -> None:
+        """HEA-654: let Chromium request the address this open already allowed the reader to request."""
+        self._nav_url = navigation_url(url)
+        self._document_url = ""
+
     def allow_redirect_hop(self, from_url: str, to_url: str, *, tool: str = "browser_open") -> bool:
         source = navigation_url(from_url)
         target = navigation_url(to_url)
