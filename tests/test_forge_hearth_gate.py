@@ -78,6 +78,7 @@ def test_browser_routing_files_classify_as_safety():
         "hearth-nb/src/hearth_nb/browser/form_post.py",
         "hearth-nb/src/hearth_nb/browser/runtime.py",
         "hearth-nb/src/hearth_nb/browser/profile.py",
+        "hearth-nb/src/hearth_nb/browser/sign_in.py",
     ):
         assert gate.route([name], "normal") == "architecture", name
 
@@ -209,3 +210,82 @@ def test_verify_lookup_requires_source_repo_and_pr_head(monkeypatch, tmp_path):
             assert "own merged PR" in str(error)
         else:
             raise AssertionError("verification accepted a fork PR or a different PR head")
+
+
+def test_review_merge_requires_clean_and_green_ci(tmp_path, monkeypatch):
+    gate = _gate()
+    monkeypatch.setattr(gate, "policy_directory", lambda: tmp_path)
+    head = "a" * 40
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["HearthApp/Hearth/MacDebug.swift"], 1))
+    calls = []
+    ci_ok = {"ok": True}
+
+    def fake_read(command, cwd=None):
+        calls.append(command)
+        if command[:2] == ["git", "rev-parse"]:
+            return head.encode()
+        if command[:2] == ["bash", str(gate.ROOT / "scripts/ci-check-sha.sh")]:
+            assert command[2] == head
+            if not ci_ok["ok"]:
+                raise gate.Hold("CI is not green")
+        return b""
+
+    def fake_github(*args):
+        if args[:2] == ("pr", "view"):
+            return {
+                "state": "OPEN",
+                "isDraft": False,
+                "isCrossRepository": False,
+                "baseRefName": "main",
+                "headRefOid": head,
+                "headRefName": "fix/hea-605",
+                "files": [{"path": "HearthApp/Hearth/MacDebug.swift"}],
+            }
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gate, "read", fake_read)
+    monkeypatch.setattr(gate, "github", fake_github)
+
+    def args(result):
+        return type("Args", (), {
+            "round": 1,
+            "item": "hea-605",
+            "review_head": head,
+            "result": result,
+            "head": "HEAD",
+            "checkout": tmp_path,
+            "safety": "normal",
+            "pr": 836,
+            "execute": True,
+            "paths": ["HearthApp/Hearth/MacDebug.swift"],
+            "base": "origin/main",
+        })()
+
+    try:
+        gate.review(args("FINDINGS"))
+    except gate.Hold:
+        pass
+    else:
+        raise AssertionError("a FINDINGS review merged")
+    assert not any(command[:3] == ["gh", "pr", "merge"] for command in calls)
+
+    ledger = tmp_path / "review-rounds-hea-605.json"
+    if ledger.exists():
+        ledger.unlink()
+    ci_ok["ok"] = False
+    calls.clear()
+    try:
+        gate.review(args("CLEAN"))
+    except gate.Hold as error:
+        assert "CI is not green" in str(error)
+    else:
+        raise AssertionError("failed CI did not block the merge")
+    assert any(command[:2] == ["bash", str(gate.ROOT / "scripts/ci-check-sha.sh")] and command[2] == head for command in calls)
+    assert not any(command[:3] == ["gh", "pr", "merge"] for command in calls)
+
+    if ledger.exists():
+        ledger.unlink()
+    ci_ok["ok"] = True
+    calls.clear()
+    gate.review(args("CLEAN"))
+    assert any(command[:3] == ["gh", "pr", "merge"] and "--match-head-commit" in command and head in command for command in calls)

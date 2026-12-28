@@ -152,6 +152,7 @@ def route(paths, safety):
 
 
 def review(args):
+    args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     changed, count = guard_diff(args)
     if args.round < 1 or args.round > POLICY["maximum_review_rounds"]:
         raise Hold("invalid or exhausted review round; Architecture must split the item")
