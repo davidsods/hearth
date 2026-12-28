@@ -1101,14 +1101,17 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if not isinstance(state, dict):
             return ""
         text = f" {target} is {'checked' if state['checked'] else 'unchecked'}."
-        if len(state["choices"]) < 2:
+        # HEA-656: a lone choice is listed when its label says more than the ID already given.
+        if not state["choices"] or not state["more"] and [name for name, _ in state["choices"]] == [target.removeprefix("#")]:
             return text
         lines = [f"{'Selected' if checked else 'Not selected'}: {name}" for name, checked in state["choices"]]
         if state["more"]:
             lines.append("There are other choices on the page that are not listed here.")
         # Labels are page text, so they stay inside the untrusted-page markers.
         shown = wrap_browser_page_for_tool(self._page.url, "\n".join(lines))
-        return text if shown.startswith("TOOL_ERROR") else f"{text}\n\n{shown}\n\n{_CHOICE_NOTE}"
+        if shown.startswith("TOOL_ERROR"):
+            return text
+        return f"{text}\n\n{shown}" + (f"\n\n{_CHOICE_NOTE}" if len(state["choices"]) > 1 or state["more"] else "")
 
     async def live_control_states(self) -> dict[str, str]:
         """HEA-416: live checked/selected state by control ID; markup does not reflect edits."""
