@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-28T14:28:11.262711+00:00",
   "base": "41731a8bf7d9f7f30cc6c054aff04bd64ac2d58c",
   "branch": "fix/hea-605",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bd12-bacb-7b32-8ba1-9fe325a4645d",
+    "head": null,
+    "start": "408bb67c678b2dd1489b2677b0a4773ea136a190"
+  },
   "done_when": "Display a stamped source revision and a clear fallback next to existing app version and build in Debug. Restrict edits to MacDebug.swift, Info.plist and project.pbxproj. Leave installation, launch behavior and services alone.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
