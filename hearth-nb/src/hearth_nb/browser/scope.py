@@ -16,10 +16,11 @@ import idna
 
 from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import (
-    LINK_CLICK_UNSURE, LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
-    LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
+    LINK_CLICK_MANY, LINK_CLICK_UNSURE, LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED,
+    LINK_NOT_SHOWN, LINK_OTHER_SITE, LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
 )
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, WALL_REQUEST, handoff_url, manual_handoff
+from hearth_nb.browser.named_click import ClickOption, click_note, matching_options, named_clicks
 from hearth_nb.browser.page_scripts import asks_for_change
 from hearth_nb.browser.private_hosts import host_name_is_public
 from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
@@ -380,6 +381,11 @@ class BrowserHostScope:
         self.site_links = site_links_requested(user_turn_text)
         self.stay_on_page = not self._follow_intent and stay_on_page_requested(user_turn_text)
         self._site_navigation = False
+        # HEA-658: names still to click, in the user's order. "Click the … link" keeps its own rules.
+        self.named_clicks = () if self._follow_intent else named_clicks(user_turn_text)
+        self.click_by_name = bool(self.named_clicks)
+        self._click_options: tuple[ClickOption, ...] | None = None
+        self._opening_named_link = False
         # Detect fills for redaction before enforcing the stricter local action policy.
         self._fill_values = tuple(value.casefold() for value in _FILL_VALUE.findall(user_turn_text))
         self._fill_requested = bool(_FILL_REQUEST.search(_INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
@@ -461,6 +467,48 @@ class BrowserHostScope:
         self._shown.clear()
         self._shown_order = ()
         self._pending_listings.clear()
+        self._click_options = None
+
+    def note_click_options(self, page_url: str, links: Iterable[tuple[str, str]], controls: Iterable[ClickOption]) -> str:
+        """HEA-658: record what the page offers, and return the note about the name the user gave."""
+        if page_url != self._page_url or not self._on_named_page():
+            return ""
+        by_address = {(navigation_url(href), label): ClickOption("link", href, label)
+                      for href, label in links if href in self._page_links}
+        self._click_options = (*by_address.values(), *controls)
+        return click_note(self.named_clicks[0].name, self.click_matches() or ())
+
+    def _on_named_page(self) -> bool:
+        return bool(self.named_clicks) and not self.signed_in_profile and same_site(self.named_clicks[0].page, self._page_url)
+
+    def click_matches(self) -> tuple[ClickOption, ...] | None:
+        """What the next name matches on this page, one per address, or None when there is nothing to match."""
+        if self._click_options is None or not self._on_named_page():
+            return None
+        found = matching_options(self.named_clicks[0], self._click_options)
+        return tuple({(option.kind, navigation_url(option.target) if option.kind == "link" else index): option
+                      for index, option in enumerate(found)}.values())
+
+    def is_named_link(self, url: str) -> bool:
+        found = self.click_matches()
+        return (
+            found is not None and len(found) == 1 and found[0].kind == "link" and url in self._shown
+            and navigation_url(url) == navigation_url(found[0].target) and same_site(self._page_url, url)
+        )
+
+    def named_box_refusal(self, url: str, target: str) -> str:
+        """Allow a click on the one box the user named. Returns why not when their name means something else."""
+        found = self.click_matches()
+        if not found or navigation_url(url) != navigation_url(self._page_url) or (
+            self.local_edit_key(url, "click", target, None) or found[0].kind == "button" and len(found) == 1
+        ):
+            return ""
+        if len(found) > 1:
+            return LINK_CLICK_MANY
+        if found[0].kind == "box" and target == f"#{found[0].target}":
+            self._local_actions.add((navigation_url(url), "click", target, None))
+            return ""
+        return "That isn't the one the user named."
 
     def local_edit_key(self, url: str, kind: str, target: str, value: str | None) -> _EditKey | None:
         page = navigation_url(url)
@@ -523,6 +571,8 @@ class BrowserHostScope:
 
     def note_local_action(self, key: _EditKey) -> None:
         self.edits[key] = True
+        if (found := self.click_matches()) and len(found) == 1 and found[0].kind == "box" and key[2] == f"#{found[0].target}":
+            self.named_clicks = self.named_clicks[1:]
         self.completed_actions.append("Filled a field locally" if key[1] == "fill" else "Changed a selection locally")
 
     def permits_form_edit(self, url: str, *, exclusion: str = "", advancing: bool = False) -> bool:
@@ -703,8 +753,13 @@ class BrowserHostScope:
             self.site_links and not self._follow_intent and not self.signed_in_profile and bool(host)
             and url in self._shown and navigation_url(url) not in self._user_urls
             and site_host(host) in {site_host(named) for named in self._user_hosts}
-            and same_site(self._page_url, url)
+            and same_site(self._page_url, url) and not self._is_unclear_click(url)
         )
+
+    def _is_unclear_click(self, url: str) -> bool:
+        found = self.click_matches() or ()
+        return len(found) > 1 and any(
+            option.kind == "link" and navigation_url(option.target) == navigation_url(url) for option in found)
 
     def followed_link_positions(self, url: str) -> tuple[int, ...]:
         if not self.is_followed_link(url) or navigation_url(url) == navigation_url(self._page_url):
@@ -729,7 +784,7 @@ class BrowserHostScope:
         if self.actions_enabled:
             if normalized in self._user_urls or url == self.last_page:
                 return True, host
-            if self.is_site_link(url):
+            if self.is_site_link(url) or self.is_named_link(url):
                 return True, host
             if not self.is_followed_link(url):
                 return False, "TOOL_ERROR: use a URL the user gave or a link shown for the current page"
@@ -773,6 +828,8 @@ class BrowserHostScope:
             return LINK_INSECURE
         if not same_site(self._page_url, url):
             return LINK_OTHER_SITE
+        if self._is_unclear_click(url):
+            return LINK_CLICK_MANY
         return LINK_CLICK_UNSURE if "click" in page_actions_requested(self.request) else LINK_NOT_REQUESTED
 
     def note_open(self, url: str, *, tool: str = "browser_open") -> str | None:
@@ -785,7 +842,8 @@ class BrowserHostScope:
         self._link_navigation = detail not in self._user_hosts and detail not in self._redirect_hosts
         if self._link_navigation and (source := host_from_https_url(self._page_url)) and source != detail:
             log_tool_redirect(tool, source, detail)
-        self._site_navigation = self.is_site_link(url)
+        self._opening_named_link = self.is_named_link(url)
+        self._site_navigation = self._opening_named_link or self.is_site_link(url)
         self.note_page("", ())
         self._nav_url = navigation_url(url)
         return None
@@ -853,6 +911,9 @@ class BrowserHostScope:
     def finish_open(self, *, success: bool, preserve_page: bool = False) -> None:
         self._nav_url = ""
         self._link_navigation = False
+        if success and self._opening_named_link:
+            self.named_clicks = self.named_clicks[1:]  # One name, one click.
+        self._opening_named_link = False
         if not success:
             self._document_url = ""
             self._nav_host = None

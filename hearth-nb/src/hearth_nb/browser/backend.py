@@ -40,6 +40,7 @@ from hearth_nb.browser.evidence import (
 from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
 from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
+from hearth_nb.browser.named_click import ClickOption
 from hearth_nb.browser.page_scripts import SCRIPT_WAIT_SECONDS, is_placeholder
 from hearth_nb.browser.plain_open import (
     READER_MAX_HTML_CHARS,
@@ -71,6 +72,8 @@ _NAV_TIMEOUT_MS = 25_000
 _NAV_RETRY_TIMEOUT_MS = 15_000
 _MAX_PAGE_BYTES = 2_000_000
 _MAX_PAGE_LINKS = 40
+# HEA-658: look through the whole page for a name the user gave. The model still sees at most 40 links.
+_MAX_NAMED_OPTIONS = 5000
 _MAX_TITLE_CHARS = 300
 
 _TEST_BACKEND: BrowserBackend | None = None
@@ -444,6 +447,24 @@ _LIVE_CONTROL_STATES = r"""() => {
             const opt = el.selectedOptions && el.selectedOptions[0];
             out[el.id] = opt ? 'selected: ' + (opt.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) : '';
         }
+    }
+    return out;
+}"""
+
+
+# HEA-658: visible names of boxes and buttons, so a name the user gave can be matched to one of them.
+_NAMED_CONTROLS = r"""limit => {
+    const out = [];
+    for (const el of document.querySelectorAll('input,button')) {
+        const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
+        const button = el.localName === 'button' || ['button', 'submit', 'image', 'reset'].includes(el.type);
+        if (!box && !button || el.matches(':disabled')) continue;
+        const label = box ? el.labels?.[0] : null;
+        if (![el, label].some(node => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible')) continue;
+        const text = (box ? label?.textContent : el.localName === 'button' ? el.textContent : el.value) || '';
+        out.push([box ? 'box' : 'button', /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) ? el.id : '',
+            (text.trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200)]);
+        if (out.length === limit) break;
     }
     return out;
 }"""
@@ -1123,6 +1144,15 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return {}
         return {str(k): str(v) for k, v in states.items()} if isinstance(states, dict) else {}
 
+    async def named_controls(self) -> list[ClickOption] | None:
+        """HEA-658: boxes and buttons by visible name, or None when the page can't be read."""
+        if not self._page or self._reader_page or self._primary_page_closed():
+            return None
+        try:
+            return [ClickOption(kind, control, label) for kind, control, label in await self._page.evaluate(_NAMED_CONTROLS, _MAX_NAMED_OPTIONS)]
+        except Exception:  # Browser errors can include private page data.
+            return None
+
     async def capture_visible_controls(self) -> list[str]:
         controls = await self._visible_dom("controls")
         return [str(item) for item in controls] if isinstance(controls, list) else []
@@ -1163,7 +1193,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                         }
                         collect(document);
                         return links;
-                    })(%d)""" % _MAX_PAGE_LINKS,
+                    })(%d)""" % (_MAX_NAMED_OPTIONS if self._scope and self._scope.click_by_name else _MAX_PAGE_LINKS),
                 })
                 if "exceptionDetails" not in snapshot:
                     return tuple((href, label) for href, label in snapshot["result"]["value"])

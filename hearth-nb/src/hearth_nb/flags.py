@@ -119,6 +119,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-227",
         default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
     ),
+    FlagSpec("HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-658"),
     FlagSpec("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-426"),
     FlagSpec(
         "HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED",
@@ -562,6 +563,10 @@ def nb_browser_signed_in_profile_enabled() -> bool:
 
 def nb_browser_form_controls_enabled() -> bool:
     return nb_browser_actions_enabled() and flag_env_value("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED")
+
+
+def nb_browser_click_by_name_enabled() -> bool:
+    return nb_browser_actions_enabled() and flag_env_value("HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED")
 
 
 def nb_browser_site_links_enabled() -> bool:
