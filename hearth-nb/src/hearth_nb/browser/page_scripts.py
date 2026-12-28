@@ -38,9 +38,11 @@ def is_placeholder(text: str) -> bool:
     return _PLACEHOLDER.fullmatch(text or "") is not None
 
 
-def missing_content_note(html: str, text: str, *, scripts_ran: bool) -> str:
+def missing_content_note(html: str, text: str, *, scripts_ran: bool, title: str | None = None) -> str:
     if "<script" not in (html or "").lower():
         return ""
     if scripts_ran:
-        return NOT_LOADED_NOTE if is_placeholder(text) else ""
+        # HEA-642: an empty page falls back to its markup, which may hold only the title.
+        only_title = bool(title) and " ".join((text or "").split()) == " ".join(title.split())
+        return NOT_LOADED_NOTE if only_title or is_placeholder(text) else ""
     return NO_SCRIPTS_NOTE if len(" ".join((text or "").split())) < _THIN_TEXT_CHARS else ""

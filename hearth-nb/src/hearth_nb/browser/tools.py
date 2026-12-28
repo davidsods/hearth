@@ -280,7 +280,9 @@ async def _execute_page_tool(
             state = replace(state, links=tuple((href, pattern.sub("••••", label)) for href, label in state.links))
         note = ""
         if scope.actions_enabled and isinstance(session, PlaywrightBrowserBackend):
-            note = missing_content_note(state.html, state.text, scripts_ran=session.scripts_ran)
+            note = missing_content_note(
+                state.html, state.text, scripts_ran=session.scripts_ran, title=state.title,
+            )
         if tool == "browser_find_links":
             if state.links is None:
                 return ToolResult("Links unavailable on this page")
