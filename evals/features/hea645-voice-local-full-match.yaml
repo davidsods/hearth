@@ -33,15 +33,15 @@ cases:
             transcript: Don't search the web. Remind me to check the compass only on this Mac at 9.
     evaluators:
       - HearthBehaviorCheck: *refused
-  - name: a-time-that-would-be-set-wrongly-is-refused
-    inputs: {prompt: afternoon voice fixture}
+  - name: two-times-are-refused
+    inputs: {prompt: two times voice fixture}
     metadata:
       <<: *hermetic
       telegram_eval_messages:
-        afternoon voice fixture:
+        two times voice fixture:
           voice:
             path: evals/fixtures/voice/two_plus_two.ogg
-            transcript: Don't search the web. Remind me at 3 pm to check the compass.
+            transcript: Don't search the web. Remind me at 3 pm to check the compass tomorrow.
     evaluators:
       - HearthBehaviorCheck: *refused
   - name: plain-reminder-is-set-after-confirmation-and-delivered

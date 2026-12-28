@@ -1,0 +1,52 @@
+# HEA-661: the time that was said is the time that is set, and the reply states it.
+# These requests are answered without the model, so a reply from it is a failure.
+name: hea661-reminder-times
+cases:
+  - name: afternoon-time-on-a-date
+    inputs: {prompt: "Remind me on January 12, 2035 at 3:15 pm to check the compass"}
+    metadata: &hermetic
+      source: HEA-661
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected model fallback.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["check the compass", "Jan 12, 2035 at 3:15 PM"]
+          forbid_substrings: [Unexpected model fallback.]
+  - name: day-after-the-task-keeps-the-task-whole
+    inputs: {prompt: "Remind me to check the box on the shelf on January 12, 2035 at 9"}
+    metadata: *hermetic
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["check the box on the shelf", "Jan 12, 2035 at 9:00 AM"]
+          forbid_substrings: [Unexpected model fallback.]
+  - name: impossible-time-gets-a-question
+    inputs: {prompt: "Remind me at 25 to check the compass"}
+    metadata: *hermetic
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["What date and time should I set"]
+          forbid_substrings: ["Reminder set", Unexpected model fallback.]
+  - name: words-beat-a-made-up-date-from-the-model
+    # Saved in the default zone, Los Angeles. The date is one that qwen4 passed for "noon tomorrow": the model has no clock.
+    inputs: {prompt: "Add a reminder for noon on January 12, 2035: call the plumber"}
+    metadata:
+      source: HEA-661
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [add_reminder]
+      nb_mock_tool_arguments:
+        add_reminder: {title: "call the plumber", due_iso: "2025-10-27T12:00:00"}
+      mock_reply: "Reminder set for January 12, 2035 at noon."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - NbReminderStatusCheck:
+          text: "call the plumber"
+          expected_status: pending
+          expected_due_at_utc: "2035-01-12T20:00:00Z"

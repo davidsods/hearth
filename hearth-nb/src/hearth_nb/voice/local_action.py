@@ -57,13 +57,6 @@ _DEVICE_ONLY = re.compile(
 _CONDITION = re.compile(
     r"\b(?:only|just|but|except|unless|if|without|never|not|cannot|no|instead|rather)\b|n't\b", re.IGNORECASE,
 )
-# The one form of time that the reminder parser sets exactly as spoken: a whole hour, 0 to 23.
-_WHEN = r"at\s+(?:[01]?\d|2[0-3])"
-_CREATE_ONLY = re.compile(
-    rf"\s*(?:please\s+)?remind\s+me\s+(?:{_WHEN}\s+(?:to|about)\s+(?:the\s+)?(?P<after>.+?)"
-    rf"|to\s+(?P<before>.+?)\s+{_WHEN})\s*[.!?]*\s*",
-    re.IGNORECASE,
-)
 _ANY_TIME = re.compile(
     r"\d|\b(?:today|tonight|tomorrow|noon|midnight|morning|afternoon|evening|o'clock|minutes?|hours?|days?|weeks?|months?"
     r"|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b",
@@ -72,13 +65,11 @@ _ANY_TIME = re.compile(
 
 
 def _supported_create(text: str) -> bool:
-    """True when the whole command is one task and one time, and nothing in it would be dropped."""
-    task = parse_create_reminder(text)
-    if task is None:
-        # No time was given. The handler only asks for one, so nothing is saved.
-        return _ANY_TIME.search(text) is None and parse_create_reminder_missing_time(text) is not None
-    match = _CREATE_ONLY.fullmatch(text)
-    return match is not None and (match["after"] or match["before"]).strip(" .") == task and not _ANY_TIME.search(task)
+    """True when the whole command is one task and at most one time."""
+    if parse_create_reminder(text) is not None:
+        return True  # the parser accepts a request only if the task and the time are all of it
+    # No time was given. The handler only asks for one, so nothing is saved.
+    return _ANY_TIME.search(text) is None and parse_create_reminder_missing_time(text) is not None
 
 
 def _local_handler(text: str) -> Handler | None:

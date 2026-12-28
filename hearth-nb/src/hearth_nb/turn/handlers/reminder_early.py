@@ -10,23 +10,13 @@ from hearth_nb.reminders.preferences import (
     reminder_preference_resolution_enabled,
     resolve_reminder_title,
 )
+from hearth_nb.reminders.when import split_request
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
 _BLOCKED = re.compile(
     r"\b(?:and\s+then|and\s+also|then\s+also|also\s+then|calendar|inbox|e-?mail|mail|spreadsheet|"
     r"shortcut|document|file|notes?|search\s+the\s+web|send\s+(?:a\s+)?message)\b",
-    re.IGNORECASE,
-)
-_CREATE_TO = re.compile(
-    r"^\s*(?:please\s+)?remind\s+me\s+to\s+(?P<task>.+?)\s+"
-    r"(?:at|on|by|tomorrow|in)\s+.+?\s*[.!?]*\s*$",
-    re.IGNORECASE,
-)
-_CREATE_AT = re.compile(
-    r"^\s*(?:please\s+)?remind\s+me\s+"
-    r"(?:tomorrow\s+)?(?:at|on|by|in)\s+.+?\s+(?:to|about)\s+"
-    r"(?P<reference>(?:the\s+)?(?P<task>.+?))\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
 _LIST_ONLY = re.compile(
@@ -61,14 +51,11 @@ def _parse_create_reminder_titles(text: str) -> tuple[str, str] | None:
         for cue in ("cancel", "complete", "list reminders", "what reminders", "change", "update")
     ):
         return None
-    for pattern in (_CREATE_TO, _CREATE_AT):
-        match = pattern.match(text or "")
-        if match is not None:
-            task = (match.group("task") or "").strip(" .")
-            if task and len(task) <= 200:
-                reference = match.groupdict().get("reference", task).strip(" .")
-                return task, reference
-    return None
+    request = split_request(text)
+    if request is None or len(request[0]) > 200:
+        return None
+    reference = request[0]
+    return re.sub(r"(?i)^the\s+", "", reference), reference
 
 
 _CREATE_NO_TIME = re.compile(
