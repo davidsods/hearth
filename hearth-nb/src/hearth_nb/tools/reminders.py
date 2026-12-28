@@ -8,6 +8,7 @@ from typing import Any, Callable, Coroutine
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb.reminders import pending
 from hearth_nb.reminders.preferences import reminder_preference_resolution_enabled
 from hearth_nb.reminders.runtime import (
     Reminder,
@@ -85,6 +86,8 @@ async def _add(title: str, due_iso: str | None = None, recurrence: str | None = 
         user_text=txt, due_iso=due_iso, tz_name=default_user_timezone(), repeats=bool(recurrence and recurrence.strip())
     )
     if isinstance(due, str):
+        if not (recurrence and recurrence.strip()):
+            pending.remember_from_tool(cid, title=title, request=txt, question=due)
         return due
     if recurrence and recurrence.strip():
         from zoneinfo import ZoneInfo

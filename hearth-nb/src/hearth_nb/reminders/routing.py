@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from hearth_nb.reminders.when import as_remind_me
+
 REMINDER_TOOL_NAMES = frozenset(
     {
         "add_reminder",
@@ -27,6 +29,25 @@ _SET_REMINDER_CREATE = re.compile(
 _REMIND_ME_RECALL = re.compile(
     r"^\s*remind\s+me\s+(?:what|when|where|who|how|if)\b",
     re.IGNORECASE,
+)
+# HEA-664: clearly about being reminded, in a form that the parser doesn't read. The tool is offered,
+# so the model never says that reminders don't exist.
+_LOOSE_CREATE = re.compile(
+    r"(?<!\bto\s)\bremind\s+me\b(?!\s+(?:what|when|where|who|how|if|why|which|of|about)\b)"
+    r"|\b(?:need|want)\s+reminding\b"
+    r"|^\s*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:set|add|create|make)\s+(?:[\w-]+\s+){0,2}reminders?\b",
+    re.IGNORECASE,
+)
+# A question about reminders in general. The tool is offered so that the answer is true.
+_ABOUT_REMINDERS = re.compile(
+    r"^\s*(?:how\s+(?:do|can|would)\s+i\s+(?:set|add|create|make|get|use)\s+(?:up\s+)?(?:a\s+|my\s+)?reminders?\b"
+    r"|how\s+do\s+(?:your\s+)?reminders\s+work|(?:do|can|could)\s+you\s+(?:have|do|support|offer|handle|give\s+me)\s+reminders\b"
+    r"|(?:can|could)\s+you\s+(?:set|add|create|make)\s+(?:up\s+)?(?:a\s+)?reminders?\s*(?:for\s+me)?\s*[?.!]*\s*$)",
+    re.IGNORECASE,
+)
+_NAMES_EXISTING = re.compile(
+    r"\b(?:cancel|complete|delete|remove|change|update|edit|move|reschedule|snooze|mark|list|show)\b.*\breminders?\b",
+    re.IGNORECASE | re.DOTALL,
 )
 _LIST_REMINDERS = re.compile(
     r"""
@@ -54,6 +75,15 @@ _LIFECYCLE_UPDATE = re.compile(
 )
 
 
+def user_message_asks_about_reminders(text: str) -> bool:
+    return _ABOUT_REMINDERS.match(text or "") is not None
+
+
+def _loosely_asks_for_reminder(text: str) -> bool:
+    text = text or ""
+    return (_LOOSE_CREATE.search(text) or _ABOUT_REMINDERS.match(text)) is not None and _NAMES_EXISTING.search(text) is None
+
+
 def user_message_explicit_reminder_create(text: str) -> bool:
     """Add/create phrasing (remind me… / add|set|create a reminder…)."""
     t = text or ""
@@ -63,7 +93,7 @@ def user_message_explicit_reminder_create(text: str) -> bool:
         return True
     if _ADD_REMINDER_CREATE.match(t):
         return True
-    return _SET_REMINDER_CREATE.match(t) is not None
+    return _SET_REMINDER_CREATE.match(t) is not None or as_remind_me(t) is not None
 
 
 def user_message_list_reminders_command(text: str) -> bool:
@@ -77,7 +107,7 @@ def user_message_requests_reminder_action(text: str) -> bool:
         return True
     if _ADD_REMINDER_CREATE.match(text or "") or _SET_REMINDER_CREATE.match(text or ""):
         return True
-    if user_message_list_reminders_command(text):
+    if as_remind_me(text) is not None or user_message_list_reminders_command(text) or _loosely_asks_for_reminder(text):
         return True
     return (
         "reminder" in low
@@ -144,6 +174,8 @@ def reminder_tool_allowlist(user_text: str) -> frozenset[str]:
     ):
         return frozenset({"list_reminders"})
     if user_message_explicit_reminder_create(user_text):
+        return frozenset({"add_reminder", "list_reminders"})
+    if _loosely_asks_for_reminder(user_text):
         return frozenset({"add_reminder", "list_reminders"})
     if "complete" in low or ("mark" in low and "reminder" in low):
         return frozenset({"complete_reminder", "list_reminders"})
