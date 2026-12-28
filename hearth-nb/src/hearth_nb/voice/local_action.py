@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from hearth_nb.explicit_web_search import web_lookup_restricted
@@ -42,26 +43,57 @@ _LIST_REMINDERS_ONLY = re.compile(
     r"(?:please\s+)?(?:list|show)(?:\s+me)?\s+(?:my\s+)?reminders)\s*[.!?]*\s*$",
     re.IGNORECASE,
 )
-# Create and cancel parsers keep trailing words as part of the reminder text.
-_TRAILING_QUALIFIER = re.compile(
-    r"(?:^|\s)(?:(?:only\s+)?(?:on|onto)\s+(?:this|my)\s+(?:mac|macbook|device|computer|machine|laptop)"
-    r"|locally|offline|local\s+only|stay\s+local|keep\s+(?:it|this|everything)\s+local)\s*[.!?]*\s*$",
+# Telegram delivers the reply and the reminder, so "only on this Mac" can't be honored
+# wherever it is said. The reminder parsers would keep it as part of the task.
+_DEVICE_ONLY = re.compile(
+    r"\b(?:locally|offline|local\s+only"
+    r"|(?:stay|keep|kept|store|stored|save|saved)\s+(?:\w+\s+){0,2}?local"
+    r"|this\s+(?:mac|imac|laptop|computer|device|machine|desktop)\w*"
+    r"|(?:on|onto|to|in|inside|within)\s+(?:my|the|your|that)\s+(?:own\s+|local\s+|home\s+|work\s+)?"
+    r"(?:mac|imac|laptop|computer|device|machine|desktop)\w*)\b",
+    re.IGNORECASE,
+)
+# A condition or exception inside the task would be saved as text instead of being followed.
+_CONDITION = re.compile(
+    r"\b(?:only|just|but|except|unless|if|without|never|not|cannot|no|instead|rather)\b|n't\b", re.IGNORECASE,
+)
+# The one form of time that the reminder parser sets exactly as spoken: a whole hour, 0 to 23.
+_WHEN = r"at\s+(?:[01]?\d|2[0-3])"
+_CREATE_ONLY = re.compile(
+    rf"\s*(?:please\s+)?remind\s+me\s+(?:{_WHEN}\s+(?:to|about)\s+(?:the\s+)?(?P<after>.+?)"
+    rf"|to\s+(?P<before>.+?)\s+{_WHEN})\s*[.!?]*\s*",
+    re.IGNORECASE,
+)
+_ANY_TIME = re.compile(
+    r"\d|\b(?:today|tonight|tomorrow|noon|midnight|morning|afternoon|evening|o'clock|minutes?|hours?|days?|weeks?|months?"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b",
     re.IGNORECASE,
 )
 
 
+def _supported_create(text: str) -> bool:
+    """True when the whole command is one task and one time, and nothing in it would be dropped."""
+    task = parse_create_reminder(text)
+    if task is None:
+        # No time was given. The handler only asks for one, so nothing is saved.
+        return _ANY_TIME.search(text) is None and parse_create_reminder_missing_time(text) is not None
+    match = _CREATE_ONLY.fullmatch(text)
+    return match is not None and (match["after"] or match["before"]).strip(" .") == task and not _ANY_TIME.search(task)
+
+
 def _local_handler(text: str) -> Handler | None:
+    if _DEVICE_ONLY.search(text):
+        return None
     if parse_simple_list_add(text) is not None:
         return ListAddHandler()
     if parse_simple_list_read(text) is not None:
         return ListReadHandler()
     if parse_list_reminder_request(text):
         return ReminderEarlyHandler() if _LIST_REMINDERS_ONLY.fullmatch(text) else None
-    if (
-        parse_cancel_reminder_request(text)
-        or parse_create_reminder(text) or parse_create_reminder_missing_time(text)
-    ):
-        return None if _TRAILING_QUALIFIER.search(text) else ReminderEarlyHandler()
+    if _CONDITION.search(text):
+        return None
+    if parse_cancel_reminder_request(text) or _supported_create(text):
+        return ReminderEarlyHandler()
     return None
 
 
@@ -88,11 +120,13 @@ async def run_local_voice_action(
     user_id: str,
     source_message_id: str | None,
     state: TurnIntegrityState,
+    deliver: Callable[[str, str], Awaitable[None]],
 ) -> str:
     from hearth_nb.app import build_config
     from hearth_nb.finalize_reply import finalize_turn_reply
     from hearth_nb.reminders.runtime import (
         ReminderTurnContext,
+        ensure_reminder_timers,
         get_reminder_turn_context,
         set_reminder_turn_context,
     )
@@ -121,6 +155,9 @@ async def run_local_voice_action(
     )
     if not handler.match(ctx):
         return unavailable
+    if parse_create_reminder(text) is not None:
+        # Never confirm a reminder that nothing would deliver.
+        await ensure_reminder_timers(settings, deliver)
     prior = get_reminder_turn_context()
     set_reminder_turn_context(ReminderTurnContext(chat_id, text, source_message_id=source_message_id))
     try:

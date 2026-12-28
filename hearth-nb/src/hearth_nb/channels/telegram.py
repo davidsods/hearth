@@ -2166,7 +2166,7 @@ async def _deliver_turn_body(
                 from hearth_nb.voice.local_action import run_local_voice_action
             reply = await run_local_voice_action(
                 message.content, settings=settings, gate=gate, chat_id=chat_id, user_id=approval_user_id,
-                source_message_id=source_message_id, state=integrity_state,
+                source_message_id=source_message_id, state=integrity_state, deliver=_proactive_deliver,
             ) if local_voice else await chat(
                 message.content,
                 settings=settings,

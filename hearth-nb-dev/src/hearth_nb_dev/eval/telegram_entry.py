@@ -74,7 +74,7 @@ async def _capturing_channel(
     channel = build_telegram_channel(tg_settings, _EVAL_TG_TOKEN)
 
     if outbound_message_id is None:
-        async def _send(message: object) -> None:
+        async def _send(message: object, *, proactive: bool = False) -> None:
             sent.append(str(getattr(message, "content", "")))
 
         channel.send = _send  # type: ignore[method-assign]
@@ -315,7 +315,15 @@ async def run_eval_telegram_turn(
                         # registration fails the /why cases instead of passing.
                         return await _dispatch_registered_command(channel, prompt, sent)
                     if voice_fixture := fixture.get("voice"):
-                        return await _run_voice_fixture(channel, tg_settings, update, voice_fixture, sent, prior_messages)
+                        try:
+                            return await _run_voice_fixture(
+                                channel, tg_settings, update, voice_fixture, sent, prior_messages,
+                            )
+                        finally:
+                            if voice_fixture.get("expect_pending_reminder_review"):
+                                from hearth_nb.reminders.runtime import stop_reminder_cron
+
+                                await stop_reminder_cron()  # each run gets its own reminders and timers
                     await accept_telegram_update(channel, update)
                     if channel.bus.inbound.empty():
                         return sent[-1] if sent else ""
@@ -391,5 +399,9 @@ async def _run_voice_fixture(channel, settings, update, fixture, sent, prior_mes
                 update.message.message_id += 1
                 await accept_telegram_update(channel, update)
                 await deliver_turn(channel, settings, _EVAL_TG_TOKEN, channel.bus.inbound.get_nowait())
+                if fixture.get("fire_reminder"):
+                    jobs = service._cron.list_jobs()
+                    assert len(jobs) == len(service.store.list_for_chat(chat_id)) == 1
+                    assert await service._cron.run_job(jobs[0].id, force=True)
                 return "\n\n".join(sent)
     return sent[-1] if sent else ""
