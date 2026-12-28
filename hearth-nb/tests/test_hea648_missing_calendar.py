@@ -50,7 +50,7 @@ def _ask(**kwargs):
 def test_google_failing_is_named_next_to_the_mac_events(setup, caplog, google):
     setup([MAC], google)
     reply = _ask()[1]
-    assert "Clover workshop" in reply and "This is only your Mac calendar." in reply and "Google" in reply
+    assert "Clover workshop" in reply and "This is only your Mac calendar, so you may have other events." in reply and "Google" in reply
     assert "secret-token" not in reply + caplog.text
 
 
@@ -65,7 +65,7 @@ def test_an_empty_mac_calendar_is_not_called_free_when_google_failed(setup, goog
 def test_mac_failing_is_named_next_to_the_google_events(setup):
     setup(None, (GOOGLE,))
     reply = _ask()[1]
-    assert "Marble rehearsal" in reply and "This is only your Google Calendar." in reply and "your Mac calendar" in reply
+    assert "Marble rehearsal" in reply and "This is only your Google Calendar, so you may have other events." in reply and "your Mac calendar" in reply
 
 
 def test_both_failing_names_both(setup):

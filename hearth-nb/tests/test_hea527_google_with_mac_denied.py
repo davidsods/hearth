@@ -33,7 +33,7 @@ def read(monkeypatch):
 def test_denied_mac_calendar_still_shows_google_and_says_what_is_missing(read):
     result, reply = read("denied", (EVENT,))
     assert result.permission == "granted"
-    assert "Synthetic dentist" in reply and "This is only your Google Calendar." in reply
+    assert "Synthetic dentist" in reply and "This is only your Google Calendar, so you may have other events." in reply
 
 
 @pytest.mark.parametrize("permission", ["granted", "unavailable"])

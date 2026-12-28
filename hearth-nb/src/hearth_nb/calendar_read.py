@@ -64,7 +64,7 @@ _MSG_DENIED = (
     "Calendars and allow Hearth, then ask again."
 )
 _MSG_GOOGLE_ONLY = (
-    "This is only your Google Calendar. To include your Mac calendar, open System Settings → "
+    "This is only your Google Calendar, so you may have other events. To include your Mac calendar, open System Settings → "
     "Privacy & Security → Calendars and allow Hearth."
 )
 _MAC_FAILED = "I couldn't read your Mac calendar just now."
@@ -617,7 +617,7 @@ def list_events_for_query(
     if result.permission == "denied":
         detail = _MSG_GOOGLE_ONLY
     elif result.detail == _MAC_FAILED:
-        detail = f"This is only your Google Calendar. {_MAC_FAILED}"
+        detail = f"This is only your Google Calendar, so you may have other events. {_MAC_FAILED}"
     return CalendarListResult(merged, "granted", detail)
 
 
@@ -629,7 +629,7 @@ def _without_google(result: CalendarListResult, why: str, require_complete: bool
         return CalendarListResult((), "unavailable", why)
     if not result.events:
         return CalendarListResult((), "unavailable", f"{why} Your Mac calendar has nothing then, but I can't say that you're free.")
-    return CalendarListResult(result.events, "granted", f"This is only your Mac calendar. {why}")
+    return CalendarListResult(result.events, "granted", f"This is only your Mac calendar, so you may have other events. {why}")
 
 
 def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> str:
