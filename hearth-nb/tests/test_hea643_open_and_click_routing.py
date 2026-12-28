@@ -1,10 +1,12 @@
 """HEA-643: "Open https://… and click X" gets the tools that can click."""
 
 import pytest
+from test_hea416_general_browser import flags  # noqa: F401 - autouse fixture
 
+from hearth_nb.browser.evidence import LINK_CLICK_UNSURE, LINK_NOT_REQUESTED
+from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.intent_router import route_from_intent
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS, WEB_FETCH_ONLY_TOOLS, web_research_tool_allowlist
-from tests.test_hea416_general_browser import flags  # noqa: F401 - autouse fixture
 
 _URL = "https://shop.example/cart"
 
@@ -57,3 +59,14 @@ def test_saying_no_browser_wins():
 
 def test_read_only_wins():
     assert web_research_tool_allowlist(f"Open {_URL} read-only and click #alder") == BROWSER_READ_INTENT_TOOLS
+
+
+@pytest.mark.parametrize("request_, reason", [
+    ("Open https://shop.example/ and click Opening hours", LINK_CLICK_UNSURE),
+    ("Open https://shop.example/ and tell me the hours", LINK_NOT_REQUESTED),
+])
+def test_an_unopened_link_is_not_blamed_on_the_user(request_, reason):
+    scope = BrowserHostScope(user_turn_text=request_)
+    scope.note_page("https://shop.example/", ["https://shop.example/hours"])
+    assert not scope.may_open_url("https://shop.example/hours")[0]
+    assert scope.refusal_reason("https://shop.example/hours") == reason

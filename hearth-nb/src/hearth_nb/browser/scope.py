@@ -16,7 +16,7 @@ import idna
 
 from hearth_nb.browser.content import safe_browser_url
 from hearth_nb.browser.evidence import (
-    LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
+    LINK_CLICK_UNSURE, LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED, LINK_NOT_SHOWN, LINK_OTHER_SITE,
     LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
 )
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, WALL_REQUEST, handoff_url, manual_handoff
@@ -771,7 +771,9 @@ class BrowserHostScope:
             return LINK_NOT_SHOWN
         if normalized.startswith("http:") and (self._follow_intent or self._page_url.startswith("https:")):
             return LINK_INSECURE
-        return LINK_NOT_REQUESTED if same_site(self._page_url, url) else LINK_OTHER_SITE
+        if not same_site(self._page_url, url):
+            return LINK_OTHER_SITE
+        return LINK_CLICK_UNSURE if "click" in page_actions_requested(self.request) else LINK_NOT_REQUESTED
 
     def note_open(self, url: str, *, tool: str = "browser_open") -> str | None:
         ok, detail = self.may_open_url(url)
