@@ -27,6 +27,7 @@ from hearth_nb.browser.content import browser_display_url, wrap_browser_page_for
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
     PAGE_BOT_CHECK,
+    PAGE_NO_BROWSER,
     PAGE_SENT_AWAY,
     PAGE_SIGN_IN,
     PAGE_TIMEOUT,
@@ -40,6 +41,7 @@ from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
 from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier
 from hearth_nb.browser.page_scripts import SCRIPT_WAIT_SECONDS, is_placeholder
+from hearth_nb.browser.plain_open import chromium_missing, fetch_without_browser
 from hearth_nb.browser.profile import (
     lock_signed_in_profile,
     new_ephemeral_browser_profile_dir,
@@ -441,6 +443,9 @@ _LIVE_CONTROL_STATES = r"""() => {
 }"""
 
 
+_NO_BROWSER = f"TOOL_ERROR: {PAGE_NO_BROWSER}"
+
+
 class PlaywrightBrowserBackend(BrowserBackend):
     async def perform_form_action(self, scope, kind, args) -> str:
         from hearth_nb.browser.form_controls import perform_form_control
@@ -547,6 +552,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._profile_lock = ExitStack()
         self._action_doc = None
         self._inert = False
+        self._browser_missing = False
         self.takeover = takeover and signed_in
         self.manual_control = False
         self._page_cdp: Any = None
@@ -620,6 +626,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
     render = False  # HEA-494: run the page's own scripts even when page actions are switched on; nothing acts on such a page
 
     async def _ensure(self) -> str | None:
+        if self._browser_missing:
+            return _NO_BROWSER
         if self._context is not None:
             await self._install_route_policy()
             return None
@@ -677,9 +685,16 @@ class PlaywrightBrowserBackend(BrowserBackend):
             proxy_url = egress_http_proxy_url()
             if proxy_url is not None:
                 launch_kwargs["proxy"] = {"server": proxy_url}
-            self._browser = await self._playwright.chromium.launch_persistent_context(
-                **launch_kwargs,
-            )
+            try:
+                self._browser = await self._playwright.chromium.launch_persistent_context(
+                    **launch_kwargs,
+                )
+            except Exception as exc:
+                if not chromium_missing(exc):
+                    raise
+                self._browser_missing = True
+            if self._browser_missing:
+                return _NO_BROWSER
             self._context = self._browser
             await self._install_route_policy()
             stale_pages = list(self._context.pages)
@@ -842,6 +857,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if scope.note_open(url, tool=tool):
                 return page_fetch_failed_tool_message(url)
             boot = await self._ensure_primary_page()
+            if boot == _NO_BROWSER:
+                state = await self._open_without_browser(url, tool=tool, scope=scope)
+                success = isinstance(state, BrowserPageState)
+                return state
             if boot:
                 return boot
             current = url
@@ -941,9 +960,27 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 if not (self.takeover and scope.takeover_url):
                     await self._blank_page()
 
+    async def _open_without_browser(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        """HEA-608: read the page the ordinary way. Edits, sign-ins and page scripts need the real browser."""
+        if self.signed_in_profile:
+            scope.open_failure = PAGE_NO_BROWSER
+            return page_fetch_failed_tool_message(url)
+        fetched = await fetch_without_browser(url, tool=tool, scope=scope)
+        if fetched is None:
+            return page_fetch_failed_tool_message(url)
+        final_url, html = fetched
+        text = visible_text_from_html(html)
+        if scope.actions_enabled and (step := page_barrier(final_url, html, text)):
+            return scope.stop(final_url, step)
+        if is_bot_check(text):
+            scope.open_failure = PAGE_BOT_CHECK
+            return page_fetch_failed_tool_message(url)
+        self.page = BrowserPageState(url=final_url, html=html, text=text, links=tuple(extract_links(final_url, html)))
+        return self.page
+
     @property
     def scripts_ran(self) -> bool:
-        return not self._inert
+        return not self._inert and not self._browser_missing
 
     async def _wait_for_scripts(self) -> None:
         """Give a page that still shows only a loading message a moment to fill in (HEA-607)."""
@@ -1092,6 +1129,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         return None
 
     def current_page(self) -> BrowserPageState | None:
+        if self._browser_missing:
+            return self.page
         if self._primary_page_closed() or (self.page and self._page.url != self.page.url):
             self.page = None
         return self.page

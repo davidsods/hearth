@@ -27,6 +27,7 @@ class PageObservation:
 
 PAGE_TIMEOUT = "It didn't finish loading, even after a second try. Try again later."
 PAGE_SENT_AWAY = "The page tried to send the browser somewhere else while it loaded, so I stopped."
+PAGE_NO_BROWSER = "Hearth's browser isn't installed on this Mac, so I can't open or use this page."
 PAGE_SIGN_IN = "It needs a sign-in. Open it in your own browser to sign in."
 PAGE_BOT_CHECK = "It wants proof that you're human, which I can't give. Open it in your own browser to continue."
 

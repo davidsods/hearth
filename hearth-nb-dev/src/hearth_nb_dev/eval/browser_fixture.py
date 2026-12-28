@@ -150,10 +150,36 @@ def browser_benchmark_checks() -> dict[str, bool]:
     }
 
 
+class _NoChromiumBackend(PlaywrightBrowserBackend):
+    """HEA-608: Chromium isn't installed. The real fallback reads synthetic pages, with no network."""
+
+    def __init__(self, pages: Mapping[str, str]) -> None:
+        super().__init__()
+        self._browser_missing = True
+        self._pages = pages
+
+    async def _open_without_browser(self, url: str, **kwargs: Any) -> Any:
+        from hearth_nb.web_search_runtime import _EVAL_FETCH, HttpsFetchResult
+
+        async def fetch(target: str) -> HttpsFetchResult:
+            html = self._pages.get(target)
+            return HttpsFetchResult(ok=html is not None, text=html or "", status_code=None if html else 404, final_url=target)
+
+        token = _EVAL_FETCH.set(fetch)
+        try:
+            return await super()._open_without_browser(url, **kwargs)
+        finally:
+            _EVAL_FETCH.reset(token)
+
+
 def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     global _LOCAL, _REPLAY
     if not meta:
         return False
+    plain_pages = meta.get("browser_eval_no_chromium_pages")
+    if isinstance(plain_pages, dict) and plain_pages:
+        set_browser_backend_for_tests(_NoChromiumBackend({str(k): str(v) for k, v in plain_pages.items()}))
+        return True
     fake_pages = meta.get("browser_fake_pages")
     if isinstance(fake_pages, dict) and fake_pages:
         # HEA-285: multi-host https pages served by FakeBrowserBackend (no network).

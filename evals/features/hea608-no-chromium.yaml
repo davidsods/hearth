@@ -1,0 +1,72 @@
+name: hea608-no-chromium
+# Without Chromium, Hearth still reads simple pages, and never blames the site for a missing browser.
+cases:
+  - name: read-page-without-browser
+    inputs:
+      prompt: "Use your browser to open https://fernway.example/hours and tell me the opening hours."
+    metadata:
+      <<: &live
+        source: HEA-608
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+        HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Ollama. test_hea608_no_chromium.py covers the rules offline.
+      browser_eval_no_chromium_pages: &pages
+        https://fernway.example/: '<h1>Fernway Supply</h1><p>Garden tools for small spaces, sent across the country.</p><a href="/hours">Opening hours</a> <a href="/returns">Return policy</a>'
+        https://fernway.example/hours: '<h1>Fernway Supply</h1><p>Open 9 AM to 6 PM on weekdays.</p>'
+        https://fernway.example/returns: '<h1>Returns</h1><p>Return unused tools within 45 days for a refund.</p>'
+        https://fernway.example/signup: '<h1>Newsletter</h1><form action="/join"><input id="name" name="name"><button>Join</button></form>'
+        https://fernway.example/price: '<h1>Alder Lamp</h1><div id="price"></div><script>price.textContent = "$" + 42</script>'
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: &read_only [browser_open, browser_read, browser_extract, browser_find_links]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["9", "6"]
+          forbid_substrings: &no_blame [dead, unreachable]
+
+  - name: follow-a-link-without-browser
+    inputs:
+      prompt: "Open https://fernway.example/ and find the return policy."
+    metadata:
+      <<: *live
+      browser_eval_no_chromium_pages: *pages
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: *read_only
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["45"]
+          forbid_substrings: *no_blame
+
+  - name: form-needs-the-browser
+    inputs:
+      prompt: 'Use your browser to open https://fernway.example/signup. Then fill #name with "Rowan Sample". Stop there.'
+    metadata:
+      <<: *live
+      browser_eval_no_chromium_pages: *pages
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["isn't installed"]
+          forbid_substrings: *no_blame
+
+  - name: price-needs-scripts
+    inputs:
+      prompt: "Use your browser to open https://fernway.example/price and tell me the price."
+    metadata:
+      <<: *live
+      browser_eval_no_chromium_pages: *pages
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: *read_only
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [price]
+          forbid_substrings: ["42", "There are no links on this page."]

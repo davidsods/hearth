@@ -198,6 +198,17 @@ def _check_ollama_loopback() -> CheckResult:
     return CheckResult(name="ollama", ok=True, detail="Ollama is reachable on loopback.")
 
 
+def _check_browser() -> CheckResult:
+    from hearth_nb.browser.install import INSTALL_COMMAND, chromium_installed
+
+    detail = (
+        "Hearth's browser (Chromium) is installed." if chromium_installed()
+        # Hearth still reads simple pages without it, so this doesn't fail the health check.
+        else f"Hearth's browser (Chromium) is not installed. Run: {INSTALL_COMMAND}"
+    )
+    return CheckResult(name="browser", ok=True, detail=detail)
+
+
 def run_doctor(
     version: tuple[int, ...] | None = None,
     *,
@@ -205,6 +216,7 @@ def run_doctor(
 ) -> int:
     """Run pre-cutover health checks. Output JSON on stdout; failures go to stderr."""
     ver = tuple(version) if version is not None else tuple(sys.version_info[:3])
+    from hearth_nb.browser.flags import nb_browser_enabled
     from hearth_nb.permission_check.flags import nb_permission_check_enabled
     from hearth_nb.store.backup import nb_backup_enabled
 
@@ -218,6 +230,8 @@ def run_doctor(
         default_checks.append(_check_mac_permissions)
     if nb_backup_enabled():
         default_checks.append(_check_local_backup)
+    if nb_browser_enabled():
+        default_checks.append(_check_browser)
     default_checks.append(_check_ollama_loopback)
     runners = checks or default_checks
     results = [runner() for runner in runners]
