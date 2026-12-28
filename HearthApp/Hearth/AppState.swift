@@ -306,14 +306,24 @@ final class AppState: ObservableObject {
             restart = true
         }
 
+        var telegramChanged = false
+        if current.didEditTelegram {
+            // Bootstrap already wrote these. Otherwise a corrected token would never reach the daemon.
+            if !needsBootstrap {
+                try EnvConfigStore(paths: paths).updateTelegram(config: current)
+                telegramChanged = true
+            }
+            try TelegramTokenStore.replaceSavedCopy(with: current.trimmedTelegramToken, paths: paths)
+        }
+
         func checkSelectedModel() throws {
             if EnvConfigStore.statusModel(at: paths, environment: environment) != model {
                 throw SetupError("The configured Ollama model changed. Check the selection and try again.")
             }
         }
         try checkSelectedModel()
-        if (qwenEnabled || restart) && (restart || needsBootstrap) && running { try await unload() }
-        if restart || needsBootstrap || !running {
+        if running && (telegramChanged || ((qwenEnabled || restart) && (restart || needsBootstrap))) { try await unload() }
+        if restart || needsBootstrap || telegramChanged || !running {
             try await load()
             try await waitForStability()
         }

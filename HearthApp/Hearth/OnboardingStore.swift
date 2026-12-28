@@ -14,6 +14,39 @@ struct OnboardingStore {
 
     var devTestInstall: Bool
     var didEditModel = false
+    var didEditTelegram = false
+
+    var trimmedTelegramToken: String { telegramToken.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var chatIDEntries: [String] {
+        allowedChatIds.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+    /// The comma-separated form the daemon reads.
+    var normalizedChatIDs: String { chatIDEntries.joined(separator: ",") }
+
+    /// What still has to be entered before Telegram can answer, or nil when it is ready.
+    var telegramProblem: String? {
+        if trimmedTelegramToken.isEmpty { return "Paste the bot token from @BotFather in Telegram." }
+        guard trimmedTelegramToken.range(of: #"^[0-9]+:[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil else {
+            return "That doesn’t look like a bot token. It has numbers, a colon, then letters and numbers."
+        }
+        guard chatIDEntries.allSatisfy({ Int64($0) != nil }) else {
+            return "Chat IDs are numbers, separated by commas."
+        }
+        // The daemon ignores every chat that is not listed.
+        if chatIDEntries.isEmpty, !allowUnrestricted {
+            return "Add your chat ID so Hearth answers you and nobody else."
+        }
+        return nil
+    }
+
+    /// Show the access rules already saved, so finishing setup again does not clear them.
+    mutating func loadSavedTelegramAccess(at paths: HearthPaths) {
+        let saved = EnvConfigStore.statusEnvironment(base: [:], file: paths.envFile)
+        if let ids = saved["HEARTH_TELEGRAM_ALLOWED_CHAT_IDS"] { allowedChatIds = ids }
+        if let open = saved["HEARTH_TELEGRAM_ALLOW_UNRESTRICTED"] {
+            allowUnrestricted = ["true", "1", "yes", "on"].contains(open.lowercased())
+        }
+    }
 
     static func modelRestartMarker(at paths: HearthPaths) -> URL {
         paths.appSupportDirectory.appendingPathComponent("pending-onboarding-model-restart")
@@ -140,6 +173,7 @@ struct OnboardingStore {
             imessageAllowUnrestricted: true,
             devTestInstall: devTest
         )
+        store.loadSavedTelegramAccess(at: .shared)
         OnboardingDetection.applyInstallState(&store)
         if store.telegramToken.isEmpty, let token = TelegramTokenStore.loadToken() {
             store.telegramToken = token
