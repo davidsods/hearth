@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T02:38:03.721758+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T02:38:52.171366+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "ea2556a45c6898599bf6ee0de069edabbb96e256",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-582 slice: Optimizer: isolate order-dependent local pytest failures before they waste review cycles"
+  "why": "HEA-582 slice: Optimizer: isolate order-dependent local pytest failures before they waste review cycles",
+  "worker": "claude"
 }
