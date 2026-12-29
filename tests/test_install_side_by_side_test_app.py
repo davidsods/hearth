@@ -6,6 +6,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "install-side-by-side-test-app.sh"
 BUNDLE_ID = "com.hearth.app.sidebyside-test"
@@ -72,6 +74,7 @@ class Rig:
             "ditto": 'cp -R "$1" "$2"',
             "xcodebuild": (
                 'echo xcodebuild >> "$CALLS"\n'
+                'for arg; do echo "build-arg:$arg" >> "$CALLS"; done\n'
                 'while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && d="$2"; shift; done\n'
                 'app="$d/Build/Products/Release/Hearth.app/Contents"\n'
                 'mkdir -p "$app/Resources" "$app/MacOS"\n'
@@ -104,6 +107,10 @@ class Rig:
         path.write_text("#!/bin/bash\n" + body + "\n")
         path.chmod(0o755)
 
+    def after_staged_verification(self, command: str) -> None:
+        with (self.bin / "codesign").open("a") as stub:
+            stub.write(f'case "$4" in */.hearth-test-stage.*/*) {command} ;; esac\n')
+
     def git(self, *args: str, cwd: Path) -> str:
         return subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True,
                               capture_output=True, text=True, timeout=20).stdout.strip()
@@ -135,6 +142,7 @@ def test_install_stamps_distinct_identity_before_signing_and_leaves_live_hearth_
     assert f"CFBundleIdentifier={BUNDLE_ID}" in plist and "HearthSideBySideTest=true" in plist
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
     calls = rig.calls()  # the id is stamped before signing, so the signature covers it
+    assert "build-arg:SWIFT_ACTIVE_COMPILATION_CONDITIONS=HEARTH_SIDE_BY_SIDE_TEST" in calls
     assert calls.index("package") < calls.index(f"sign:CFBundleIdentifier={BUNDLE_ID}") < calls.index("verify-Hearth Test.app")
     assert {c for c in calls if c.startswith("launchctl")} == {"launchctl print"}  # read-only registration checks
     assert "HearthTestModel=qwen4:35b-a3b" in plist  # signed into the bundle, readable on a sandboxed first launch
@@ -152,6 +160,61 @@ def test_changed_live_file_during_launch_fails_with_the_part_named_but_no_conten
     assert result.returncode != 0
     assert "live Hearth changed after launch: data" in result.stderr
     assert SECRET not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("phase", ["install", "launch"])
+def test_snapshots_hash_the_contents_of_a_symlinked_live_data_root(tmp_path: Path, phase: str) -> None:
+    rig = Rig(tmp_path)
+    target = tmp_path / "relocated live data"
+    rig.support.rename(target)
+    rig.support.symlink_to(target, target_is_directory=True)
+    assert rig.run().returncode == 0
+
+    # Keep the root link unchanged and alter only a file at its target.
+    mutate = 'echo changed >> "$TARGET/.env"'
+    if phase == "install":
+        rig.commit("main moved")
+        rig.after_staged_verification(mutate)
+    else:
+        rig.tool("open", f'touch "$RUNNING"; {mutate}')
+    args = ("--launch",) if phase == "launch" else ()
+    result = rig.run(*args, TARGET=str(target))
+    assert result.returncode != 0
+    assert f"live Hearth changed after {phase}: data" in result.stderr
+    assert SECRET not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("during_launch", [False, True])
+def test_dangling_live_data_symlink_fails_the_snapshot(tmp_path: Path, during_launch: bool) -> None:
+    rig = Rig(tmp_path)
+    target = tmp_path / "relocated live data"
+    rig.support.rename(target)
+    rig.support.symlink_to(target, target_is_directory=True)
+    if during_launch:
+        rig.tool("open", 'touch "$RUNNING"; mv "$TARGET" "$TARGET.moved"')
+        result = rig.run("--launch", TARGET=str(target))
+    else:
+        target.rename(tmp_path / "moved")
+        result = rig.run()
+        assert "xcodebuild" not in rig.calls()
+        assert not rig.app.exists()
+    phase = "after launch" if during_launch else "before install"
+    assert result.returncode != 0
+    assert f"cannot read the live Hearth data completely {phase}" in result.stderr
+
+
+def test_launch_snapshot_resolves_the_live_data_root_again(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    original = tmp_path / "original data"
+    relocated = tmp_path / "relocated data"
+    relocated.mkdir()
+    rig.support.rename(original)
+    rig.support.symlink_to(original, target_is_directory=True)
+    rig.tool("open", 'touch "$RUNNING"; unlink "$SUPPORT"; ln -s "$RELOCATED" "$SUPPORT"')
+    result = rig.run("--launch", SUPPORT=str(rig.support), RELOCATED=str(relocated))
+    assert result.returncode != 0
+    assert "live Hearth changed after launch: data" in result.stderr
+    assert (original / ".env").is_file()
 
 
 def test_destination_and_memory_guards_refuse_before_any_change(tmp_path: Path) -> None:
@@ -204,6 +267,36 @@ def test_repeat_install_keeps_one_copy_and_a_running_app_blocks_replacement(tmp_
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
     assert rig.calls().count("xcodebuild") == 3
     assert sorted(p.name for p in rig.app.parent.iterdir()) == ["Hearth Test.app"]
+
+
+@pytest.mark.parametrize(
+    ("change", "command", "message"),
+    [
+        ("running", 'touch "$RUNNING"', "is running"),
+        ("identity", 'echo CFBundleIdentifier=com.example.other > "$DEST/Contents/Info.plist"',
+         "not the Hearth test copy"),
+        ("app-link", 'mv "$DEST" "$MOVED"; ln -s "$MOVED" "$DEST"', "symbolic links"),
+        ("parent-link", 'mv "$HOME/Applications" "$MOVED"; ln -s "$MOVED" "$HOME/Applications"',
+         "symbolic links"),
+    ],
+)
+def test_replacement_rechecks_guards_after_staging(tmp_path: Path, change: str, command: str, message: str) -> None:
+    rig = Rig(tmp_path)
+    assert rig.run().returncode == 0
+    stamp = "Contents/Resources/source-revision.txt"
+    old_revision = (rig.app / stamp).read_text()
+    rig.commit("main moved")
+    rig.after_staged_verification(command)
+    moved = tmp_path / "moved"
+    result = rig.run(DEST=str(rig.app), MOVED=str(moved))
+    assert result.returncode != 0 and message in result.stderr
+    assert (rig.app / stamp).read_text() == old_revision
+    if change == "identity":
+        assert (rig.app / "Contents/Info.plist").read_text() == "CFBundleIdentifier=com.example.other\n"
+    elif change == "app-link":
+        assert rig.app.is_symlink() and (moved / stamp).read_text() == old_revision
+    elif change == "parent-link":
+        assert rig.app.parent.is_symlink()
 
 
 def test_bad_revision_stamp_keeps_the_existing_install(tmp_path: Path) -> None:

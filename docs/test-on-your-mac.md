@@ -184,25 +184,16 @@ scripts/install-side-by-side-test-app.sh --launch            # qwen4:35b-a3b, ne
 scripts/install-side-by-side-test-app.sh --model NAME        # or HEARTH_TEST_MODEL=NAME
 ```
 
-It reuses the build, `package-bundled-daemon.sh` and ad hoc `codesign-hearth-app.sh` steps of the HEA-669 installer. Before signing, it gives the bundle its own identifier (`com.hearth.app.sidebyside-test`) and a test-only `HearthSideBySideTest` key. That identifier is also its own preference domain. The installer writes the model into the bundle's signed `Info.plist` (`HearthTestModel`), not into preferences. The test window keeps synthetic chat history in `Hearth Test` under Application Support inside its sandbox container, `~/Library/Containers/com.hearth.app.sidebyside-test/Data/Library/Application Support/Hearth Test`, apart from live Hearth data.
+The installer reuses HEA-669's build, packaging and ad hoc signing steps. It enables the test launcher at compile time and signs the bundle with its own identifier and preference domain (`com.hearth.app.sidebyside-test`), test key, model setting, and entitlements for App Sandbox and the Ollama network client. It verifies the launcher marker, test key, identifier and sandbox signature before replacement and on reuse.
+The test launcher requires both identity stamps to open the local-chat window. It never starts the normal app lifecycle, updater, daemon or connections. Chat uses the existing local Ollama route, which verifies the model and that Ollama cloud is off. Synthetic history stays under `~/Library/Containers/com.hearth.app.sidebyside-test/Data/Library/Application Support/Hearth Test`. The window refuses to load history if the sandbox or data path check fails.
+The installer stages each build separately and rechecks the destination and running state before replacement. A second run with the same commit and model keeps the existing copy.
+The installer compares private digests of the live app, live data and logs, LaunchAgent files, and stable job registration fields after installation and again after launch. It resolves the live data root for each snapshot and stops if it cannot read it or the digests differ. Run while Hearth is idle to avoid log changes. The installer and test window copy, print and store no credentials.
 
-**Isolation.** `HearthApp.swift` starts the test window only for a bundle with that identifier and key. A bundle with only one of the two quits; it never falls back to normal Hearth. The test window never builds the normal app, so there is no updater, daemon, LaunchAgent, menu bar item or connection. Chat uses only the existing local Ollama route, which checks the model and that Ollama cloud is off. The installer and test app copy, print and store no credentials.
-
-**Sandbox.** The test copy is signed with its own entitlements (App Sandbox and a network client for local Ollama, nothing else), not the production ones. Its data folder is inside its own container under `~/Library/Containers/com.hearth.app.sidebyside-test/`. Before loading history, the app checks that it is sandboxed, inside that container and has no symbolic link on the path; if not, it shows a message and loads nothing.
-
-**Launcher evidence.** The installer builds `origin/main`, so that commit must already contain this launcher. Before it publishes a bundle, and again each time it reuses one, it checks the executable for the launcher marker, the test key, the identifier and the sandbox entitlement. If any is missing it stops and installs nothing.
-
-**Guards.** The script refuses to use `/Applications`, symbolic links, or an existing app at the destination that is not this test copy. It stages in its own unique folder, so no neighbouring folder is removed. It will not replace a running test app. A second run for the same commit keeps the one copy and your synthetic chat.
-
-**Live Hearth check.** The script prints one digest per part (`/Applications/Hearth.app`, live data including logs, LaunchAgent files, registration of `com.hearth.daemon` and `com.hearth.nb`) before the install. The digests cover file contents, link targets and modes, and only stable registration fields (label, program, path, arguments, log paths, working directory) and a digest of each job's environment, never its values. A failed read stops the check; it is never treated as "absent" or "not registered". It compares them after the install and, with `--launch`, again after the app starts. It stops with the changed part named if one differs. It never prints file contents or environment values. Live Hearth writes its logs while it runs, so a change there is reported; run the check while it is idle.
-
-**Verify on a 48 GB+ Mac**
+**Verify on a 48 GB+ Mac after Architecture reviews isolation**
 
 1. Run the command above. Confirm both `unchanged` lines and a final `MATCH`.
 2. In the test window, open **Debug** and confirm its source revision equals `git rev-parse origin/main`.
 3. With Ollama running and `qwen4:35b-a3b` available, send `Reply with exactly HEA-687-OK.` and confirm the reply. Use synthetic text only.
-
-The focused tests (`tests/test_install_side_by_side_test_app.py`) use a local Git origin and stubbed Mac tools. They cover build identity, destination guards, repeat installs and the live-Hearth comparison. The launch and reply checks need a built app and local Ollama.
 
 ---
 

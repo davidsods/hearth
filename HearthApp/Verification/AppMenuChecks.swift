@@ -9,15 +9,6 @@ import SwiftUI
     static let appState = AppState()
     static let chats: Void = ()
 }
-// Inert stand-ins for the local chat route used by the HEA-687 side-by-side test window.
-struct FirstLocalChatMessage { let role: String; let content: String }
-enum FirstLocalChatHistory {
-    static func load(from directory: URL) -> [FirstLocalChatMessage] { [] }
-    @MainActor static func save(user: String, reply: FirstLocalChatMessage, to directory: URL) async throws -> [FirstLocalChatMessage] { [] }
-}
-enum OllamaService {
-    static func localReply(model: String, messages: [FirstLocalChatMessage]) async throws -> FirstLocalChatMessage { messages[0] }
-}
 enum AutoUpdateController { static func checkForUpdatesIfNeeded() {} }
 enum FirstLaunch { static func isActive() -> Bool { false } }
 struct SettingsNavigation {}
