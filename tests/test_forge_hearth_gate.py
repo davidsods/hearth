@@ -328,8 +328,10 @@ def test_gate_accepts_only_recorded_edits_to_existing_test_files(monkeypatch, tm
         gate.guard_diff(args)
     base_files.remove(case_path)
     changed.update({path: 1 for path in args.paths if path.startswith("spare")})
-    with pytest.raises(gate.Hold, match="5-file scope cap"):
-        gate.guard_diff(args)
+    assert len(changed) == 6
+    assert gate.guard_diff(args) == (changed, 26)
+    with pytest.raises(gate.Hold, match="choose one to five paths"):
+        gate.check_paths(changed)
 
 
 def test_newer_rename_does_not_miss_original_path(tmp_path, monkeypatch):
@@ -513,6 +515,32 @@ def test_preflight_open_pr_cap_ignores_drafts(monkeypatch):
     prs[5]["isDraft"] = False
     with pytest.raises(gate.Hold, match="above the limit"):
         gate.preflight([NORMAL_FILE], "hea-605")
+
+
+def test_shared_core_waits_only_for_ready_prs(monkeypatch):
+    gate = _gate()
+    monkeypatch.setattr(gate, "read", lambda *args: b"")
+    path = "hearth-nb/src/hearth_nb/app.py"
+    pr = {"headRefName": "fix/hea-100", "number": 100, "title": "HEA-100", "isDraft": True}
+    fetched = []
+
+    def github(*args):
+        if args[:2] == ("pr", "list"):
+            assert "isDraft" in args[args.index("--json") + 1].split(",")
+            return [pr]
+        fetched.append(args)
+        return [[{"filename": path}]]
+
+    monkeypatch.setattr(gate, "github", github)
+    assert gate.preflight([path], "hea-605") == 0
+    assert not fetched
+    with pytest.raises(gate.Hold, match="already matches hea-100"):
+        gate.preflight([path], "hea-100")
+
+    pr["isDraft"] = False
+    with pytest.raises(gate.Hold, match="shared-core work waits for PR #100"):
+        gate.preflight([path], "hea-605")
+    assert len(fetched) == 1
 
 
 def _launch_dispatch(tmp_path, monkeypatch, note, check=False, hold=None):
