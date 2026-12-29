@@ -57,8 +57,10 @@ class Rig:
             "id": 'case "$1" in -u) echo 501;; esac',
             "sysctl": 'echo "${FAKE_MEM:-51539607552}"',
             "sleep": "exit 0",
+            # BSD `stat -f FORMAT PATH...` (GNU stat on Linux CI reads -f as a filesystem query): "path mode".
+            "stat": 'shift 2; for f in "$@"; do echo "$f $(ls -ld "$f" | cut -c1-10)"; done',
             "pgrep": '[ -e "$RUNNING" ]',
-            "launchctl": 'echo "launchctl $1" >> "$CALLS"; [ -n "$REGISTERED" ] && cat "$REGISTERED" && exit 0; exit 1',
+            "launchctl": 'echo "launchctl $1" >> "$CALLS"; [ -n "$REGISTERED" ] && cat "$REGISTERED" && exit 0; exit "${LAUNCHCTL_FAIL:-113}"',
             "defaults": 'echo "defaults $*" >> "$CALLS"',
             "open": 'touch "$RUNNING"; [ -z "$MUTATE" ] || echo changed >> "$HOME/Library/Application Support/Hearth/.env"',
             "codesign": (
@@ -290,3 +292,31 @@ def test_live_check_sees_log_contents_and_the_current_job_but_ignores_counters(t
     logged = rig.run("--launch", REGISTERED=str(registered))
     assert logged.returncode != 0 and "changed after launch: data" in logged.stderr
     assert "two" not in logged.stdout + logged.stderr
+
+
+def test_launchctl_read_error_is_not_treated_as_an_unregistered_job(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    result = rig.run(LAUNCHCTL_FAIL="5")
+    assert result.returncode != 0 and "cannot read the live Hearth registration" in result.stderr
+    assert not rig.app.exists()
+
+
+def test_unreadable_agent_plist_fails_instead_of_reading_as_absent(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.agent.chmod(0)
+    try:
+        result = rig.run()
+    finally:
+        rig.agent.chmod(0o600)
+    assert result.returncode != 0 and "cannot read the live Hearth agents" in result.stderr
+    assert not rig.app.exists()
+
+
+def test_reloaded_job_with_new_environment_is_a_change_without_printing_values(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    registered = tmp_path / "registered"
+    registered.write_text("\tlabel = com.hearth.nb\n\tenvironment = {\n\t\tTOKEN => one-synthetic\n\t}\n")
+    rig.tool("open", 'touch "$RUNNING"; printf "\\tlabel = com.hearth.nb\\n\\tenvironment = {\\n\\t\\tTOKEN => two-synthetic\\n\\t}\\n" > "$REGISTERED"')
+    result = rig.run("--launch", REGISTERED=str(registered))
+    assert result.returncode != 0 and "changed after launch: registration" in result.stderr
+    assert "synthetic" not in result.stdout + result.stderr

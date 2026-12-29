@@ -70,21 +70,33 @@ tree_digest() {
 }
 # Stable registration fields of one job only (label, program, path, arguments); never environment values or counters.
 registration_of() {
-  local out
-  if out="$(launchctl print "gui/$(id -u)/$1" 2>/dev/null)"; then
-    printf '%s\n' "${out}" | grep -E '^[[:space:]]*(label|program|path|type|domain) =' | LC_ALL=C sort
+  # Also covers log paths, working directory and a digest of the environment block (values are hashed, never printed).
+  # launchctl exits 113 for "no such job"; any other failure is a read error and fails the snapshot.
+  local out rc=0
+  out="$(launchctl print "gui/$(id -u)/$1" 2>/dev/null)" || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
+    printf '%s\n' "${out}" | grep -E '^[[:space:]]*(label|program|path|type|domain|working directory|stdout path|stderr path) =' | LC_ALL=C sort
     printf '%s\n' "${out}" | awk '/^[[:space:]]*arguments = \{/{f=1;next} f&&/^[[:space:]]*\}/{f=0} f'  # argument order matters: not sorted
+    printf 'environment %s\n' "$(printf '%s\n' "${out}" | awk '/^[[:space:]]*environment = \{/{f=1;next} f&&/^[[:space:]]*\}/{f=0} f' | LC_ALL=C sort | digest)"
     echo "registered $1"
-  else
+  elif [[ "${rc}" -eq 113 ]]; then
     echo "not-registered $1"
+  else
+    echo "launchctl could not read $1 (exit ${rc})" >&2
+    return 1
   fi
+}
+agents_digest() {
+  [[ -d "${AGENTS}" ]] || { echo absent; return 0; }
+  # A failed hash fails the snapshot; it is never reported as "absent".
+  find "${AGENTS}" -name 'com.hearth*' -exec shasum -a 256 {} + | LC_ALL=C sort | digest
 }
 fingerprint() {
   case "$1" in
     app) tree_digest "${LIVE_APP}" ;;
     data) tree_digest "${LIVE_SUPPORT}" ;;
-    agents) [[ -d "${AGENTS}" ]] && { find "${AGENTS}" -name 'com.hearth*' -exec shasum -a 256 {} + | LC_ALL=C sort | digest; } || echo absent ;;
-    registration) { registration_of com.hearth.daemon; registration_of com.hearth.nb; } | digest ;;
+    agents) agents_digest ;;
+    registration) { registration_of com.hearth.daemon && registration_of com.hearth.nb; } | digest ;;
   esac
 }
 PARTS=(app data agents registration)
