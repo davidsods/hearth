@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T02:36:44.109006+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T02:37:25.003518+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "39e52f0f7e02ca3d1183fd913e63f4cfecef4928",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-666 slice: Flaky test: test_no_secret_reaches_the_zip fails when a timestamp happens to contain \"4111\""
+  "why": "HEA-666 slice: Flaky test: test_no_secret_reaches_the_zip fails when a timestamp happens to contain \"4111\"",
+  "worker": "codex"
 }
