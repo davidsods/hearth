@@ -201,7 +201,7 @@ def approved_done_when(ticket, prompt=""):
     except (OSError, ValueError, AttributeError):
         pass
     match = re.search(
-        r"^Done when:[ \t]*(.*?)(?=\n\s*\n(?:Add a NEW eval case|For substantial work|No refactors\.)|\Z)",
+        r"^Done when:[ \t]*(.*?)(?=\n\s*\n(?:Add a NEW eval case at |For substantial work, look for existing |No refactors\. Non-test)|\Z)",
         prompt or "", re.S | re.M)
     return " ".join(match.group(1).split()) if match else ""
 
