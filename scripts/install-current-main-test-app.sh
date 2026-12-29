@@ -51,7 +51,7 @@ fi
 [[ "${MODEL}" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "invalid model name"
 # --- Resolve exact commit of origin/main --------------------------------
 log "Fetching origin/main"
-git -C "${REPO}" fetch --quiet origin main
+git -C "${REPO}" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
 SHA="$(git -C "${REPO}" rev-parse --verify origin/main)"
 log "Commit ${SHA}"
 
@@ -100,6 +100,7 @@ else
   [[ -d "${APP}" ]] || die "build produced no Hearth.app"
 
   bash scripts/package-bundled-daemon.sh "${APP}"
+  HEARTH_CODE_SIGN_IDENTITY=- \
   HEARTH_CODE_SIGN_ENTITLEMENTS="${WORK}/src/HearthApp/Hearth/Hearth.entitlements" \
     bash scripts/codesign-hearth-app.sh "${APP}"
   codesign --verify --deep --strict "${APP}"

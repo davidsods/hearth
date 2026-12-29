@@ -210,3 +210,22 @@ def rig_xcodebuild_that_moves_origin(rig: Rig) -> str:
         'touch "$app/MacOS/Hearth"; chmod +x "$app/MacOS/Hearth"\n'
         f'git -C "{rig.origin}" commit -q --allow-empty -m moved'
     )
+
+
+def test_narrowed_fetch_refspec_updates_stale_origin_main(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    stale = rig.git("rev-parse", "origin/main", cwd=rig.checkout)
+    tip = rig.commit("main moved")
+    assert stale != tip
+    # A narrowed fetch refspec does not update origin/main for "git fetch origin main".
+    rig.git("config", "remote.origin.fetch", "+refs/heads/release:refs/remotes/origin/release", cwd=rig.checkout)
+    rig.git("update-ref", "refs/remotes/origin/main", stale, cwd=rig.checkout)
+    assert rig.git("rev-parse", "origin/main", cwd=rig.checkout) == stale
+
+    result = rig.run()
+    assert result.returncode == 0, result.stderr
+    assert rig.git("rev-parse", "origin/main", cwd=rig.checkout) == tip
+    app = rig.home / "Applications" / "Hearth Test.app"
+    assert (app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
+    assert f"Commit {tip}" in result.stdout
+    assert "MATCH: installed revision is the remote main tip" in result.stdout
