@@ -32,7 +32,7 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
         events = []
         for title, start in step.get("meetings", {}).items():
             begins = datetime.fromisoformat(start).replace(tzinfo=ZONE)
-            events.append(calendar_read.CalendarEvent(title, begins, begins + timedelta(minutes=30)))
+            events.append(calendar_read.CalendarEvent(title, begins, begins + timedelta(minutes=30), declined=title in step.get("declined", ())))
         return calendar_read.FakeCalendarBackend(events, permission=step.get("permission", "granted"))
 
     def check_debug(settings, expected):
@@ -53,7 +53,7 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
     async def replay(settings):
         """Steps set the clock ``at``, then run one app ``action`` or the background service, then compare what the app shows.
 
-        ``chat`` names another chat, and ``update_chat`` is the only chat with an update. ``calendar: false`` is a skipped connection.
+        ``chat`` names another chat, and ``update_chat`` is the only chat with an update. ``calendar: false`` is a skipped connection. ``declined`` lists meeting titles the user declined.
         ``delivery`` is what the app recorded after showing the newest update. ``debug`` compares the Debug panel's report: ``trace`` is
         the newest run in order, the rest are fields. None of ``never_shown`` may appear in it, and reading it may not change anything."""
         with mac_checks.CheckStore(settings.data_dir)._db.conn as conn:  # repeats share one data folder

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -275,10 +276,16 @@ def test_local_zone_reads_the_mac_and_falls_back(monkeypatch):
     assert mc.local_zone() == NY
 
 
+def _cli_env() -> dict:
+    # The subprocess must import this checkout, not whichever hearth_nb is installed.
+    src = str(Path(mc.__file__).resolve().parents[1])
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")]))}
+
+
 def test_command_is_off_by_default(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("HEARTH_NB_MAC_CHECKS_ENABLED", raising=False)
-    result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input="{}", capture_output=True, text=True, timeout=60)
+    result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input="{}", capture_output=True, text=True, timeout=60, env=_cli_env())
     assert result.returncode and "Checks are off." in result.stderr
     assert not list(tmp_path.iterdir())
 
@@ -287,5 +294,14 @@ def test_command_answers_in_json(mac, monkeypatch):
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", "1")
     result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input=json.dumps({"chat": "a", "action": "pause"}),
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, timeout=60, env=_cli_env())
     assert "no check in this chat" in json.loads(result.stdout.splitlines()[-1])["reply"], result.stderr
+
+
+@pytest.mark.parametrize("second, updates", [("2030-01-08T09:30", []), ("2030-01-08T08:30", ["Heads up: your first meeting tomorrow, “Second”, starts at 8:30 AM."])])
+def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
+    mac.turn_on()
+    mac.meetings(mac.event("Declined", "2030-01-08T08:00", declined=True), ("Second", second))
+    assert mac.tick("2030-01-07T19:01") == updates
+    assert mac.tick("2030-01-07T19:31") == updates  # repeated ticks never add a second update
+    assert [u["chat"] for u in mac.shown()["updates"]] == ["a"] * len(updates)
