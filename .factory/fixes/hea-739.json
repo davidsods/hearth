@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-739 slice: Connect-before-read for Contacts and Apple Notes (HEA-709 follow-up)",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-29T23:42:49.626845+00:00",
+    "question": "Question:\nMay I update the existing Apple Notes test file as a sixth path to give its bridge tests a saved choice and run the new eval fixture through pytest for Forge handback?",
+    "wait_id": "70875c14-ee7d-4087-a079-d1f6e58b5147"
+  }
 }
