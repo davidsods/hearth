@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T13:55:42.006776+00:00",
+  "base": "b5b538925fdcc4c3047a644272ef95263024478c",
+  "branch": "fix/hea-673",
+  "done_when": "Behind the default-off hearth.macChatPendingMessage.enabled flag, Send clears the composer and shows a guarded user message and a plain \u201cReplying\u2026\u201d indicator at the end of the selected chat\u2019s transcript before the reply completes. Keep pending state in memory per chat. On success, replace the pending row with the single user message and single reply returned by the existing history save. On failure, remove the pending row and restore the original editable draft without appending history. If the display guard fails, show no raw text and restore the draft. Switching chats shows only the selected chat\u2019s transcript and draft. Extend the existing Swift recovery check with a controllable fake reply, a synthetic credential, and history checks during the wait, after success, and after failure. Add the eval case with ID hea673-mac-show-pending-message. Keep the change within 400 non-test lines and leave the Stop control and streaming to HEA-559. Change only: HearthApp/Hearth/WorkspaceChats.swift, HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/WorkspaceChecks.swift, HearthApp/Hearth/OllamaService.swift, evals/features/hea673-mac-show-pending-message.yaml. Add a NEW eval case at evals/features/hea673-mac-show-pending-message.yaml naming HEA-673 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T13:55:41.992116+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-673 slice: Mac chat shows the user's message as soon as it is sent"
+}
