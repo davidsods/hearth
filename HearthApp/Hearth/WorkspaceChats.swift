@@ -154,7 +154,7 @@ final class WorkspaceChats {
               let pending = chats[index].stoppableReply, pending.task == task else { return }
         chats[index].stoppableReply = nil
         chats[index].pendingMessage = nil
-        if let draft = pending.draftToRestore { chats[index].draft = draft }
+        if let draft = pending.draftToRestore, chats[index].draft.isEmpty { chats[index].draft = draft }
         chats[index].sending = false
         chats[index].sendIssue = nil
         task.cancel()
@@ -202,11 +202,11 @@ final class WorkspaceChats {
                 user: content, reply: result, to: id, root: guardRoot, python: python)
             chats[index].pendingMessage = nil
             chats[index].sendIssue = nil
-            chats[index].draft = ""
+            if !pendingMessageEnabled { chats[index].draft = "" }
             await ConnectionScopes.notify(in: support)
         } catch {
             chats[index].pendingMessage = nil
-            if pendingMessageEnabled { chats[index].draft = draft }
+            if pendingMessageEnabled, chats[index].draft.isEmpty { chats[index].draft = draft }
             chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
         chats[index].sending = false

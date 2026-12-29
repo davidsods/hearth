@@ -136,7 +136,10 @@ private struct Fixture: Decodable {
         let root = URL(fileURLWithPath: arguments[3], isDirectory: true)
         let python = URL(fileURLWithPath: arguments[4])
         let prompt = fixture.messages[0], other = fixture.messages[1]
-        UserDefaults.standard.register(defaults: ["hearth.macChatPendingMessage.enabled": true])
+        UserDefaults.standard.register(defaults: [
+            "hearth.macChatPendingMessage.enabled": true,
+            WorkspaceChats.stopReplyFlag: true,
+        ])
         var whileReplying: (@MainActor () throws -> Void)?
         var localOnly = false
         var delivered: [String] = []
@@ -174,6 +177,7 @@ private struct Fixture: Decodable {
         store.setDraft(other, in: second)
         await store.send(in: second)
         precondition(delivered == [other] && store.chats[1].messages.last?.content == "Other reply")
+        precondition(store.chats[1].draft.isEmpty)
         precondition(store.chats[0].sendIssue == .unsent && store.chats[0].draft == draft)
         let history = try FirstLocalChatHistory.read(from: first)
         precondition(history.isEmpty)
@@ -190,8 +194,7 @@ private struct Fixture: Decodable {
         let otherDraft = "Draft for the second chat"
         store.setDraft(pendingDraft, in: first)
         store.setDraft(otherDraft, in: second)
-        var failReply = true
-        whileReplying = {
+        let checkPending: @MainActor () throws -> Void = {
             precondition(delivered.last == question)
             precondition(store.chats[0].draft.isEmpty, "The composer must clear while the reply is pending.")
             precondition(store.chats[0].pendingMessage == guarded)
@@ -200,7 +203,10 @@ private struct Fixture: Decodable {
             precondition(store.chats[1].messages.map(\.content) == [other, "Other reply"])
             let waitingHistory = try FirstLocalChatHistory.read(from: first)
             precondition(waitingHistory.isEmpty)
-            if failReply { throw URLError(.networkConnectionLost) }
+        }
+        whileReplying = {
+            try checkPending()
+            throw URLError(.networkConnectionLost)
         }
         await store.send(in: first)
         precondition(delivered == [other, question])
@@ -210,11 +216,44 @@ private struct Fixture: Decodable {
         let failedHistory = try FirstLocalChatHistory.read(from: first)
         precondition(failedHistory.isEmpty)
 
-        failReply = false
+        let newerDraft = "Follow-up typed while replying"
+        whileReplying = {
+            try checkPending()
+            store.setDraft(newerDraft, in: first)
+            throw URLError(.networkConnectionLost)
+        }
         await store.send(in: first)
         precondition(delivered == [other, question, question])
+        let editedFailure = store.chats[0]
+        precondition(editedFailure.sendIssue == .unfinished && editedFailure.pendingMessage == nil)
+        precondition(editedFailure.draft == newerDraft && editedFailure.canSend)
+        let editedFailureHistory = try FirstLocalChatHistory.read(from: first)
+        precondition(editedFailureHistory.isEmpty)
+
+        store.setDraft(pendingDraft, in: first)
+        whileReplying = {
+            try checkPending()
+            store.setDraft(newerDraft, in: first)
+            guard let task = store.chats[0].pendingText else { fatalError("Expected a stoppable reply.") }
+            store.stopText(in: first, task: task)
+        }
+        let stoppedSend = await store.send(in: first)
+        precondition(!stoppedSend && delivered == [other, question, question, question])
+        let stopped = store.chats[0]
+        precondition(stopped.sendIssue == nil && stopped.pendingMessage == nil && stopped.messages.isEmpty)
+        precondition(stopped.draft == newerDraft && stopped.canSend)
+        let stoppedHistory = try FirstLocalChatHistory.read(from: first)
+        precondition(stoppedHistory.isEmpty)
+
+        store.setDraft(pendingDraft, in: first)
+        whileReplying = {
+            try checkPending()
+            store.setDraft(newerDraft, in: first)
+        }
+        await store.send(in: first)
+        precondition(delivered == [other, question, question, question, question])
         let completed = store.chats[0]
-        precondition(completed.sendIssue == nil && completed.draft.isEmpty && completed.pendingMessage == nil)
+        precondition(completed.sendIssue == nil && completed.draft == newerDraft && completed.pendingMessage == nil)
         let saved = try FirstLocalChatHistory.read(from: first)
         precondition(saved.map(\.role) == ["user", "assistant"])
         precondition(saved.map(\.content) == [guarded, fixture.replyPrefix])
