@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hearth_nb import connection_scopes
+from hearth_nb import connection_scopes, recall
 from hearth_nb.mail import jxa, runtime
 
 MAILBOX = "Boîte-Privée"
@@ -67,12 +67,13 @@ def lookups():
     }
 
 
-def run_jxa(script, stub, request):
+def run_jxa(script, stub, request, *, args=()):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is needed to execute the static JXA script")
     proc = subprocess.run(
-        [node, "-e", script + FOUNDATION_STUB + "\n" + stub], input=json.dumps(request),
+        [node, "-e", script + FOUNDATION_STUB + "\n" + stub, "--", *args],
+        input=json.dumps(request) if request is not None else None,
         capture_output=True, text=True, timeout=30, check=True,
     )
     return json.loads(proc.stdout)
@@ -116,6 +117,34 @@ def test_failed_lookup_surfaces_no_echoed_details(boundary, caplog, tool, scoped
     timed_out = lookups()[tool]()
     assert timed_out.permission == "unavailable" and timed_out.detail == runtime._MSG_UNAVAILABLE
     assert not any(marker in caplog.text for marker in MARKERS)
+
+
+@pytest.mark.parametrize("tool", ["list", "read", "search"])
+def test_unscoped_stdin_mail_checks_stderr_for_automation_denials(boundary, tool):
+    _calls, reply, scope = boundary
+    scope(False)
+    diagnostic = "Not authorized (-1743)"
+    row = {"message_id": MESSAGE_ID, "subject": diagnostic, "body": diagnostic}
+    stdout = json.dumps(row if tool == "read" else {"messages": [row]})
+    lookup = {
+        **lookups(),
+        "search": lambda: runtime.OsascriptMailBackend().search(
+            sender="", subject="", query="test", since_hours=0, limit=1,
+        ),
+    }[tool]
+
+    reply["proc"] = ok(stdout)
+    result = lookup()
+    assert result.permission == "granted"
+    assert result.messages[0].subject == diagnostic
+    if tool == "read":
+        assert result.messages[0].body == diagnostic
+
+    for returncode in (0, 1):
+        reply["proc"] = SimpleNamespace(returncode=returncode, stdout="", stderr=diagnostic)
+        denied = lookup()
+        assert denied.permission == "denied"
+        assert "Automation" in denied.detail
 
 
 @pytest.mark.parametrize("extra_bytes", [0, 1])
@@ -239,9 +268,27 @@ def test_raw_source_reads_keep_their_own_argv_script(boundary):
     runtime.OsascriptMailBackend().list_recent_source(limit=2, since_hours=3)
     argv, stdin, _env, timeout = calls[0]
     assert argv[4] is jxa.LIST_RECENT_SOURCE_JXA and stdin is None
-    assert json.loads(argv[5]) == {"limit": 2, "since_hours": 3}
+    assert json.loads(argv[5]) == {"limit": 2, "since_hours": 3, "raw_source": True}
     assert timeout == 5
     assert jxa.LIST_RECENT_SOURCE_JXA not in jxa.STDIN_JXA_SCRIPTS
+
+
+def test_recall_raw_source_keeps_short_timeout_and_ignores_mail_text(boundary, monkeypatch):
+    calls, reply, scope = boundary
+    scope(False)
+    monkeypatch.setattr(recall, "_mail_backend", runtime.OsascriptMailBackend)
+    body = "Guests are not authorized to use the projector."
+    reply["proc"] = ok(json.dumps({"messages": [{
+        "message_id": MESSAGE_ID, "subject": "Projector", "body": f"Content-Type: text/plain\r\n\r\n{body}",
+    }]}))
+
+    result = recall._mail(limit=2, since_hours=3)
+
+    assert result == recall.SourceResult([recall.Evidence("Projector", "", body)])
+    [(argv, stdin, _env, timeout)] = calls
+    assert argv[4] is jxa.SEARCH_MAIL_JXA and stdin is None
+    assert json.loads(argv[5]) == {"raw_source": True, "limit": 2, "since_hours": 3}
+    assert timeout == 5
 
 
 def test_only_the_raw_source_entry_point_reads_source():

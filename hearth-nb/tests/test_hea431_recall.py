@@ -300,7 +300,7 @@ def test_mail_bridge_keeps_permission_text_inside_successful_json(local_data, mo
     assert "Mail (search limited to 100 messages)" in answer
     assert "permission missing" not in answer
     assert backend.search(sender="", subject="Weekly update", query="", since_hours=0,
-                          limit=1).permission == "denied"
+                          limit=1).permission == "granted"
 
 
 @pytest.mark.parametrize("returncode, stdout, stderr", [

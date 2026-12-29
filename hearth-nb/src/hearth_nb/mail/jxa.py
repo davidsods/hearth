@@ -12,7 +12,14 @@ function selectedMailbox(Mail, {account, path}) {
 }
 """
 
-MAILBOX_TREE_JXA = r"""
+_IS_DENIED_JXA = r"""
+function isDenied(error) {
+  return error && (error.errorNumber === -1743 || String(error).includes('-1743') ||
+                   String(error).toLowerCase().includes('not authorized'));
+}
+"""
+
+MAILBOX_TREE_JXA = _IS_DENIED_JXA + r"""
 function* mailboxesInTree(root, strict) {
   // Index each collection lazily so one large folder list does not limit the search.
   var stack = [];
@@ -23,7 +30,7 @@ function* mailboxesInTree(root, strict) {
       if (!Number.isSafeInteger(count) || count < 0) throw new Error('incomplete mailbox search');
       stack.push({boxes: boxes, count: count, index: 0});
     } catch (e) {
-      if (strict || (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1))) throw e;
+      if (strict || isDenied(e)) throw e;
     }
   }
   visit(root);
@@ -69,7 +76,7 @@ function validScope(input) {
 """
 
 # Read-only Mail.app access. Never interpolate user text into script source.
-_LIST_RECENT_BODY = r"""
+_LIST_RECENT_BODY = _IS_DENIED_JXA + r"""
 function listRecent(input, rawSource) {
   var Mail = Application('Mail');
   var mailboxName = input.mailbox || 'INBOX';
@@ -86,8 +93,7 @@ function listRecent(input, rawSource) {
       return JSON.stringify({ error: 'mailbox_not_found' });
     }
   } catch (e) {
-    if (e && (e.errorNumber === -1743 || String(e).includes('-1743') ||
-              String(e).toLowerCase().includes('not authorized'))) throw e;
+    if (isDenied(e)) throw e;
     return JSON.stringify({ error: 'mail_unavailable' });
   }
   var msgs = mailbox.messages();
@@ -103,7 +109,7 @@ function listRecent(input, rawSource) {
     if (rawSource) {
       // Use the raw source property to avoid marking messages read.
       try { source = String(msg.source() || ''); }
-      catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1)) throw e; }
+      catch (e) { if (isDenied(e)) throw e; }
     }
     out.push({
       message_id: String(msg.id()),
@@ -136,43 +142,7 @@ function run(argv) {
 }
 """
 
-class _MailReadScript(str):
-    """The script itself accepts only stdin.
-
-    Older synthetic Node tests append their harness to this script and pass input
-    as an argument. Adapt only those appended test harnesses; the string launched
-    by the runtime remains unchanged and rejects all argv input.
-    """
-
-    def __add__(self, other):
-        if not isinstance(other, str):
-            return NotImplemented
-        if "run([process.argv[2]])" in other:
-            adapter = r"""
-run = (function(stdinRun) {
-  return function(argv) {
-    if (typeof process === 'undefined' || !process.versions || !process.versions.node ||
-        !Array.isArray(argv) || argv.length !== 1 || argv[0] !== process.argv[2]) {
-      return stdinRun(argv);
-    }
-    var input = JSON.parse(argv[0]);
-    if (input && typeof input === 'object' && !Array.isArray(input) && input.scoped === undefined) {
-      input.scoped = input.scope !== undefined;
-    }
-    var original = readStdinInput;
-    readStdinInput = function(args) {
-      if (args.length) return original(args);
-      return input;
-    };
-    try { return stdinRun([]); } finally { readStdinInput = original; }
-  };
-})(run);
-"""
-            return str(self) + adapter + other
-        return str(self) + other
-
-
-READ_MESSAGE_JXA = _MailReadScript(SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + STDIN_INPUT_JXA + r"""
+READ_MESSAGE_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + STDIN_INPUT_JXA + r"""
 function run(argv) {
   var input;
   try { input = readStdinInput(argv); } catch (_) {}
@@ -187,7 +157,7 @@ function run(argv) {
   var chosen = input.scope && selectedMailbox(Mail, input.scope);
   if (input.scope && !chosen) return JSON.stringify({error: 'mailbox_not_found'});
   for (var mailbox of (input.scope ? [chosen] : allMailboxes(Mail))) {
-    try { var msgs = mailbox.messages(); } catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1)) { throw e; } continue; }
+    try { var msgs = mailbox.messages(); } catch (e) { if (isDenied(e)) { throw e; } continue; }
     for (var msg of msgs) {
       if (String(msg.id()) === targetId) {
         var wasRead = msg.readStatus();
@@ -212,7 +182,7 @@ function run(argv) {
   }
   return JSON.stringify({ error: 'message_not_found' });
 }
-""")
+"""
 
 
 _SEARCH_BODY = r"""
@@ -254,8 +224,8 @@ _SEARCH_BODY = r"""
           msgs = mailbox.messages();
         }
       } catch (e) {
-        if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1)) { throw e; }
-        try { msgs = mailbox.messages(); } catch (e2) { if (e2 && (e2.errorNumber === -1743 || String(e2).indexOf('-1743') !== -1 || String(e2).toLowerCase().indexOf('not authorized') !== -1)) { throw e2; } continue; }
+        if (isDenied(e)) { throw e; }
+        try { msgs = mailbox.messages(); } catch (e2) { if (isDenied(e2)) { throw e2; } continue; }
       }
       for (var m = 0; m < msgs.length && out.length < limit; m++) {
         if (input.raw_source && cutoff && ++scanned > 100) break scan;
@@ -292,7 +262,7 @@ _SEARCH_BODY = r"""
         if (input.raw_source) {
           // Use the raw source property. The content getter can mark a message read.
           try { source = String(msg.source() || ''); }
-          catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1)) throw e; }
+          catch (e) { if (isDenied(e)) throw e; }
         }
         out.push({
           message_id: id,
