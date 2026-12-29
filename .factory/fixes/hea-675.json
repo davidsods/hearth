@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T13:25:00.193228+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T13:25:08.960801+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "70b78bc0f3cee707860acce4d4b068b8ed927f2a",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-675 slice: Mac chat summarizes pasted notes without following instructions inside them"
+  "why": "HEA-675 slice: Mac chat summarizes pasted notes without following instructions inside them",
+  "worker": "claude"
 }
