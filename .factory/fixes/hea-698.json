@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T11:05:04.606840+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T11:05:13.052009+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "89376e547b49a31e1104bd590f877451d55e9e69",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-698 slice: Connections keeps retry guidance and saved access choices reliable"
+  "why": "HEA-698 slice: Connections keeps retry guidance and saved access choices reliable",
+  "worker": "claude"
 }
