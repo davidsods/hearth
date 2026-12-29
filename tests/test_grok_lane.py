@@ -67,12 +67,16 @@ def test_payload_pins_composer_without_fast(lane):
 def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     text = lane.payload("HEA-123", "scope", ["a.py"], SHA, "bc-x")["prompt"]["text"]
     assert "non-safety" in text
-    assert "NEW hermetic (mock) eval case" in text
+    assert "new hermetic (mock) eval case file there" in text
     assert "evals/features/" in text and "evals/roundtrip/" in text and "hearth-nb/evals/" in text
     assert "directly under evals/" in text
     assert "ci-check-feature-ticket-case.py" in text
     assert "HEA-123" in text
-    assert "must be one of the allowed paths listed above" in text
+    assert "If the allowed paths listed above include a new eval case path" in text
+    assert "include no eval case path, do not create one" in text
+    assert "exempt from the feature-ticket case gate" in text
+    assert "Never create files outside the allowed paths" in text
+    assert "approved scope includes" not in text
     assert "Never edit an existing eval dataset" in text
     assert "cases[].inputs" in text and "nb_mock_full_turn" in text
     assert '"message"-only case does not satisfy the gate' in text
