@@ -26,7 +26,7 @@ struct MacWorkspace: View {
     @State private var store: WorkspaceChats
     @State private var destination: Destination?
     @State private var showArchived = false
-    @State private var archivePrompt: WorkspaceChats.Chat?
+    @State private var archivePrompt: WorkspaceChats.ArchiveActiveCheckPrompt?
     @State private var finding = false
     @State private var jump: SearchHit?
     @State private var passage: SearchHit?
@@ -101,11 +101,12 @@ struct MacWorkspace: View {
         .alert(WorkspaceChats.ArchiveActiveCheckPrompt.title, isPresented: Binding(
             get: { archivePrompt != nil },
             set: { if !$0 { archivePrompt = nil } }
-        ), presenting: archivePrompt) { chat in
-            Button("Cancel", role: .cancel) {}
-            Button("Archive Chat") { confirmArchive(chat) }
-        } message: { chat in
-            Text(WorkspaceChats.ArchiveActiveCheckPrompt.message(chatTitle: Self.displayTitle(chat)))
+        ), presenting: archivePrompt) { prompt in
+            ForEach(prompt.actions, id: \.title) { action in
+                Button(action.title, role: action.isCancel ? .cancel : nil, action: action.perform)
+            }
+        } message: { prompt in
+            Text(prompt.message)
         }
     }
 
@@ -681,16 +682,9 @@ struct MacWorkspace: View {
     }
 
     private func requestArchive(_ chat: WorkspaceChats.Chat) {
-        if store.archiveActiveCheck(in: chat.id) != nil {
-            archivePrompt = chat
-        } else {
-            confirmArchive(chat)
+        archivePrompt = store.requestArchive(chat.id, chatTitle: Self.displayTitle(chat)) { [store, selection = $destination] in
+            selection.wrappedValue = store.activeChats.last.map { .chat($0.id) }
         }
-    }
-
-    private func confirmArchive(_ chat: WorkspaceChats.Chat) {
-        guard store.setArchived(true, in: chat.id) else { return }
-        destination = store.activeChats.last.map { .chat($0.id) }
     }
 
     // Recheck the current draft in case typing or navigation preceded the button redraw.

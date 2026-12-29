@@ -46,11 +46,7 @@ final class WorkspaceChats {
     private var loaded = false
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
-    static let archiveActiveCheckWarningFlag = "hearth.macChatArchive.warnActiveCheck.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
-    var archiveActiveCheckWarningEnabled: Bool {
-        UserDefaults.standard.bool(forKey: archiveActiveCheckWarningFlag)
-    }
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
@@ -198,20 +194,37 @@ final class WorkspaceChats {
         MacChecks.load(in: support)?.checks.first { $0.chat == key(id) }
     }
 
-    /// When non-nil, Archive Chat should confirm before archiving.
-    func archiveActiveCheck(in id: URL) -> MacChecks.Check? {
-        guard archiveEnabled, archiveActiveCheckWarningEnabled, let check = savedCheck(in: id) else { return nil }
+    func requestArchive(_ id: URL, chatTitle: String, onArchived: @escaping () -> Void) -> ArchiveActiveCheckPrompt? {
+        guard archiveEnabled else { return nil }
+
+        let archive = {
+            if self.setArchived(true, in: id) { onArchived() }
+        }
+        guard let check = savedCheck(in: id) else {
+            archive()
+            return nil
+        }
         switch check.state {
-        case .proposed, .on, .paused: return check
+        case .proposed, .on, .paused:
+            return ArchiveActiveCheckPrompt(
+                message: "\(chatTitle) has an Early-meeting check. Archiving moves this chat to Archived Chats and the check keeps its current state.",
+                actions: [
+                    .init(title: "Cancel", isCancel: true, perform: {}),
+                    .init(title: "Archive Chat", isCancel: false, perform: archive),
+                ])
         }
     }
 
-    enum ArchiveActiveCheckPrompt {
-        static let title = "Archive this chat?"
-        static let checkName = "Early-meeting check"
-        static func message(chatTitle: String) -> String {
-            "\(chatTitle) has an \(checkName). Archiving moves this chat to Archived Chats and the check keeps its current state."
+    struct ArchiveActiveCheckPrompt {
+        struct Action {
+            let title: String
+            let isCancel: Bool
+            let perform: @MainActor () -> Void
         }
+
+        static let title = "Archive this chat?"
+        let message: String
+        let actions: [Action]
     }
 
     func open(chat: String, update: String) {
