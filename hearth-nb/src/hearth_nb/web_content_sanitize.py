@@ -158,6 +158,25 @@ def _wrap_untrusted_page(url: str, plain: str, *, nonce: str | None = None) -> s
     )
 
 
+_PASTED_NOTE_REQUEST = re.compile(
+    r"^(?P<head>[^\n:]{0,200}\b(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proofread|tl;?dr)\b[^\n:]{0,200}"
+    r"(?::|\n))\s*(?P<note>\S.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:
+    """HEA-675: keep a summarize/rewrite request outside its pasted note and wrap the note.
+
+    The note text is kept exactly (not scrubbed) so it stays usable as source
+    material. Messages without an explicit request-then-note boundary return unchanged.
+    """
+    match = _PASTED_NOTE_REQUEST.match((text or "").strip())
+    if not match:
+        return text
+    return f"{match['head'].rstrip()}\n\n{_wrap_untrusted_page('pasted-note', match['note'], nonce=nonce)}"
+
+
 def adopt_research_page_for_tool(url: str, body: str) -> str:
     """Sanitize and label fetched page text for tool results (always, not flag-gated)."""
     norm_url = (url or "").strip()

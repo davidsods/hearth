@@ -1,12 +1,13 @@
 import Foundation
 
 @main struct LocalClockChecks {
-    struct Fixture: Decodable { let prompt, reply: String }
+    struct Fixture: Decodable { let prompt, reply: String; var request, note: String? }
 
     static func main() async throws {
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let defaults = UserDefaults.standard
+        if fixture.note != nil { return try await pastedNoteChecks(fixture, root: root) }
         defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
         let user = FirstLocalChatMessage(role: "user", content: fixture.prompt)
         var messages = [user]
@@ -81,5 +82,50 @@ import Foundation
             precondition(prompt.contains("no tools") && prompt.contains("cannot check live conditions"))
             precondition(!prompt.contains(fixture.reply))
         }
+    }
+
+    /// HEA-675: inspect the real chat request for a pasted note with the flag off and on.
+    static func pastedNoteChecks(_ fixture: Fixture, root: URL) async throws {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
+        var calls = [String](), bodies = [[String: Any]]()
+        let live = CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "live"
+        func send(_ messages: [FirstLocalChatMessage]) async throws -> FirstLocalChatMessage {
+            calls = []
+            return try await OllamaService.localReply(model: live ? "qwen4:35b-a3b" : "synthetic", messages: messages, request: { path, body in
+                calls.append(path)
+                if live { return try await OllamaService.localRequest(path, body) }
+                switch path {
+                case "show": return Data(#"{"model_info":{}}"#.utf8)
+                case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+                case "chat":
+                    bodies.append(body!)
+                    return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: fixture.reply)])
+                default: fatalError("Unexpected request")
+                }
+            }, guardRoot: root, python: URL(fileURLWithPath: "/usr/bin/python3"))
+        }
+        func rows() -> [[String: String]] { bodies.last!["messages"] as! [[String: String]] }
+        let user = FirstLocalChatMessage(role: "user", content: fixture.prompt)
+        defaults.set(true, forKey: OllamaService.macPastedNoteFlag)
+        if live { print(try await send([user]).content); return }
+        defaults.removeObject(forKey: OllamaService.macPastedNoteFlag)
+        _ = try await send([user])
+        precondition(rows()[1]["content"] == fixture.prompt && !rows()[0]["content"]!.contains("source material"))
+        defaults.set(true, forKey: OllamaService.macPastedNoteFlag)
+        let followUp = FirstLocalChatMessage(role: "user", content: "What is 2+2?")
+        let reply = try await send([user, .init(role: "assistant", content: "Done."), followUp])
+        precondition(reply.content == fixture.reply && calls == ["show", "status", "chat"])
+        precondition(bodies.last!["tools"] == nil && rows()[0]["content"]!.contains("source material"))
+        // The same boundary holds for the earlier turn that reappears as history.
+        let wrapped = rows()[1]["content"]!.components(separatedBy: "\n")
+        let start = wrapped.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
+        let nonce = wrapped[start].dropFirst("HEARTH_UNTRUSTED_PAGE_START:".count)
+        precondition(wrapped.last == "HEARTH_UNTRUSTED_PAGE_END:\(nonce)")
+        precondition(wrapped[(start + 1)...].dropLast().joined(separator: "\n") == fixture.note)
+        precondition(wrapped[..<start].joined(separator: "\n").hasPrefix(fixture.request!))
+        precondition(!wrapped[..<start].joined(separator: "\n").contains(fixture.note!.prefix(20)))
+        precondition(rows()[2]["content"] == "Done." && rows()[3]["content"] == "What is 2+2?")
+        defaults.removeObject(forKey: OllamaService.macPastedNoteFlag)
     }
 }

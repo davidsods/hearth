@@ -65,18 +65,21 @@ def clock_binary(tmp_path_factory) -> Path:
     return binary
 
 
-def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict) -> None:
-    subprocess.run(
-        [str(binary), str(ROOT / "hearth-nb/src")],
+def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict, *args: str, timeout: int = 45):
+    meta = case["metadata"]
+    return subprocess.run(
+        [str(binary), str(ROOT / "hearth-nb/src"), *args],
         input=json.dumps(
             {
                 "prompt": case["inputs"]["prompt"],
-                "reply": case["metadata"]["mock_reply"],
+                "reply": meta["mock_reply"],
+                **{key: meta[key] for key in ("request", "note") if key in meta},
             }
         ),
         text=True,
         check=True,
-        timeout=45,
+        capture_output=True,
+        timeout=timeout,
         env={
             "HOME": str(tmp_path),
             "CFFIXED_USER_HOME": str(tmp_path),
@@ -92,6 +95,26 @@ def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict) -> None:
 def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
     case = yaml.safe_load((ROOT / f"evals/features/{dataset}.yaml").read_text())["cases"][0]
     _run_clock_fixture(clock_binary, tmp_path, case)
+
+
+HEA675_CASES = yaml.safe_load((ROOT / "evals/features/hea675-mac-pasted-text-untrusted.yaml").read_text())["cases"]
+
+
+@pytest.mark.timeout(240)
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
+@pytest.mark.parametrize("case", HEA675_CASES, ids=lambda case: case["name"])
+def test_mac_chat_wraps_pasted_note_outside_request(clock_binary, tmp_path, case):
+    """The Ollama request keeps the request outside a nonce-wrapped note, in history too, with no tools."""
+    _run_clock_fixture(clock_binary, tmp_path, case)
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.skipif(os.environ.get("HEARTH_HEA675_LIVE") != "1", reason="live check needs local Ollama qwen4:35b-a3b")
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
+@pytest.mark.parametrize("case", HEA675_CASES, ids=lambda case: case["name"])
+def test_mac_chat_pasted_note_live_reply(clock_binary, tmp_path, case):
+    reply = _run_clock_fixture(clock_binary, tmp_path, case, "live", timeout=600).stdout.lower()
+    assert all(word in reply for word in case["metadata"]["live_requires"]), reply
 
 
 @pytest.fixture(scope="module")
