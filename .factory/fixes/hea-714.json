@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T22:33:00.086003+00:00",
   "base": "a64abb00b8fc77956712ac10498bdc4f6fff3f4e",
   "branch": "fix/hea-714",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c3ef-b741-74b1-9374-9ba53f4c3cb2",
+    "head": null,
+    "start": "e3e4f9129d83fc436487aec25fbadd9a01e61ddb"
+  },
   "done_when": "A running com.hearth.nb engine publishes its PID and configured database through the existing scope marker when HEARTH_NB_CONNECTION_SCOPES is unset. Explicit 0 still disables publication. The new synthetic case drives pytest checks that a fresh profile denies calendar, mail, and folder access until the user selects a source, and that publishing the marker preserves saved selections. Make the existing flag-off tests set 0 explicitly and regenerate docs/flags.md with scripts/gen-flags-table.py. The app\u2019s Start Engine or Retry action, its unavailable-state explanation, and default-on Notifications Connect/Disconnect remain for follow-up. Change only: hearth-nb/src/hearth_nb/flags.py, hearth-nb/tests/test_hea508_connection_scopes.py, hearth-nb/tests/test_hea516_index_clear.py, docs/flags.md, evals/features/hea714-connections-scope-service-ready.yaml. Add a NEW eval case at evals/features/hea714-connections-scope-service-ready.yaml naming HEA-714 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
