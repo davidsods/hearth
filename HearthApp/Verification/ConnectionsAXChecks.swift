@@ -239,7 +239,12 @@ struct ConnectionsAXChecks {
             pauseRequest = false
             resumeRequest?.resume()
             try await expect("lost access", ["Access controls unavailable", "Reopen Connections"],
-                             absent: ["Notifications=" + on, "Notifications=" + off, connectButton, "AXButton:Connect"])
+                             absent: ["Notifications=" + on, "Notifications=" + off])
+            // Exact button labels: "AXButton:Connect" is a prefix of the sidebar "AXButton:Connections".
+            let lost = await texts()
+            precondition(!lost.contains(connectButton) && !lost.contains("AXButton:Connect") &&
+                         !lost.contains(connectButton + " (no press)") && !lost.contains("AXButton:Connect (no press)"),
+                         "lost access still offers Connect: \(lost)")
             precondition(!saved())
 
             // Access verified again with permission already granted: pressing saves and shows Connected now.
