@@ -87,7 +87,8 @@ def _is_macos() -> bool:
     return sys.platform == "darwin"
 
 
-def expand_search_roots(extra: list[Path] | None = None) -> list[Path]:
+def _configured_search_roots(extra: list[Path] | None = None) -> list[Path] | None:
+    """Return None only when legacy callers may use the platform fallback."""
     if connection_scopes.enabled():
         return connection_scopes.folders()
     if extra:
@@ -96,6 +97,13 @@ def expand_search_roots(extra: list[Path] | None = None) -> list[Path]:
     parts = [p.strip() for p in env_roots.split(",") if p.strip()]
     if parts:
         return [Path(p).expanduser().resolve() for p in parts]
+    return None
+
+
+def expand_search_roots(extra: list[Path] | None = None) -> list[Path]:
+    configured = _configured_search_roots(extra)
+    if configured is not None:
+        return configured
     if _is_macos():
         return [Path.home().resolve()]
     return [Path.cwd().resolve()]
@@ -212,7 +220,7 @@ def search_files_walk(
     if not term:
         return []
     needle = term.casefold()
-    expanded = expand_search_roots(roots)
+    expanded = _configured_search_roots(roots) or []
     cap = max(1, min(limit, MAX_LIMIT))
     hits: list[FileSearchHit] = []
     max_wall, max_entries = _effective_walk_caps()
@@ -330,7 +338,8 @@ class SearchLocalFilesTool(Tool):
         if not term:
             return ToolResult("TOOL_ERROR: file search query must not be empty.")
         cap = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
-        if connection_scopes.enabled() and not expand_search_roots():
+        roots = [root for root in _configured_search_roots() or [] if root.is_dir()]
+        if not roots:
             return ToolResult(connection_scopes.denied(connection_scopes.FILE_DENIED))
-        hits = await search_files_async(term, limit=cap)
+        hits = await search_files_async(term, roots=roots, limit=cap)
         return ToolResult(format_file_search_hits(hits))
