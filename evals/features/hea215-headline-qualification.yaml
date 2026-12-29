@@ -1,0 +1,20 @@
+# Synthetic HEA-215 case: hermetic export smoke (recorded replay, five repeats).
+name: hea215-headline-qualification
+cases:
+  - name: hea215-export-smoke
+    inputs:
+      prompt: "Remember that my favorite mug color is cobalt."
+    metadata:
+      source: HEA-215
+      area: memory
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [save_preference]
+      mock_reply: "I'll remember that your favorite mug color is cobalt."
+      nb_mock_tool_arguments:
+        save_preference: {key: mug_color, value: cobalt}
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [save_preference]
+          preference_key: mug_color
+          preference_value: cobalt
