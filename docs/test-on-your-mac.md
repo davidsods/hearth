@@ -175,6 +175,33 @@ The focused installer tests use a local Git origin and stubbed macOS tools. They
 
 ---
 
+## Test copy next to Hearth in the same account (HEA-687)
+
+Install the newest `origin/main` as **`~/Applications/Hearth Test.app`** while your normal Hearth keeps running in the same Mac account.
+
+```bash
+scripts/install-side-by-side-test-app.sh --launch            # qwen4:35b-a3b, needs 48 GB+
+scripts/install-side-by-side-test-app.sh --model NAME        # or HEARTH_TEST_MODEL=NAME
+```
+
+It reuses the build, `package-bundled-daemon.sh` and ad hoc `codesign-hearth-app.sh` steps of the HEA-669 installer. Before signing, it gives the bundle its own identifier (`com.hearth.app.sidebyside-test`) and a test-only `HearthSideBySideTest` key. That identifier is also its own preference domain, where the installer stores the model. The test window keeps synthetic chat history in `~/Library/Application Support/Hearth Test`, apart from live Hearth data.
+
+**Isolation.** `HearthApp.swift` starts the test window only for a bundle with that identifier and key. That window never builds the normal app, so there is no updater, daemon, LaunchAgent, menu bar item or connection. Chat uses only the existing local Ollama route, which checks the model and that Ollama cloud is off. The installer and test app copy, print and store no credentials.
+
+**Guards.** The script refuses to use `/Applications`, symbolic links, or an existing app at the destination that is not this test copy. It will not replace a running test app. A second run for the same commit keeps the one copy and your synthetic chat.
+
+**Live Hearth check.** The script prints one digest per part (`/Applications/Hearth.app`, live data, LaunchAgent files, LaunchAgent registration) before the install. It compares them after the install and, with `--launch`, again after the app starts. It stops with the changed part named if one differs. It never prints file contents or environment values.
+
+**Verify on a 48 GB+ Mac**
+
+1. Run the command above. Confirm both `unchanged` lines and a final `MATCH`.
+2. In the test window, open **Debug** and confirm its source revision equals `git rev-parse origin/main`.
+3. With Ollama running and `qwen4:35b-a3b` available, send `Reply with exactly HEA-687-OK.` and confirm the reply. Use synthetic text only.
+
+The focused tests (`tests/test_install_side_by_side_test_app.py`) use a local Git origin and stubbed Mac tools. They cover build identity, destination guards, repeat installs and the live-Hearth comparison. The launch and reply checks need a built app and local Ollama.
+
+---
+
 ## Logs and troubleshooting
 
 | What | Where |

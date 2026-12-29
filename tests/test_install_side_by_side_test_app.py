@@ -1,0 +1,195 @@
+"""Run the same-account test installer against a local origin and stub Mac tools (HEA-687)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "install-side-by-side-test-app.sh"
+BUNDLE_ID = "com.hearth.app.sidebyside-test"
+SECRET = "synthetic-secret-value"
+
+# Text-file stand-in for PlistBuddy: "Set/Add :Key [type] value" and "Print :Key" over key=value lines.
+PLISTBUDDY = r"""
+f="${@: -1}"; touch "$f"
+while [ "$#" -gt 1 ]; do
+  [ "$1" = -c ] || { shift; continue; }
+  read -r op key val <<< "$2"; key="${key#:}"; shift 2
+  case "$op" in
+    Print) grep "^$key=" "$f" | cut -d= -f2- || exit 1; grep -q "^$key=" "$f" || exit 1 ;;
+    Add) val="${val#* }"; echo "$key=$val" >> "$f" ;;
+    Set) grep -v "^$key=" "$f" > "$f.tmp" || true; echo "$key=$val" >> "$f.tmp"; mv "$f.tmp" "$f" ;;
+  esac
+done
+"""
+
+
+class Rig:
+    def __init__(self, tmp_path: Path) -> None:
+        self.home = tmp_path / "home"
+        self.bin = tmp_path / "bin"
+        self.log = tmp_path / "calls.log"
+        self.live_app = tmp_path / "Applications" / "Hearth.app"
+        self.support = self.home / "Library/Application Support/Hearth"
+        self.agent = self.home / "Library/LaunchAgents/com.hearth.daemon.plist"
+        self.app = self.home / "Applications" / "Hearth Test.app"
+        for d in (self.home, self.bin, self.live_app / "Contents", self.support, self.agent.parent):
+            d.mkdir(parents=True)
+        (self.live_app / "Contents/Info.plist").write_text("live")
+        (self.support / ".env").write_text(f"HEARTH_TELEGRAM_BOT_TOKEN={SECRET}\n")
+        self.agent.write_text("agent")
+        self.origin, self.checkout = tmp_path / "origin", tmp_path / "checkout"
+        self.env = {
+            "HOME": str(self.home), "TMPDIR": str(tmp_path),
+            "PATH": os.pathsep.join((str(self.bin), os.defpath)),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "HEARTH_REPO": str(self.checkout), "HEARTH_LIVE_APP": str(self.live_app),
+            "PLISTBUDDY": str(self.bin / "PlistBuddy"), "CALLS": str(self.log),
+            "RUNNING": str(tmp_path / "running"),
+        }
+        for name, body in {
+            "PlistBuddy": PLISTBUDDY,
+            "uname": '[ "$1" = -m ] && echo arm64 || echo Darwin',
+            "id": 'case "$1" in -u) echo 501;; esac',
+            "sysctl": 'echo "${FAKE_MEM:-51539607552}"',
+            "sleep": "exit 0",
+            "pgrep": '[ -e "$RUNNING" ]',
+            "launchctl": 'echo "launchctl $1" >> "$CALLS"; exit 1',
+            "defaults": 'echo "defaults $*" >> "$CALLS"',
+            "open": 'touch "$RUNNING"; [ -z "$MUTATE" ] || echo changed >> "$HOME/Library/Application Support/Hearth/.env"',
+            "codesign": (
+                '[ "$1 $2 $3" = "--verify --deep --strict" ] || exit 2\n'
+                '[ -x "$4/Contents/MacOS/Hearth" ] || exit 3\n'
+                'echo "verify-$(basename "$4")" >> "$CALLS"'
+            ),
+            "ditto": 'cp -R "$1" "$2"',
+            "xcodebuild": (
+                'echo xcodebuild >> "$CALLS"\n'
+                'while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && d="$2"; shift; done\n'
+                'app="$d/Build/Products/Release/Hearth.app/Contents"\n'
+                'mkdir -p "$app/Resources" "$app/MacOS"\n'
+                'echo "CFBundleIdentifier=com.hearth.app" > "$app/Info.plist"\n'
+                'git rev-parse HEAD > "$app/Resources/source-revision.txt"\n'
+                'touch "$app/MacOS/Hearth"; chmod +x "$app/MacOS/Hearth"'
+            ),
+        }.items():
+            self.tool(name, body)
+        self.git("init", "-b", "main", str(self.origin), cwd=tmp_path)
+        stubs = {
+            "package-bundled-daemon.sh": 'echo package >> "$CALLS"',
+            # Records the identity the bundle carries at the moment it is signed.
+            "codesign-hearth-app.sh": 'echo "sign:$(grep ^CFBundleIdentifier= "$1/Contents/Info.plist")" >> "$CALLS"',
+        }
+        for name, body in stubs.items():
+            stub = self.origin / "scripts" / name
+            stub.parent.mkdir(exist_ok=True)
+            stub.write_text(body + "\n")
+        (self.origin / "HearthApp" / "Hearth.xcodeproj").mkdir(parents=True)
+        (self.origin / "HearthApp" / "Hearth.xcodeproj" / "project.pbxproj").write_text("x")
+        self.commit("first")
+        self.git("clone", str(self.origin), str(self.checkout), cwd=tmp_path)
+
+    def tool(self, name: str, body: str) -> None:
+        path = self.bin / name
+        path.write_text("#!/bin/bash\n" + body + "\n")
+        path.chmod(0o755)
+
+    def git(self, *args: str, cwd: Path) -> str:
+        return subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True,
+                              capture_output=True, text=True, timeout=20).stdout.strip()
+
+    def commit(self, message: str) -> str:
+        self.git("add", ".", cwd=self.origin)
+        self.git("commit", "-q", "--allow-empty", "-m", message, cwd=self.origin)
+        return self.git("rev-parse", "HEAD", cwd=self.origin)
+
+    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", str(SCRIPT), *args], env={**self.env, **env},
+                              capture_output=True, text=True, timeout=60)
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def live_files(self) -> dict[str, str]:
+        roots = (self.live_app, self.support, self.agent.parent)
+        return {str(p): p.read_text() for r in roots for p in r.rglob("*") if p.is_file()}
+
+
+def test_install_stamps_distinct_identity_before_signing_and_leaves_live_hearth_alone(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    tip = rig.commit("second")
+    live = rig.live_files()
+    result = rig.run("--launch", MUTATE="")
+    assert result.returncode == 0, result.stderr
+    plist = (rig.app / "Contents/Info.plist").read_text()
+    assert f"CFBundleIdentifier={BUNDLE_ID}" in plist and "HearthSideBySideTest=true" in plist
+    assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
+    calls = rig.calls()  # the id is stamped before signing, so the signature covers it
+    assert calls.index("package") < calls.index(f"sign:CFBundleIdentifier={BUNDLE_ID}") < calls.index("verify-Hearth Test.app")
+    assert {c for c in calls if c.startswith("launchctl")} == {"launchctl print"}  # read-only registration checks
+    assert f"defaults write {BUNDLE_ID} HearthTestModel -string qwen4:35b-a3b" in calls
+    assert "MATCH: installed revision is the remote main tip" in result.stdout
+    assert "unchanged after install" in result.stdout and "unchanged after launch" in result.stdout
+    assert rig.live_files() == live
+    assert SECRET not in result.stdout + result.stderr
+    assert not (rig.home / "Library/Application Support/Hearth Test").exists()  # the app creates it, not the installer
+
+
+def test_changed_live_file_during_launch_fails_with_the_part_named_but_no_contents(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    result = rig.run("--launch", MUTATE="1")
+    assert result.returncode != 0
+    assert "live Hearth changed after launch: data" in result.stderr
+    assert SECRET not in result.stdout + result.stderr
+
+
+def test_destination_and_memory_guards_refuse_before_any_change(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.app.mkdir(parents=True)
+    (rig.app / "Contents").mkdir()
+    (rig.app / "Contents/Info.plist").write_text("CFBundleIdentifier=com.example.other\n")
+    other = rig.run()
+    assert other.returncode != 0 and "not the Hearth test copy" in other.stderr
+    assert (rig.app / "Contents/Info.plist").read_text() == "CFBundleIdentifier=com.example.other\n"
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (rig.app / "Contents/Info.plist").unlink()
+    (rig.app / "Contents").rmdir()
+    rig.app.rmdir()
+    rig.app.parent.rmdir()
+    rig.app.parent.symlink_to(elsewhere)
+    linked = rig.run()
+    assert linked.returncode != 0 and "symbolic links" in linked.stderr
+    assert list(elsewhere.iterdir()) == []
+
+    low = rig.run(FAKE_MEM="17179869184")
+    assert low.returncode != 0 and "needs a 48 GB+ Mac" in low.stderr
+    assert "invalid model name" in rig.run("--model", "bad name;rm").stderr
+    assert "xcodebuild" not in rig.calls() and "defaults" not in " ".join(rig.calls())
+
+
+def test_repeat_install_keeps_one_copy_and_a_running_app_blocks_replacement(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    first = rig.run()
+    assert first.returncode == 0, first.stderr
+    again = rig.run("--model", "tiny:1b")
+    assert again.returncode == 0 and "keeping the existing copy" in again.stdout
+    assert rig.calls().count("xcodebuild") == 1
+    assert "defaults write com.hearth.app.sidebyside-test HearthTestModel -string tiny:1b" in rig.calls()
+
+    tip = rig.commit("main moved")
+    (tmp_path / "running").write_text("")
+    blocked = rig.run()
+    assert blocked.returncode != 0 and "is running" in blocked.stderr
+    assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() != tip
+    (tmp_path / "running").unlink()
+    newer = rig.run()
+    assert newer.returncode == 0, newer.stderr
+    assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
+    assert rig.calls().count("xcodebuild") == 2
+    assert sorted(p.name for p in rig.app.parent.iterdir()) == ["Hearth Test.app"]
