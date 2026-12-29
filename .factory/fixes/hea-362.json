@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T03:42:55.590696+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T03:43:04.556253+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "5c93e71e44d93db2eb14ecbb5718db1f4a30cbdc",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-362 slice: Photos and screenshots: read text and details from an image sent in Telegram (receipts, flyers, lists)"
+  "why": "HEA-362 slice: Photos and screenshots: read text and details from an image sent in Telegram (receipts, flyers, lists)",
+  "worker": "codex"
 }
