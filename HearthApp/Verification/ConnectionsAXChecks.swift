@@ -215,6 +215,8 @@ struct ConnectionsAXChecks {
                 try await settle()
                 let focusedBefore = Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool
                 precondition(focusedBefore != true, "Connect Notifications was focused before any Tab")
+                // Count before the first Tab: keyboard navigation alone must never request permission.
+                let requestsBeforeTab = requests.count
                 var tabs = 0
                 while tabs < 12 {
                     let nodeNow = Self.find("Connect Notifications", in: view)
@@ -225,6 +227,7 @@ struct ConnectionsAXChecks {
                 precondition(tabs > 0 && Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true, "Tab never reached Connect Notifications in " + String(tabs) + " presses")
                 try await settle()
                 // Tab only moves focus. The permission request must come from Space.
+                precondition(requests.count == requestsBeforeTab, "Tab navigation requested notification permission")
                 let requestsBeforeSpace = requests.count
                 precondition(Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true,
                              "Connect Notifications lost focus before Space")
@@ -365,6 +368,45 @@ struct ConnectionsAXChecks {
             precondition(granted.notifications && granted.folders.isEmpty,
                          "Grant overwrote the disconnect made while the prompt was open: notifications=\(granted.notifications) folders=\(granted.folders.count)")
             precondition(requests.count == requestsBeforeGrant, "Reopened pane requested permission again")
+
+            // HEA-698: a pane reopened while Connect is pending shows retry guidance after the request is cancelled.
+            precondition(Self.press("Disconnect Notifications", in: view), "Disconnect Notifications press failed")
+            try await settle()
+            simulated[.notifications] = .pending
+            try await expect("ready to cancel", ["Notifications=" + off, connectButton])
+            granting = .failed
+            pauseRequest = true
+            resumeRequest = nil
+            let requestsBeforeCancel = requests.count
+            try await press()
+            precondition(resumeRequest != nil, "Connect did not reach the permission prompt")
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("reopened while connect pending", ["Notifications=" + off], absent: [cancelled])
+            pauseRequest = false
+            resumeRequest?.resume()
+            resumeRequest = nil
+            try await expect("reopened pane after cancel", ["Notifications=" + off, cancelled, connectButton],
+                             absent: [denial, settingsLink, "(no press)"])
+            precondition(requests.count == requestsBeforeCancel + 1 && !saved(), "Cancelled Connect saved a grant or repeated the request")
+
+            // HEA-698: an unreadable scopes file shows the save error and stays byte for byte unchanged.
+            var seededFolder = ConnectionScopes()
+            seededFolder.folders = [ConnectionScopes.Folder(folder)!]
+            try seededFolder.save(in: support)
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("folder before bad file", ["AXButton:Disconnect Files"])
+            let unreadable = Data("{not json".utf8)
+            try unreadable.write(to: ConnectionScopes.file(in: support), options: .atomic)
+            precondition(Self.press("Disconnect Files", in: view), "Disconnect Files press failed")
+            try await expect("unreadable scopes", ["Hearth couldn’t save the connection change."])
+            let afterPress = try Data(contentsOf: ConnectionScopes.file(in: support))
+            precondition(afterPress == unreadable, "Unreadable scopes file was overwritten")
+            // Relaunch phases start from a saved grant.
+            var granted2 = ConnectionScopes()
+            granted2.notifications = true
+            try granted2.save(in: support)
 
             // Fresh launches (restart, revoked) are run by the test against this same support folder.
             print("HEA-604 flag, denial, cancellation, lost access and success checks passed")

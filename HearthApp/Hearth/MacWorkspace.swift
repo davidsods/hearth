@@ -966,6 +966,8 @@ struct ReplyText: NSViewRepresentable {
 @MainActor private final class ConnectNotificationsFlight: ObservableObject {
     static let shared = ConnectNotificationsFlight()
     @Published var active = false
+    // Kept here, not in the pane, so a pane reopened during the request still shows the retry guidance.
+    @Published var outcome: FirstLaunchOutcome?
 }
 
 private struct WorkspaceConnections: View {
@@ -982,7 +984,7 @@ private struct WorkspaceConnections: View {
     @State private var clearingIndex = false
     @State private var indexClearStatus: String?
     @ObservedObject private var connectFlight = ConnectNotificationsFlight.shared
-    @State private var connectOutcome: FirstLaunchOutcome?
+    private var connectOutcome: FirstLaunchOutcome? { connectFlight.outcome }
 
     private var enforced: Bool { scopeDatabase != nil }
 
@@ -1136,7 +1138,7 @@ private struct WorkspaceConnections: View {
         // while the request or the second saved-access check is still running.
         guard enforced, !connectFlight.active, let database = scopeDatabase else { return }
         connectFlight.active = true
-        connectOutcome = nil
+        connectFlight.outcome = nil
         Task {
             defer { connectFlight.active = false }
             // The last poll may be stale: only ask macOS while saved access is still verified.
@@ -1146,7 +1148,7 @@ private struct WorkspaceConnections: View {
             // Stay in flight until this second check finishes, so a second press cannot overlap it.
             guard await DaemonManager.shared.connectionScopeDatabase() == database else { return }
             outcomes[.notifications] = outcome
-            if outcome == .connected { save { $0.notifications = true } } else { connectOutcome = outcome }
+            if outcome == .connected { save { $0.notifications = true } } else { connectFlight.outcome = outcome }
         }
     }
 
@@ -1179,16 +1181,14 @@ private struct WorkspaceConnections: View {
         if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) {
             // Another Connections pane may have saved while this one was open, for example during a permission prompt.
             // Apply the change to what is on disk now. If that cannot be read, do not write this view's older copy.
-            let url = ConnectionScopes.file(in: support)
-            if FileManager.default.fileExists(atPath: url.path) {
-                guard let data = try? Data(contentsOf: url),
-                      let stored = try? JSONDecoder().decode(ConnectionScopes.self, from: data) else {
-                    error = "Hearth couldn’t save the connection change."
-                    return
-                }
-                next = stored
-            } else {
+            // Only a missing file means no saved choices yet. Any other read or decode failure leaves the file alone.
+            do {
+                next = try JSONDecoder().decode(ConnectionScopes.self, from: Data(contentsOf: ConnectionScopes.file(in: support)))
+            } catch let failure as CocoaError where failure.code == .fileReadNoSuchFile || failure.code == .fileNoSuchFile {
                 next = ConnectionScopes()
+            } catch {
+                self.error = "Hearth couldn’t save the connection change."
+                return
             }
         }
         change(&next)

@@ -18,6 +18,7 @@ def test_hea555_connections_ax(tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea555-mac-connections-ax.yaml").read_text())["cases"][0]
     recovery = yaml.safe_load((ROOT / "evals/features/hea567-connections-fallback.yaml").read_text())["cases"][0]
     connect = yaml.safe_load((ROOT / "evals/features/hea604-connections-connect-action.yaml").read_text())["cases"][0]
+    retry = yaml.safe_load((ROOT / "evals/features/hea698-connections-retry-and-scopes.yaml").read_text())["cases"][0]
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
@@ -66,8 +67,8 @@ INTERPOSE(nav_integer, CFPreferencesGetAppIntegerValue)
 """)
     subprocess.run(["cc", "-dynamiclib", "-o", str(keyboard_nav), str(keyboard_nav_source),
                     "-framework", "CoreFoundation"], check=True, timeout=60)
-    for fixture, key in [(case, "mixed"), (recovery, "fallback"), (connect, "connect")]:
-        home = tmp_path / key
+    for fixture, key in [(case, "mixed"), (recovery, "fallback"), (connect, "connect"), (retry, "connect")]:
+        home = tmp_path / (key if fixture is not retry else "connect-hea698")
         home.mkdir()
         # HEA-604 relaunches the binary on the same home: restart restores Connected, revoked clears the preference.
         for phase in (["first", "restart", "revoked"] if key == "connect" else ["first"]):
