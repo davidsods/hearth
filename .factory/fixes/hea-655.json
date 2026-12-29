@@ -14,9 +14,58 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [
+    {
+      "area": "hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py",
+      "file": "hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py",
+      "gain": 1,
+      "harm": 1,
+      "line": 13,
+      "outcome": "lived with",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Unrelated import reordering in agent_loop.py and web_turn_reply.py",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "866302795ba4f10f739d20aaa4b7999352c396e5a1b2b9b4a16295daa7a41614",
+    "changed": "06fde057223ee7441391e736ceaa8a31a71fdee05133a0ce4e10d9b045a10426",
+    "commit": "dc90d8e7b253a83bed8370c78730700b44b09c5c",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 1, Work 1, Harm 1\nRaise: Simplicity. The diff reorders and re-wraps many existing imports in agent_loop.py (for example, the nanobot imports and the browser.flags and takeover imports). It also moves `ToolResultRecord` and `urls_from_user_text` in web_turn_reply.py. The task says \"No refactors\", and these lines add review noise. They also hide the real change, which is the new imports. Revert the churn and keep only the added imports. Case: rare - cosmetic, no behaviour change.",
+        "file": "hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py",
+        "gain": 1,
+        "harm": 1,
+        "line": 13,
+        "priority": "P3",
+        "title": "Unrelated import reordering in agent_loop.py and web_turn_reply.py",
+        "work": 1
+      }
+    ],
+    "id": "b3065e76-0849-4ff3-814e-5c9ce0eab069",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "1263f214bf3721d759195194c859bda28bb02a5499e2faaa5700b4b1e6426d02",
+      "product": "2eb8a7dcd0e93cc6acca89dc83a5ae9324344bb4b7bf1a72fd55100434c6f57b",
+      "proof": "1676fca9a09a086b6b1abc112b906a182a30f5df4cee4d13abca108de56e3fcc",
+      "requirements": "f9c27493d292e5d94c3a09f5fedabbd7ef7f90b3c053af9bb0e00c4eb626fe2d",
+      "review_level": "P1",
+      "tests_workflows": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "status": "clean"
+  },
   "reviewer": "claude",
   "round": 2,
-  "status": "working",
+  "status": "waiting for checks",
   "steps": [
     {
       "at": "2026-12-29T16:37:39.159598+00:00",
@@ -31,6 +80,10 @@
       "at": "2026-12-29T16:43:37.629707+00:00",
       "round": 2,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T16:50:55.333385+00:00",
+      "step": "review"
     }
   ],
   "stuck": {

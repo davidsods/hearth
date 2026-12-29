@@ -1,0 +1,15 @@
+{
+  "items": [
+    {
+      "key": "improve\thearth-nb/src/hearth_nb/turn/handlers/agent_loop.py\tUnrelated import reordering in agent_loop.py and web_turn_reply.py",
+      "kind": "improve",
+      "path": "hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py",
+      "line": 13,
+      "text": "Unrelated import reordering in agent_loop.py and web_turn_reply.py",
+      "from": "review",
+      "item": "hea-655",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
