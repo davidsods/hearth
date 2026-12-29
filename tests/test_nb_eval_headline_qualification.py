@@ -3,26 +3,40 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 from hearth_daemon.eval.runner import EvalSummaryRow
-from hearth_nb_dev.eval.headline_qualification import (
-    PILOT_TIMEZONE_CASES,
-    QUALIFICATION_REPEAT,
-    build_headline_qualification_document,
-    pop_headline_export_path,
-    stimulus_digest,
-)
 from pydantic_evals.reporting import EvaluationReport
 
 ROOT = Path(__file__).resolve().parents[1]
 EVERYDAY = ROOT / "evals/reliability-everyday.yaml"
 
 
-def test_pop_headline_export_path_removes_flag() -> None:
+@pytest.fixture
+def qualification(monkeypatch: pytest.MonkeyPatch):
+    """Load this worktree's package even if pytest already imported an installed copy."""
+    def is_dev_module(name: str) -> bool:
+        return name == "hearth_nb_dev" or name.startswith("hearth_nb_dev.")
+
+    monkeypatch.syspath_prepend(str(ROOT / "hearth-nb-dev" / "src"))
+    for name in list(sys.modules):
+        if is_dev_module(name):
+            monkeypatch.delitem(sys.modules, name)
+    try:
+        from hearth_nb_dev.eval import headline_qualification
+
+        yield headline_qualification
+    finally:
+        for name in list(sys.modules):
+            if is_dev_module(name):
+                del sys.modules[name]
+
+
+def test_pop_headline_export_path_removes_flag(qualification) -> None:
     argv = [
         "--engine",
         "nb",
@@ -31,12 +45,12 @@ def test_pop_headline_export_path_removes_flag() -> None:
         "--dataset",
         "evals/x.yaml",
     ]
-    stripped, path = pop_headline_export_path(argv)
+    stripped, path = qualification.pop_headline_export_path(argv)
     assert path == Path("/tmp/out.json")
     assert "--headline-qualification-export" not in stripped
 
 
-def test_timezone_stimulus_digests_match_roster() -> None:
+def test_timezone_stimulus_digests_match_roster(qualification) -> None:
     from tests.test_hea215_candidates import ROSTER, describe
 
     rows = {
@@ -44,28 +58,28 @@ def test_timezone_stimulus_digests_match_roster() -> None:
         for row in __import__("csv").DictReader(ROSTER.open(encoding="utf-8"))
     }
     raw = yaml.safe_load(EVERYDAY.read_text(encoding="utf-8"))
-    for name in PILOT_TIMEZONE_CASES:
+    for name in qualification.PILOT_TIMEZONE_CASES:
         spec = next(c for c in raw["cases"] if c["name"] == name)
         meta = spec.get("metadata") or {}
-        digest = stimulus_digest(channel="local", metadata=meta, inputs=spec["inputs"])
+        digest = qualification.stimulus_digest(channel="local", metadata=meta, inputs=spec["inputs"])
         key = ("evals/reliability-everyday.yaml", name)
         assert digest == rows[key], name
         assert describe(key[0], name)["provider"] == "deterministic"
 
 
-def test_build_export_marks_skipped_unsupported_incomplete() -> None:
+def test_build_export_marks_skipped_unsupported_incomplete(qualification) -> None:
     report = EvaluationReport(name="stub", cases=[], failures=[])
     rows = [
         EvalSummaryRow("skipped-a", skipped=True, pass_count=5, run_count=5),
         EvalSummaryRow("gap-b", unsupported=True, pass_count=0, run_count=5),
         EvalSummaryRow("part-c", pass_count=3, run_count=3),
     ]
-    doc = build_headline_qualification_document(
+    doc = qualification.build_headline_qualification_document(
         suite_path=EVERYDAY,
         repo_root=ROOT,
         report=report,
         rows=rows,
-        repeat=QUALIFICATION_REPEAT,
+        repeat=qualification.QUALIFICATION_REPEAT,
         seed=42,
         model="qwen4:35b-a3b",
         ollama_num_ctx=32768,
@@ -85,7 +99,7 @@ def test_build_export_marks_skipped_unsupported_incomplete() -> None:
     assert all(c["qualification"] == "unscored" for c in doc["cases"])
 
 
-def test_feature_case_export_document_matches_yaml(tmp_path: Path) -> None:
+def test_feature_case_export_document_matches_yaml(tmp_path: Path, qualification) -> None:
     dataset = ROOT / "evals/features/hea215-headline-qualification.yaml"
     raw = yaml.safe_load(dataset.read_text(encoding="utf-8"))
     spec = raw["cases"][0]
@@ -94,23 +108,18 @@ def test_feature_case_export_document_matches_yaml(tmp_path: Path) -> None:
         EvalSummaryRow(
             spec["name"],
             area=str((spec.get("metadata") or {}).get("area") or ""),
-            pass_count=QUALIFICATION_REPEAT,
-            run_count=QUALIFICATION_REPEAT,
+            pass_count=qualification.QUALIFICATION_REPEAT,
+            run_count=qualification.QUALIFICATION_REPEAT,
             pass_rate=1.0,
         )
     ]
-    from hearth_nb_dev.eval.headline_qualification import (
-        build_headline_qualification_document,
-        write_headline_qualification_export,
-    )
-
     out = tmp_path / "qual.json"
-    document = build_headline_qualification_document(
+    document = qualification.build_headline_qualification_document(
         suite_path=dataset,
         repo_root=ROOT,
         report=report,
         rows=rows,
-        repeat=QUALIFICATION_REPEAT,
+        repeat=qualification.QUALIFICATION_REPEAT,
         seed=42,
         model="qwen4:35b-a3b",
         ollama_num_ctx=32768,
@@ -119,17 +128,17 @@ def test_feature_case_export_document_matches_yaml(tmp_path: Path) -> None:
         raw_suite=raw,
         case_specs={spec["name"]: spec},
     )
-    write_headline_qualification_export(out, document)
+    qualification.write_headline_qualification_export(out, document)
     payload = json.loads(out.read_text(encoding="utf-8"))
     case = payload["cases"][0]
     assert case["case"] == "hea215-export-smoke"
     assert case["planned_provider"] == "recorded"
     assert case["disposition"] == "scored"
-    assert len(case["attempts"]) == QUALIFICATION_REPEAT
+    assert len(case["attempts"]) == qualification.QUALIFICATION_REPEAT
 
 
 def test_headline_export_hook_writes_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification
 ) -> None:
     import argparse
     import asyncio
@@ -179,7 +188,7 @@ def test_headline_export_hook_writes_file(
         check_schema=False,
         seed=42,
         mock=True,
-        repeat=QUALIFICATION_REPEAT,
+        repeat=qualification.QUALIFICATION_REPEAT,
         cases=None,
         dataset=dataset_path,
         with_history_from_fixture=False,
