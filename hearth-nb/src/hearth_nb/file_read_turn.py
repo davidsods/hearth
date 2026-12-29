@@ -212,10 +212,13 @@ def _walk_candidates(roots: list[Path], wanted: set[str], exact_basenames: set[s
     return found
 
 
-def _locate(name: str, explicit: bool, *, drafting: bool = False) -> tuple[Path, list[Path]] | list[Path] | str | None:
+def _locate(
+    name: str, explicit: bool, *, drafting: bool = False, roots: list[Path] | None = None,
+) -> tuple[Path, list[Path]] | list[Path] | str | None:
     """The matching file with its allowed roots, a reply, or None to leave the turn alone."""
     scoped = connection_scopes.enabled()
-    roots = file_search.expand_search_roots() if scoped or get_settings().file_search_roots.strip() else []
+    if roots is None:
+        roots = file_search.expand_search_roots() if scoped or get_settings().file_search_roots.strip() else []
     if not roots:
         if not explicit:
             return None
@@ -407,7 +410,10 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
             return None  # an uploaded attachment of that name keeps its usual path
         # HEA-266: an explicit "local file" ask searches the allowed folders even when an
         # uploaded attachment shares the name.
-        located = await asyncio.to_thread(_locate, name, explicit)
+        roots = connection_scopes.folders()
+        if not roots:
+            return FileReadTurn(reply=connection_scopes.denied(connection_scopes.NO_CONNECTED_FOLDERS))
+        located = await asyncio.to_thread(_locate, name, explicit, roots=roots)
         searched = not (name.startswith("~") or "/" in name) and located not in (None, NO_FOLDERS)
         if not isinstance(located, tuple):
             return None if located is None else FileReadTurn(reply=located, searched=searched)
