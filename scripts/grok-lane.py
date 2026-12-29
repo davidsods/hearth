@@ -89,7 +89,7 @@ def require_new_case_path(paths, main_sha):
         raise Hold(message)
     try:
         if git("cat-file", "-e", f"{main_sha}^{{commit}}").returncode != 0:
-            git("fetch", "--no-tags", "origin", main_sha)
+            git("fetch", "--no-tags", "--no-write-fetch-head", "origin", main_sha)
             if git("cat-file", "-e", f"{main_sha}^{{commit}}").returncode != 0:
                 raise Hold("cannot inspect the main commit locally; fetch it and retry")
         for path in candidates:

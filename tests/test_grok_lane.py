@@ -195,9 +195,20 @@ def test_submit_holds_when_case_ancestor_is_a_file_at_main(lane, monkeypatch, tm
 def test_submit_holds_when_main_commit_cannot_be_inspected(lane, monkeypatch, tmp_path):
     args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
     monkeypatch.setitem(lane.POLICY, "github", lambda *a: {"commit": {"sha": SHA}})
+    real_git = lane.git
+    fetches = []
+
+    def stub_fetch(*cmd):
+        if cmd and cmd[0] == "fetch":
+            fetches.append(cmd)  # never contact a remote from the test
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        return real_git(*cmd)
+
+    monkeypatch.setattr(lane, "git", stub_fetch)
     with pytest.raises(lane.Hold, match="cannot inspect the main commit"):
         _submit(lane, args, tmp_path, [])
     assert not sent
+    assert fetches and "--no-write-fetch-head" in fetches[0]
 
 
 @pytest.mark.parametrize("path,ok", [
