@@ -1,0 +1,71 @@
+name: Side-by-side test build (Hearth.app)
+
+# Manual only. Builds the isolated side-by-side test launcher bundle for HEA-687
+# so a Mac without Xcode can install it. The installer stamps, signs and verifies it locally.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  XCODE_PROJECT: HearthApp/Hearth.xcodeproj
+  XCODE_SCHEME: Hearth
+
+jobs:
+  build:
+    name: Side-by-side Release build
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile scripts/tg Swift helpers (swiftc must succeed)
+        run: |
+          set -euo pipefail
+          export HEARTH_TG_OUT="${RUNNER_TEMP}/hearth-tg-ci"
+          bash scripts/lib/build-tg-tools.sh
+          export HEARTH_MAPKIT_OUT="${RUNNER_TEMP}/hearth-tg-ci"
+          bash scripts/lib/build-mapkit-directions.sh
+      - name: Select Xcode 16.4 (macOS 15 SDK on Intel image)
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+      - name: Build with the isolated test launcher
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            ONLY_ACTIVE_ARCH=NO \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS=HEARTH_SIDE_BY_SIDE_TEST \
+            build
+      - name: Check the isolated launcher marker and source revision
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
+          grep -aq hearth-side-by-side-isolated-launcher-v1 "$APP/Contents/MacOS/Hearth"
+          test "$(tr -d '[:space:]' < "$APP/Contents/Resources/source-revision.txt")" = "$GITHUB_SHA"
+      - name: Bundle hearth-daemon and hearth-nb into Hearth.app
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
+          bash scripts/package-bundled-daemon.sh "$APP"
+          test -f "$APP/Contents/Resources/hearth-daemon/manifest.json"
+          test -f "$APP/Contents/Resources/hearth-nb/manifest.json"
+      - name: Zip Hearth.app
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/Hearth-side-by-side.zip"
+      - name: Upload side-by-side Hearth.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hearth-side-by-side-${{ github.sha }}
+          path: ${{ runner.temp }}/Hearth-side-by-side.zip
+          if-no-files-found: error
+          retention-days: 14
