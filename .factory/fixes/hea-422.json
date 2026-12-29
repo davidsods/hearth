@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T14:02:48.225310+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T14:03:02.451786+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "2b3131d33192e6415fdba074a9c3f3a47ec7c348",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-422 slice: General browser: work across several tabs to compare options"
+  "why": "HEA-422 slice: General browser: work across several tabs to compare options",
+  "worker": "claude"
 }
