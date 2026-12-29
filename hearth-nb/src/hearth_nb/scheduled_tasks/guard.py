@@ -38,24 +38,6 @@ HOLDABLE_WRITE_TOOLS: frozenset[str] = frozenset({
 
 _ACTIVE: ContextVar[bool] = ContextVar("hearth_nb_scheduled_run_active", default=False)
 _BUTTON_REPLY = re.compile(r"^\s*(?:yes|no)\s*:", re.IGNORECASE)
-_PAGE_URL = re.compile(r"""https?://[^\s<>"'“”‘’`]+(?<![.!?,;:)\]}])""", re.IGNORECASE)
-_POLITE_COMMAND = r"(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
-_PAGE_EDIT_COMMAND = re.compile(
-    rf"(?:^|[.!?,;\n]|\b(?:and|then)\s+)\s*{_POLITE_COMMAND}"
-    r"(?:(?:and|then|please|now|next|finally)[,:]?\s+)*"
-    r"(?:use (?:the|your) (?:web )?browser to\s+)?"
-    r"(?P<tool>browser_)?(?:click(?!\s+(?:through|rates?)\b)|fill(?!\s+(?:me|us)\s+in\b))\b(?!-)",
-    re.IGNORECASE,
-)
-_OPEN_PAGE_COMMAND = re.compile(
-    rf"^\s*{_POLITE_COMMAND}(?:open|visit|load|go to|navigate to|pull up)\s+", re.IGNORECASE,
-)
-_PAGE_EDIT_TARGET = re.compile(
-    r"\s+(?:(?:on|in|out)\s+)?(?:#[a-z]|(?:the|a|this|that)\s+"
-    r"(?:button|checkbox|link|form|field|text box)\b)",
-    re.IGNORECASE,
-)
-_PAGE_EDIT_AT_URL = re.compile(r"[^.!?;\n\0]*\s+(?:at|on|in)\s+\0", re.IGNORECASE)
 _SCHEDULED_CLICK_FILL_REFUSAL = (
     "I can't click or fill in pages while you're away. Ask me in chat when you're back."
 )
@@ -76,38 +58,17 @@ def scheduled_run_active() -> bool:
 
 def _scheduled_browser_click_fill_refusal(request_text: str) -> str | None:
     """Plain refusal for saved page click/fill commands (HEA-610)."""
-    from hearth_nb.browser.scope import page_actions_requested
+    from hearth_nb.browser.scope import requested_page_actions
     from hearth_nb.flags import nb_scheduled_browser_plain_refusal_enabled
     from hearth_nb.reply_sanitize import fold_typographic_quotes
-    from hearth_nb.turn_policy import (
-        _mask_lookup_quotes,
-        user_message_contains_https_url,
-        user_message_wants_browser_read_turn,
-    )
+    from hearth_nb.turn_policy import _mask_lookup_quotes
 
     if not nb_scheduled_browser_plain_refusal_enabled():
         return None
     # Quoted search text and labels are data, so their verbs cannot request an action.
     unquoted = _mask_lookup_quotes(fold_typographic_quotes(request_text))
-    if page_actions_requested(unquoted) & {"click", "fill"}:
+    if requested_page_actions(unquoted) & {"click", "fill"}:
         return _SCHEDULED_CLICK_FILL_REFUSAL
-    # The interactive action check needs browser actions enabled. Scheduled runs
-    # block those tools regardless, so also recognize explicit page edits here.
-    # Mask URL contents while preserving surrounding punctuation and match offsets.
-    masked = _PAGE_URL.sub(lambda url: "\0" * len(url[0]), unquoted)
-    for command in _PAGE_EDIT_COMMAND.finditer(masked):
-        command_start = command.start()
-        if (
-            command["tool"]
-            or _PAGE_EDIT_TARGET.match(masked, command.end())
-            or _PAGE_EDIT_AT_URL.match(masked, command.end())
-            or user_message_wants_browser_read_turn(unquoted)
-            or (
-                _OPEN_PAGE_COMMAND.match(unquoted[:command_start])
-                and user_message_contains_https_url(request_text[:command_start])
-            )
-        ):
-            return _SCHEDULED_CLICK_FILL_REFUSAL
     return None
 
 

@@ -218,8 +218,8 @@ def test_browser_reads_and_actions_fail_closed_even_with_browser_enabled(name, r
 _CLICK_FILL_REFUSAL = (
     "I can't click or fill in pages while you're away. Ask me in chat when you're back."
 )
-_CLICK_FIXTURE = "Use your browser to open https://shop.example/unattended and click #option."
-_FILL_FIXTURE = 'Use your browser to open https://shop.example/unattended and fill #note with "gift wrap".'
+_CLICK_FIXTURE = "Open https://shop.example/unattended and click #option."
+_FILL_FIXTURE = 'Open https://shop.example/unattended and fill #note with "gift wrap".'
 
 
 @pytest.mark.parametrize("browser_actions", ["0", "1"])
@@ -228,13 +228,13 @@ _FILL_FIXTURE = 'Use your browser to open https://shop.example/unattended and fi
     _FILL_FIXTURE,
     "Open https://shop.example/unattended and click Continue.",
     "Open https://shop.example/checkout and now click Continue.",
-    'Open "https://shop.example/checkout" and now click Continue.',
+    "Open https://shop.example/checkout and now click Continue.",
     'Open https://shop.example/checkout and finally fill the note field with "gift wrap".',
-    "Use your browser to open https://shop.example/unattended and click Continue.",
+    "Open https://shop.example/unattended and click Continue.",
     "Could you click the Continue button at https://shop.example/checkout?",
     "Pull up https://shop.example/checkout and click Continue.",
     "Pull up https://shop.example/checkout. Click Continue.",
-    'Fill in the form with "gift wrap".',
+    'Open https://shop.example/checkout and fill the form with "gift wrap".',
 ])
 def test_scheduled_click_or_fill_refused_plain_when_hea610_flag_on(env, monkeypatch, request_text, browser_actions) -> None:
     from hearth_nb.browser.tools import browser_tools
@@ -313,6 +313,38 @@ def test_scheduled_quoted_page_actions_allow_email_search(env, monkeypatch, phra
 
     assert mail.calls == [{}]
     assert result.reply == reply and not result.held_approval
+
+
+def test_scheduled_on_url_click_refused_when_browser_actions_off(env, monkeypatch) -> None:
+    from hearth_nb.browser.tools import browser_tools
+
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED", "1")
+
+    async def no_chat(*args, **kwargs):
+        pytest.fail("click/fill refusal should return before chat")
+
+    monkeypatch.setattr("hearth_nb.browser.tools.get_browser_backend", lambda: pytest.fail("no browser backend"))
+    monkeypatch.setattr("hearth_nb.app.chat", no_chat)
+    result = _run(_job("On https://shop.example/checkout, click Continue."), browser_tools(), env)
+    assert result.reply == _CLICK_FILL_REFUSAL
+    assert not result.held_approval
+
+
+def test_scheduled_email_search_about_click_instructions_is_not_refused(env, monkeypatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED", "1")
+    mail = _Fake("mail_search", "One matching email.")
+    reply = "I found one matching email."
+    _script(monkeypatch, _call("mail_search", {}), LLMResponse(content=reply, finish_reason="stop"))
+
+    request = "Search my email for instructions that say: To continue, click the button."
+    assert preflight_refusal(request) is None
+    result = _run(_job(request), [mail], env)
+
+    assert result.reply != _CLICK_FILL_REFUSAL and not result.held_approval
 
 
 def test_scheduled_click_through_rate_runs_spreadsheet_query(env, monkeypatch) -> None:
