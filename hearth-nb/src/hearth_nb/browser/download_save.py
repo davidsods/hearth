@@ -1,8 +1,4 @@
-"""HEA-418: save one approved PDF into the private Hearth downloads folder.
-
-Local building blocks for a later browser approval slice. Nothing here touches
-the browser, and preparing or declining a plan never creates a folder or file.
-"""
+"""HEA-418: prepare and save approved PDFs locally for later browser integration."""
 
 from __future__ import annotations
 
@@ -141,6 +137,12 @@ def _verify_destination(folder: Path, folder_fd: int) -> None:
         _require_private_folder(current)
 
 
+def _is_entry(folder_fd: int, name: str, identity: os.stat_result) -> bool:
+    with suppress(FileNotFoundError):
+        return os.path.samestat(identity, os.stat(name, dir_fd=folder_fd, follow_symlinks=False))
+    return False
+
+
 def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
     out.seek(0)
     if written != plan.size or hashlib.file_digest(out, "sha256").digest() != plan.payload_sha256:
@@ -167,36 +169,53 @@ def save_download(
         raise DownloadRefused("The file details do not match a safe Hearth download.")
 
     folder = Path(validated.folder)
-    with _open_folder(folder, create=True) as folder_fd:
+    with _open_folder(folder, create=True) as folder_fd, ExitStack() as cleanup:
         _require_private_folder(os.fstat(folder_fd))
         temp_name = f".download-{secrets.token_hex(16)}.part"
         fd = os.open(temp_name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
+        out = cleanup.enter_context(os.fdopen(fd, "w+b"))
+        identity = os.fstat(fd)
         try:
             written = 0
-            with os.fdopen(fd, "w+b") as out:
-                for chunk in chunks:
-                    payload = memoryview(chunk).cast("B")
-                    written += len(payload)
-                    if written > validated.size:
-                        raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
-                    out.write(payload)
-                out.flush()
-                _verify_pdf(out, validated, written)
-                os.fsync(out.fileno())
+            for chunk in chunks:
+                payload = memoryview(chunk).cast("B")
+                written += len(payload)
+                if written > validated.size:
+                    raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
+                out.write(payload)
+            out.flush()
+            _verify_pdf(out, validated, written)
+            os.fsync(fd)
 
             _verify_destination(folder, folder_fd)
+            if not _is_entry(folder_fd, temp_name, identity):
+                raise DownloadRefused("The temporary file changed, so nothing was saved.")
+            # Isolate the link source after the stream has finished running.
+            stage = f".download-{secrets.token_hex(16)}"
+            os.mkdir(stage, 0o700, dir_fd=folder_fd)
+            cleanup.callback(os.rmdir, stage, dir_fd=folder_fd)
+            stage_fd = os.open(stage, _DIRECTORY_FLAGS, dir_fd=folder_fd)
+            cleanup.callback(os.close, stage_fd)
+            os.link(temp_name, temp_name, src_dir_fd=folder_fd, dst_dir_fd=stage_fd, follow_symlinks=False)
+            cleanup.callback(os.unlink, temp_name, dir_fd=stage_fd)
+            if not _is_entry(stage_fd, temp_name, identity):
+                raise DownloadRefused("The temporary file changed, so nothing was saved.")
             try:
-                os.link(temp_name, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd,
+                os.link(temp_name, validated.filename, src_dir_fd=stage_fd, dst_dir_fd=folder_fd,
                         follow_symlinks=False)
             except FileExistsError:
                 raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
-            # The link can succeed through the original descriptor after a rename.
             try:
                 _verify_destination(folder, folder_fd)
+                if not _is_entry(folder_fd, validated.filename, identity):
+                    raise DownloadRefused("The saved file changed before the save finished.")
             except (DownloadRefused, OSError):
-                os.unlink(validated.filename, dir_fd=folder_fd)
+                with suppress(FileNotFoundError):
+                    if _is_entry(folder_fd, validated.filename, identity):
+                        os.unlink(validated.filename, dir_fd=folder_fd)
                 raise
             return folder / validated.filename
         finally:
             with suppress(FileNotFoundError):
-                os.unlink(temp_name, dir_fd=folder_fd)
+                if _is_entry(folder_fd, temp_name, identity):
+                    os.unlink(temp_name, dir_fd=folder_fd)

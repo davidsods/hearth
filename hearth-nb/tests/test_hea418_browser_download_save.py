@@ -221,14 +221,59 @@ def test_folder_replacement_at_link_rolls_back_publication(tmp_path, monkeypatch
     link = os.link
 
     def replace_before_link(*args, **kwargs):
-        folder.rename(moved)
-        folder.mkdir(mode=0o700)
+        if args[1] == plan.filename:
+            folder.rename(moved)
+            folder.mkdir(mode=0o700)
         return link(*args, **kwargs)
 
     monkeypatch.setattr(os, "link", replace_before_link)
     with pytest.raises(DownloadRefused, match="folder changed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     assert list(moved.iterdir()) == []
+    assert list(folder.iterdir()) == []
+
+
+def test_temporary_entry_replaced_during_stream_is_never_published(tmp_path):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    unrelated = tmp_path / "unrelated.pdf"
+    unrelated.write_bytes(OTHER_PDF)
+
+    def replace_temporary_entry():
+        yield PDF[:5]
+        (temporary,) = folder.glob(".download-*.part")
+        temporary.unlink()
+        temporary.symlink_to(unrelated)
+        yield PDF[5:]
+
+    with pytest.raises(DownloadRefused, match="temporary file changed"):
+        save_download(plan, approvals, approvals.issue(plan), replace_temporary_entry(), data_dir=tmp_path)
+    assert not os.path.lexists(folder / plan.filename)
+    (replacement,) = folder.iterdir()
+    assert replacement.readlink() == unrelated
+    assert unrelated.read_bytes() == OTHER_PDF
+
+
+def test_rollback_preserves_replacement_at_published_name(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    moved = tmp_path / "moved"
+    link = os.link
+
+    def replace_after_link(*args, **kwargs):
+        link(*args, **kwargs)
+        if args[1] == plan.filename:
+            folder.rename(moved)
+            folder.mkdir(mode=0o700)
+            published = moved / plan.filename
+            published.unlink()
+            published.write_bytes(OTHER_PDF)
+
+    monkeypatch.setattr(os, "link", replace_after_link)
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert list(moved.iterdir()) == [moved / plan.filename]
+    assert (moved / plan.filename).read_bytes() == OTHER_PDF
     assert list(folder.iterdir()) == []
 
 
