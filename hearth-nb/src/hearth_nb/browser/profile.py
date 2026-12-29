@@ -173,9 +173,9 @@ class SiteInventory:
     domains: tuple[str, ...] = ()
 
 
-def _cookie_store_path(path: Path, profile_fd: int) -> Path | None:
-    # The immutable SQLite reader relies on Hearth's exclusive ownership and
-    # on there being no transaction sidecars to recover or replay.
+def _read_cookie_store(profile_fd: int) -> bytes | None:
+    # The snapshot relies on Hearth's exclusive ownership and on there being
+    # no transaction sidecars to recover or replay.
     def check_directory(fd: int) -> None:
         info = os.fstat(fd)
         if info.st_uid != os.getuid() or info.st_mode & 0o022:
@@ -199,15 +199,25 @@ def _cookie_store_path(path: Path, profile_fd: int) -> Path | None:
                     continue
                 raise OSError("Chromium cookie store has transaction sidecars")
             try:
-                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                store_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
             except FileNotFoundError:
                 continue
-            if (
-                not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
-                or info.st_nlink != 1 or info.st_size > _MAX_COOKIE_DB_BYTES
-            ):
-                raise OSError("Unsafe Chromium cookie file")
-            return path.joinpath(*folders, name)
+            with os.fdopen(store_fd, "rb") as store:
+                info = os.fstat(store_fd)
+                if (
+                    not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+                    or info.st_nlink != 1 or info.st_size > _MAX_COOKIE_DB_BYTES
+                ):
+                    raise OSError("Unsafe Chromium cookie file")
+                snapshot = store.read(_MAX_COOKIE_DB_BYTES + 1)
+                if len(snapshot) != info.st_size:
+                    raise OSError("Chromium cookie file changed size")
+            # SQLite deserialization requires rollback format. With no
+            # sidecars, a checkpointed WAL database needs only this change
+            # to the format bytes of the in-memory copy.
+            if snapshot.startswith(b"SQLite format 3\x00") and snapshot[18:20] == b"\x02\x02":
+                snapshot = snapshot[:18] + b"\x01\x01" + snapshot[20:]
+            return snapshot
     return None
 
 
@@ -247,14 +257,19 @@ def list_signed_in_sites() -> SiteInventory:
     if not nb_browser_signed_in_profile_enabled():
         return SiteInventory("disabled")
     try:
-        with _signed_in_profile_lock(create=False) as (path, profile_fd):
+        with _signed_in_profile_lock(create=False) as (_, profile_fd):
             _require_idle_browser(profile_fd)
-            store = _cookie_store_path(path, profile_fd)
-            if store is None:
+            snapshot = _read_cookie_store(profile_fd)
+            if snapshot is None:
                 return SiteInventory("ok")
             now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
-            uri = f"{store.as_uri()}?mode=ro&immutable=1"
-            with closing(sqlite3.connect(uri, uri=True)) as db:
+            # SQLite never opens a profile path. It sees only the bytes read
+            # from the verified file descriptor.
+            with closing(sqlite3.connect(":memory:")) as db:
+                if not hasattr(db, "deserialize"):
+                    return SiteInventory("unavailable")
+                db.deserialize(snapshot)
+                db.execute("PRAGMA query_only=ON")
                 db.execute("PRAGMA trusted_schema=OFF")
                 _require_cookie_columns(db)
                 rows = db.execute(

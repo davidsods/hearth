@@ -241,6 +241,26 @@ def test_site_inventory_refuses_chromium_lock_without_hearth_owner(hearth_data, 
     assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
 
 
+@pytest.mark.parametrize("replace_directory", [False, True])
+def test_site_inventory_reads_validated_store_after_path_replacement(hearth_data, monkeypatch, replace_directory):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        store = write_cookie_store(path, {"original.example": (SITE_COOKIE_VALUES[0], 60)})
+    replacement = write_cookie_store(hearth_data / "replacement", {"substitute.example": (SITE_COOKIE_VALUES[1], 60)})
+    connect = sqlite3.connect
+
+    def replace_before_sqlite_open(*args, **kwargs):
+        if replace_directory:
+            store.parent.rename(store.parent.with_name("old-network"))
+            replacement.parent.rename(store.parent)
+        else:
+            replacement.replace(store)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(profile.sqlite3, "connect", replace_before_sqlite_open)
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("original.example",))
+
+
 def test_site_inventory_refuses_interrupted_launch_before_chromium_lock(hearth_data, monkeypatch):
     monkeypatch.setenv(SIGNED_IN_FLAG, "1")
     with profile.lock_signed_in_profile() as path:
