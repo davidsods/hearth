@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T02:57:47.419043+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T02:57:55.254321+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "ecfb18c7d5075c9a6a302a78cd66dc8f3b50af5c",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-509 slice: Ship the first proactive check end to end"
+  "why": "HEA-509 slice: Ship the first proactive check end to end",
+  "worker": "claude"
 }
