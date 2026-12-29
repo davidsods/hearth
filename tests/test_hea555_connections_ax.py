@@ -77,4 +77,4 @@ INTERPOSE(nav_integer, CFPreferencesGetAppIntegerValue)
             subprocess.run([str(binary), str(home), phase], input=json.dumps({
                 "title": fixture["inputs"]["prompt"], key: fixture["metadata"][key],
                 "reply": fixture["metadata"]["mock_reply"],
-            }), text=True, check=True, timeout=25, env=env)
+            }), text=True, check=True, timeout=60 if key == "connect" else 25, env=env)

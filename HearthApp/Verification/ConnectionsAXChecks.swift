@@ -224,8 +224,14 @@ struct ConnectionsAXChecks {
                 }
                 precondition(tabs > 0 && Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true, "Tab never reached Connect Notifications in " + String(tabs) + " presses")
                 try await settle()
+                // Tab only moves focus. The permission request must come from Space.
+                let requestsBeforeSpace = requests.count
+                precondition(Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true,
+                             "Connect Notifications lost focus before Space")
+                precondition(requests.count == requestsBeforeSpace, "Tab requested notification permission before Space")
                 key(" ", code: 49)
                 try await settle()
+                precondition(requests.count == requestsBeforeSpace + 1, "Space did not request notification permission exactly once")
             }
 
             // The flag lives in this binary's defaults domain; never leave it set.
@@ -323,6 +329,42 @@ struct ConnectionsAXChecks {
             precondition(requests.count == before + 1, "Connect did not request the first-time grant")
             precondition(after.contains("Notifications=" + on) && !after.contains(connectButton) && saved(),
                          "First render after grant was not Connected: \(after)")
+
+            // A disconnect made in a reopened pane while the permission prompt is open survives the grant,
+            // and that reopened pane shows Connected once the request finishes.
+            precondition(Self.press("Disconnect Notifications", in: view), "Disconnect Notifications press failed")
+            try await settle()
+            try await expect("disconnected again", ["Notifications=" + off, connectButton])
+            precondition(!saved())
+            let folder = root.appendingPathComponent("hea604-folder", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var seeded = ConnectionScopes.load(in: support)
+            seeded.folders = [ConnectionScopes.Folder(folder)!]
+            try seeded.save(in: support)
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("folder selected", ["=Selected folders", "AXButton:Disconnect Files", "Notifications=" + off, connectButton])
+            granting = .connected
+            pauseRequest = true
+            resumeRequest = nil
+            try await press()
+            precondition(resumeRequest != nil, "Connect did not reach the permission prompt")
+            let requestsBeforeGrant = requests.count
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("reopened while pending", ["AXButton:Disconnect Files", "Notifications=" + off])
+            precondition(Self.press("Disconnect Files", in: view), "Disconnect Files press failed")
+            try await settle()
+            try await expect("files disconnected while pending", ["=Files", "=Disconnected"], absent: ["AXButton:Disconnect Files", "=Selected folders"])
+            precondition(ConnectionScopes.load(in: support).folders.isEmpty, "Disconnect Files did not save")
+            pauseRequest = false
+            resumeRequest?.resume()
+            resumeRequest = nil
+            try await expect("reopened pane after grant", ["Notifications=" + on, "=Disconnected"], absent: [connectButton, "=Selected folders"])
+            let granted = ConnectionScopes.load(in: support)
+            precondition(granted.notifications && granted.folders.isEmpty,
+                         "Grant overwrote the disconnect made while the prompt was open: notifications=\(granted.notifications) folders=\(granted.folders.count)")
+            precondition(requests.count == requestsBeforeGrant, "Reopened pane requested permission again")
 
             // Fresh launches (restart, revoked) are run by the test against this same support folder.
             print("HEA-604 flag, denial, cancellation, lost access and success checks passed")

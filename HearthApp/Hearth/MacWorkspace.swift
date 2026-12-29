@@ -1026,6 +1026,12 @@ private struct WorkspaceConnections: View {
             guard folders.count == urls.count else { error = "A selected folder is unavailable."; return }
             save { $0.folders = folders }
         }
+        .onChange(of: connectFlight.active) { _, active in
+            // A Connect started by an earlier pane finished. Reload what it saved and recheck notifications without asking macOS.
+            guard !active, enforced, UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) else { return }
+            scopes = .load(in: support)
+            Task { outcomes[.notifications] = await status(.notifications, false) }
+        }
         .onChange(of: scopeDatabase) { _, _ in
             confirmingIndexClear = false
             indexClearStatus = nil
@@ -1156,6 +1162,21 @@ private struct WorkspaceConnections: View {
     }
     private func save(_ change: (inout ConnectionScopes) -> Void) {
         var next = scopes
+        if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) {
+            // Another Connections pane may have saved while this one was open, for example during a permission prompt.
+            // Apply the change to what is on disk now. If that cannot be read, do not write this view's older copy.
+            let url = ConnectionScopes.file(in: support)
+            if FileManager.default.fileExists(atPath: url.path) {
+                guard let data = try? Data(contentsOf: url),
+                      let stored = try? JSONDecoder().decode(ConnectionScopes.self, from: data) else {
+                    error = "Hearth couldn’t save the connection change."
+                    return
+                }
+                next = stored
+            } else {
+                next = ConnectionScopes()
+            }
+        }
         change(&next)
         do { try next.save(in: support); scopes = next; error = nil }
         catch { self.error = "Hearth couldn’t save the connection change." }
