@@ -51,6 +51,7 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
     monkeypatch.setitem(policy, "paths_match", lambda paths, kind: False)
     monkeypatch.setattr(lane, "exists_at", lambda sha, rel: False)
+    monkeypatch.setattr(lane, "ancestor_is_file", lambda sha, rel: False)
     args = argparse.Namespace(ticket="HEA-123", paths=["scripts/x.py", "evals/features/hea123-case.yaml"], prompt=scope, safety="normal")
     return args, sent
 
@@ -75,6 +76,8 @@ def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     assert "HEA-123" in text
     assert "must be one of the allowed paths listed above" in text
     assert "Never edit an existing eval dataset" in text
+    assert "cases[].inputs" in text and "nb_mock_full_turn" in text
+    assert '"message"-only case does not satisfy the gate' in text
     assert "MIT, Apache-2.0 or BSD" in text
     assert "GPL, LGPL, AGPL, MPL" in text
     assert "Prefer adding no dependencies" in text
@@ -281,3 +284,49 @@ def test_git_does_not_receive_grok_key(lane, monkeypatch, tmp_path):
     lane.exists_at(sha, "evals/old.yaml")
     assert envs and all(e is not None and "GROK_BUILD_API_KEY" not in e for e in envs)
     assert all(e.get("HEARTH_TEST_KEEP") == "kept" and "PATH" in e for e in envs)
+
+
+def test_main_removes_key_from_environment(lane, monkeypatch, tmp_path):
+    monkeypatch.setenv("GROK_BUILD_API_KEY", "secret-value")
+    monkeypatch.setattr(lane, "CONFIG", {"enabled": True, "maximum_concurrent": 2})
+    monkeypatch.setattr("sys.argv", ["grok-lane.py", "status"])
+    seen = {}
+
+    def stop():
+        seen["env"] = dict(lane.os.environ)
+        raise lane.Hold("stop here")
+    monkeypatch.setitem(lane.POLICY, "policy_directory", stop)
+    assert lane.main() == 1
+    assert "GROK_BUILD_API_KEY" not in seen["env"]
+    assert "GROK_BUILD_API_KEY" not in lane.os.environ
+
+
+def _tree_repo(tmp_path):
+    repo, sha = _git_repo(tmp_path)
+    return repo, sha
+
+
+def test_ancestor_file_detected(lane, monkeypatch, tmp_path):
+    repo, sha = _tree_repo(tmp_path)
+    monkeypatch.setattr(lane, "ROOT", repo)
+    # evals/old.yaml is a tracked file, so nothing can be created beneath it
+    assert lane.ancestor_is_file(sha, "evals/old.yaml/new.yaml") is True
+    assert lane.ancestor_is_file(sha, "evals/new.yaml") is False
+    assert lane.ancestor_is_file(sha, "evals/deeper/new.yaml") is False
+
+
+def test_ancestor_missing_commit_holds(lane, monkeypatch, tmp_path):
+    repo, _ = _tree_repo(tmp_path)
+    monkeypatch.setattr(lane, "ROOT", repo)
+    with pytest.raises(lane.Hold, match="cannot inspect main locally"):
+        lane.ancestor_is_file("b" * 40, "evals/new.yaml")
+
+
+def test_submit_holds_when_case_path_ancestor_is_file(lane, monkeypatch, tmp_path):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    args.paths = ["scripts/x.py", "evals/features/some-existing-file.yaml/new.yaml"]
+    monkeypatch.setattr(lane, "ancestor_is_file", lambda sha, rel: "existing-file" in rel)
+    jobs = []
+    with pytest.raises(lane.Hold, match="ancestor"):
+        _submit(lane, args, tmp_path, jobs)
+    assert not sent and not jobs

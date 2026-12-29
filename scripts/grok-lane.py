@@ -89,6 +89,10 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
         f"name {ticket}. The new case file must be one of the allowed paths listed above "
         "(the approved scope includes the case path); do not create files outside them. "
         "Never edit an existing eval dataset. "
+        "Write the case in the format that script accepts: a Pydantic eval dataset YAML with "
+        "cases[].inputs (e.g. inputs.prompt) and hermetic mock metadata (nb_mock_full_turn: true, "
+        "mock_call_tools, mock_reply) plus evaluators, like existing evals/features/ files; "
+        "a round-trip \"message\"-only case does not satisfy the gate. "
         "License rule: any new direct dependency must be MIT, Apache-2.0 or BSD; no GPL, LGPL, "
         "AGPL, MPL or other copyleft licenses. Prefer adding no dependencies. "
         "For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD) "
@@ -140,6 +144,26 @@ def exists_at(sha, rel):
     return bool(result.stdout.strip())
 
 
+def ancestor_is_file(sha, rel):
+    """True when an ancestor directory of rel exists at the commit as a non-tree (file or link)."""
+    unavailable = Hold("cannot inspect main locally to confirm the eval case path is creatable")
+    parts = str(rel).split("/")
+    for end in range(1, len(parts)):
+        ancestor = "/".join(parts[:end])
+        try:
+            result = git("ls-tree", sha, "--", ancestor)
+        except (OSError, subprocess.SubprocessError):
+            raise unavailable from None
+        if result.returncode != 0:
+            raise unavailable
+        for line in result.stdout.decode(errors="replace").splitlines():
+            meta, _, name = line.partition("\t")
+            fields = meta.split()
+            if name == ancestor and len(fields) >= 2 and fields[1] != "tree":
+                return True
+    return False
+
+
 def submit(args, key, directory, jobs, stack):
     paths = args.paths
     POLICY["check_paths"](paths)
@@ -177,6 +201,8 @@ def submit(args, key, directory, jobs, stack):
     main_sha = POLICY["github"]("api", "repos/davidsods/hearth/branches/main")["commit"]["sha"]
     if not SHA.fullmatch(main_sha):
         raise Hold("GitHub did not return a main commit SHA")
+    if any(ancestor_is_file(main_sha, path) for path in paths if is_case_path(path)):
+        raise Hold("an eval case path has an ancestor that is a file at main; it cannot be created")
     if all(exists_at(main_sha, path) for path in paths if is_case_path(path)):
         raise Hold("the approved eval case path already exists; the cloud scope needs a new case file")
     slot = POLICY["acquire_build"](paths, stack)
@@ -306,6 +332,7 @@ def main():
         if not CONFIG["enabled"]:
             raise Hold("Grok lane disabled in grok-lane.toml")
         key = os.environ.get("GROK_BUILD_API_KEY")
+        os.environ.pop("GROK_BUILD_API_KEY", None)  # keep it out of every child process
         if not key:
             raise Hold("Grok lane disabled without a runtime key")
         if type(CONFIG["maximum_concurrent"]) is not int or not 1 <= CONFIG["maximum_concurrent"] <= 3:
