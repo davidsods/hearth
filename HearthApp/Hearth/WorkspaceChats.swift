@@ -13,6 +13,7 @@ final class WorkspaceChats {
         let id: URL
         var messages: [FirstLocalChatMessage] = []
         var draft = ""
+        var pendingMessage: String?
         var sending = false
         var error: String?
         var sendIssue: SendIssue?
@@ -47,6 +48,7 @@ final class WorkspaceChats {
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
+    private let pendingMessageEnabled = UserDefaults.standard.bool(forKey: "hearth.macChatPendingMessage.enabled")
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
@@ -144,11 +146,16 @@ final class WorkspaceChats {
 
     func send(in id: URL) async {
         guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return }
-        let content = chats[index].draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = chats[index].draft
+        let content = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         chats[index].sending = true
         chats[index].error = nil
         defer { chats[index].sending = false }
         do {
+            if pendingMessageEnabled {
+                chats[index].draft = ""
+                chats[index].pendingMessage = try await OllamaService.guardText(content, root: guardRoot, python: python)
+            }
             var result: FirstLocalChatMessage
             // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
             if checksEnabled, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
@@ -163,10 +170,13 @@ final class WorkspaceChats {
             }
             chats[index].messages = try await FirstLocalChatHistory.save(
                 user: content, reply: result, to: id, root: guardRoot, python: python)
+            chats[index].pendingMessage = nil
             chats[index].sendIssue = nil
             chats[index].draft = ""
             await ConnectionScopes.notify(in: support)
         } catch {
+            chats[index].pendingMessage = nil
+            if pendingMessageEnabled { chats[index].draft = draft }
             chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
     }

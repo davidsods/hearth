@@ -529,7 +529,7 @@ struct MacWorkspace: View {
                             Text("Choose New Chat to start a separate conversation.")
                                 .font(.callout)
                                 .fixedSize(horizontal: false, vertical: true)
-                        } else if chat.messages.isEmpty, store.checksEnabled {
+                        } else if chat.messages.isEmpty, chat.pendingMessage == nil, store.checksEnabled {
                             let question = "Why do leaves change color in autumn?"
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Ask a question without connecting an account.").font(.callout)
@@ -593,12 +593,23 @@ struct MacWorkspace: View {
                             }
                             .id(message.update ?? "message-\(offset)")
                         }
+                        if let pending = chat.pendingMessage {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("You").font(.callout.weight(.semibold))
+                                Text(verbatim: pending).textSelection(.enabled)
+                            }
+                            .accessibilityElement(children: .combine)
+                            Text("Replying…").font(.callout)
+                        }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
                     }
                     .padding(.vertical, 18)
                 }
                 .modifier(TranscriptResize(hasTarget: store.target != nil || jump != nil,
                                            count: chat.messages.count, isUpdate: chat.messages.last?.update != nil))
+                .onChange(of: chat.pendingMessage != nil) { _, pending in
+                    if pending { reader.scrollTo("latest", anchor: .bottom) }
+                }
                 .onChange(of: chat.messages.count, initial: true) { old, new in
                     guard jump == nil, store.target == nil else { return }
                     // Initial display and the user's own exchanges still reveal the latest turn.
@@ -667,7 +678,7 @@ struct MacWorkspace: View {
                         return .handled
                     }
                     .onSubmit { send(chat.id) }
-                    Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
+                    Button(chat.sending && chat.pendingMessage == nil ? "Replying…" : "Send") { send(chat.id) }
                         .buttonStyle(.borderedProminent)
                         .tint(WorkspacePalette.cobalt)
                         .disabled(!chat.canSend)

@@ -138,7 +138,7 @@ extension OllamaService {
         guard !safe.isEmpty else { throw URLError(.cannotDecodeContentData) }
         return FirstLocalChatMessage(role: "assistant", content: safe)
     }
-    fileprivate static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
+    static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
         guard let root else { throw URLError(.cannotDecodeContentData) }
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = python

@@ -79,6 +79,8 @@ private struct Fixture: Decodable {
         let root = URL(fileURLWithPath: arguments[3], isDirectory: true)
         let python = URL(fileURLWithPath: arguments[4])
         let prompt = fixture.messages[0], other = fixture.messages[1]
+        UserDefaults.standard.register(defaults: ["hearth.macChatPendingMessage.enabled": true])
+        var whileReplying: (@MainActor () throws -> Void)?
         var localOnly = false
         var delivered: [String] = []
         let request: OllamaService.LocalRequest = { path, payload in
@@ -93,7 +95,8 @@ private struct Fixture: Decodable {
                 precondition(transcript.count == 2)
                 let question = transcript.last!["content"]!
                 delivered.append(question)
-                let response = question == prompt ? fixture.replyPrefix : "Other reply"
+                try await whileReplying?()
+                let response = question == other ? "Other reply" : fixture.replyPrefix
                 return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: response)])
             default: fatalError("Unexpected request")
             }
@@ -122,13 +125,59 @@ private struct Fixture: Decodable {
         precondition(store.chats[0].sendIssue == .localCheck && store.chats[0].draft == draft)
         precondition(delivered == [other])
         localOnly = true
+
+        let credential = "synthetic-workspace-token-673"
+        let question = "\(prompt) Bearer \(credential)"
+        let pendingDraft = "  \(question)  "
+        let guarded = "\(prompt) Bearer <REDACTED>"
+        let otherDraft = "Draft for the second chat"
+        store.setDraft(pendingDraft, in: first)
+        store.setDraft(otherDraft, in: second)
+        var failReply = true
+        whileReplying = {
+            precondition(delivered.last == question)
+            precondition(store.chats[0].draft.isEmpty, "The composer must clear while the reply is pending.")
+            precondition(store.chats[0].pendingMessage == guarded)
+            precondition(store.chats[0].messages.isEmpty)
+            precondition(store.chats[1].pendingMessage == nil && store.chats[1].draft == otherDraft)
+            precondition(store.chats[1].messages.map(\.content) == [other, "Other reply"])
+            let waitingHistory = try FirstLocalChatHistory.read(from: first)
+            precondition(waitingHistory.isEmpty)
+            if failReply { throw URLError(.networkConnectionLost) }
+        }
         await store.send(in: first)
-        precondition(delivered == [other, prompt])
-        precondition(store.chats[0].sendIssue == nil && store.chats[0].draft.isEmpty)
+        precondition(delivered == [other, question])
+        let failed = store.chats[0]
+        precondition(failed.sendIssue == .unfinished && failed.pendingMessage == nil && failed.messages.isEmpty)
+        precondition(failed.draft == pendingDraft && failed.canSend)
+        let failedHistory = try FirstLocalChatHistory.read(from: first)
+        precondition(failedHistory.isEmpty)
+
+        failReply = false
+        await store.send(in: first)
+        precondition(delivered == [other, question, question])
+        let completed = store.chats[0]
+        precondition(completed.sendIssue == nil && completed.draft.isEmpty && completed.pendingMessage == nil)
         let saved = try FirstLocalChatHistory.read(from: first)
         precondition(saved.map(\.role) == ["user", "assistant"])
-        precondition(saved.map(\.content) == [prompt, fixture.replyPrefix])
+        precondition(saved.map(\.content) == [guarded, fixture.replyPrefix])
+        precondition(completed.messages.map(\.role) == saved.map(\.role))
+        precondition(completed.messages.map(\.content) == saved.map(\.content))
         precondition(store.chats[1].messages.map(\.content) == [other, "Other reply"])
+        precondition(store.chats[1].draft == otherDraft)
+
+        let guardFailureSupport = support.appendingPathComponent("guard-failure", isDirectory: true)
+        let unavailableGuard = WorkspaceChats(support: guardFailureSupport, reply: { _ in
+            fatalError("A message must not be sent when its display guard fails.")
+        }, guardRoot: nil, python: python, runtime: .init(enabled: { false }))
+        let blockedID = unavailableGuard.create()!
+        unavailableGuard.setDraft(pendingDraft, in: blockedID)
+        await unavailableGuard.send(in: blockedID)
+        let blocked = unavailableGuard.chats[0]
+        precondition(blocked.sendIssue == .unfinished && blocked.pendingMessage == nil && blocked.messages.isEmpty)
+        precondition(blocked.draft == pendingDraft && blocked.canSend)
+        let blockedHistory = try FirstLocalChatHistory.read(from: blockedID)
+        precondition(blockedHistory.isEmpty)
     }
 
     @MainActor private static func checkTelegramLink(_ store: WorkspaceChats, fixture: Fixture) async throws {
