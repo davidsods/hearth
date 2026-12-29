@@ -40,7 +40,9 @@ def observe_headline_attempts():
     run_case = dataset._run_task_and_evaluators
     next_reply = eval_recorded_reply.next_eval_llm_response
     finalize_mock = nb_mock_replay._nb_finalize_mock_reply
-    build_request = HearthOllamaProvider._build_kwargs
+    parse_response = HearthOllamaProvider._parse
+    stream = HearthOllamaProvider._ChatStreamAccumulator
+    add_chunk = stream.add
     record_tool = TracingHook.record_deterministic_tool
 
     def record(provider):
@@ -58,10 +60,20 @@ def observe_headline_attempts():
         record("recorded")
         return result
 
-    def observe_request(*args, **kwargs):
-        request = build_request(*args, **kwargs)
-        record("ollama")
-        return request
+    def record_completion(response):
+        # The repository's fake Ollama marks completions and stream chunks alike.
+        if response_id := getattr(response, "id", None):
+            record("recorded" if response_id == "chatcmpl-hermetic" else "ollama")
+
+    def observe_response(provider, response):
+        result = parse_response(provider, response)
+        record_completion(response)
+        return result
+
+    def observe_chunk(accumulator, chunk):
+        add_chunk(accumulator, chunk)
+        if issubclass(accumulator._parser, HearthOllamaProvider):
+            record_completion(chunk)
 
     def observe_tool(*args, **kwargs):
         record_tool(*args, **kwargs)
@@ -78,8 +90,7 @@ def observe_headline_attempts():
             report.failures.append(result)
         else:
             report.cases.append(result)
-        # Give a participating model precedence over deterministic tools.
-        for provider in ("ollama", "recorded", "deterministic"):
+        for provider in ("recorded", "ollama", "deterministic"):
             if provider in providers:
                 provenance[result.name] = provider
                 break
@@ -89,7 +100,8 @@ def observe_headline_attempts():
         patch.object(dataset, "_run_task_and_evaluators", observe_case),
         patch.object(eval_recorded_reply, "next_eval_llm_response", observe_reply),
         patch.object(nb_mock_replay, "_nb_finalize_mock_reply", observe_mock),
-        patch.object(HearthOllamaProvider, "_build_kwargs", observe_request),
+        patch.object(HearthOllamaProvider, "_parse", observe_response),
+        patch.object(stream, "add", observe_chunk),
         patch.object(TracingHook, "record_deterministic_tool", observe_tool),
     ):
         yield report, provenance
@@ -130,7 +142,7 @@ def _attempt_records(report, provenance, case_name, disposition):
         attempt["evidence_kind"] = {
             "recorded": "recorded_replay",
             "deterministic": "deterministic",
-        }.get(provider, "inference" if provider else "unknown")
+        }.get(provider, "inference" if provenance.get(name) == "ollama" else "unknown")
         attempts.append(attempt)
     return attempts
 
@@ -249,13 +261,20 @@ def install_headline_qualification_export(export_path: Path):
     async def async_with_export(args):
         evaluate = dm.evaluate_dataset
         make_settings = dm.Settings
+        make_config = dm.EvalRunConfig
         settings = None
+        run_config = None
         evidence = None
 
         def capture_settings(*args, **kwargs):
             nonlocal settings
             settings = make_settings(*args, **kwargs)
             return settings
+
+        def capture_config(*args, **kwargs):
+            nonlocal run_config
+            run_config = make_config(*args, **kwargs)
+            return run_config
 
         async def evaluate_with_export(dataset, config, *, repeat=1, case_filter=None, **kwargs):
             nonlocal evidence
@@ -280,10 +299,11 @@ def install_headline_qualification_export(export_path: Path):
 
         with (
             patch.object(dm, "Settings", capture_settings),
+            patch.object(dm, "EvalRunConfig", capture_config),
             patch.object(dm, "evaluate_dataset", evaluate_with_export),
         ):
             status = await run_main(args)
-        if evidence is None and (status != 2 or settings is None or not args.cases):
+        if evidence is None and (status != 2 or run_config is None or not args.cases):
             return status
         try:
             suite_path = dm._resolve_dataset(args)
@@ -297,13 +317,7 @@ def install_headline_qualification_export(export_path: Path):
                 known = {case.name for case in dataset.cases}
                 if repeat != QUALIFICATION_REPEAT or selected <= known:
                     return status
-                from types import SimpleNamespace
-                config = SimpleNamespace(
-                    engine=getattr(args, "engine", "nb"),
-                    test_model=None,
-                    mode=getattr(args, "mode", "full"),
-                )
-                rows = list(_nonrunning_rows(dataset, selected, config))
+                rows = list(_nonrunning_rows(dataset, selected, run_config))
                 evidence = (selected, None, rows, {})
             document = build_headline_qualification_document(suite_path, args, settings, *evidence)
             write_headline_qualification_export(export_path, document)

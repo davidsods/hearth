@@ -182,6 +182,58 @@ def test_calendar_export_distinguishes_direct_handler_from_replay(tmp_path: Path
         ] == [(provider, kind, ["list_calendar_events"])] * 5
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("completion_id", ["chatcmpl-hermetic", "chatcmpl-123"])
+def test_ollama_completion_provenance(qualification, monkeypatch, streamed, completion_id):
+    import asyncio
+
+    import httpx
+    from openai import AsyncOpenAI
+    from pydantic_evals import dataset
+
+    from hearth_nb.app import HearthOllamaProvider
+
+    async def run_case():
+        provider = HearthOllamaProvider(
+            api_key="fixture", api_base="http://127.0.0.1:11434/v1",
+            model="qwen4:35b-a3b", keep_alive="0", num_ctx=32768,
+        )
+
+        def respond(request):
+            assert json.loads(request.content).get("stream", False) is streamed
+            payload = {"id": completion_id, "created": 0, "model": "qwen4:35b-a3b"}
+            reply = {"role": "assistant", "content": "Fixture answer"}
+            if streamed:
+                payload.update(object="chat.completion.chunk", choices=[
+                    {"index": 0, "finish_reason": "stop", "delta": reply},
+                ])
+                return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                      text=f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n")
+            payload.update(object="chat.completion", choices=[
+                {"index": 0, "finish_reason": "stop", "message": reply},
+            ])
+            return httpx.Response(200, json=payload)
+
+        async with AsyncOpenAI(
+            api_key="fixture", base_url="http://127.0.0.1:11434/v1",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ) as client:
+            provider._client = client
+            chat = provider.chat_stream if streamed else provider.chat
+            response = await chat([{"role": "user", "content": "Test prompt"}])
+        assert response.content == "Fixture answer"
+        return SimpleNamespace(name="case [1/5]")
+
+    monkeypatch.setattr(dataset, "_run_task_and_evaluators", run_case)
+    with qualification.observe_headline_attempts() as (_, provenance):
+        asyncio.run(dataset._run_task_and_evaluators())
+    attempt = qualification._attempt_records(None, provenance, "case", "incomplete")[0]
+    expected = ("recorded", "recorded_replay") if completion_id == "chatcmpl-hermetic" else (
+        "ollama", "inference"
+    )
+    assert (attempt["observed_provider"], attempt["evidence_kind"]) == expected
+
+
 def test_export_refuses_existing_file(tmp_path: Path, qualification) -> None:
     out = tmp_path / "out.json"
     qualification.write_headline_qualification_export(out, {"original": True})
@@ -343,8 +395,13 @@ def test_suite_timeout_keeps_graded_attempts(
     assert case["attempts"][1]["error"] == "ValueError: synthetic attempt error"
 
 
+@pytest.mark.parametrize(("mode_args", "disposition", "reason"), [
+    ([], "incomplete", ""),
+    (["--mock"], "unsupported", "nb engine does not run pydantic-ai TestModel (--mock)"),
+    (["--mode", "model-only"], "unsupported", "model_only eval is not wired for nb"),
+])
 def test_unknown_selection_exports_without_changing_eval_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification, mode_args, disposition, reason
 ) -> None:
     import asyncio
 
@@ -354,10 +411,24 @@ def test_unknown_selection_exports_without_changing_eval_failure(
     settings = SimpleNamespace(ollama_model="qwen4:35b-a3b", ollama_num_ctx=32768)
     monkeypatch.setattr(dm, "Settings", lambda **kwargs: settings)
     monkeypatch.setattr(dm, "configure_logging", lambda level: None)
+    async def no_preflight(settings):
+        pass
+
+    monkeypatch.setattr(dm, "check_ollama", no_preflight)
+    suite = tmp_path / "mixed.yaml"
+    suite.write_text("""name: mixed
+cases:
+  - name: routing-exact-0
+    inputs: {prompt: Sample}
+  - name: skipped-case
+    inputs: {prompt: Sample}
+    metadata: {expected_skip: true}
+""", encoding="utf-8")
     settings.log_level = "INFO"
     args = dm._build_parser().parse_args([
-        "--mock", "--engine", "nb", "--repeat", "5", "--dataset", str(EVERYDAY),
-        "--case", "hea79-dst-gap", "--case", "missing-case",
+        "--engine", "nb", "--repeat", "5", "--dataset", str(suite),
+        "--case", "routing-exact-0", "--case", "missing-case", "--case", "skipped-case",
+        *mode_args,
     ])
     export = tmp_path / "missing.json"
     with install_headline_qualification_export(export):
@@ -365,8 +436,9 @@ def test_unknown_selection_exports_without_changing_eval_failure(
 
     payload = json.loads(export.read_text(encoding="utf-8"))
     assert payload["model"] == "qwen4:35b-a3b"
-    known, missing = payload["cases"]
-    assert known["disposition"] == "incomplete"
-    assert [attempt["outcome"] for attempt in known["attempts"]] == ["unobserved"] * 5
-    assert missing["disposition"] == "missing"
-    assert [attempt["outcome"] for attempt in missing["attempts"]] == ["missing"] * 5
+    missing, known, skipped = payload["cases"]
+    assert known["last_reason"] == reason
+    for case, expected in [(known, disposition), (skipped, "skipped"), (missing, "missing")]:
+        assert case["disposition"] == expected
+        outcome = "unobserved" if expected == "incomplete" else expected
+        assert [attempt["outcome"] for attempt in case["attempts"]] == [outcome] * 5
