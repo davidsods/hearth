@@ -33,11 +33,11 @@ cases:
       source: HEA-551
       flag: HEARTH_NB_MAIL_READ_ENABLED
       area: mail
-      HEARTH_NB_CONNECTION_SCOPES: "1"
       HEARTH_NB_MAIL_DRAFT_ENABLED: "0"
       HEARTH_NB_SEND_ENABLED: "0"
-      # Give the search a denied result without invoking the platform
-      # adapter. The companion pytest checks the missing-selection message.
+      HEARTH_NB_PERMISSION_CHECK_ENABLED: "0"
+      # The portable fixture simulates denied Automation. The companion
+      # pytest exercises a missing mailbox selection through the scoped adapter.
       mail_eval_permission: denied
       nb_recorded_reply: true
       nb_mock_full_turn: true
@@ -45,14 +45,14 @@ cases:
       mock_call_tools: [mail_search]
       nb_mock_tool_arguments:
         mail_search: {query: Juniper}
-      mock_reply: "I can't find the selected account and mailbox. Choose a mailbox in Connections."
+      mock_reply: "I'll check Mail."
     evaluators:
       - ExpectedToolsCheck:
           expected_tools: [mail_search]
           forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
       - HearthBehaviorCheck:
           rule: exact
-          exact_text: "I can't find the selected account and mailbox. Choose a mailbox in Connections."
+          exact_text: "Mail automation isn't allowed yet. Open System Settings → Privacy & Security → Automation and allow Hearth to control Mail, then ask again."
 
   - name: mac-chat-no-tools-claim-without-result
     inputs:
