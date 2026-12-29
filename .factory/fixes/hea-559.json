@@ -1,0 +1,146 @@
+{
+  "accounting_since": "2026-12-29T13:15:39.229682+00:00",
+  "base": "9914cdb82d29e75fe0001c3177a6d967a9b6ba61",
+  "branch": "fix/hea-559",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "3df9c6ce-a5c2-4985-aefa-1edf030da807",
+      "rounds": 0,
+      "start": "2b0bec5603330b0239d8c4cd93003b6818cb8e82"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
+  "done_when": "Port the preserved work to current main behind a dedicated default-off flag. A keyboard-accessible Stop button with Command-period stops waiting for the selected chat\u2019s pending tool-free local reply, restores the exact prompt, and returns focus to the editable composer. A completion or error from the stopped request cannot change the draft, move focus, or reach the transcript save, even after a retry starts. The corrected prompt and reply appear once in the transcript and saved history, and an overlapping chat keeps its own draft, reply, and focus. Keep Stop unavailable on tool-capable paths, including the checks-helper fallback. The control describes stopping the pending reply and makes no claim about reversing actions. Exercise all three acceptance cases in the native fixture, including a reply that completes after cancellation, and retain the Architecture hold for request lifecycle and the HEA-551 bridge boundary. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/WorkspaceChats.swift, HearthApp/Verification/StopReplyChecks.swift, tests/test_hea559_stop_reply.py, evals/features/hea559-mac-stop-reply.yaml. Add a NEW eval case at evals/features/hea559-mac-stop-reply.yaml naming HEA-559 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "HearthApp/Verification/StopReplyChecks.swift",
+      "file": "HearthApp/Verification/StopReplyChecks.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 123,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Stop returns focus to the editable composer",
+      "work": 2
+    },
+    {
+      "area": "HearthApp/Verification/StopReplyChecks.swift",
+      "file": "HearthApp/Verification/StopReplyChecks.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 135,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: A successful reply that completes after Stop never reaches saved history",
+      "work": 2
+    },
+    {
+      "area": "HearthApp/Verification/StopReplyChecks.swift",
+      "file": "HearthApp/Verification/StopReplyChecks.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 51,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Each overlapping chat receives its own reply",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "1fe3ef9a6adf74aa98b4f97b54627c4d1f89db9d3f15eda1e2a65181d523ac5d",
+    "changed": "2a2a8b33476cf28b03b0a76e04f84f5aef348781b08d20496e1c061da1f39f3a",
+    "commit": "2592da7e09c8c328ddc62df13e91d279d1d18481",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - A user presses Command-period and immediately starts correcting the restored prompt.\nThe fixture checks that the text field is enabled, then calls `focus()`, which explicitly makes it first responder. The test can pass with the Stop handler\u2019s `composerFocused = true` removed. Assert that the composer became first responder after Stop and type the correction through that responder.",
+        "file": "HearthApp/Verification/StopReplyChecks.swift",
+        "gain": 3,
+        "harm": 3,
+        "line": 123,
+        "priority": "P1",
+        "title": "Test: Stop returns focus to the editable composer",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - The original reply completes while its corrected retry is still pending.\nAfter releasing the stopped reply successfully, the fixture checks only in-memory state. It reads saved history after the retry completes, so an obsolete write that the retry replaces can pass. Read the history while the retry is still held, as the fixture already does for late failure.",
+        "file": "HearthApp/Verification/StopReplyChecks.swift",
+        "gain": 3,
+        "harm": 3,
+        "line": 135,
+        "priority": "P1",
+        "title": "Test: A successful reply that completes after Stop never reaches saved history",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - Two chats have pending replies and both finish after the user switches away.\nThe fake returns `fixture.reply` for every request. The transcript and history assertions would still pass if the two assistant replies were swapped between chats. Return distinct replies for the corrected prompt and the overlapping chat, and assert the corresponding reply in each chat and its saved history.",
+        "file": "HearthApp/Verification/StopReplyChecks.swift",
+        "gain": 3,
+        "harm": 3,
+        "line": 51,
+        "priority": "P1",
+        "title": "Test: Each overlapping chat receives its own reply",
+        "work": 1
+      }
+    ],
+    "id": "9c6f7020-a493-4417-bed5-1a7f273fcfdb",
+    "last_finding_number": 3,
+    "review_inputs": {
+      "cited": "999b9e2cc91141071082996d4cddf5b5cb075523f8f4082dd549fcf84b6d4f47",
+      "product": "5539d1837f282fe27913d20f038e8f5459ea314dafc38a16b01c520318bb05a2",
+      "proof": "8fa2e8ffe68132d46f21bc32aeb77c590740c9ff969de866fddf1ea46cfbf78e",
+      "requirements": "f607b643ff99b084474c18a965035fb1d55c749d260a62a4ee3b0cd51ee51359",
+      "review_level": "P1",
+      "tests_workflows": "fc7f16d0e95c7155372864741af27acb10b7c218acd113428b583c5346c572a6"
+    },
+    "status": "blocked"
+  },
+  "reviewer": "codex",
+  "round": 1,
+  "status": "fixing",
+  "steps": [
+    {
+      "at": "2026-12-29T13:15:39.213554+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T13:15:48.235502+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T13:23:11.117682+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "daa8deb7e68daa69053d161dcedd8e74cc771e03",
+    "keys": {},
+    "round": null
+  },
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-559 slice: Mac chat locks the composer during a slow reply with no way to stop the turn",
+  "worker": "claude"
+}

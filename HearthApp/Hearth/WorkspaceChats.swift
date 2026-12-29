@@ -14,6 +14,7 @@ final class WorkspaceChats {
         var messages: [FirstLocalChatMessage] = []
         var draft = ""
         var sending = false
+        fileprivate(set) var pendingText: Task<FirstLocalChatMessage, Error>?
         var error: String?
         var sendIssue: SendIssue?
         var readable = true
@@ -47,6 +48,8 @@ final class WorkspaceChats {
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
+    static let stopReplyFlag = "hearth.macChatStopReply.enabled"
+    let stopReplyEnabled = UserDefaults.standard.bool(forKey: stopReplyFlag)
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
@@ -142,20 +145,43 @@ final class WorkspaceChats {
         }
     }
 
-    func send(in id: URL) async {
-        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return }
+    // Only the local, tool-free reply can be discarded. The provider may continue working.
+    func stopText(in id: URL, task: Task<FirstLocalChatMessage, Error>) {
+        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].pendingText == task else { return }
+        chats[index].pendingText = nil
+        chats[index].sending = false
+        chats[index].sendIssue = nil
+        task.cancel()
+    }
+
+    @discardableResult
+    func send(in id: URL) async -> Bool {
+        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return false }
+        // The watcher can change the flag while the helper runs. Its fallback must stay non-stoppable.
+        let checksEnabledAtSend = checksEnabled
         let content = chats[index].draft.trimmingCharacters(in: .whitespacesAndNewlines)
         chats[index].sending = true
         chats[index].error = nil
-        defer { chats[index].sending = false }
         do {
             var result: FirstLocalChatMessage
             // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
-            if checksEnabled, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
+            if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
                 result = .init(role: "assistant", content: answer)
                 await refreshChecks()
             } else {
-                result = try await reply(chats[index].messages + [.init(role: "user", content: content)])
+                let messages = chats[index].messages + [.init(role: "user", content: content)]
+                // Stop is default-off, and never offered once the checks helper has been involved.
+                if checksEnabledAtSend || !stopReplyEnabled {
+                    result = try await reply(messages)
+                } else {
+                    let task = Task { [reply] in try await reply(messages) }
+                    chats[index].pendingText = task
+                    let outcome = await task.result
+                    // A stopped task may finish after a retry. It no longer owns any UI or history.
+                    guard chats[index].pendingText == task else { return false }
+                    chats[index].pendingText = nil
+                    result = try outcome.get()
+                }
                 // A local reply supersedes setup advice, never another chat’s pending draft.
                 for other in chats.indices where other != index && chats[other].sendIssue == .localCheck {
                     chats[other].sendIssue = .unsent
@@ -169,6 +195,8 @@ final class WorkspaceChats {
         } catch {
             chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
+        chats[index].sending = false
+        return true
     }
 
     /// A button on the check card. It names the action itself, so the model never decides an approval.
