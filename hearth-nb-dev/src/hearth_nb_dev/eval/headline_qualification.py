@@ -227,6 +227,7 @@ def build_headline_qualification_document(
             "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED": os.getenv("HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED"),
             "HEARTH_WEB_RESEARCH_ENABLED": os.getenv("HEARTH_WEB_RESEARCH_ENABLED"),
             "HEARTH_EVAL_HERMETIC_ONLY": os.getenv("HEARTH_EVAL_HERMETIC_ONLY"),
+            "HEARTH_NB_EVERYDAY_ENABLED": os.getenv("HEARTH_NB_EVERYDAY_ENABLED"),
         },
         "cases": cases,
     }
@@ -292,10 +293,18 @@ def install_headline_qualification_export(export_path: Path):
                 if repeat is None and (args.v2 or args.gate or suite_path.name == "v2.yaml"):
                     repeat = dm.DEFAULT_REPEAT_V2
                 selected = set(args.cases)
-                known = {case.name for case in dm.load_dataset(suite_path).cases}
+                dataset = dm.load_dataset(suite_path)
+                known = {case.name for case in dataset.cases}
                 if repeat != QUALIFICATION_REPEAT or selected <= known:
                     return status
-                evidence = (selected, None, [], {})
+                from types import SimpleNamespace
+                config = SimpleNamespace(
+                    engine=getattr(args, "engine", "nb"),
+                    test_model=None,
+                    mode=getattr(args, "mode", "full"),
+                )
+                rows = list(_nonrunning_rows(dataset, selected, config))
+                evidence = (selected, None, rows, {})
             document = build_headline_qualification_document(suite_path, args, settings, *evidence)
             write_headline_qualification_export(export_path, document)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError, yaml.YAMLError) as exc:
