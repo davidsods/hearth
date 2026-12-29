@@ -332,7 +332,11 @@ def test_unverified_local_model_fails_closed(mailbox, break_it):
 def test_unoffered_tool_cannot_act(mailbox, tool):
     mailbox.tool = tool
     reply = mailbox.ask()
-    no_claim(reply)
+    # The unoffered call is refused, so the runner makes the missed look-up with the scoped mail_search.
+    # Its grounded listing may be returned; a draft, save or send claim may not.
+    assert mailbox.reads == [META["selection"]] and mailbox.queries == ["Juniper meeting"]
+    assert "Juniper meeting at 10" in reply and "Birch" not in reply
+    assert not re.search(r"\b(drafted|draft is|saved|sent|preview)", reply, re.I), reply
     assert "Preview" not in reply
     # Only main's scoped live-read guard may touch Mail; the requested tool never runs.
     assert all(scope == META["selection"] for scope in mailbox.reads)
