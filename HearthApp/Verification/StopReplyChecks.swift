@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+final class FocusProbe: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
 @main @MainActor
 struct StopReplyChecks {
     struct Fixture: Decodable {
@@ -120,7 +124,9 @@ struct StopReplyChecks {
         precondition(store.chats[0].draft == fixture.prompt && store.chats[0].canSend)
         precondition(store.chats[1].sending && store.chats[1].draft == fixture.other)
         precondition(field(in: view)?.isEnabled == true)
-        let editor = focus()
+        guard let editor = window.firstResponder as? NSTextView, editor.delegate as AnyObject? === field(in: view) else {
+            fatalError("Stop did not leave the composer as first responder")
+        }
         editor.insertText(" people", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
         try await settle()
         let corrected = fixture.prompt + " people"
@@ -130,10 +136,15 @@ struct StopReplyChecks {
         precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
         let retry = store.chats[0].pendingText!
         if !lateFailure {
+            let probe = FocusProbe(frame: NSRect(x: 0, y: 0, width: 4, height: 4))
+            view.addSubview(probe)
+            precondition(window.makeFirstResponder(probe) && window.firstResponder === probe)
             pending.removeValue(forKey: fixture.prompt)!.resume()
             try await settle()
             precondition(store.chats[0].sending && store.chats[0].messages.isEmpty && store.chats[0].sendIssue == nil)
             precondition(store.chats[0].draft == corrected && button().isEnabled)
+            precondition(window.firstResponder === probe, "A late result from a stopped request moved focus")
+            probe.removeFromSuperview()
         }
         let third = store.create()!
         try await select(third)
