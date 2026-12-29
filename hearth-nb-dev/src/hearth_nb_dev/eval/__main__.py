@@ -651,99 +651,73 @@ def install_headline_qualification_export(export_path: Path) -> None:
         write_headline_qualification_export,
     )
 
-    if getattr(dm, "_hearth_nb_headline_export_wrap", False):
-        return
     repo_root = Path(__file__).resolve().parents[4]
-    state: dict[str, object] = {}
-    orig_evaluate = dm.evaluate_dataset
-    orig_async = dm._async_main
+    run_main = dm._async_main
 
-    async def evaluate_with_capture(*args, **kwargs):
-        result = await orig_evaluate(*args, **kwargs)
-        state["eval"] = (args, kwargs, result)
-        return result
+    async def async_with_export(args) -> int:
+        evaluate = dm.evaluate_dataset
 
-    async def async_with_export(args: object) -> int:
-        state.clear()
-        rc = await orig_async(args)
-        if getattr(args, "check_schema", False):
-            return rc
-        bundle = state.get("eval")
-        if bundle is None:
-            print(
-                "HEADLINE_QUALIFICATION_EXPORT: no eval results captured",
-                file=sys.stderr,
+        async def evaluate_with_export(dataset, config, *, repeat=1, case_filter=None, **kwargs):
+            result = await evaluate(
+                dataset, config, repeat=repeat, case_filter=case_filter, **kwargs
             )
-            return rc
-        eval_args, eval_kwargs, result = bundle  # type: ignore[misc]
-        report, rows, *_ = result
-        dataset = eval_args[0]
-        config = eval_args[1]
-        repeat = int(eval_kwargs.get("repeat") or getattr(args, "repeat", 1) or 1)
-        if repeat != QUALIFICATION_REPEAT:
-            print(
-                f"HEADLINE_QUALIFICATION_EXPORT: repeat={repeat} "
-                f"(expected {QUALIFICATION_REPEAT} for qualification evidence)",
-                file=sys.stderr,
-            )
-        ds_path = dm._resolve_dataset(args)  # type: ignore[arg-type]
-        raw_suite = yaml.safe_load(ds_path.read_text(encoding="utf-8"))
-        if not isinstance(raw_suite, dict):
-            raw_suite = {}
-        case_filter = eval_kwargs.get("case_filter")
-        if case_filter:
-            case_names = sorted(case_filter)
-        else:
-            case_names = sorted(c.name for c in dataset.cases if c.name)
-        specs = {
-            str(entry.get("name")): entry
-            for entry in raw_suite.get("cases", [])
-            if isinstance(entry, dict) and entry.get("name")
-        }
-        settings = config.settings
-        document = build_headline_qualification_document(
-            suite_path=ds_path,
-            repo_root=repo_root,
-            report=report,
-            rows=rows,
-            repeat=repeat,
-            seed=int(getattr(args, "seed", 42)),
-            model=str(getattr(settings, "ollama_model", "")),
-            ollama_num_ctx=getattr(settings, "ollama_num_ctx", None),
-            mock=bool(getattr(args, "mock", False)),
-            case_names=case_names,
-            raw_suite=raw_suite,
-            case_specs=specs,
-        )
-        write_headline_qualification_export(export_path, document)
-        print(f"HEADLINE_QUALIFICATION_EXPORT: wrote {export_path}", flush=True)
-        return rc
+            if repeat != QUALIFICATION_REPEAT:
+                print(
+                    f"HEADLINE_QUALIFICATION_EXPORT: repeat={repeat} "
+                    f"(expected {QUALIFICATION_REPEAT} for qualification evidence)",
+                    file=sys.stderr,
+                )
+            try:
+                suite_path = dm._resolve_dataset(args)
+                raw_suite = yaml.safe_load(suite_path.read_text(encoding="utf-8"))
+                specs = {
+                    case["name"]: case for case in raw_suite.get("cases", []) if case.get("name")
+                }
+                selected = case_filter or {case.name for case in dataset.cases if case.name}
+                document = build_headline_qualification_document(
+                    suite_path=suite_path,
+                    repo_root=repo_root,
+                    report=result[0],
+                    rows=result[1],
+                    repeat=repeat,
+                    seed=args.seed,
+                    model=config.settings.ollama_model,
+                    ollama_num_ctx=config.settings.ollama_num_ctx,
+                    mock=args.mock,
+                    case_names=sorted(selected),
+                    raw_suite=raw_suite,
+                    case_specs=specs,
+                )
+                document["run_fixture_settings"] = {
+                    "with_poisoned_history": args.with_history_from_fixture,
+                    "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED": os.getenv(
+                        "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED"
+                    ),
+                    "HEARTH_WEB_RESEARCH_ENABLED": os.getenv("HEARTH_WEB_RESEARCH_ENABLED"),
+                }
+                write_headline_qualification_export(export_path, document)
+            except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                print(f"HEADLINE_QUALIFICATION_EXPORT: {exc}", file=sys.stderr)
+            else:
+                print(f"HEADLINE_QUALIFICATION_EXPORT: wrote {export_path}", flush=True)
+            return result
 
-    dm.evaluate_dataset = evaluate_with_capture  # type: ignore[assignment]
-    dm._async_main = async_with_export  # type: ignore[assignment]
-    dm._hearth_nb_headline_export_wrap = True
+        dm.evaluate_dataset = evaluate_with_export
+        try:
+            return await run_main(args)
+        finally:
+            dm.evaluate_dataset = evaluate
+
+    dm._async_main = async_with_export
 
 
 def _pop_headline_export_path(argv: list[str]) -> tuple[list[str], Path | None]:
-    """Strip HEA-215 export flag without importing the full qualification module."""
-    out: list[str] = []
-    export: Path | None = None
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg == "--headline-qualification-export":
-            if i + 1 >= len(argv):
-                raise SystemExit("--headline-qualification-export requires a PATH")
-            export = Path(argv[i + 1])
-            i += 2
-            continue
-        if arg.startswith("--headline-qualification-export="):
-            export = Path(arg.split("=", 1)[1])
-            i += 1
-            continue
-        out.append(arg)
-        i += 1
-    return out, export
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--headline-qualification-export", type=Path)
+    parsed, remaining = parser.parse_known_args(argv)
+    return remaining, parsed.headline_qualification_export
 
 
 def main() -> None:

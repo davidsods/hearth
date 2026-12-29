@@ -8,8 +8,6 @@ import subprocess
 from pathlib import Path
 from typing import Any, Mapping
 
-EVERYDAY_PATH_MARKER = "everyday"
-
 SCHEMA_ID = "hea-215-headline-qualification/1"
 QUALIFICATION_REPEAT = 5
 PILOT_TIMEZONE_SUITE = "evals/reliability-everyday.yaml"
@@ -20,14 +18,6 @@ PILOT_TIMEZONE_CASES = (
 )
 
 _SETUP_METADATA_SKIP = frozenset({"description", "source", "area"})
-
-
-def _case_passed(case: Any) -> bool:
-    if case.evaluator_failures:
-        return False
-    if not case.assertions:
-        return True
-    return all(a.value for a in case.assertions.values())
 
 
 def sha256_digest(value: object) -> str:
@@ -70,23 +60,15 @@ def planned_provider(*, suite_rel: str, case_name: str, metadata: Mapping[str, A
     return "unknown"
 
 
-def observe_attempt_provenance(
-    *,
-    metadata: Mapping[str, Any] | None,
-    tools: list[str],
-    mock: bool,
-) -> tuple[str, str]:
-    """Return (observed_provider, evidence_kind)."""
+def _provenance(run: Any, tools: list[str], mock: bool) -> tuple[str, str]:
+    if "everyday" in tools:
+        return "deterministic", "deterministic"
+    meta = run.metadata or {}
+    if meta.get("nb_recorded_reply") and (mock or not meta.get("nb_mock_only_recorded_reply")):
+        return "recorded", "recorded_replay"
     if mock:
         return "test_model", "test_model"
-    meta = metadata if isinstance(metadata, dict) else {}
-    if meta.get("nb_recorded_reply"):
-        return "recorded", "recorded_replay"
-    if EVERYDAY_PATH_MARKER in tools:
-        return "deterministic", "deterministic"
-    if tools:
-        return "inference", "inference"
-    return "unknown", "inference"
+    return str(run.attributes.get("provider") or "unknown"), "inference"
 
 
 def _resolve_revision(repo_root: Path) -> str:
@@ -108,83 +90,51 @@ def _suite_rel(path: Path, repo_root: Path) -> str:
         return path.name
 
 
-def _row_by_name(rows: list[Any]) -> dict[str, Any]:
-    return {row.name: row for row in rows}
-
-
 def _attempt_records(
     report: Any,
     *,
     case_name: str,
     repeat: int,
-    metadata: Mapping[str, Any] | None,
+    disposition: str,
     mock: bool,
 ) -> list[dict[str, Any]]:
     from hearth_daemon.eval.reliability import tools_from_run
+    from hearth_daemon.eval.runner import _case_passed, _trace_id_of
 
-    groups = report.case_groups() or []
-    for group in groups:
-        if group.name != case_name:
-            continue
-        attempts: list[dict[str, Any]] = []
-        for index, run in enumerate(group.runs, start=1):
-            tools = tools_from_run(run)
-            provider, evidence = observe_attempt_provenance(
-                metadata=metadata, tools=tools, mock=mock
-            )
-            attempts.append(
-                {
-                    "index": index,
-                    "outcome": "completed",
-                    "passed": _case_passed(run),
-                    "trace_id": str(
-                        (run.output or {}).get("trace_id", "")
-                        if isinstance(run.output, dict)
-                        else getattr(run.output, "trace_id", "") or ""
-                    ),
-                    "tools": tools,
-                    "observed_provider": provider,
-                    "evidence_kind": evidence,
-                }
-            )
-        for index, failure in enumerate(group.failures, start=len(attempts) + 1):
-            attempts.append(
-                {
-                    "index": index,
-                    "outcome": "error",
-                    "passed": False,
-                    "error": failure.error_message or "case raised",
-                    "trace_id": "",
-                    "tools": [],
-                    "observed_provider": "unknown",
-                    "evidence_kind": "inference",
-                }
-            )
-        while len(attempts) < repeat:
-            attempts.append(
-                {
-                    "index": len(attempts) + 1,
-                    "outcome": "not_run",
-                    "passed": None,
-                    "trace_id": "",
-                    "tools": [],
-                    "observed_provider": "unknown",
-                    "evidence_kind": "unknown",
-                }
-            )
-        return attempts[:repeat]
-    return [
-        {
-            "index": i,
-            "outcome": "missing",
+    runs = {run.name: run for run in report.cases}
+    failures = {failure.name: failure for failure in report.failures}
+    attempts = []
+    for index in range(1, repeat + 1):
+        name = f"{case_name} [{index}/{repeat}]" if repeat > 1 else case_name
+        attempt = {
+            "index": index,
+            "outcome": "not_run" if disposition in {"scored", "incomplete"} else disposition,
             "passed": None,
             "trace_id": "",
             "tools": [],
             "observed_provider": "unknown",
             "evidence_kind": "unknown",
         }
-        for i in range(1, repeat + 1)
-    ]
+        if name in runs:
+            run = runs[name]
+            tools = tools_from_run(run)
+            provider, evidence = _provenance(run, tools, mock)
+            attempt.update(
+                outcome="completed",
+                passed=_case_passed(run),
+                trace_id=_trace_id_of(run),
+                tools=tools,
+                observed_provider=provider,
+                evidence_kind=evidence,
+            )
+        elif name in failures:
+            attempt.update(
+                outcome="error",
+                passed=False,
+                error=failures[name].error_message or "case raised",
+            )
+        attempts.append(attempt)
+    return attempts
 
 
 def _disposition(row: Any | None, *, repeat: int) -> str:
@@ -218,15 +168,14 @@ def build_headline_qualification_document(
     from hearth_nb_dev.eval.reliability_report import _group
 
     suite_rel = _suite_rel(suite_path, repo_root)
-    by_row = _row_by_name(rows)
-    channel_default = "local"
+    by_row = {row.name: row for row in rows}
     suite_evaluators = raw_suite.get("evaluators")
     cases_out: list[dict[str, Any]] = []
     for name in case_names:
         spec = case_specs.get(name, {})
         meta = spec.get("metadata") if isinstance(spec.get("metadata"), dict) else {}
         inputs = spec.get("inputs") if isinstance(spec.get("inputs"), dict) else {}
-        channel = str(meta.get("channel") or channel_default)
+        channel = str(meta.get("channel") or "local")
         row = by_row.get(name)
         disposition = _disposition(row, repeat=repeat)
         sti = stimulus_digest(channel=channel, metadata=meta, inputs=inputs)
@@ -235,31 +184,6 @@ def build_headline_qualification_document(
             case_evaluators=spec.get("evaluators"),
             expected_output=spec.get("expected_output"),
         )
-        if disposition in {"skipped", "unsupported"}:
-            attempts = [
-                {
-                    "index": i,
-                    "outcome": disposition,
-                    "passed": None,
-                    "trace_id": "",
-                    "tools": [],
-                    "observed_provider": planned_provider(
-                        suite_rel=suite_rel, case_name=name, metadata=meta
-                    ),
-                    "evidence_kind": disposition,
-                }
-                for i in range(1, repeat + 1)
-            ]
-        elif disposition == "missing":
-            attempts = _attempt_records(
-                report, case_name=name, repeat=repeat, metadata=meta, mock=mock
-            )
-        else:
-            attempts = _attempt_records(
-                report, case_name=name, repeat=repeat, metadata=meta, mock=mock
-            )
-        pass_count = row.pass_count if row is not None else 0
-        run_count = row.run_count if row is not None else 0
         cases_out.append(
             {
                 "suite": suite_rel,
@@ -276,9 +200,11 @@ def build_headline_qualification_document(
                 "stimulus_digest": sti,
                 "outcome_digest": out_d,
                 "fixture_settings": fixture_settings(meta),
-                "pass_count": pass_count,
-                "run_count": run_count,
-                "attempts": attempts,
+                "pass_count": row.pass_count if row else 0,
+                "run_count": row.run_count if row else 0,
+                "attempts": _attempt_records(
+                    report, case_name=name, repeat=repeat, disposition=disposition, mock=mock
+                ),
                 "last_reason": row.last_reason if row else "case not present in eval results",
             }
         )

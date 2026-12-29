@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from hearth_daemon.eval.runner import EvalSummaryRow
-from pydantic_evals.reporting import EvaluationReport
+from pydantic_evals.reporting import EvaluationReport, ReportCase, ReportCaseFailure
 
 ROOT = Path(__file__).resolve().parents[1]
 EVERYDAY = ROOT / "evals/reliability-everyday.yaml"
@@ -139,6 +139,46 @@ def test_feature_case_export_document_matches_yaml(tmp_path: Path, qualification
     assert len(case["attempts"]) == qualification.QUALIFICATION_REPEAT
 
 
+def test_attempts_preserve_original_slots(qualification) -> None:
+    name = "hea79-dst-gap"
+    run = ReportCase(
+        name=f"{name} [3/5]",
+        source_case_name=name,
+        inputs={},
+        metadata={},
+        expected_output=None,
+        output={"tools_invoked": ["everyday"], "trace_id": "local-trace"},
+        metrics={},
+        attributes={},
+        scores={},
+        labels={},
+        assertions={},
+        task_duration=0.1,
+        total_duration=0.1,
+    )
+    failure = ReportCaseFailure(
+        name=f"{name} [2/5]",
+        source_case_name=name,
+        inputs={},
+        metadata={},
+        expected_output=None,
+        error_message="fixture failed",
+        error_stacktrace="",
+    )
+    report = EvaluationReport(name="stub", cases=[run], failures=[failure])
+    attempts = qualification._attempt_records(
+        report, case_name=name, repeat=5, disposition="incomplete", mock=False
+    )
+    assert [attempt["outcome"] for attempt in attempts] == [
+        "not_run", "error", "completed", "not_run", "not_run",
+    ]
+    assert [attempt["passed"] for attempt in attempts] == [None, False, True, None, None]
+    assert attempts[1]["error"] == "fixture failed"
+    assert attempts[2]["trace_id"] == "local-trace"
+    assert attempts[2]["observed_provider"] == "deterministic"
+    assert attempts[2]["tools"] == ["everyday"]
+
+
 def test_headline_export_hook_writes_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification
 ) -> None:
@@ -151,8 +191,6 @@ def test_headline_export_hook_writes_file(
 
     dataset_path = ROOT / "evals/features/hea215-headline-qualification.yaml"
     export = tmp_path / "hook.json"
-    monkeypatch.setattr(dm, "_hearth_nb_headline_export_wrap", False, raising=False)
-
     from types import SimpleNamespace
 
     dataset = SimpleNamespace(
