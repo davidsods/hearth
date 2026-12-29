@@ -215,7 +215,21 @@ _OPEN_THEN_ACT = re.compile(
 _ACT_ON_ADDRESS = re.compile(rf"{_COMMAND_LEAD}{_PAGE_ACTION}[^!?\n\0]{{1,120}}\b(?:on|at|in)\b[^.!?\n\0]{{0,20}}\0")
 
 
-_TICK = re.compile(r"\btick(?= (?:the )?[\"'\w])", re.I)  # HEA-690: "tick Alder Lamp" asks for the same click.
+# HEA-690: "tick Alder Lamp" asks for the same click. Quoted names stay as the user wrote them.
+_TICK_VERB = re.compile(r"""["“][^"”]*["”]|(?<!\w)'[^']*'(?!\w)|\b(click|tick(?= (?:the )?["'“\w]))""", re.I)
+
+
+def _ticks_as_clicks(text: str) -> tuple[str, tuple[bool, ...]]:
+    """The text with each unquoted "tick" turned into "click", and whether each command was a tick."""
+    ticks: list[bool] = []
+
+    def swap(match: re.Match[str]) -> str:
+        if not match[1]:
+            return match[0]
+        ticks.append(match[1].lower() == "tick")
+        return "click" if ticks[-1] else match[0]
+
+    return _TICK_VERB.sub(swap, text), tuple(ticks)
 
 
 def requested_page_actions(text: str) -> frozenset[str]:
@@ -231,7 +245,7 @@ def requested_page_actions(text: str) -> frozenset[str]:
     if "\0" in body or _NON_PLAIN_TEXT.search(body):
         return frozenset()
     if nb_browser_click_by_name_enabled():
-        body = _TICK.sub("click", body)
+        body = _ticks_as_clicks(body)[0]
     masked = _INTENT_ADDRESS.sub(_mask_intent_address, body)
     found = {match[1] for match in _ACT_ON_ADDRESS.finditer(masked)}
     if opened := _OPEN_THEN_ACT.search(masked):
@@ -406,8 +420,12 @@ class BrowserHostScope:
         self.stay_on_page = not self._follow_intent and stay_on_page_requested(user_turn_text)
         self._site_navigation = False
         # HEA-658: names still to click, in the user's order. "Click the … link" keeps its own rules.
-        self.named_clicks = () if self._follow_intent else named_clicks(_TICK.sub("click", user_turn_text))
-        self.tick_requested = bool(_TICK.search(user_turn_text)) and not re.search(r"\bclick\b", user_turn_text, re.I)
+        plain, ticks = _ticks_as_clicks(user_turn_text)
+        self.named_clicks = () if self._follow_intent else named_clicks(plain)
+        # One verb per named click, in order. If they don't line up, a tick can't be told from a click.
+        self._ticks = ticks if len(ticks) == len(self.named_clicks) else ()
+        if any(ticks) and not self._ticks:
+            self.named_clicks = ()
         self.click_by_name = bool(self.named_clicks)
         self._click_options: tuple[ClickOption, ...] | None = None
         self._opening_named_link = False
@@ -514,6 +532,10 @@ class BrowserHostScope:
             return f'One {self.click_matches()[0].kind} on this page matches "{name}" and has no ID. To click it, call browser_click with target {target}'
         return click_note(self.named_clicks[0].name, self.click_matches() or ())
 
+    @property
+    def tick_requested(self) -> bool:
+        return bool(self._ticks and self._ticks[0])
+
     def nameless_click_target(self) -> str:
         """HEA-690: "label:<the user's name>" when the one match is a box or button with no ID, else ''."""
         found = self.click_matches()
@@ -527,7 +549,7 @@ class BrowserHostScope:
             " ".join(name.casefold().split()) not in {"next", "continue"}) else ""
 
     def note_nameless_click(self, done: str) -> None:
-        self.named_clicks = self.named_clicks[1:]  # One name, one click.
+        self.named_clicks, self._ticks = self.named_clicks[1:], self._ticks[1:]  # One name, one click.
         self.completed_actions.append(done)
 
     def _on_named_page(self) -> bool:
@@ -643,7 +665,7 @@ class BrowserHostScope:
     def note_local_action(self, key: _EditKey) -> None:
         self.edits[key] = True
         if (found := self.click_matches()) and len(found) == 1 and found[0].kind == "box" and key[2] == f"#{found[0].target}":
-            self.named_clicks = self.named_clicks[1:]
+            self.named_clicks, self._ticks = self.named_clicks[1:], self._ticks[1:]
         self.completed_actions.append("Filled a field locally" if key[1] == "fill" else "Changed a selection locally")
 
     def permits_form_edit(self, url: str, *, exclusion: str = "", advancing: bool = False) -> bool:
@@ -999,7 +1021,7 @@ class BrowserHostScope:
         self._nav_url = ""
         self._link_navigation = False
         if success and self._opening_named_link:
-            self.named_clicks = self.named_clicks[1:]  # One name, one click.
+            self.named_clicks, self._ticks = self.named_clicks[1:], self._ticks[1:]  # One name, one click.
         self._opening_named_link = False
         if not success:
             self._document_url = ""

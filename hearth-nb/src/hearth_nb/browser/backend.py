@@ -510,7 +510,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
         """HEA-690: the visible boxes and buttons, disabled ones too, each with its own live element."""
         rows = await self._page.evaluate_handle(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, True])
         found = []
-        for index, (kind, control, label, disabled) in enumerate(await rows.evaluate("rows => rows.map(row => row.slice(0, 4))")):
+        summary = await rows.evaluate("rows => rows.map(row => row.slice(0, 4))")
+        if len(summary) >= _MAX_NAMED_OPTIONS:
+            return None  # HEA-690: a cut-off list can't prove a name is unique.
+        for index, (kind, control, label, disabled) in enumerate(summary):
             element = await (await rows.get_property(str(index))).get_property("4")
             found.append((ClickOption(kind, control, label), element.as_element(), disabled))
         return found
@@ -530,6 +533,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         # The matcher runs again on the live document, disabled controls included. One element then
         # authorizes, clicks and is verified.
         pairs = await self._live_named_controls()
+        if pairs is None:
+            return unknown
         found = matching_options(click, [option for option, _, _ in pairs])
         if len(found) > 1:
             return f"TOOL_ERROR: {LINK_CLICK_MANY}"
@@ -559,13 +564,17 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if not (facts["button"] and facts["type"] == "button" and facts["show"] and facts["popover"]):
                 return scope.stop(self.page.url, CONTINUE, origin_only=True)
             # Only a unique, closed, native popover without form controls is local and checkable.
-            if not await element.evaluate("""el => {
+            panel = await element.evaluate("""el => {
                 const panel = el.popoverTargetElement;
-                return panel?.hasAttribute('popover') && !panel.matches(':popover-open') &&
+                const ok = panel?.hasAttribute('popover') && !panel.matches(':popover-open') &&
                     !panel.querySelector('input,select,textarea,button') &&
                     [...document.querySelectorAll('[id]')].filter(node => node.id === panel.id).length === 1;
-            }"""):
+                return ok ? [panel.outerHTML, panel.textContent || ''] : null;
+            }""")
+            if not panel:
                 return scope.stop(self.page.url, CONTINUE, origin_only=True)
+            if step := page_barrier(self.page.url, panel[0], panel[1]):  # The closed panel is read before it opens.
+                return scope.stop(self.page.url, step, origin_only=True)
             await element.click(timeout=1500)
             if not await element.evaluate("el => el.popoverTargetElement?.matches(':popover-open')"):
                 return f"TOOL_ERROR: {UNVERIFIED}"
@@ -1231,8 +1240,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if not self._page or self._reader_page or self._primary_page_closed():
             return None
         try:
-            return [ClickOption(kind, control, label)
-                    for kind, control, label, _ in await self._page.evaluate(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, False])]
+            rows = await self._page.evaluate(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, False])
+            if len(rows) >= _MAX_NAMED_OPTIONS:
+                return None  # HEA-690: a cut-off list can't prove a name is unique.
+            return [ClickOption(kind, control, label) for kind, control, label, _ in rows]
         except Exception:  # Browser errors can include private page data.
             return None
 

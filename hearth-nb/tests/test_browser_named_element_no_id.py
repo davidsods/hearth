@@ -55,7 +55,12 @@ _PAGES = {
     "/form-panel": """<h1>Help</h1><button type="button" popovertarget="p">Returns</button>
         <div id="p" popover><input name="x"></div>""",
     "/sends": """<h1>Help</h1><form method="post" action="/return-request"><button type="submit">Returns</button></form>""",
-    "/plain": """<h1>Help</h1><button type="button" onclick="document.body.append('Return unused items within 30 days')">Returns</button>""",
+    "/booking-panel": """<h1>Help</h1><button type="button" popovertarget="p">Review</button>
+        <div id="p" popover>Confirm your booking.</div>""",
+    "/many": '<h1>Help</h1><button type="button" popovertarget="a">Returns</button>' + '<button type="button">Misc</button>' * 5000
+             + '<button type="button" popovertarget="b">Returns</button>'
+             '<div id="a" popover>Return unused items.</div><div id="b" popover>Other.</div>',
+    "/plain":"""<h1>Help</h1><button type="button" onclick="document.body.append('Return unused items within 30 days')">Returns</button>""",
 }
 
 
@@ -226,3 +231,27 @@ def test_the_permission_is_for_the_named_address_not_the_host():
     scope.note_page("https://shop.example/lamps", [])
     scope.note_click_options("https://shop.example/lamps", [], options)
     assert scope.nameless_click_target() == ALDER
+
+
+def test_a_closed_panel_with_booking_text_stays_closed(monkeypatch, shop):
+    reply, results, dom = _turn(monkeypatch, f"Go to {shop}/booking-panel and click Review", [
+        _click("label:review"), READ, "Opened."])
+    assert "Manual step" in reply and "Confirm your booking" not in "".join(results)
+    assert dom["panels"] == [False]
+    assert _no_writes()
+
+
+def test_a_cut_off_control_list_does_not_prove_a_unique_match(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/many and click Returns", [_click(RETURNS), READ, "Done."])
+    assert "The panel is open" not in "".join(results)
+    assert dom["panels"] == [False, False]
+    assert _no_writes()
+
+
+def test_tick_wording_keeps_each_verb_and_quoted_names():
+    quoted = BrowserHostScope(user_turn_text='Go to https://shop.example/lamps and click "Tick Alder Lamp"')
+    assert [c.name for c in quoted.named_clicks] == ["tick alder lamp"] and not quoted.tick_requested
+    both = BrowserHostScope(user_turn_text="Go to https://shop.example/lamps and tick Alder Lamp and click Returns")
+    assert [c.name for c in both.named_clicks] == ["alder lamp", "returns"] and both.tick_requested
+    both.note_nameless_click("done")
+    assert not both.tick_requested
