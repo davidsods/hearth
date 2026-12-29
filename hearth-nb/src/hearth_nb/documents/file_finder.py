@@ -1,0 +1,181 @@
+"""HEA-548: synchronous read-only component. No routing or model interaction."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+import time
+from collections import defaultdict
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from hearth_nb.documents.limits import DOCUMENT_MAX_BYTES_DEFAULT, DOCUMENT_MAX_PAGES_DEFAULT
+from hearth_nb.file_read_turn import _opened_path
+from hearth_nb.tools import file_search as fs
+
+
+@dataclass(frozen=True)
+class Match:
+    path: Path
+    size: int
+    modified_ns: int
+
+
+@dataclass(frozen=True)
+class Report:
+    matches: tuple[Match, ...]
+    duplicates: tuple[tuple[Match, ...], ...]
+    skipped: int
+
+    @property
+    def reclaimable_bytes(self) -> int:
+        """Logical bytes beyond one copy per group, not physical disk blocks."""
+        return sum(group[0].size * (len(group) - 1) for group in self.duplicates)
+
+
+def _permitted(path: Path, roots: list[Path]) -> bool:
+    if not path.is_absolute() or any(p.startswith(".") for p in path.parts):
+        return False
+    if not any(path.is_relative_to(root) for root in roots):
+        return False
+    home = Path.home().resolve()
+    if path.is_relative_to(home / "Library"):
+        return False
+    return fs.path_allowed_for_read(path, roots) == path
+
+
+def _snapshot(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def _checked(path, roots, *, expected=None):
+    """Authorize the descriptor before listing a directory or reading any bytes."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags | (os.O_DIRECTORY if expected is None else 0))
+    try:
+        opened = _opened_path(fd)
+        info = os.fstat(fd)
+        if opened != path or not _permitted(opened, roots):
+            raise PermissionError("Outside the allowed folder")
+        if not os.path.samestat(info, opened.stat(follow_symlinks=False)):
+            raise OSError("Path changed")
+        if expected is not None and (
+            not stat.S_ISREG(info.st_mode) or _snapshot(info) != _snapshot(expected)
+        ):
+            raise OSError("File changed")
+        yield fd
+        if _snapshot(os.fstat(fd)) != _snapshot(info):
+            raise OSError("Source changed during search")
+    finally:
+        os.close(fd)
+
+
+def _text(fd: int, suffix: str, size: int) -> str:
+    if size > DOCUMENT_MAX_BYTES_DEFAULT:
+        raise ValueError("Content exceeds document limit")
+    with os.fdopen(fd, "rb", closefd=False) as stream:
+        if suffix in fs._TEXT_SUFFIXES:
+            return stream.read(size).decode("utf-8")
+        if suffix == ".pdf":
+            from pypdf import PdfReader
+
+            try:
+                reader = PdfReader(stream)
+                if not reader.is_encrypted and len(reader.pages) <= DOCUMENT_MAX_PAGES_DEFAULT:
+                    return "\n".join(p.extract_text() for p in reader.pages)
+            except Exception as exc:
+                raise ValueError("Unreadable PDF") from exc
+    raise ValueError("Unsupported content")
+
+
+def find_files(
+    folder: Path, *, extension: str | None = None, over_bytes: int | None = None,
+    since_ns: int | None = None, before_ns: int | None = None,
+    contains: str | None = None, duplicates: bool = False,
+) -> Report:
+    """Search a canonical absolute folder. Dates are [since, before).
+
+    Exclude symlinks, hidden paths and nonregular files. Count unreadable,
+    unsupported or multiply linked files as skipped. Abort on budget exhaustion
+    rather than reporting a partial inventory as an exact total.
+    """
+    if not fs.file_search_enabled():
+        raise PermissionError("File search disabled")
+    roots = fs.expand_search_roots()
+    if not _permitted(folder, roots):
+        raise PermissionError("Choose an allowed folder")
+    if since_ns is not None and before_ns is not None and since_ns >= before_ns:
+        raise ValueError("Invalid time window")
+    if over_bytes is not None and over_bytes < 0:
+        raise ValueError("Invalid size")
+    suffix = None if extension is None else "." + extension.casefold().lstrip(".")
+    if suffix == "." or (contains is not None and not contains.strip()):
+        raise ValueError("Empty filter")
+
+    deadline = time.monotonic() + fs.WALK_MAX_WALL_SEC
+    scanned = skipped = 0
+    pending = [folder]
+    selected = {}
+    sizes = defaultdict(list)
+
+    def check_budget():
+        if scanned > fs.WALK_MAX_ENTRIES_SCANNED or time.monotonic() > deadline:
+            raise TimeoutError("Search limit reached. Narrow the folder or filters.")
+
+    while pending:
+        directory = pending.pop()
+        with _checked(directory, roots) as fd, os.scandir(fd) as entries:
+            for entry in entries:
+                scanned += 1
+                check_budget()
+                path = directory / entry.name
+                try:
+                    if entry.is_symlink() or not _permitted(path, roots):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(path)
+                        continue
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    ext = path.suffix.casefold()
+                    if (suffix and ext != suffix
+                            or over_bytes is not None and info.st_size <= over_bytes
+                            or since_ns is not None and info.st_mtime_ns < since_ns
+                            or before_ns is not None and info.st_mtime_ns >= before_ns):
+                        continue
+                    if info.st_nlink != 1:
+                        skipped += 1
+                        continue
+                    if contains is not None:
+                        with _checked(path, roots, expected=info) as source:
+                            if contains.casefold() not in _text(source, ext, info.st_size).casefold():
+                                continue
+                    match = Match(path, info.st_size, info.st_mtime_ns)
+                    selected[match] = info
+                    sizes[match.size].append(match)
+                except (OSError, ValueError):
+                    skipped += 1
+
+    groups = defaultdict(list)
+    if duplicates:
+        for bucket in sizes.values():
+            if len(bucket) < 2:
+                continue
+            for match in bucket:
+                digest = hashlib.sha256()
+                with _checked(match.path, roots, expected=selected[match]) as source:
+                    while chunk := os.read(source, 256 * 1024):
+                        check_budget()
+                        digest.update(chunk)
+                groups[match.size, digest.digest()].append(match)
+    check_budget()
+
+    def ordered(rows):
+        return tuple(sorted(rows, key=lambda row: row.path))
+
+    copies = [ordered(g) for g in groups.values() if len(g) > 1]
+    return Report(ordered(selected), tuple(sorted(copies, key=lambda g: g[0].path)), skipped)
