@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T22:43:05.063937+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T22:43:14.467631+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "ddf6cb0c6894227f11d65ba5a205d17d4701ca78",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-716 slice: Connections: show download size before installing Hearth's browser in the Mac app (HEA-672 follow-up)"
+  "why": "HEA-716 slice: Connections: show download size before installing Hearth's browser in the Mac app (HEA-672 follow-up)",
+  "worker": "codex"
 }
