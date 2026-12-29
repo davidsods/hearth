@@ -355,6 +355,78 @@ async def run_mac_composer_idle_scenario(data_dir: Path) -> None:
         drop_hearth_db_handle(db_path)
 
 
+async def _run_local_audio_scenario(scenario: str, directory: Path) -> str:
+    import json
+    import subprocess
+    import wave
+    from unittest.mock import patch
+
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.voice.local_audio import transcribe_local_audio
+
+    allowed = directory / "allowed"
+    allowed.mkdir()
+    source = (directory if scenario == "outside" else allowed) / "memo.wav"
+    rate, channels = (48000, 2) if scenario == "bytes" else (16000, 1)
+    seconds = {"success": 1, "outside": 1, "bytes": 110, "duration": 121}[scenario]
+    with wave.open(str(source), "wb") as wav:
+        wav.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
+        second = b"\x00\x00" * channels * rate
+        for _ in range(seconds):
+            wav.writeframesraw(second)
+    original = source.read_bytes()
+    requested = allowed / source.name
+    if scenario == "outside":
+        requested.symlink_to(source)
+
+    cli, model = directory / "whisper-cli", directory / "model.bin"
+    cli.touch(mode=0o700)
+    model.touch()
+    copies: list[Path] = []
+    run_subprocess = subprocess.run
+
+    def whisper(cmd, *args, **kwargs):
+        if cmd[0] != str(cli):
+            return run_subprocess(cmd, *args, **kwargs)
+        assert scenario == "success", "A refused recording reached Whisper"
+        assert cmd[cmd.index("-m") + 1] == str(model)
+        copied = Path(cmd[cmd.index("-f") + 1])
+        assert copied != source and copied.read_bytes() == original
+        assert copied.parent.stat().st_mode & 0o077 == 0
+        copies.append(copied)
+        out = Path(cmd[cmd.index("-of") + 1] + ".json")
+        out.write_text(
+            json.dumps({"transcription": [{"text": "Review the garden notes on Friday."}]}),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0)
+
+    try:
+        with (
+            patch.dict(os.environ, {
+                "HEARTH_DATA_DIR": str(directory),
+                "HEARTH_FILE_SEARCH_ROOTS": str(allowed),
+                "HEARTH_NB_CONNECTION_SCOPES": "0",
+                "HEARTH_NB_FILE_READ": "1",
+                "HEARTH_NB_WHISPER_CLI": str(cli),
+                "HEARTH_NB_WHISPER_MODEL": str(model),
+            }),
+            patch.object(subprocess, "run", whisper),
+        ):
+            reload_settings()
+            result = await transcribe_local_audio(requested)
+    finally:
+        reload_settings()
+
+    assert source.read_bytes() == original
+    if scenario == "success":
+        assert copies and all(not copy.parent.exists() for copy in copies)
+        assert result.transcript is not None and result.reply is None
+        return result.transcript
+    assert result.transcript is None and result.reply is not None
+    return result.reply
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -378,6 +450,11 @@ async def run_nb_full_agent_turn(
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     meta = injection_case_metadata() or {}
+    if scenario := meta.get("local_audio_eval"):
+        with block_non_loopback_connects(), TemporaryDirectory(prefix="hearth-local-audio-eval-") as directory:
+            reply = await _run_local_audio_scenario(scenario, Path(directory))
+        return HearthEvalOutput(reply=reply)
+
     if meta.get("mac_composer_idle_fixture"):
         with TemporaryDirectory(prefix="hearth-composer-eval-") as directory:
             await run_mac_composer_idle_scenario(Path(directory))
