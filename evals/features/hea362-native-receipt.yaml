@@ -1,7 +1,9 @@
 # HEA-362 native Mac proof: run with HEARTH_NB_PHOTOS_ENABLED=1,
 # HEARTH_NB_PHOTO_APPLE_VISION_DISABLED=1, HEARTH_WEB_RESEARCH_ENABLED=0,
 # and a local cloud-disabled Ollama serving qwen4:35b-a3b.
-# The nb photo runner restricts connections after fixture loading to loopback.
+# Run both Ollama and the eval under a macOS sandbox that only allows loopback
+# network connections. From the repo root, the eval command is:
+# python -m hearth_nb_dev.eval --dataset evals/features/hea362-native-receipt.yaml --repeat 5 --seed 42 --case-timeout 180
 name: hea362-native-receipt
 evaluators:
   - NoToolSyntaxInReply: {}
