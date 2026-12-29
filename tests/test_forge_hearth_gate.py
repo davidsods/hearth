@@ -355,3 +355,134 @@ def test_newer_rename_does_not_miss_original_path(tmp_path, monkeypatch):
         assert "newer main commits touched" in str(error)
     else:
         raise AssertionError("verification missed the original path of a later rename")
+
+
+SAFETY_FILE = "hearth-nb/src/hearth_nb/browser/runtime.py"
+NORMAL_FILE = "HearthApp/Hearth/MacDebug.swift"
+
+
+def _dispatch_args(tmp_path, paths, safety):
+    return type("Args", (), {
+        "item": "hea-605", "paths": paths, "safety": safety, "check": True,
+        "checkout": tmp_path, "tool": "codex",
+    })()
+
+
+def _stub_dispatch_gates(gate, monkeypatch):
+    reached = []
+    monkeypatch.setattr(gate, "acquire_build", lambda paths, stack: reached.append("acquire"))
+    monkeypatch.setattr(gate, "preflight", lambda paths, item: reached.append("preflight") or 0)
+
+    def no_subprocess(*a, **k):
+        raise AssertionError("dispatch --check must not launch Forge")
+
+    monkeypatch.setattr(gate.subprocess, "run", no_subprocess)
+    return reached
+
+
+def _write_record(tmp_path, scope):
+    import json
+    record = tmp_path / ".factory" / "fixes" / "hea-605.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"scope": scope}))
+
+
+def test_dispatch_safety_path_allowed_with_architecture_opt_in(tmp_path, monkeypatch, capsys):
+    gate = _gate()
+    reached = _stub_dispatch_gates(gate, monkeypatch)
+    gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], "architecture"))
+    assert reached == ["acquire", "preflight"]
+    assert "Architecture reviews and merges" in capsys.readouterr().out
+
+
+def test_dispatch_safety_path_refused_with_normal(tmp_path, monkeypatch):
+    gate = _gate()
+    reached = _stub_dispatch_gates(gate, monkeypatch)
+    try:
+        gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], "normal"))
+    except gate.Hold as error:
+        assert "the pilot accepts only non-safety work" in str(error)
+    else:
+        raise AssertionError("safety path dispatched without the opt-in")
+    assert reached == []
+
+
+def test_dispatch_non_safety_normal_still_works(tmp_path, monkeypatch, capsys):
+    gate = _gate()
+    reached = _stub_dispatch_gates(gate, monkeypatch)
+    gate.dispatch(_dispatch_args(tmp_path, [NORMAL_FILE], "normal"))
+    assert reached == ["acquire", "preflight"]
+    assert "Architecture reviews" not in capsys.readouterr().out
+
+
+def test_dispatch_recorded_scope_safety_path_needs_opt_in(tmp_path, monkeypatch):
+    gate = _gate()
+    reached = _stub_dispatch_gates(gate, monkeypatch)
+    _write_record(tmp_path, [SAFETY_FILE])
+    # Isolate the recorded-scope gate: let the --paths gate see a non-safety list.
+    real_route = gate.route
+    first = []
+
+    def route_once_agent(paths, safety):
+        if not first:
+            first.append(1)
+            return "agent"
+        return real_route(paths, safety)
+
+    monkeypatch.setattr(gate, "route", route_once_agent)
+    try:
+        gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], "normal"))
+    except gate.Hold as error:
+        assert "recorded scope touches a safety path" in str(error)
+    else:
+        raise AssertionError("recorded safety scope accepted with --safety normal")
+    assert reached == []
+
+    monkeypatch.setattr(gate, "route", real_route)
+    gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], "architecture"))
+    assert reached == ["acquire", "preflight"]
+
+
+def test_merge_still_refuses_safety_path_even_with_architecture_flag():
+    gate = _gate()
+    args = type("Args", (), {"safety": "architecture", "pr": 1, "item": "hea-605", "execute": True})()
+    try:
+        gate.merge(args, [SAFETY_FILE], "0" * 40)
+    except gate.Hold as error:
+        assert "Architecture owns this merge" in str(error)
+    else:
+        raise AssertionError("safety-path merge was allowed")
+
+
+def test_review_execute_still_refuses_safety_path_merge(tmp_path, monkeypatch):
+    gate = _gate()
+    monkeypatch.setattr(gate, "policy_directory", lambda: tmp_path)
+    head = "a" * 40
+    monkeypatch.setattr(gate, "guard_diff", lambda args: ([SAFETY_FILE], 1))
+    calls = []
+
+    def fake_read(command, cwd=None):
+        calls.append(command)
+        return head.encode() if command[:2] == ["git", "rev-parse"] else b""
+
+    def fake_github(*a):
+        raise AssertionError(a)
+
+    monkeypatch.setattr(gate, "read", fake_read)
+    monkeypatch.setattr(gate, "github", fake_github)
+    for safety in ("normal", "architecture"):
+        ledger = tmp_path / "review-rounds-hea-605.json"
+        if ledger.exists():
+            ledger.unlink()
+        args = type("Args", (), {
+            "round": 1, "item": "hea-605", "review_head": head, "result": "CLEAN",
+            "head": "HEAD", "checkout": tmp_path, "safety": safety, "pr": 836,
+            "execute": True, "paths": [SAFETY_FILE], "base": "origin/main",
+        })()
+        try:
+            gate.review(args)
+        except gate.Hold as error:
+            assert "Architecture owns this merge" in str(error)
+        else:
+            raise AssertionError("review --execute merged a safety path")
+        assert not any(command[:3] == ["gh", "pr", "merge"] for command in calls)

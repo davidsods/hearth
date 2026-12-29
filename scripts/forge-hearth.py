@@ -280,7 +280,10 @@ def verify(args):
 def dispatch(args):
     if not re.fullmatch(r"hea-\d+", args.item):
         raise Hold("use a lowercase HEA ticket as the fix slug")
-    if route(args.paths, args.safety) != "agent":
+    # Safety-path work may be built only with an explicit --safety architecture opt-in.
+    # Its merge stays with Architecture (route/merge/review are unchanged).
+    opted_in = args.safety == "architecture"
+    if not opted_in and route(args.paths, "normal") != "agent":
         raise Hold("the pilot accepts only non-safety work")
     record = Path(args.checkout) / ".factory" / "fixes" / f"{args.item}.json"
     if not record.exists() and not args.check:
@@ -290,12 +293,14 @@ def dispatch(args):
         declared = data.get("scope") or data.get("paths") or data.get("files")
         if declared and not set(declared) <= set(args.paths):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
-        if declared and route(list(declared), args.safety) != "agent":
+        if declared and not opted_in and route(list(declared), "normal") != "agent":
             raise Hold("the Forge item's recorded scope touches a safety path")
     with ExitStack() as stack:
         acquire_build(args.paths, stack)
         count = preflight(args.paths, args.item)
         print(f"Dispatch gate passed with {count} open non-draft PRs", flush=True)
+        if opted_in:
+            print("Safety work: Architecture reviews and merges this PR.", flush=True)
         if args.check:
             return
         origin = read(["git", "remote", "get-url", "origin"], args.checkout).decode().strip()
