@@ -58,7 +58,7 @@ require_stopped() {
   esac
 }
 
-manifest() { python3 - "$1" "$2" <<'PY'
+manifest() { python3 - "$1" "$2" 2>/dev/null <<'PY'
 import hashlib, os, stat, sys
 from pathlib import Path
 kind, arg = sys.argv[1], Path(sys.argv[2])
@@ -82,7 +82,7 @@ elif not os.path.lexists(arg):
     print("absent"); sys.exit(0)
 else:
     root = arg
-out = ['.\troot\t' + str(root)] if kind == 'data' else []
+out = ['.\troot\t' + hashlib.sha256(str(root).encode()).hexdigest()] if kind == 'data' else []
 for base, dirs, files in os.walk(root, onerror=lambda e: (_ for _ in ()).throw(e)):
     for name in dirs + files:
         p, rel = os.path.join(base, name), os.path.relpath(os.path.join(base, name), root)
@@ -90,6 +90,9 @@ for base, dirs, files in os.walk(root, onerror=lambda e: (_ for _ in ()).throw(e
         if kind == "agents" and not name.startswith("com.hearth"):
             continue
         if stat.S_ISLNK(st.st_mode):
+            venv_python = rel in {f"{v}/bin/{name}" for v in ("venv", "venv-nb")} and name.startswith("python") and not os.path.isdir(p)
+            if kind == "data" and not venv_python:
+                print(f"symlink {rel}", file=sys.stderr); sys.exit(1)
             what = "-> " + os.readlink(p).replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
         elif stat.S_ISREG(st.st_mode) and not (kind == "data" and rel in VOLATILE):
             what = hashlib.sha256(open(p, "rb").read()).hexdigest()
@@ -138,6 +141,7 @@ snapshot_live() {
   if [[ -n "${changed}" ]]; then printf '%s' "${paths}" >&2; die "live Hearth changed $1:${changed}"; fi
   if [[ "$1" != "before install" ]]; then log "Live Hearth app, data, LaunchAgent files and registration are unchanged $1"; fi
 }
+PREVIOUS=""
 snapshot_live "before install"
 
 log "Fetching origin/main"
@@ -177,6 +181,12 @@ else
   git -C "${REPO}" worktree add --detach --quiet "${WORK}/src" "${SHA}"
   cd "${WORK}/src"
 
+  DEVDIR="$(xcode-select -p 2>/dev/null || true)"
+  if [[ "${DEVDIR}" == */CommandLineTools* && -x "${HEARTH_XCODE_APP:-/Applications/Xcode.app}/Contents/Developer/usr/bin/xcodebuild" ]]; then
+    DEVDIR="${HEARTH_XCODE_APP:-/Applications/Xcode.app}/Contents/Developer"
+    export DEVELOPER_DIR="${DEVDIR}"
+  fi
+  if [[ -n "${DEVDIR}" && "${DEVDIR}" != */CommandLineTools* && -x "${DEVDIR}/usr/bin/xcodebuild" ]]; then
   log "Building the isolated Release bundle (ad hoc)"
   xcodebuild \
     -project HearthApp/Hearth.xcodeproj \
@@ -192,11 +202,27 @@ else
     SWIFT_ACTIVE_COMPILATION_CONDITIONS=HEARTH_SIDE_BY_SIDE_TEST \
     build >"${WORK}/xcodebuild.log" 2>&1 || { tail -n 40 "${WORK}/xcodebuild.log" >&2; die "xcodebuild failed"; }
   APP="${WORK}/DerivedData/Build/Products/Release/Hearth.app"
+  FROM_ARTIFACT=false
+  else
+    FROM_ARTIFACT=true
+    log "Xcode is absent; downloading the side-by-side artifact for ${SHA}"
+    command -v gh >/dev/null || die "gh is required to download the side-by-side artifact"
+    run_id="$(gh run list --repo github.com/davidsods/hearth --workflow side-by-side-test-build.yml --commit "${SHA}" --status success --limit 20 \
+      --json databaseId,headSha,conclusion --jq "[.[] | select(.headSha == \"${SHA}\" and .conclusion == \"success\")][0].databaseId // empty")" \
+      || die "could not list side-by-side build runs"
+    [[ "${run_id}" =~ ^[0-9]+$ ]] || die "no successful side-by-side-test-build run in davidsods/hearth for ${SHA}"
+    mkdir -p "${WORK}/artifact"
+    gh run download "${run_id}" --repo github.com/davidsods/hearth --name "Hearth-side-by-side-${SHA}" --dir "${WORK}/artifact" \
+      || die "could not download Hearth-side-by-side-${SHA} from run ${run_id}"
+    ditto -x -k "${WORK}/artifact/Hearth-side-by-side.zip" "${WORK}/artifact/unpacked" || die "could not unpack the side-by-side artifact"
+    APP="${WORK}/artifact/unpacked/Hearth.app"
+    [[ "$(revision_of "${APP}")" == "${SHA}" ]] || die "artifact revision does not match ${SHA}"
+  fi
   [[ -d "${APP}" ]] || die "build produced no Hearth.app"
 
   # The built commit must already carry the isolated launcher; otherwise its executable would start production Hearth.
   grep -aq "${MARKER}" "${APP}/Contents/MacOS/Hearth" || die "origin/main ${SHA} builds the normal Hearth entry point, not the isolated test launcher; nothing installed"
-  bash scripts/package-bundled-daemon.sh "${APP}"
+  [[ "${FROM_ARTIFACT}" == true ]] || bash scripts/package-bundled-daemon.sh "${APP}"
   PLIST="${APP}/Contents/Info.plist"
   "${PLISTBUDDY}" -c "Set :CFBundleIdentifier ${BUNDLE_ID}" -c "Set :CFBundleName Hearth Test" "${PLIST}"
   "${PLISTBUDDY}" -c "Add :HearthSideBySideTest bool true" -c "Add :HearthTestModel string ${MODEL}" "${PLIST}"
@@ -225,8 +251,18 @@ ENT
   verify_isolation "${STAGE}/${APP_NAME}" "staged bundle"
   check_destination
   require_stopped
-  rm -rf "${DEST}"
-  mv "${STAGE}/${APP_NAME}" "${DEST}"
+  PREVIOUS=""
+  if [[ -e "${DEST}" ]]; then
+    PREVIOUS="$(mktemp -d "${DEST_DIR}/.hearth-test-previous.XXXXXX")"
+    mv "${DEST}" "${PREVIOUS}/${APP_NAME}"
+  fi
+  if [[ -e "${DEST}" || -L "${DEST}" ]] || ! python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "${STAGE}/${APP_NAME}" "${DEST}"; then
+    if [[ -n "${PREVIOUS}" ]] && { [[ -e "${DEST}" || -L "${DEST}" ]] || ! python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "${PREVIOUS}/${APP_NAME}" "${DEST}"; }; then
+      die "could not move the new ${APP_NAME} into place; the previous copy is kept at ${PREVIOUS}"
+    fi
+    rmdir "${PREVIOUS}" 2>/dev/null || true
+    die "could not move the new ${APP_NAME} into place; previous copy restored"
+  fi
   rmdir "${STAGE}" && STAGE=""
   cd "${REPO}"
 fi
@@ -236,6 +272,7 @@ got="$(revision_of "${DEST}")"
 verify_isolation "${DEST}" "installed ${APP_NAME}"
 
 [[ "$(model_of "${DEST}")" == "${MODEL}" ]] || die "installed model is not ${MODEL}"
+[[ -z "${PREVIOUS:-}" ]] || rm -rf "${PREVIOUS}"
 snapshot_live "after install"
 
 if [[ "${LAUNCH}" == true ]]; then

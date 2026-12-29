@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import subprocess
 from pathlib import Path
 
@@ -42,6 +43,10 @@ class Rig:
         (self.live_app / "Contents/Info.plist").write_text("live")
         (self.support / ".env").write_text(f"HEARTH_TELEGRAM_BOT_TOKEN={SECRET}\n")
         self.agent.write_text("agent")
+        fake = self.home / "fake-xcode/Xcode.app/Contents/Developer/usr/bin"
+        fake.mkdir(parents=True)
+        (fake / "xcodebuild").write_text("")
+        (fake / "xcodebuild").chmod(0o755)
         self.origin, self.checkout = tmp_path / "origin", tmp_path / "checkout"
         self.env = {
             "HOME": str(self.home), "TMPDIR": str(tmp_path),
@@ -71,6 +76,7 @@ class Rig:
                 '[ -x "$4/Contents/MacOS/Hearth" ] || exit 3\n'
                 'echo "verify-$(basename "$4")" >> "$CALLS"'
             ),
+            "xcode-select": 'echo "${FAKE_DEVDIR:-$HOME/fake-xcode/Xcode.app/Contents/Developer}"',
             "ditto": 'cp -R "$1" "$2"',
             "xcodebuild": (
                 'echo xcodebuild >> "$CALLS"\n'
@@ -498,14 +504,135 @@ def test_unreadable_live_directory_fails_the_snapshot(tmp_path: Path) -> None:
     assert not rig.app.exists()
 
 
-def test_symlink_target_with_a_newline_is_not_printed_as_a_changed_path(tmp_path: Path) -> None:
+def test_symlink_inside_live_data_fails_closed_without_printing_its_target(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     link = rig.support / "data-link"
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to("first\nnot-a-path-line")
-    _rewrite_during_launch(rig, 'ln -sfn "second\nnot-a-path-line" "$HOME/Library/Application Support/Hearth/data-link"')
     result = rig.run("--launch")
-    assert result.returncode != 0 and "changed after launch: data" in result.stderr
-    listed = [line for line in result.stderr.splitlines() if line.startswith("  ")]
-    assert listed == ["  data: data-link"]
+    assert result.returncode != 0 and "cannot read the live Hearth data" in result.stderr
     assert "not-a-path-line" not in result.stdout + result.stderr
+    assert not rig.app.exists()
+
+
+def test_venv_python_symlinks_do_not_fail_the_snapshot(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    for rel in ("venv/bin", "venv-nb/bin"):
+        (rig.support / rel).mkdir(parents=True)
+        (rig.support / rel / "python3").symlink_to("python3.13")
+        (rig.support / rel / "python3.13").symlink_to(tmp_path / "outside-python")
+    assert rig.run("--launch").returncode == 0
+    _rewrite_during_launch(rig, 'ln -sfn python3.14 "$HOME/Library/Application Support/Hearth/venv/bin/python3"')
+    changed = rig.run("--launch")
+    assert changed.returncode != 0 and "data: venv/bin/python3" in changed.stderr
+
+
+@pytest.mark.parametrize("rel", [".env", "data/hearth.db", "install-receipt.json"])
+def test_protected_live_file_replaced_by_a_symlink_fails_closed(tmp_path: Path, rel: str) -> None:
+    rig = Rig(tmp_path)
+    _seed_live_support(rig)
+    target = rig.support / rel
+    target.unlink()
+    target.symlink_to(tmp_path / "elsewhere")
+    (tmp_path / "elsewhere").write_text("elsewhere-contents")
+    result = rig.run()
+    assert result.returncode != 0 and "cannot read the live Hearth data" in result.stderr
+    assert "elsewhere-contents" not in result.stdout + result.stderr
+
+
+def test_symlinked_data_directory_fails_closed(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    real = tmp_path / "real-data"
+    real.mkdir()
+    (rig.support / "data").symlink_to(real, target_is_directory=True)
+    result = rig.run()
+    assert result.returncode != 0 and "cannot read the live Hearth data" in result.stderr
+
+
+def test_newline_in_the_resolved_support_root_is_not_printed(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    first = tmp_path / "root-one"
+    second = tmp_path / "root-two\nnot-a-path-line"
+    rig.support.rename(first)
+    second.mkdir()
+    (second / ".env").write_text("same\n")
+    (first / ".env").write_text("same\n")
+    rig.support.symlink_to(first, target_is_directory=True)
+    rig.tool("open", 'touch "$RUNNING"; unlink "$SUPPORT"; ln -s "$RELOCATED" "$SUPPORT"')
+    result = rig.run("--launch", SUPPORT=str(rig.support), RELOCATED=str(second))
+    assert result.returncode != 0 and "changed after launch: data" in result.stderr
+    assert "not-a-path-line" not in result.stdout + result.stderr
+
+
+def _artifact_rig(tmp_path: Path) -> Rig:
+    rig = Rig(tmp_path)
+    rig.tool("xcode-select", "echo /Library/Developer/CommandLineTools")
+    rig.env["HEARTH_XCODE_APP"] = str(tmp_path / "no-xcode")
+    built = tmp_path / "artifact-src" / "Hearth.app" / "Contents"
+    (built / "MacOS").mkdir(parents=True)
+    (built / "Resources").mkdir()
+    (built / "MacOS" / "Hearth").write_text("hearth-side-by-side-isolated-launcher-v1\n")
+    (built / "MacOS" / "Hearth").chmod(0o755)
+    rig.artifact_contents = built
+    rig.tool("gh", """
+echo "gh DOLLARS" >> "CALLS"
+case "D2" in
+  list) sha="D{ARTIFACT_HEAD:-}"; [ -n "Dsha" ] || sha="$(git -C "ORIGIN" rev-parse main)"
+        if [ "Dsha" = "$(git -C "ORIGIN" rev-parse main)" ]; then echo 4242; fi ;;
+  download) dest=""; prev=""; for a; do [ "Dprev" = --dir ] && dest="Da"; prev="Da"; done
+        mkdir -p "Ddest"; (cd "ARTSRC" && "$PYBIN" -m zipfile -c "Ddest/Hearth-side-by-side.zip" Hearth.app) ;;
+esac
+""".replace("DOLLARS", "$" + "*").replace("D{", "$" + "{").replace("D2", "$" + "2").replace("Dsha", "$" + "sha").replace("ORIGIN", "$" + "ORIGIN").replace("CALLS", "$" + "CALLS").replace("Dprev", "$" + "prev").replace("Da", "$" + "a").replace("Ddest", "$" + "dest").replace("ARTSRC", "$" + "ARTSRC"))
+    rig.tool("ditto", '[ "$1" = -x ] && { mkdir -p "$4"; "$PYBIN" -m zipfile -e "$3" "$4"; chmod +x "$4/Hearth.app/Contents/MacOS/Hearth"; exit; }; cp -R "$1" "$2"')
+    return rig
+
+
+def test_without_xcode_the_installer_uses_the_matching_successful_artifact(tmp_path: Path) -> None:
+    rig = _artifact_rig(tmp_path)
+    tip = rig.git("rev-parse", "main", cwd=rig.origin)
+    (rig.artifact_contents / "Resources" / "source-revision.txt").write_text(tip + "\n")
+    result = rig.run("--launch", ORIGIN=str(rig.origin), ARTSRC=str(rig.artifact_contents.parent.parent), PYBIN=sys.executable)
+    assert result.returncode == 0, result.stderr
+    assert "xcodebuild" not in rig.calls()
+    gh = [c for c in rig.calls() if c.startswith("gh ")]
+    assert any("--repo github.com/davidsods/hearth" in c and "--commit " + tip in c and "side-by-side-test-build.yml" in c for c in gh)
+    assert any("download 4242" in c and "Hearth-side-by-side-" + tip in c for c in gh)
+    assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
+    plist = (rig.app / "Contents/Info.plist").read_text()
+    assert f"CFBundleIdentifier={BUNDLE_ID}" in plist and "HearthSideBySideTest=true" in plist
+
+
+def test_without_xcode_an_artifact_from_another_commit_is_refused(tmp_path: Path) -> None:
+    rig = _artifact_rig(tmp_path)
+    result = rig.run(ORIGIN=str(rig.origin), ARTSRC=str(rig.artifact_contents.parent.parent), ARTIFACT_HEAD="0" * 40)
+    assert result.returncode != 0 and "no successful side-by-side-test-build run" in result.stderr
+    assert not rig.app.exists()
+    assert not any(c.startswith("gh run download") for c in rig.calls())
+
+
+def test_failed_final_move_keeps_the_previous_test_copy(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    assert rig.run().returncode == 0
+    before = (rig.app / "Contents/Resources/source-revision.txt").read_text()
+    rig.commit("main moved")
+    real_python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+    rig.tool("python3", '''if [ "D1" = -c ] && [[ "D2" == *os.rename* ]]; then
+  case "D3" in */.hearth-test-stage.*/*) echo rename-failed >> "DCALLS"; exit 1 ;; esac
+fi
+exec REALPY "$@"'''.replace("D1", chr(36) + "1").replace("D2", chr(36) + "2").replace("D3", chr(36) + "3").replace("DCALLS", chr(36) + "CALLS").replace("REALPY", real_python))
+    result = rig.run()
+    assert result.returncode != 0 and "previous copy restored" in result.stderr
+    assert any(c == "rename-failed" for c in rig.calls())
+    assert (rig.app / "Contents/Resources/source-revision.txt").read_text() == before
+    assert not list(rig.app.parent.glob(".hearth-test-previous.*"))
+
+
+def test_python_named_directory_symlink_outside_venv_bin_fails_closed(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    target = tmp_path / "elsewhere-lib"
+    target.mkdir()
+    (rig.support / "venv" / "lib").mkdir(parents=True)
+    (rig.support / "venv" / "lib" / "python3.13").symlink_to(target, target_is_directory=True)
+    result = rig.run()
+    assert result.returncode != 0 and "cannot read the live Hearth data" in result.stderr
+    assert not rig.app.exists()
