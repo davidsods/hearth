@@ -434,6 +434,9 @@ def test_scopes_turned_off_while_the_forced_lookup_reads_drops_the_rows(mailbox,
     from hearth_nb.mail import runtime
 
     mailbox.skip_tool = True
+    # Distinct values per field, so a leak of any one of them is caught.
+    mailbox.rows[:] = [{"message_id": "msg-zq-4471", "sender": "Zephyr Quill <zq.sender@leak.test>",
+                        "subject": "Juniper Quartzfall agenda", "date": "2031-07-19"}]
     real = runtime.subprocess.run
 
     def run_then_turn_off(*args, **kwargs):
@@ -447,7 +450,40 @@ def test_scopes_turned_off_while_the_forced_lookup_reads_drops_the_rows(mailbox,
     assert reply == connection_scopes.MAIL_MISSING and "Juniper" not in reply
     # Every request the model received, not only the last: none may carry the dropped row.
     assert mailbox.seen
-    assert not any(token in "".join(mailbox.seen) for token in ("Juniper meeting at 10", "pat@example.test", "HEARTH_UNTRUSTED_EMAIL"))
+    sent = "".join(mailbox.seen)
+    for token in ("Quartzfall", "Zephyr", "Quill", "zq.sender@leak.test", "2031-07-19", "msg-zq-4471", "HEARTH_UNTRUSTED_EMAIL"):
+        assert token not in sent, token
+
+
+def test_backend_refuses_when_mail_read_is_off_at_entry(mailbox, monkeypatch):
+    token = runtime.checked_mail_scope.set(META["selection"])
+    try:
+        monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
+        result = runtime.OsascriptMailBackend()._invoke(SEARCH_MAIL_STDIN_JXA, {"query": "Juniper"}, tool="mail_search")
+    finally:
+        runtime.checked_mail_scope.reset(token)
+    assert result.status == "denied"
+    assert mailbox.reads == []
+
+
+def test_launch_payload_keeps_the_checked_account_and_path(mailbox, monkeypatch):
+    checked = META["selection"]
+    other = {**checked, "account": "fixture-b", "path": ["Elsewhere"]}
+    calls = {"n": 0}
+    real = connection_scopes.selection
+
+    def selection_changes_after_validation(kind):
+        # First read is the backend's validation; any later read would see a different account.
+        calls["n"] += 1
+        return real(kind) if calls["n"] == 1 else other
+
+    monkeypatch.setattr(connection_scopes, "selection", selection_changes_after_validation)
+    token = runtime.checked_mail_scope.set(checked)
+    try:
+        runtime.OsascriptMailBackend()._invoke(SEARCH_MAIL_STDIN_JXA, {"query": "Juniper"}, tool="mail_search")
+    finally:
+        runtime.checked_mail_scope.reset(token)
+    assert mailbox.reads == [checked]
 
 
 def test_account_switched_after_the_tool_check_never_launches_mail(mailbox, monkeypatch):
