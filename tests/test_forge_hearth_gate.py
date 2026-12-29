@@ -95,8 +95,9 @@ def test_safety_path_merge_still_waits_for_architecture():
         raise AssertionError("safety-path merge was not held for Architecture")
 
 
-def test_non_safety_merge_gate_is_enabled(monkeypatch):
+def test_non_safety_merge_gate_is_enabled(monkeypatch, tmp_path):
     gate = _gate()
+    monkeypatch.setattr(gate, "policy_directory", lambda: tmp_path)
     calls = []
 
     def fake_read(command, cwd=None):
@@ -355,3 +356,353 @@ def test_newer_rename_does_not_miss_original_path(tmp_path, monkeypatch):
         assert "newer main commits touched" in str(error)
     else:
         raise AssertionError("verification missed the original path of a later rename")
+
+
+SAFETY_FILE = "hearth-nb/src/hearth_nb/browser/runtime.py"
+NORMAL_FILE = "HearthApp/Hearth/MacDebug.swift"
+
+
+def _dispatch_args(tmp_path, paths, safety):
+    return type("Args", (), {
+        "item": "hea-605", "paths": paths, "safety": safety, "check": True,
+        "checkout": tmp_path, "tool": "codex",
+    })()
+
+
+def _stub_dispatch_gates(gate, monkeypatch):
+    reached = []
+    monkeypatch.setattr(gate, "acquire_build", lambda paths, stack: reached.append("acquire"))
+    monkeypatch.setattr(gate, "preflight", lambda paths, item: reached.append("preflight") or 0)
+
+    def no_subprocess(*a, **k):
+        raise AssertionError("dispatch --check must not launch Forge")
+
+    monkeypatch.setattr(gate.subprocess, "run", no_subprocess)
+    return reached
+
+
+def _write_record(tmp_path, scope):
+    import json
+    record = tmp_path / ".factory" / "fixes" / "hea-605.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"scope": scope}))
+
+
+def test_dispatch_safety_path_allowed_with_architecture_opt_in(tmp_path, monkeypatch, capsys):
+    gate = _gate()
+    reached = _stub_dispatch_gates(gate, monkeypatch)
+    gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], "architecture"))
+    assert reached == ["acquire", "preflight"]
+    assert "Architecture reviews and merges" in capsys.readouterr().out
+
+
+def test_dispatch_safety_path_refused_with_normal(tmp_path, monkeypatch):
+    gate = _gate()
+    reached = _stub_dispatch_gates(gate, monkeypatch)
+    try:
+        gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], "normal"))
+    except gate.Hold as error:
+        assert "the pilot accepts only non-safety work" in str(error)
+    else:
+        raise AssertionError("safety path dispatched without the opt-in")
+    assert reached == []
+
+
+def test_dispatch_non_safety_normal_still_works(tmp_path, monkeypatch, capsys):
+    gate = _gate()
+    reached = _stub_dispatch_gates(gate, monkeypatch)
+    gate.dispatch(_dispatch_args(tmp_path, [NORMAL_FILE], "normal"))
+    assert reached == ["acquire", "preflight"]
+    assert "Architecture reviews" not in capsys.readouterr().out
+
+
+def test_dispatch_recorded_scope_safety_path_needs_opt_in(tmp_path, monkeypatch):
+    gate = _gate()
+    reached = _stub_dispatch_gates(gate, monkeypatch)
+    _write_record(tmp_path, [SAFETY_FILE])
+    # Isolate the recorded-scope gate: let the --paths gate see a non-safety list.
+    real_route = gate.route
+    first = []
+
+    def route_once_agent(paths, safety):
+        if not first:
+            first.append(1)
+            return "agent"
+        return real_route(paths, safety)
+
+    monkeypatch.setattr(gate, "route", route_once_agent)
+    try:
+        gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], "normal"))
+    except gate.Hold as error:
+        assert "recorded scope touches a safety path" in str(error)
+    else:
+        raise AssertionError("recorded safety scope accepted with --safety normal")
+    assert reached == []
+
+    monkeypatch.setattr(gate, "route", real_route)
+    gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], "architecture"))
+    assert reached == ["acquire", "preflight"]
+
+
+def test_merge_still_refuses_safety_path_even_with_architecture_flag():
+    gate = _gate()
+    args = type("Args", (), {"safety": "architecture", "pr": 1, "item": "hea-605", "execute": True})()
+    try:
+        gate.merge(args, [SAFETY_FILE], "0" * 40)
+    except gate.Hold as error:
+        assert "Architecture owns this merge" in str(error)
+    else:
+        raise AssertionError("safety-path merge was allowed")
+
+
+def test_review_execute_still_refuses_safety_path_merge(tmp_path, monkeypatch):
+    gate = _gate()
+    monkeypatch.setattr(gate, "policy_directory", lambda: tmp_path)
+    head = "a" * 40
+    monkeypatch.setattr(gate, "guard_diff", lambda args: ([SAFETY_FILE], 1))
+    calls = []
+
+    def fake_read(command, cwd=None):
+        calls.append(command)
+        return head.encode() if command[:2] == ["git", "rev-parse"] else b""
+
+    def fake_github(*a):
+        raise AssertionError(a)
+
+    monkeypatch.setattr(gate, "read", fake_read)
+    monkeypatch.setattr(gate, "github", fake_github)
+    for safety in ("normal", "architecture"):
+        ledger = tmp_path / "review-rounds-hea-605.json"
+        if ledger.exists():
+            ledger.unlink()
+        args = type("Args", (), {
+            "round": 1, "item": "hea-605", "review_head": head, "result": "CLEAN",
+            "head": "HEAD", "checkout": tmp_path, "safety": safety, "pr": 836,
+            "execute": True, "paths": [SAFETY_FILE], "base": "origin/main",
+        })()
+        try:
+            gate.review(args)
+        except gate.Hold as error:
+            assert "Architecture owns this merge" in str(error)
+        else:
+            raise AssertionError("review --execute merged a safety path")
+        assert not any(command[:3] == ["gh", "pr", "merge"] for command in calls)
+
+
+def _ok_merge_stubs(gate, monkeypatch, tmp_path, files=(NORMAL_FILE,), branch="fix/hea-605"):
+    monkeypatch.setattr(gate, "policy_directory", lambda: tmp_path)
+    calls = []
+
+    def fake_read(command, cwd=None):
+        calls.append(command)
+        return b""
+
+    def fake_github(*a):
+        return {"state": "OPEN", "isDraft": False, "isCrossRepository": False, "baseRefName": "main",
+                "headRefOid": "a" * 40, "headRefName": branch, "files": [{"path": f} for f in files]}
+
+    monkeypatch.setattr(gate, "read", fake_read)
+    monkeypatch.setattr(gate, "github", fake_github)
+    return calls
+
+
+def _hold_message(gate, fn, *a, **k):
+    try:
+        fn(*a, **k)
+    except gate.Hold as error:
+        return str(error)
+    raise AssertionError("expected Hold")
+
+
+def _dispatch_launch_args(tmp_path, safety, check=False, paths=None):
+    args = _dispatch_args(tmp_path, paths or [SAFETY_FILE], safety)
+    args.check = check
+    return args
+
+
+def _stub_launch(gate, monkeypatch, tmp_path):
+    policy = tmp_path / "policy"
+    policy.mkdir()
+    monkeypatch.setattr(gate, "policy_directory", lambda: policy)
+    monkeypatch.setattr(gate, "acquire_build", lambda paths, stack: 0)
+    monkeypatch.setattr(gate, "preflight", lambda paths, item: 0)
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: str(origin).encode())
+    _write_record(tmp_path, [SAFETY_FILE])
+    launched = []
+
+    def fake_run(command, **k):
+        launched.append((command, (policy / "safety-architecture-hea-605").exists()))
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    return policy, launched
+
+
+def test_dispatch_architecture_writes_marker_before_launch(tmp_path, monkeypatch):
+    gate = _gate()
+    policy, launched = _stub_launch(gate, monkeypatch, tmp_path)
+    gate.dispatch(_dispatch_launch_args(tmp_path, "architecture"))
+    assert len(launched) == 1 and launched[0][1] is True
+    assert (policy / "safety-architecture-hea-605").exists()
+
+
+def test_dispatch_check_architecture_writes_no_marker(tmp_path, monkeypatch):
+    gate = _gate()
+    policy, launched = _stub_launch(gate, monkeypatch, tmp_path)
+    gate.dispatch(_dispatch_launch_args(tmp_path, "architecture", check=True))
+    assert launched == []
+    assert list(policy.iterdir()) == []
+
+
+def test_dispatch_normal_does_not_clear_marker(tmp_path, monkeypatch):
+    gate = _gate()
+    policy, launched = _stub_launch(gate, monkeypatch, tmp_path)
+    gate.dispatch(_dispatch_launch_args(tmp_path, "architecture"))
+    # The recorded scope is a safety path, so a later --safety normal dispatch is refused;
+    # either way the marker must survive.
+    try:
+        gate.dispatch(_dispatch_launch_args(tmp_path, "normal", paths=[SAFETY_FILE]))
+    except gate.Hold:
+        pass
+    record = tmp_path / ".factory" / "fixes" / "hea-605.json"
+    record.write_text('{"scope": ["' + NORMAL_FILE + '"]}')
+    gate.dispatch(_dispatch_launch_args(tmp_path, "normal", paths=[NORMAL_FILE]))
+    assert len(launched) == 2
+    assert (policy / "safety-architecture-hea-605").exists()
+
+
+def test_merge_holds_when_marker_exists_even_with_normal_safety(tmp_path, monkeypatch):
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path)
+    (tmp_path / "safety-architecture-hea-605").write_text("x")
+    args = type("Args", (), {"safety": "normal", "pr": 1, "item": "HEA-605", "execute": True})()
+    assert "Architecture owns this merge" in _hold_message(gate, gate.merge, args, [NORMAL_FILE], "a" * 40)
+    assert calls == []
+
+
+def test_merge_grok_style_call_holds_on_marker(tmp_path, monkeypatch):
+    import argparse
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path, branch="cursor/x")
+    (tmp_path / "safety-architecture-hea-605").write_text("x")
+    args = argparse.Namespace(pr=1, safety="normal", checkout=tmp_path, execute=True, item="hea-605")
+    msg = _hold_message(gate, gate.merge, args, [NORMAL_FILE], "a" * 40, branch="cursor/x")
+    assert "Architecture owns this merge" in msg
+    assert calls == []
+
+
+def test_merge_grok_style_call_without_marker_proceeds(tmp_path, monkeypatch):
+    import argparse
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path, branch="cursor/x")
+    args = argparse.Namespace(pr=1, safety="normal", checkout=tmp_path, execute=True, item="hea-605")
+    gate.merge(args, [NORMAL_FILE], "a" * 40, branch="cursor/x")
+    assert any(c[:3] == ["gh", "pr", "merge"] for c in calls)
+
+
+def test_merge_holds_when_item_missing(tmp_path, monkeypatch):
+    import argparse
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path, branch="cursor/x")
+    args = argparse.Namespace(pr=1, safety="normal", checkout=tmp_path, execute=True)
+    assert "Architecture owns this merge" in _hold_message(
+        gate, gate.merge, args, [NORMAL_FILE], "a" * 40, branch="cursor/x")
+    bad = argparse.Namespace(pr=1, safety="normal", checkout=tmp_path, execute=True, item="nope")
+    assert "Architecture owns this merge" in _hold_message(
+        gate, gate.merge, bad, [NORMAL_FILE], "a" * 40, branch="cursor/x")
+    assert calls == []
+
+
+def test_merge_without_item_holds_even_when_branch_names_ticket(tmp_path, monkeypatch):
+    import argparse
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path, branch="fix/hea-605")
+    args = argparse.Namespace(pr=1, safety="normal", checkout=tmp_path, execute=True)
+    assert "item slug is unknown" in _hold_message(
+        gate, gate.merge, args, [NORMAL_FILE], "a" * 40, branch="fix/hea-605")
+    assert calls == []
+
+
+def test_merge_holds_when_branch_names_a_marked_different_ticket(tmp_path, monkeypatch):
+    import argparse
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path, branch="cursor/hea-605-fix")
+    (tmp_path / "safety-architecture-hea-605").write_text("x")
+    args = argparse.Namespace(pr=1, safety="normal", checkout=tmp_path, execute=True, item="hea-627")
+    assert "Architecture owns this merge" in _hold_message(
+        gate, gate.merge, args, [NORMAL_FILE], "a" * 40, branch="cursor/hea-605-fix")
+    assert not any(c[:3] == ["gh", "pr", "merge"] for c in calls)
+
+
+def test_merge_holds_when_pr_branch_names_a_marked_different_ticket(tmp_path, monkeypatch):
+    import argparse
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path, branch="cursor/hea-605-fix")
+    (tmp_path / "safety-architecture-hea-605").write_text("x")
+    args = argparse.Namespace(pr=1, safety="normal", checkout=tmp_path, execute=True, item="hea-627")
+    # Without an explicit branch the PR must be fix/hea-627, so this PR is refused as not owned.
+    _hold_message(gate, gate.merge, args, [NORMAL_FILE], "a" * 40)
+    assert not any(c[:3] == ["gh", "pr", "merge"] for c in calls)
+
+
+def test_merge_holds_when_declared_paths_include_safety_but_diff_is_normal(tmp_path, monkeypatch):
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path)
+    args = type("Args", (), {"safety": "normal", "pr": 1, "item": "hea-605", "execute": True,
+                             "paths": [SAFETY_FILE, NORMAL_FILE]})()
+    assert "Architecture owns this merge" in _hold_message(gate, gate.merge, args, [NORMAL_FILE], "a" * 40)
+    assert calls == []
+
+
+def test_review_holds_when_declared_paths_include_safety_but_diff_is_normal(tmp_path, monkeypatch):
+    gate = _gate()
+    head = "a" * 40
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path)
+    monkeypatch.setattr(gate, "guard_diff", lambda args: ({NORMAL_FILE: 1}, 1))
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: calls.append(command) or (
+        head.encode() if command[:2] == ["git", "rev-parse"] else b""))
+    args = type("Args", (), {
+        "round": 1, "item": "hea-605", "review_head": head, "result": "CLEAN", "head": "HEAD",
+        "checkout": tmp_path, "safety": "normal", "pr": 836, "execute": True,
+        "paths": [SAFETY_FILE, NORMAL_FILE], "base": "origin/main"})()
+    assert "Architecture owns this merge" in _hold_message(gate, gate.review, args)
+    assert not any(c[:3] == ["gh", "pr", "merge"] for c in calls)
+
+
+def test_merge_without_paths_attribute_and_non_safety_diff_proceeds(tmp_path, monkeypatch):
+    gate = _gate()
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path)
+    args = type("Args", (), {"safety": "normal", "pr": 1, "item": "hea-605", "execute": True})()
+    gate.merge(args, [NORMAL_FILE], "a" * 40)
+    assert any(c[:3] == ["gh", "pr", "merge"] for c in calls)
+
+
+def test_review_without_pr_holds_when_declared_paths_include_safety(tmp_path, monkeypatch):
+    gate = _gate()
+    head = "a" * 40
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path)
+    monkeypatch.setattr(gate, "guard_diff", lambda args: ({NORMAL_FILE: 1}, 1))
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: calls.append(command) or (
+        head.encode() if command[:2] == ["git", "rev-parse"] else b""))
+    args = type("Args", (), {
+        "round": 1, "item": "hea-605", "review_head": head, "result": "CLEAN", "head": "HEAD",
+        "checkout": tmp_path, "safety": "normal", "pr": None, "execute": False,
+        "paths": [SAFETY_FILE, NORMAL_FILE], "base": "origin/main"})()
+    assert "declared --paths include a safety path" in _hold_message(gate, gate.review, args)
+
+
+def test_review_holds_when_marker_exists_and_diff_is_normal(tmp_path, monkeypatch):
+    gate = _gate()
+    head = "a" * 40
+    calls = _ok_merge_stubs(gate, monkeypatch, tmp_path)
+    (tmp_path / "safety-architecture-hea-605").write_text("x")
+    monkeypatch.setattr(gate, "guard_diff", lambda args: ({NORMAL_FILE: 1}, 1))
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: calls.append(command) or (
+        head.encode() if command[:2] == ["git", "rev-parse"] else b""))
+    args = type("Args", (), {
+        "round": 1, "item": "hea-605", "review_head": head, "result": "CLEAN", "head": "HEAD",
+        "checkout": tmp_path, "safety": "normal", "pr": 836, "execute": True,
+        "paths": [NORMAL_FILE], "base": "origin/main"})()
+    assert "dispatched with --safety architecture" in _hold_message(gate, gate.review, args)
+    assert not any(c[:3] == ["gh", "pr", "merge"] for c in calls)

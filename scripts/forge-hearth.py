@@ -151,6 +151,37 @@ def route(paths, safety):
     return POLICY["normal_merge"]
 
 
+def safety_marker(item):
+    return policy_directory() / f"safety-architecture-{item}"
+
+
+def item_slug(args):
+    slug = getattr(args, "item", None)
+    if isinstance(slug, str) and re.fullmatch(r"hea-\d+", slug.lower()):
+        return slug.lower()
+    return None
+
+
+def branch_tickets(branch):
+    return {f"hea-{number}" for number in re.findall(r"hea-(\d+)", (branch or "").lower())}
+
+
+def safety_hold(args, slug, branch=None):
+    """Why Architecture owns this merge, or None. Fails closed when the item slug is unknown."""
+    if slug is None:
+        return "Architecture owns this merge: the item slug is unknown, so the safety marker cannot be checked"
+    if safety_marker(slug).exists():
+        return "Architecture owns this merge: this item was dispatched with --safety architecture"
+    # A branch naming a different ticket must not dodge that ticket's marker.
+    for other in branch_tickets(branch) - {slug}:
+        if safety_marker(other).exists():
+            return f"Architecture owns this merge: branch {branch} names {other}, which was dispatched with --safety architecture"
+    declared = getattr(args, "paths", None)
+    if declared and paths_match(list(declared), "safety_paths"):
+        return "Architecture owns this merge: the declared --paths include a safety path"
+    return None
+
+
 def review(args):
     args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     args.base = read(["git", "merge-base", "origin/main", args.head], args.checkout).decode().strip()
@@ -190,7 +221,12 @@ def review(args):
             if args.round == POLICY["maximum_review_rounds"]:
                 raise Hold("round four was not CLEAN; Architecture must split the item")
             raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
-        print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: {route(changed, args.safety)}")
+        held = safety_hold(args, item_slug(args))
+        route_paths = [*changed, *(getattr(args, "paths", None) or [])]
+        merge_route = "architecture" if held else route(route_paths, args.safety)
+        print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: {merge_route}")
+        if held:
+            raise Hold(held)
         if args.pr:
             merge(args, changed, exact_head)
         elif args.execute:
@@ -202,6 +238,11 @@ def review(args):
 def merge(args, changed, exact_head, branch=None):
     if route(changed, args.safety) != "agent":
         raise Hold("Architecture owns this merge")
+    # Items dispatched with --safety architecture stay with Architecture, whatever the final diff touches.
+    slug = item_slug(args)
+    reason = safety_hold(args, slug, branch)
+    if reason:
+        raise Hold(reason)
     read(["gh", "auth", "status", "--hostname", "github.com"])
     repository = POLICY["repository"]
     pr = github("pr", "view", str(args.pr), "--repo", repository, "--json",
@@ -210,7 +251,10 @@ def merge(args, changed, exact_head, branch=None):
             or pr["baseRefName"] != "main" or pr["headRefOid"] != exact_head
             or pr["headRefName"] != (branch or f"fix/{args.item}")):
         raise Hold("the open PR must be an owned Forge branch targeting main at the reviewed head")
-    if {row["path"] for row in pr["files"] if row["path"] != f".factory/fixes/{args.item}.json"} != set(changed):
+    reason = safety_hold(args, slug, pr["headRefName"])
+    if reason:
+        raise Hold(reason)
+    if {row["path"] for row in pr["files"] if row["path"] != f".factory/fixes/{slug}.json"} != set(changed):
         raise Hold("the GitHub PR paths do not match the guarded diff")
     if paths_match(changed, "shared_core"):
         current_main = github("api", f"repos/{repository}/branches/main")["commit"]["sha"]
@@ -280,7 +324,10 @@ def verify(args):
 def dispatch(args):
     if not re.fullmatch(r"hea-\d+", args.item):
         raise Hold("use a lowercase HEA ticket as the fix slug")
-    if route(args.paths, args.safety) != "agent":
+    # Safety-path work may be built only with an explicit --safety architecture opt-in.
+    # Its merge stays with Architecture (route/merge/review are unchanged).
+    opted_in = args.safety == "architecture"
+    if not opted_in and route(args.paths, "normal") != "agent":
         raise Hold("the pilot accepts only non-safety work")
     record = Path(args.checkout) / ".factory" / "fixes" / f"{args.item}.json"
     if not record.exists() and not args.check:
@@ -290,12 +337,14 @@ def dispatch(args):
         declared = data.get("scope") or data.get("paths") or data.get("files")
         if declared and not set(declared) <= set(args.paths):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
-        if declared and route(list(declared), args.safety) != "agent":
+        if declared and not opted_in and route(list(declared), "normal") != "agent":
             raise Hold("the Forge item's recorded scope touches a safety path")
     with ExitStack() as stack:
         acquire_build(args.paths, stack)
         count = preflight(args.paths, args.item)
         print(f"Dispatch gate passed with {count} open non-draft PRs", flush=True)
+        if opted_in:
+            print("Safety work: Architecture reviews and merges this PR.", flush=True)
         if args.check:
             return
         origin = read(["git", "remote", "get-url", "origin"], args.checkout).decode().strip()
@@ -305,6 +354,11 @@ def dispatch(args):
         local_ok = origin == push and Path(origin).is_absolute() and Path(origin).is_dir()
         if not local_ok and not (origin in real and push in real):
             raise Hold("native Forge pilot builds require davidsods/hearth or a disposable local origin")
+        if opted_in:
+            marker = safety_marker(args.item)
+            temporary = marker.with_name(marker.name + ".tmp")
+            temporary.write_text("dispatched with --safety architecture; Architecture owns the merge\n")
+            os.replace(temporary, marker)
         subprocess.run([str(ROOT / "scripts/forge"), "work", args.item, "--tool", args.tool],
                        cwd=args.checkout, env={**FORGE_ENV, "HEARTH_FORGE_DISPATCH": "1"}, check=True)
 
