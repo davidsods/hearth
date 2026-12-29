@@ -10,8 +10,9 @@ cases:
       source: HEA-699
       flag: HEARTH_NB_MAIL_READ_ENABLED
       area: mail
-      mail_eval_messages: []
+      channel: mac
       nb_recorded_reply: true
+      nb_mock_full_turn: true
       mock_call_tools: [mail_search]
       nb_mock_tool_arguments:
         mail_search: {query: Juniper}
