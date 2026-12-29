@@ -6,9 +6,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from test_hea506_mac_workspace import ROOT, requires_swift, workspace_host  # noqa: F401 # shared Mac app fixture
+
+
+# A cold workspace_host build can take longer than the default pytest timeout.
+pytestmark = pytest.mark.timeout(240)
 
 
 @requires_swift
