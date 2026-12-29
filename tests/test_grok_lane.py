@@ -71,6 +71,7 @@ def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     assert "evals/features/" in text and "evals/roundtrip/" in text and "hearth-nb/evals/" in text
     assert "ci-check-feature-ticket-case.py" in text
     assert "HEA-123" in text
+    assert "must be one of the allowed paths listed above" in text
     assert "Never edit an existing eval dataset" in text
     assert "MIT, Apache-2.0 or BSD" in text
     assert "GPL, LGPL, AGPL, MPL" in text
@@ -90,6 +91,14 @@ def test_weekly_tokens_minus_one_means_uncapped(lane, monkeypatch, tmp_path):
     args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=False, weekly_tokens=-1)
     _submit(lane, args, tmp_path, [])
     assert len(sent) == 1
+
+
+@pytest.mark.parametrize("budget", [-1.0, 1e9, True, "-1", None])
+def test_non_integer_weekly_tokens_is_not_uncapped(lane, monkeypatch, tmp_path, budget):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=False, weekly_tokens=budget)
+    with pytest.raises(lane.Hold, match="weekly token budget"):
+        _submit(lane, args, tmp_path, [])
+    assert not sent
 
 
 def test_capped_config_refuses_when_over_budget(lane, monkeypatch, tmp_path):

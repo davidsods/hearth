@@ -85,8 +85,9 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
         f"Add a NEW hermetic (mock) eval case file for {ticket} so the PR passes "
         "scripts/ci-check-feature-ticket-case.py: a new YAML file under evals/features/, "
         "evals/roundtrip/, or hearth-nb/evals/ (never evals/baselines/) whose path or contents "
-        f"name {ticket}. If the approved scope names a case path, use it. Never edit an "
-        "existing eval dataset. "
+        f"name {ticket}. The new case file must be one of the allowed paths listed above "
+        "(the approved scope includes the case path); do not create files outside them. "
+        "Never edit an existing eval dataset. "
         "License rule: any new direct dependency must be MIT, Apache-2.0 or BSD; no GPL, LGPL, "
         "AGPL, MPL or other copyleft licenses. Prefer adding no dependencies. "
         "For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD) "
@@ -115,7 +116,9 @@ def submit(args, key, directory, jobs, stack):
     reserve = CONFIG["reserve_tokens_per_run"]
     if type(reserve) is not int or reserve <= 0:
         raise Hold("the reserve tokens per run must be a positive integer")
-    uncapped = CONFIG.get("uncapped") is True or budget == -1
+    uncapped = CONFIG.get("uncapped") is True or (type(budget) is int and budget == -1)
+    if not uncapped and (type(budget) is not int or budget < 0):
+        raise Hold("the weekly token budget must be an integer, or -1 for uncapped")
     used = sum(job.get("tokens", job["reserve"]) for job in jobs
                if job["week"] == week() or job["active"])
     if not uncapped and (reserve > budget or used + reserve > budget):
