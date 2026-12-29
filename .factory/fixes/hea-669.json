@@ -1,0 +1,288 @@
+{
+  "accounting_since": "2026-12-29T02:43:47.189080+00:00",
+  "base": "6a757ba04ff1abcfc54b9deef855a4c6da3d0b10",
+  "branch": "fix/hea-669",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "f8e86a08-189e-40be-b944-d1be04870ee6",
+      "rounds": 0,
+      "start": "d26784e14afb7a8e9f1cf83575317d36b6076526"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
+  "done_when": "On an Apple silicon Mac, one documented command run from a dedicated, signed-in standard macOS test account with no connected services fetches origin/main, builds its exact commit in a detached worktree using the existing macOS CI build, packaging, and ad hoc signing steps, and installs ~/Applications/Hearth Test.app. The command refuses other accounts before making changes. A second run for the same commit and model leaves one test copy and preserves its synthetic data. The command verifies the installed bundle's existing source-revision.txt and reports whether it matches the remote main tip at the end of the run. The app uses the existing account-free local chat flow and the test user's own Hearth data folder. On a 48 GB+ Mac, a synthetic chat uses local qwen4:35b-a3b by default and honors an explicit model choice. The command leaves /Applications/Hearth.app and live LaunchAgents untouched and never copies, prints, or persists credentials. Product verification for this slice covers local chat. Architecture reviews the separate install and signing path. Change only: scripts/install-current-main-test-app.sh, docs/test-on-your-mac.md, tests/test_install_current_main_test_app.py, evals/features/hea669-current-main-test-install.yaml. Add a NEW eval case at evals/features/hea669-current-main-test-install.yaml naming HEA-669 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 5,
+      "harm": 4,
+      "line": 113,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": true,
+      "title": "Security: Updating the model copies existing credentials into a staging file",
+      "work": 2
+    },
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 4,
+      "harm": 3,
+      "line": 59,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Functional: Build the fetched main commit in single-branch checkouts",
+      "work": 1
+    },
+    {
+      "area": "Rig.__init__() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 38,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list omits the signed-app and local-chat verification",
+      "work": 2
+    },
+    {
+      "area": "test_other_account_is_refused_before_any_change() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 90,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: The command refuses other accounts before making changes",
+      "work": 2
+    },
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 4,
+      "harm": 3,
+      "line": 59,
+      "outcome": "open",
+      "reason": "",
+      "round": 2,
+      "security": false,
+      "title": "Not done: Build the exact fetched origin/main commit",
+      "work": 2
+    },
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 4,
+      "harm": 4,
+      "line": 113,
+      "outcome": "open",
+      "reason": "",
+      "round": 2,
+      "security": true,
+      "title": "Not done: The command never copies or persists credentials",
+      "work": 2
+    },
+    {
+      "area": "test_install_reports_match_and_rerun_keeps_one_copy_and_data() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 99,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 2,
+      "security": false,
+      "title": "Gate: proof list",
+      "work": 3
+    },
+    {
+      "area": "test_other_account_is_refused_before_any_change() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 90,
+      "outcome": "open",
+      "reason": "",
+      "round": 2,
+      "security": false,
+      "title": "Test: Refuse other accounts before making changes",
+      "work": 2
+    },
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 4,
+      "harm": 4,
+      "line": 113,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": true,
+      "title": "Not done: The installer copies any credentials already present in Hearth\u2019s .env",
+      "work": 2
+    },
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 3,
+      "harm": 3,
+      "line": 52,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: A same-commit rerun exits before verifying a running test copy",
+      "work": 2
+    },
+    {
+      "area": "test_install_reports_match_and_rerun_keeps_one_copy_and_data() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 102,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list omits the built-app smoke and local-chat verification",
+      "work": 3
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "f98843d37b99fe36538d27d68600fe3137fab6e232ca2c4a25a3481fe32c8f1a",
+    "changed": "a7c432129612db30bf62624e786a10f3812d1d11e0c9ae7a2fbfda87f6be0ee6",
+    "commit": "3e33d1e04aa35fadbfb37464583f79b3e91b2ef0",
+    "dismissals": [
+      {
+        "because": "known: Named follow-up at the round limit",
+        "carried": true,
+        "finding": 1
+      }
+    ],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3,
+      "4": 4
+    },
+    "findings": [
+      {
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Functional\nCase: normal use - a tester shallow-clones the installer branch and runs the documented command.\nThe fetch downloads main, but Git only updates `origin/main` when the checkout's fetch refspec maps that branch. The next line can abort because `origin/main` is absent or build a stale commit if the ref already exists. Resolve the commit from the fetch result or explicitly fetch main into the ref the script reads. The test's full clone masks the failure. [Git fetch ref mapping](https://git-scm.com/docs/git-fetch#_configured_remote_tracking_branches) \u00b7 [Git clone depth and single-branch behavior](https://git-scm.com/docs/git-clone#Documentation/git-clone.txt---single-branch)",
+        "file": "scripts/install-current-main-test-app.sh",
+        "gain": 4,
+        "harm": 3,
+        "line": 59,
+        "priority": "P1",
+        "title": "Functional: Build the fetched main commit in single-branch checkouts",
+        "work": 2
+      },
+      {
+        "body": "Gain 4, Work 2, Harm 4\nRaise: Security\nCase: normal use - a dedicated test account has no connected services, but its Hearth configuration still contains a token from a disconnected service or an incomplete setup.\nThe model update copies every line except the model assignment into a second on-disk file before replacing the original. It therefore copies any credential entries that remain in the configuration, despite the explicit no-copy requirement. Use a model-only configuration path or refuse a configuration that cannot be safely updated under that requirement.",
+        "file": "scripts/install-current-main-test-app.sh",
+        "gain": 4,
+        "harm": 4,
+        "line": 113,
+        "priority": "P1",
+        "title": "Not done: The installer copies any credentials already present in Hearth\u2019s .env",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Not done\nCase: normal use - a tester leaves Hearth Test open after a synthetic chat and reruns the command with the same commit and model to check whether it is current.\nThe running-app check exits before fetching main or reading the installed revision. The existing-copy path never runs, and the command gives no MATCH or STALE result. Apply the quit requirement when the bundle needs replacement so an unchanged copy can still be verified.",
+        "file": "scripts/install-current-main-test-app.sh",
+        "gain": 3,
+        "harm": 3,
+        "line": 52,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: A same-commit rerun exits before verifying a running test copy",
+        "work": 2
+      },
+      {
+        "body": "Gain 4, Work 3, Harm 3\nRaise: Gate\nCase: normal use - a tester installs the ad hoc-signed app from the dedicated Apple silicon account and sends a synthetic local chat.\nThe install test manufactures a resource directory and revision stamp, substitutes both packaging scripts and signature verification, and checks model strings in `.env`. It can pass if the real bundle cannot launch, the CI packaging or signing step is omitted, or the app ignores the chosen model or data folder. The eval returns a fixed reply. The proof list supplies no real Mac smoke result, product local-chat result for the default and explicit model, or architecture review of installation and signing. The proof should also cover isolation from the live app and LaunchAgents, which the current `launchctl` stub cannot establish for the real packaging path.",
+        "file": "tests/test_install_current_main_test_app.py",
+        "gain": 4,
+        "harm": 3,
+        "line": 102,
+        "priority": "P1",
+        "title": "Gate: proof list omits the built-app smoke and local-chat verification",
+        "work": 3
+      }
+    ],
+    "id": "d1a07d37-92d9-4dba-87f2-9bdced7e2979",
+    "last_finding_number": 4,
+    "review_inputs": {
+      "cited": "47749a00d789f199211019f6de9af5af2de02bb38448626b26c2f2cbf4ce70f9",
+      "product": "4d99540133032fe10513284aa67dbb0fbecb3b9dc1d2c4927038b5f084724311",
+      "proof": "4469b8a2c811be198492c1ab9674ef6d5e4865ca767b7ffee6c51545d899eaa3",
+      "requirements": "1ab42640f4d5f7954045053ede9a2f7827d65e54e727d61ce1b88cdc2f30a89a",
+      "review_level": "P1",
+      "tests_workflows": "34ab3dd451c84e85e7bbe038f627d4affa02afaa5a240096bdf534a5a9dcd79b"
+    },
+    "status": "blocked"
+  },
+  "reviewer": "codex",
+  "round": 3,
+  "status": "hotspot",
+  "steps": [
+    {
+      "at": "2026-12-29T02:43:47.171976+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T02:44:58.388422+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T02:47:08.361230+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T02:47:28.287585+00:00",
+      "round": 3,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T02:49:11.195432+00:00",
+      "step": "review"
+    },
+    {
+      "at": "2026-12-29T02:49:11.212090+00:00",
+      "round": 3,
+      "step": "hold"
+    }
+  ],
+  "stop": {
+    "at": "2026-12-29T02:49:11.212090+00:00",
+    "file": "scripts/install-current-main-test-app.sh",
+    "wait_id": "779cf7be-140d-4ba3-9f84-0ab4ce579208"
+  },
+  "stuck": {
+    "close": "d74de1f1-65c6-4545-8e52-2e59a17aabc0",
+    "head": "c0b40b5e2d6ec78918acfbdd986e7515554c74f1",
+    "keys": {},
+    "round": 2
+  },
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-669 slice: Build a separate test copy of Hearth.app from current main on the default model",
+  "worker": "claude"
+}
