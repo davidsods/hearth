@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from hearth_daemon.eval.runner import EvalSummaryRow
@@ -127,7 +128,9 @@ def test_feature_case_export_document_matches_yaml(tmp_path: Path) -> None:
     assert len(case["attempts"]) == QUALIFICATION_REPEAT
 
 
-def test_headline_export_hook_writes_file(tmp_path: Path) -> None:
+def test_headline_export_hook_writes_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import argparse
     import asyncio
 
@@ -137,7 +140,7 @@ def test_headline_export_hook_writes_file(tmp_path: Path) -> None:
 
     dataset_path = ROOT / "evals/features/hea215-headline-qualification.yaml"
     export = tmp_path / "hook.json"
-    dm._hearth_nb_headline_export_wrap = False  # type: ignore[attr-defined]
+    monkeypatch.setattr(dm, "_hearth_nb_headline_export_wrap", False, raising=False)
 
     from types import SimpleNamespace
 
@@ -168,8 +171,8 @@ def test_headline_export_hook_writes_file(tmp_path: Path) -> None:
         )
         return 0
 
-    dm.evaluate_dataset = fake_evaluate  # type: ignore[assignment]
-    dm._async_main = fake_async_main  # type: ignore[assignment]
+    monkeypatch.setattr(dm, "evaluate_dataset", fake_evaluate)
+    monkeypatch.setattr(dm, "_async_main", fake_async_main)
     install_headline_qualification_export(export)
 
     args = argparse.Namespace(
