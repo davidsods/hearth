@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T14:22:04.946230+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T14:22:12.071665+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "82b94c721b33d79d20ba366b8c027f10fcf5c771",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-672 slice: Mac app: install Hearth's browser from the app when it's missing"
+  "why": "HEA-672 slice: Mac app: install Hearth's browser from the app when it's missing",
+  "worker": "codex"
 }
