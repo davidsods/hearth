@@ -43,6 +43,10 @@ class Rig:
         (self.live_app / "Contents/Info.plist").write_text("live")
         (self.support / ".env").write_text(f"HEARTH_TELEGRAM_BOT_TOKEN={SECRET}\n")
         self.agent.write_text("agent")
+        fake = self.home / "fake-xcode/Xcode.app/Contents/Developer/usr/bin"
+        fake.mkdir(parents=True)
+        (fake / "xcodebuild").write_text("")
+        (fake / "xcodebuild").chmod(0o755)
         self.origin, self.checkout = tmp_path / "origin", tmp_path / "checkout"
         self.env = {
             "HOME": str(self.home), "TMPDIR": str(tmp_path),
@@ -72,7 +76,7 @@ class Rig:
                 '[ -x "$4/Contents/MacOS/Hearth" ] || exit 3\n'
                 'echo "verify-$(basename "$4")" >> "$CALLS"'
             ),
-            "xcode-select": 'echo "${FAKE_DEVDIR:-/Applications/Xcode.app/Contents/Developer}"',
+            "xcode-select": 'echo "${FAKE_DEVDIR:-$HOME/fake-xcode/Xcode.app/Contents/Developer}"',
             "ditto": 'cp -R "$1" "$2"',
             "xcodebuild": (
                 'echo xcodebuild >> "$CALLS"\n'
@@ -611,14 +615,16 @@ def test_failed_final_move_keeps_the_previous_test_copy(tmp_path: Path) -> None:
     assert rig.run().returncode == 0
     before = (rig.app / "Contents/Resources/source-revision.txt").read_text()
     rig.commit("main moved")
-    # Make the destination directory unwritable after staging so the final rename fails.
-    rig.after_staged_verification('chmod 500 "$HOME/Applications"')
-    try:
-        result = rig.run()
-    finally:
-        (rig.home / "Applications").chmod(0o700)
-    assert result.returncode != 0
+    real_python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+    rig.tool("python3", '''if [ "D1" = -c ] && [[ "D2" == *os.rename* ]]; then
+  case "D3" in */.hearth-test-stage.*/*) echo rename-failed >> "DCALLS"; exit 1 ;; esac
+fi
+exec REALPY "$@"'''.replace("D1", chr(36) + "1").replace("D2", chr(36) + "2").replace("D3", chr(36) + "3").replace("DCALLS", chr(36) + "CALLS").replace("REALPY", real_python))
+    result = rig.run()
+    assert result.returncode != 0 and "previous copy restored" in result.stderr
+    assert any(c == "rename-failed" for c in rig.calls())
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text() == before
+    assert not list(rig.app.parent.glob(".hearth-test-previous.*"))
 
 
 def test_python_named_directory_symlink_outside_venv_bin_fails_closed(tmp_path: Path) -> None:

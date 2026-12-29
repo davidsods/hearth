@@ -141,6 +141,7 @@ snapshot_live() {
   if [[ -n "${changed}" ]]; then printf '%s' "${paths}" >&2; die "live Hearth changed $1:${changed}"; fi
   if [[ "$1" != "before install" ]]; then log "Live Hearth app, data, LaunchAgent files and registration are unchanged $1"; fi
 }
+PREVIOUS=""
 snapshot_live "before install"
 
 log "Fetching origin/main"
@@ -185,7 +186,7 @@ else
     DEVDIR="${HEARTH_XCODE_APP:-/Applications/Xcode.app}/Contents/Developer"
     export DEVELOPER_DIR="${DEVDIR}"
   fi
-  if [[ -n "${DEVDIR}" && "${DEVDIR}" != */CommandLineTools* ]]; then
+  if [[ -n "${DEVDIR}" && "${DEVDIR}" != */CommandLineTools* && -x "${DEVDIR}/usr/bin/xcodebuild" ]]; then
   log "Building the isolated Release bundle (ad hoc)"
   xcodebuild \
     -project HearthApp/Hearth.xcodeproj \
