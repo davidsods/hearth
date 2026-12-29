@@ -2,6 +2,7 @@
 
 import os
 import platform
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -74,7 +75,8 @@ def test_debug_shows_browser_installation_status_without_installing(workspace_ho
 
 
 @requires_swift
-def test_hea672_connections_installs_browser_only_on_click_and_can_retry(workspace_host, tmp_path):
+@pytest.mark.parametrize("bundled", [False, True], ids=["development", "bundled"])
+def test_hea672_connections_installs_browser_only_on_click_and_can_retry(workspace_host, tmp_path, bundled):
     _, binary, guards = workspace_host
     support = tmp_path / "support"
     support.mkdir()
@@ -83,13 +85,23 @@ def test_hea672_connections_installs_browser_only_on_click_and_can_retry(workspa
     dataset = ROOT / "evals/features/hea672-mac-browser-install-button.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
     metadata = case["metadata"]
-    venv = support / "venv-nb"
+    arch = platform.machine()
+    app = tmp_path / "Hearth.app"
+    bundle = app / "Contents/Resources/hearth-nb"
+    if bundled:
+        venv = bundle / f"python-{arch}"
+        bundle.mkdir(parents=True)
+        (bundle / "manifest.json").write_text("{}")
+    else:
+        app.mkdir()
+        venv = support / "venv-nb"
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=30)
-    python = venv / "bin/python"
+    python = venv / ("bin/python3" if bundled else "bin/python")
     site = Path(subprocess.check_output(
         [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True, timeout=10,
     ).strip())
-    (site / "hearth-source.pth").write_text(str(ROOT / "hearth-nb/src") + "\n")
+    # Match the release packager's on-disk package layout without a wheelhouse or daemon.
+    shutil.copytree(ROOT / "hearth-nb/src/hearth_nb", site / "hearth_nb", ignore=shutil.ignore_patterns("__pycache__"))
     playwright = site / "playwright"
     playwright.mkdir()
     (playwright / "__init__.py").touch()
@@ -129,7 +141,7 @@ else:
     result = subprocess.run(
         [binary, "browser-install", support, cache, guards, python,
          case["inputs"]["prompt"], metadata["workspace_reply"],
-         str(metadata["download_mb"][platform.machine()])],
+         str(metadata["download_mb"][arch]), app],
         env=env, text=True, capture_output=True, timeout=90,
     )
     assert result.returncode == 0, f"Connections browser journey failed: {result.stderr}"
@@ -137,3 +149,9 @@ else:
     assert {p.parent.name for p in cache.glob("*/INSTALLATION_COMPLETE")} == {
         "chromium", "chromium_headless_shell", "ffmpeg",
     }
+
+
+def test_hea672_browser_size_estimates_match_the_playwright_pin():
+    lock = (ROOT / "hearth-nb/requirements.hashes.lock").read_text()
+    pins = [line.split(";", 1)[0].strip() for line in lock.splitlines() if line.startswith("playwright==")]
+    assert pins == ["playwright==1.49.1"], "Recheck the compressed Chromium, headless shell, and FFmpeg sizes."

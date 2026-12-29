@@ -1138,7 +1138,7 @@ final class DaemonManager {
 
     func browserIsInstalled() async throws -> Bool {
         let line = try await runBrowserCommand([
-            "-c", "from hearth_nb.browser.install import chromium_installed; print(int(chromium_installed()))",
+            "-c", "import playwright; from hearth_nb.browser.install import chromium_installed; print(int(chromium_installed()))",
         ], offline: true)
         if line == Data("1".utf8) { return true }
         if line == Data("0".utf8) { return false }
@@ -1151,8 +1151,8 @@ final class DaemonManager {
 
     private func runBrowserCommand(_ arguments: [String], offline: Bool) async throws -> Data {
         let python: URL
-        // The signed daemon host only accepts its fixed commands. Browser setup
-        // uses the interpreter sealed alongside it and needs no daemon release.
+        // The release packager stages both packages in this interpreter's
+        // site-packages before signing. Browser setup needs no daemon release.
         if let bundle = paths.bundledNbRoot() {
             #if arch(arm64)
             python = bundle.appendingPathComponent("python-arm64/bin/python3")
@@ -1165,6 +1165,10 @@ final class DaemonManager {
         var environment = [
             "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            // chromium_installed() and the installer spawn Python again for Playwright.
+            "PYTHONSAFEPATH": "1",
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
         ]
         environment["PLAYWRIGHT_BROWSERS_PATH"] = ProcessInfo.processInfo.environment["PLAYWRIGHT_BROWSERS_PATH"]
         let invocation = ["-I", "-B"] + arguments

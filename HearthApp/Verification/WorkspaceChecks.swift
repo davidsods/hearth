@@ -82,7 +82,8 @@ private struct Fixture: Decodable {
         let cache = URL(fileURLWithPath: arguments[2], isDirectory: true)
         let offlineCheck = cache.appendingPathComponent("offline-check")
         let attempts = cache.appendingPathComponent("attempts")
-        let browser = MacBrowserInstallation(daemon: DaemonManager(paths: HearthPaths(support: support)))
+        let appBundle = URL(fileURLWithPath: arguments[8], isDirectory: true)
+        let browser = MacBrowserInstallation(daemon: DaemonManager(paths: HearthPaths(support: support, appBundleURL: appBundle)))
         let store = WorkspaceChats(
             support: support, reply: { _ in .init(role: "assistant", content: arguments[6]) },
             guardRoot: URL(fileURLWithPath: arguments[3]), python: URL(fileURLWithPath: arguments[4]),
@@ -94,6 +95,10 @@ private struct Fixture: Decodable {
         precondition(browser.state.status == "Not installed", browser.state.status)
         precondition(browser.state.action == "Install (about \(arguments[7]) MB)")
         precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
+        UserDefaults.standard.register(defaults: [MacBrowserInstallation.flag: false])
+        await browser.install()
+        precondition(browser.state.status == "Not installed")
+        UserDefaults.standard.register(defaults: [MacBrowserInstallation.flag: true])
         let chat = store.create()!
         store.setDraft(arguments[5], in: chat)
         await store.send(in: chat)
