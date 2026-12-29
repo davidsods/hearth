@@ -1,0 +1,48 @@
+{
+  "items": [
+    {
+      "key": "bug\tscripts/install-current-main-test-app.sh\tSecurity: Updating the model copies existing credentials into a staging file\thea-669",
+      "kind": "bug",
+      "path": "scripts/install-current-main-test-app.sh",
+      "line": 113,
+      "text": "Security: Updating the model copies existing credentials into a staging file",
+      "from": "blocking",
+      "item": "hea-669",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\ttests/test_install_current_main_test_app.py\tTest: The command refuses other accounts before making changes\thea-669",
+      "kind": "bug",
+      "path": "tests/test_install_current_main_test_app.py",
+      "line": 90,
+      "text": "Test: The command refuses other accounts before making changes",
+      "from": "blocking",
+      "item": "hea-669",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\tscripts/install-current-main-test-app.sh\tFunctional: Build the fetched main commit in single-branch checkouts",
+      "kind": "edge",
+      "path": "scripts/install-current-main-test-app.sh",
+      "line": 59,
+      "text": "Functional: Build the fetched main commit in single-branch checkouts",
+      "from": "review",
+      "item": "hea-669",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\ttests/test_install_current_main_test_app.py\tGate: proof list omits the signed-app and local-chat verification",
+      "kind": "edge",
+      "path": "tests/test_install_current_main_test_app.py",
+      "line": 38,
+      "text": "Gate: proof list omits the signed-app and local-chat verification",
+      "from": "review",
+      "item": "hea-669",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}

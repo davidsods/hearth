@@ -18,9 +18,131 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "reviewer": "codex",
-  "round": 3,
-  "status": "working",
+  "known": [
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 5,
+      "harm": 4,
+      "line": 113,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": true,
+      "title": "Security: Updating the model copies existing credentials into a staging file",
+      "work": 2
+    },
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 4,
+      "harm": 3,
+      "line": 59,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Functional: Build the fetched main commit in single-branch checkouts",
+      "work": 1
+    },
+    {
+      "area": "Rig.__init__() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 38,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list omits the signed-app and local-chat verification",
+      "work": 2
+    },
+    {
+      "area": "test_other_account_is_refused_before_any_change() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 90,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: The command refuses other accounts before making changes",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "f98843d37b99fe36538d27d68600fe3137fab6e232ca2c4a25a3481fe32c8f1a",
+    "changed": "a7c432129612db30bf62624e786a10f3812d1d11e0c9ae7a2fbfda87f6be0ee6",
+    "commit": "dae9f4cac787d2a6f37ec91cbc928f6f3615322d",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3,
+      "4": 4
+    },
+    "findings": [
+      {
+        "body": "Gain 5, Work 2, Harm 4\nRaise: Security\nCase: normal use - a tester reruns the installer after leaving an API token in the test account's Hearth configuration.\nLine 113 copies every line except the current model setting into a temporary file. That includes credentials if any are present, even if no service is connected. The file is created outside the build worktree, so the cleanup trap does not remove it if the update fails before the rename. Use a model-setting path that does not duplicate credentials.",
+        "file": "scripts/install-current-main-test-app.sh",
+        "gain": 5,
+        "harm": 4,
+        "line": 113,
+        "priority": "P1",
+        "title": "Security: Updating the model copies existing credentials into a staging file",
+        "work": 2
+      },
+      {
+        "body": "Gain 4, Work 1, Harm 3\nRaise: Functional\nCase: normal use - a tester clones the fix branch with --single-branch and runs the documented command.\nThe fetch obtains main, but line 59 resolves origin/main. Git updates that remote-tracking ref only if the checkout's fetch configuration maps main to it. A single-branch checkout of the fix branch usually has no origin/main, so the command aborts after fetching. If an old ref remains, it builds the old commit. Resolve the commit from this fetch's FETCH_HEAD. The test fixture uses a default clone and does not exercise this layout.",
+        "file": "scripts/install-current-main-test-app.sh",
+        "follow_up": "Named follow-up at the round limit",
+        "gain": 4,
+        "harm": 3,
+        "line": 59,
+        "priority": "P1",
+        "title": "Functional: Build the fetched main commit in single-branch checkouts",
+        "work": 1
+      },
+      {
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Gate\nCase: normal use - a tester installs and opens Hearth Test.app on an Apple silicon Mac and sends a synthetic local chat.\nThe fixture at line 38 fabricates the app bundle and its revision stamp. The packaging and signing stand-ins only log calls, and the install test neither checks that those steps ran nor launches the installed app. Its model assertions establish what the script writes to .env, so the test would still pass if the installed app could not launch or ignored both model choices. The HEA-669 eval replays a fixed reply, and the syntax and docs check does not cover these outcomes. The proof list needs a recorded built-artifact check of the separate install and signing path, plus product verification of account-free chat with the default and explicit local models and synthetic data surviving a rerun.",
+        "file": "tests/test_install_current_main_test_app.py",
+        "follow_up": "Named follow-up at the round limit",
+        "gain": 4,
+        "harm": 3,
+        "line": 38,
+        "priority": "P1",
+        "title": "Gate: proof list omits the signed-app and local-chat verification",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - a user starts the installer from the wrong macOS account while origin/main has advanced.\nThe refusal test checks the error, two home directories and a log of stubbed tools. Git is real in this fixture and does not write to that log. If the fetch moves ahead of the account guard, it can update the checkout's refs and FETCH_HEAD while every assertion still passes. Advance the fixture's origin before the refusal and assert that the checkout's fetch state stays unchanged.",
+        "file": "tests/test_install_current_main_test_app.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 90,
+        "priority": "P1",
+        "title": "Test: The command refuses other accounts before making changes",
+        "work": 2
+      }
+    ],
+    "id": "92907f5a-c6bc-42ad-bae7-719f91ac9c10",
+    "last_finding_number": 4,
+    "review_inputs": {
+      "cited": "47749a00d789f199211019f6de9af5af2de02bb38448626b26c2f2cbf4ce70f9",
+      "product": "4d99540133032fe10513284aa67dbb0fbecb3b9dc1d2c4927038b5f084724311",
+      "proof": "4469b8a2c811be198492c1ab9674ef6d5e4865ca767b7ffee6c51545d899eaa3",
+      "requirements": "1ab42640f4d5f7954045053ede9a2f7827d65e54e727d61ce1b88cdc2f30a89a",
+      "review_level": "P1",
+      "tests_workflows": "34ab3dd451c84e85e7bbe038f627d4affa02afaa5a240096bdf534a5a9dcd79b"
+    },
+    "status": "blocked"
+  },
+  "round": 1,
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T02:43:47.171976+00:00",
@@ -32,21 +154,20 @@
       "step": "resume"
     },
     {
-      "at": "2026-12-29T02:47:08.361230+00:00",
-      "round": 2,
-      "step": "resume"
+      "at": "2026-12-29T02:48:09.030233+00:00",
+      "step": "review"
     },
     {
-      "at": "2026-12-29T02:47:28.287585+00:00",
-      "round": 3,
+      "at": "2026-12-29T02:48:09.081506+00:00",
+      "round": 1,
       "step": "resume"
     }
   ],
   "stuck": {
-    "close": "d74de1f1-65c6-4545-8e52-2e59a17aabc0",
-    "head": "c0b40b5e2d6ec78918acfbdd986e7515554c74f1",
+    "close": null,
+    "head": "2e5975fb85b3c7363aaa59900900b6953e57942e",
     "keys": {},
-    "round": 2
+    "round": null
   },
   "tool": "claude",
   "touch_tracking": true,
