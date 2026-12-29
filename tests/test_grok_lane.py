@@ -28,7 +28,7 @@ def lane():
 
 def _make_repo(root, files):
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_") or k in ("GIT_EXEC_PATH",)}
+           if (not k.startswith("GIT_") or k in ("GIT_EXEC_PATH",)) and k != "GROK_BUILD_API_KEY"}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
