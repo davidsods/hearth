@@ -82,7 +82,7 @@ elif not os.path.lexists(arg):
     print("absent"); sys.exit(0)
 else:
     root = arg
-out = ['.\troot\t' + str(root)] if kind == 'data' else []
+out = ['.\troot\t' + hashlib.sha256(str(root).encode()).hexdigest()] if kind == 'data' else []
 for base, dirs, files in os.walk(root, onerror=lambda e: (_ for _ in ()).throw(e)):
     for name in dirs + files:
         p, rel = os.path.join(base, name), os.path.relpath(os.path.join(base, name), root)
@@ -90,6 +90,9 @@ for base, dirs, files in os.walk(root, onerror=lambda e: (_ for _ in ()).throw(e
         if kind == "agents" and not name.startswith("com.hearth"):
             continue
         if stat.S_ISLNK(st.st_mode):
+            venv_python = rel.split("/")[0] in ("venv", "venv-nb") and name.startswith("python")
+            if kind == "data" and not venv_python:
+                print(f"symlink {rel}", file=sys.stderr); sys.exit(1)
             what = "-> " + os.readlink(p).replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
         elif stat.S_ISREG(st.st_mode) and not (kind == "data" and rel in VOLATILE):
             what = hashlib.sha256(open(p, "rb").read()).hexdigest()
@@ -177,6 +180,7 @@ else
   git -C "${REPO}" worktree add --detach --quiet "${WORK}/src" "${SHA}"
   cd "${WORK}/src"
 
+  if [[ "$(xcode-select -p 2>/dev/null)" == *Xcode*.app/Contents/Developer* ]]; then
   log "Building the isolated Release bundle (ad hoc)"
   xcodebuild \
     -project HearthApp/Hearth.xcodeproj \
@@ -192,6 +196,20 @@ else
     SWIFT_ACTIVE_COMPILATION_CONDITIONS=HEARTH_SIDE_BY_SIDE_TEST \
     build >"${WORK}/xcodebuild.log" 2>&1 || { tail -n 40 "${WORK}/xcodebuild.log" >&2; die "xcodebuild failed"; }
   APP="${WORK}/DerivedData/Build/Products/Release/Hearth.app"
+  else
+    log "Xcode is absent; downloading the side-by-side artifact for ${SHA}"
+    command -v gh >/dev/null || die "gh is required to download the side-by-side artifact"
+    run_id="$(gh run list --repo davidsods/hearth --workflow side-by-side-test-build.yml --commit "${SHA}" --status success --limit 20 \
+      --json databaseId,headSha,conclusion --jq "[.[] | select(.headSha == \"${SHA}\" and .conclusion == \"success\")][0].databaseId // empty")" \
+      || die "could not list side-by-side build runs"
+    [[ "${run_id}" =~ ^[0-9]+$ ]] || die "no successful side-by-side-test-build run in davidsods/hearth for ${SHA}"
+    mkdir -p "${WORK}/artifact"
+    gh run download "${run_id}" --repo davidsods/hearth --name "Hearth-side-by-side-${SHA}" --dir "${WORK}/artifact" \
+      || die "could not download Hearth-side-by-side-${SHA} from run ${run_id}"
+    ditto -x -k "${WORK}/artifact/Hearth-side-by-side.zip" "${WORK}/artifact/unpacked" || die "could not unpack the side-by-side artifact"
+    APP="${WORK}/artifact/unpacked/Hearth.app"
+    [[ "$(revision_of "${APP}")" == "${SHA}" ]] || die "artifact revision does not match ${SHA}"
+  fi
   [[ -d "${APP}" ]] || die "build produced no Hearth.app"
 
   # The built commit must already carry the isolated launcher; otherwise its executable would start production Hearth.
@@ -225,8 +243,16 @@ ENT
   verify_isolation "${STAGE}/${APP_NAME}" "staged bundle"
   check_destination
   require_stopped
-  rm -rf "${DEST}"
-  mv "${STAGE}/${APP_NAME}" "${DEST}"
+  PREVIOUS=""
+  if [[ -e "${DEST}" ]]; then
+    PREVIOUS="${DEST_DIR}/.hearth-test-previous.$$"
+    mv "${DEST}" "${PREVIOUS}"
+  fi
+  if ! mv "${STAGE}/${APP_NAME}" "${DEST}"; then
+    [[ -z "${PREVIOUS}" ]] || mv "${PREVIOUS}" "${DEST}"
+    die "could not move the new ${APP_NAME} into place; previous copy restored"
+  fi
+  [[ -z "${PREVIOUS}" ]] || rm -rf "${PREVIOUS}"
   rmdir "${STAGE}" && STAGE=""
   cd "${REPO}"
 fi
