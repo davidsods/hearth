@@ -55,6 +55,9 @@ def test_pop_headline_export_path_removes_flag(qualification) -> None:
 
 
 def _document(qualification, dataset, selected, report=None, rows=()):
+    revision = subprocess.check_output(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
+    ).strip()
     return qualification.build_headline_qualification_document(
         dataset,
         SimpleNamespace(seed=42, mock=True, with_history_from_fixture=False),
@@ -63,6 +66,8 @@ def _document(qualification, dataset, selected, report=None, rows=()):
         report,
         rows,
         {},
+        suite_text=dataset.read_text(encoding="utf-8"),
+        revision=revision,
     )
 
 
@@ -145,17 +150,18 @@ def test_attempts_preserve_original_slots(qualification) -> None:
 
 def test_calendar_export_distinguishes_direct_handler_from_replay(tmp_path: Path) -> None:
     export = tmp_path / "calendar.json"
-    env = dict(
-        os.environ,
-        PYTHONPATH=os.pathsep.join(
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": os.pathsep.join(
             str(ROOT / path) for path in ("src", "hearth-nb/src", "hearth-nb-dev/src")
         ),
-        HEARTH_EGRESS_LOG=str(tmp_path / "egress.jsonl"),
-        HEARTH_EVAL_HERMETIC_ONLY="1",
-        HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED="0",
-        HEARTH_WEB_RESEARCH_ENABLED="0",
-    )
-    env.pop("HEARTH_OLLAMA_BASE_URL", None)
+        "HOME": str(tmp_path),
+        "HEARTH_DATA_DIR": str(tmp_path / "hearth-data"),
+        "HEARTH_EGRESS_LOG": str(tmp_path / "egress.jsonl"),
+        "HEARTH_EVAL_HERMETIC_ONLY": "1",
+        "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED": "0",
+        "HEARTH_WEB_RESEARCH_ENABLED": "0",
+    }
     subprocess.run(
         [
             sys.executable, "-m", "hearth_nb_dev.eval", "--mock", "--repeat", "5",

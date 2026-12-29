@@ -179,7 +179,7 @@ def _nonrunning_rows(dataset, selected, config):
 
 
 def build_headline_qualification_document(
-    suite_path, args, settings, selected, report, rows, provenance, *, repo_root=REPO_ROOT
+    suite_path, args, settings, selected, report, rows, provenance, *, suite_text, revision, repo_root=REPO_ROOT
 ):
     from hearth_daemon.eval.runner import EvalSummaryRow
     from hearth_nb_dev.eval.reliability_report import _group
@@ -188,7 +188,7 @@ def build_headline_qualification_document(
     suite = str(suite_path)
     if suite_path.is_relative_to(repo_root):
         suite = suite_path.relative_to(repo_root).as_posix()
-    raw = yaml.safe_load(suite_path.read_text(encoding="utf-8"))
+    raw = yaml.safe_load(suite_text)
     specs = {case.get("name"): case for case in raw["cases"]}
     by_name = {row.name: row for row in rows}
     cases = []
@@ -236,9 +236,6 @@ def build_headline_qualification_document(
                 "last_reason": row.last_reason if row else "",
             }
         )
-    revision = subprocess.check_output(
-        ["git", "-C", str(repo_root), "rev-parse", "HEAD"], text=True
-    ).strip()
     return {
         "schema": "hea-215-headline-qualification/1",
         "ticket": "HEA-215",
@@ -313,16 +310,32 @@ def install_headline_qualification_export(export_path: Path):
             evidence = (selected, result[0], result[1], provenance)
             return result
 
+        snapshot = None
+        snapshot_error = None
+        try:
+            suite_path = dm._resolve_dataset(args)
+            snapshot = (
+                suite_path,
+                suite_path.read_text(encoding="utf-8"),
+                subprocess.check_output(
+                    ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], text=True
+                ).strip(),
+            )
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+            snapshot_error = exc
         with (
             patch.object(dm, "Settings", capture_settings),
             patch.object(dm, "EvalRunConfig", capture_config),
             patch.object(dm, "evaluate_dataset", evaluate_with_export),
         ):
             status = await run_main(args)
+        if snapshot_error is not None:
+            print(f"HEADLINE_QUALIFICATION_EXPORT: {snapshot_error}", file=sys.stderr)
+            return status
         if evidence is None and (status != 2 or run_config is None or not args.cases):
             return status
         try:
-            suite_path = dm._resolve_dataset(args)
+            suite_path, suite_text, revision = snapshot
             baseline = dm.resolve_baseline_arg(args.baseline, suite_path)
             if args.gate and baseline == dm.BASELINE_PATH:
                 baseline = dm.resolve_baseline_path(suite_path, None)
@@ -340,7 +353,9 @@ def install_headline_qualification_export(export_path: Path):
                     return status
                 rows = list(_nonrunning_rows(dataset, selected, run_config))
                 evidence = (selected, None, rows, {})
-            document = build_headline_qualification_document(suite_path, args, settings, *evidence)
+            document = build_headline_qualification_document(
+                suite_path, args, settings, *evidence, suite_text=suite_text, revision=revision
+            )
             write_headline_qualification_export(export_path, document)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError, yaml.YAMLError) as exc:
             print(f"HEADLINE_QUALIFICATION_EXPORT: {exc}", file=sys.stderr)
