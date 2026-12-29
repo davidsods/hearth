@@ -411,12 +411,13 @@ class OsascriptMailBackend:
             # Refuse before Mail launches if access is off or the selection is no longer the checked one.
             if not (scoped and nb_mail_read_enabled()) or connection_scopes.selection("email") != checked:
                 return MailListResult((), "denied", connection_scopes.denied(connection_scopes.MAIL_MISSING))
+        choice = checked if checked is not None else connection_scopes.selection("email")
+        path = choice.get("path") if isinstance(choice, dict) else None
+        if not (isinstance(path, list) and path and all(isinstance(part, str) and part.strip() for part in path)
+                and isinstance(choice.get("account"), str) and choice["account"].strip()):
+            detail = connection_scopes.MAIL_MISSING if scoped else "Connect Apple Mail in Connections, then ask again."
+            return MailListResult((), "denied", connection_scopes.denied(detail))
         if scoped:
-            choice = checked if checked is not None else connection_scopes.selection("email")
-            path = choice.get("path") if isinstance(choice, dict) else None
-            if not (isinstance(path, list) and path and all(isinstance(part, str) and part for part in path)
-                    and isinstance(choice.get("account"), str) and choice["account"]):
-                return MailListResult((), "denied", connection_scopes.denied(connection_scopes.MAIL_MISSING))
             if payload.get("mailbox") not in (None, "", path[-1], " › ".join(path)):
                 return MailListResult((), "denied", "That mailbox is outside the selection in Connections.")
             payload = {**payload, "scope": choice}
