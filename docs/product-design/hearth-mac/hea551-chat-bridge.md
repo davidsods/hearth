@@ -1,7 +1,7 @@
 # HEA-551 · Native chat and scoped Mail preview
 
 **Proposal for independent Architecture, privacy and approval review.**
-Reviewed against main `50bbd544`. This slice adds synthetic evidence only.
+Reviewed against main `5adf02106709621c377ca66532791aff0ff2252a`. This slice adds synthetic evidence only.
 
 ## What blocks a direct connection
 
@@ -100,7 +100,7 @@ Each Done-when clause maps to one named check:
 |--------|-------|
 | Search and unsent preview through `app.chat` with fake inference and Mail | `test_hea551_mac_chat.py::test_scoped_mail_search_and_unsent_preview`; eval case `mac-chat-synthetic-mail-search-draft` |
 | Changing the matching result changes the preview | `::test_preview_tracks_changed_evidence` |
-| Disconnected chat cannot reuse another chat's evidence | `::test_disconnected_other_chat_cannot_reuse_results`; eval case `mac-chat-mail-disconnected-explains` |
+| Disconnected chat cannot reuse another chat's evidence | `::test_disconnected_other_chat_cannot_reuse_results` covers the missing mailbox selection and cross-chat isolation. Eval case `mac-chat-mail-disconnected-explains` is a denied-permission case, because the hermetic eval fixture cannot represent a missing mailbox selection. |
 | Empty or denied results make no search-success or draft claim | `::test_connected_but_no_match` and `::test_access_denied` compare the full replies to the expected refusal text. `::test_read_disabled_even_with_selection` and eval case `mac-chat-no-tools-claim-without-result` cover disabled and empty reads. |
 | No Mail write, send or approval | The fixture fails on any network, process, draft save or send. The approval spies detect requests, callbacks, execution and delivery marks. `::test_preview_leaves_existing_approval_pending` compares the full stored approval row before and after the preview. `::test_unoffered_tool_cannot_act` covers model requests for absent send and draft tools. |
 
@@ -119,10 +119,12 @@ Each Done-when clause maps to one named check:
 * `evals/features/hea551-mac-chat.yaml` is Dot's recorded baseline and is
   unchanged. `evals/features/hea551-mac-chat-agent-bridge.yaml` adds the three
   ticket cases with recorded replies and forbidden write tools. The disconnected
-  case runs only `mail_search` against a denied Mail fixture on every platform
-  and checks the recorded Connections guidance. The focused pytest exercises
-  the actual missing-selection branch and checks that it stops before calling
-  Mail. Run
+  case keeps the name `mac-chat-mail-disconnected-explains`, but it runs only
+  `mail_search` against a denied Automation fixture on every platform and checks
+  that denied-permission reply. The hermetic eval harness cannot represent a
+  missing mailbox selection. The missing-selection check and the cross-chat
+  isolation check live in `hearth-nb/tests/test_hea551_mac_chat.py`, in
+  `test_disconnected_other_chat_cannot_reuse_results`. Run
   `python -m hearth_nb.eval --dataset evals/features/hea551-mac-chat-agent-bridge.yaml --mock --engine nb --repeat 5 --seed 42`.
   Recorded replies check tool use and wording, not live model behavior.
 

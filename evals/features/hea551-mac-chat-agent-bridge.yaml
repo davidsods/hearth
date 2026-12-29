@@ -36,8 +36,11 @@ cases:
       HEARTH_NB_MAIL_DRAFT_ENABLED: "0"
       HEARTH_NB_SEND_ENABLED: "0"
       HEARTH_NB_PERMISSION_CHECK_ENABLED: "0"
-      # The portable fixture simulates denied Automation. The companion
-      # pytest exercises a missing mailbox selection through the scoped adapter.
+      # The portable fixture simulates denied Automation. The hermetic eval
+      # harness cannot represent a missing mailbox selection. The missing-selection
+      # and cross-chat isolation checks live in
+      # hearth-nb/tests/test_hea551_mac_chat.py
+      # (test_disconnected_other_chat_cannot_reuse_results).
       mail_eval_permission: denied
       nb_recorded_reply: true
       nb_mock_full_turn: true
