@@ -89,11 +89,11 @@ def synthetic_mail(monkeypatch):
         assert "Application(" not in script
         script += "\nvar fixture = " + json.dumps(fixture) + ";"
         private_input = kwargs.get("input")
-        if private_input is not None or (len(args) > 5 and json.loads(args[5]).get("query")):
+        if private_input is not None:
             search_calls.append((args, dict(kwargs.get("env", os.environ))))
-            assert len(args) == 5, "Mail search put private JSON in argv"
+            assert len(args) == 5, "Mail lookup put private JSON in argv"
             request = json.loads(private_input)
-            assert (request["query"], request["subject"]) == (query, subject)
+            assert "query" not in request or (request["query"], request["subject"]) == (query, subject)
             if sys.platform == "darwin":
                 proc = real_run([*args[:4], script], **kwargs)
             else:

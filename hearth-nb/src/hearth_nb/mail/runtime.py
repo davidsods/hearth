@@ -18,8 +18,11 @@ from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.mail.jxa import (
     LIST_RECENT_JXA,
+    LIST_RECENT_SOURCE_JXA,
     READ_MESSAGE_JXA,
+    SEARCH_MAIL_JXA,
     SEARCH_MAIL_STDIN_JXA,
+    STDIN_JXA_SCRIPTS,
     assert_jxa_scripts_readonly,
 )
 from hearth_nb.mail.sanitize import wrap_untrusted_email
@@ -405,8 +408,11 @@ class OsascriptMailBackend:
                 return MailListResult((), "denied", "That mailbox is outside the selection in Connections.")
             payload = {**payload, "scope": choice}
         command = ["osascript", "-l", "JavaScript", "-e", script]
+        raw_source = script == LIST_RECENT_SOURCE_JXA or (
+            script == SEARCH_MAIL_JXA and bool(payload.get("raw_source"))
+        )
         stdin = None
-        if tool == "mail_search":
+        if script in STDIN_JXA_SCRIPTS:
             stdin = json.dumps({**payload, "scoped": scoped}, ensure_ascii=False)
             try:
                 if len(stdin.encode("utf-8")) > self._MAX_SEARCH_BYTES:
@@ -424,7 +430,7 @@ class OsascriptMailBackend:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=5 if payload.get("raw_source") and payload.get("since_hours") else self._TIMEOUT,
+                timeout=5 if raw_source and payload.get("since_hours") else self._TIMEOUT,
                 shell=False,
             )
         except subprocess.TimeoutExpired:
@@ -443,12 +449,15 @@ class OsascriptMailBackend:
             parsed = json.loads((proc.stdout or "").strip() or "{}")
         except json.JSONDecodeError:
             parsed = None
-        merged_err = (proc.stderr or "") + (proc.stdout or "")
-        # A decoded raw-source response carries message content in stdout.
-        if scoped or (payload.get("raw_source") and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list)):
-            merged_err = proc.stderr or ""
-            if isinstance(parsed, dict) and parsed.get("error") == "mail_unavailable":
-                merged_err += str(parsed.get("detail", ""))
+        merged_err = proc.stderr or ""
+        if stdin is None:
+            # Legacy scripts can report errors on stdout. A decoded raw-source
+            # listing carries message content there instead.
+            if scoped or (raw_source and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list)):
+                if isinstance(parsed, dict) and parsed.get("error") == "mail_unavailable":
+                    merged_err += str(parsed.get("detail", ""))
+            else:
+                merged_err += proc.stdout or ""
         unauthorized = "-1743" in merged_err or "not authorized" in merged_err.lower()
         if proc.returncode != 0 or unauthorized:
             logger.info(
@@ -536,7 +545,7 @@ class OsascriptMailBackend:
 
     def list_recent_source(self, *, limit: int, since_hours: int) -> MailListResult:
         return self._invoke(
-            LIST_RECENT_JXA,
+            LIST_RECENT_SOURCE_JXA,
             {"limit": limit, "since_hours": since_hours, "raw_source": True},
             tool="mail_recent_source",
         )
