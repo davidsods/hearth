@@ -76,6 +76,24 @@ def _submit(lane, args, tmp_path, jobs):
         lane.submit(args, "test-key", tmp_path, jobs, stack)
 
 
+def test_exempt_payload_tells_agent_not_to_create_eval_case(lane):
+    paths = ["scripts/x.py", CASE]
+    text = lane.payload("HEA-123", "scope", paths, SHA, "bc-x", case_exempt=True)["prompt"]["text"]
+    assert "exempt from the feature-ticket case gate; do not create an eval case file" in text
+    assert "If the allowed paths listed above include a new eval case path" not in text
+    assert "create the new hermetic (mock) eval case file" not in text
+    assert "Write the case in the format" not in text
+
+
+def test_submit_threads_case_exempt_into_payload(lane, monkeypatch, tmp_path):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    args.paths, args.case_exempt = ["scripts/x.py", CASE], True
+    _submit(lane, args, tmp_path, [])
+    text = sent[0][1]["prompt"]["text"]
+    assert "do not create an eval case file" in text
+    assert "If the allowed paths listed above include" not in text
+
+
 def test_payload_pins_composer_without_fast(lane):
     body = lane.payload("HEA-123", "scope", ["a.py"], SHA, "bc-x")
     assert body["model"] == {"id": "composer-2.5", "params": [{"id": "fast", "value": "false"}]}
