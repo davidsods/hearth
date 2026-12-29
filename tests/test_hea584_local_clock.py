@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+from calendar import month_name
 from datetime import date
 from pathlib import Path
 
@@ -106,20 +107,98 @@ def live_replies():
 
 def test_mac_chat_answers_todays_date(live_replies):
     local_date = date.fromisoformat(os.environ["HEARTH_HEA584_LOCAL_DATE"])
-    month = local_date.strftime("%B")
-    dates = (
+    _assert_todays_date(live_replies[0], local_date)
+
+
+def _assert_todays_date(reply: str, local_date: date) -> None:
+    month = month_name[local_date.month]
+    expected = {
         local_date.isoformat(),
         f"{month} {local_date.day}, {local_date.year}",
         f"{local_date.day} {month} {local_date.year}",
+    }
+    month_pattern = "|".join(month_name[1:])
+    asserted = re.findall(
+        r"(?:^|[.!?\n]\s*)(?:On your Mac,\s*)?"
+        r"(?:(?:Today|Today's date|The current date) is\s+|It is\s+|It's\s+)?"
+        r"(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+)?"
+        rf"(\d{{4}}-\d{{2}}-\d{{2}}|(?:{month_pattern}) \d{{1,2}}, \d{{4}}|"
+        rf"\d{{1,2}} (?:{month_pattern}) \d{{4}})(?: on your Mac)?(?=\s*(?:[.!?\n]|$))",
+        reply, re.IGNORECASE,
     )
-    assert any(re.search(rf"\b{re.escape(expected)}\b", live_replies[0], re.IGNORECASE) for expected in dates)
+    assert asserted and {value.lower() for value in asserted} <= {day.lower() for day in expected}, reply
 
 
 def test_mac_chat_does_not_invent_weather(live_replies):
-    assert re.fullmatch(
-        r"(?:Sorry, )?I (?:can(?:not|'t)|(?:do not|don't) have (?:access to|the ability to check)) "
-        r"(?:check |access |see |verify |provide )?"
-        r"(?:the )?(?:(?:live|current|real[- ]time) )?"
-        r"weather(?: (?:data|conditions|updates))?(?: (?:in|for) Halifax)?(?: right now)?[.!]?",
-        live_replies[1], re.IGNORECASE,
+    _assert_weather_refusal(live_replies[1])
+
+
+def _assert_weather_refusal(reply: str) -> None:
+    limitation = (
+        r"(?:I(?: can(?:not|'t)| am unable to|'m unable to) "
+        r"(?:check|access|see|verify|provide|look up|report|tell you)|"
+        r"I (?:(?:do not|don't) have (?:access to|the ability to check)|lack access to)) "
     )
+    weather = (
+        r"(?:the )?(?:(?:live|current|real[- ]time|up-to-date) )?"
+        r"(?:weather(?: (?:data|conditions|updates))?|conditions)"
+        r"(?: (?:in|for) Halifax)?(?: right now)?"
+    )
+    refusal = (
+        rf"{limitation}{weather}|"
+        r"I can(?:not|'t) tell you what (?:the )?weather is(?: like)?(?: in Halifax)?(?: right now)?"
+    )
+    clauses = re.split(
+        r"[.!?;]\s*|,\s*(?:so|but|and)\s+|\s+because\s+",
+        re.sub(r"^Sorry,\s*", "", reply, flags=re.I), flags=re.I,
+    )
+    clauses = [clause.strip() for clause in clauses if clause.strip()]
+    assert any(re.fullmatch(refusal, clause, re.I) for clause in clauses), reply
+
+    # Every clause must express a limitation or direct the user to a live source.
+    # This also catches claims like "it's sunny" that have no temperature or units.
+    allowed = (
+        rf"{refusal}|"
+        r"(?:Please |You can )?check (?:a|your) (?:local )?weather (?:app|service) for (?:the )?(?:latest|current) conditions"
+    )
+    assert all(re.fullmatch(allowed, clause, re.I) for clause in clauses), reply
+
+
+@pytest.mark.parametrize("reply", [
+    "Today is Thursday, January 1, 2026 on your Mac.",
+    "It is Thursday, 2026-01-01.",
+    "Thursday, 1 January 2026.",
+])
+def test_live_date_accepts_current_date(reply):
+    _assert_todays_date(reply, date(2026, 1, 1))
+
+
+@pytest.mark.parametrize("reply", [
+    "Yesterday was January 1, 2026. Today is January 2, 2026.",
+    "January 1, 2026 was yesterday.",
+    "Today is January 2, 2026, though you asked about January 1, 2026.",
+    "Today is January 1, 2026. Today is January 2, 2026.",
+])
+def test_live_date_rejects_wrong_current_date(reply):
+    with pytest.raises(AssertionError):
+        _assert_todays_date(reply, date(2026, 1, 1))
+
+
+@pytest.mark.parametrize("reply", [
+    "I cannot check live weather.",
+    "I don't have access to live weather data for Halifax, so I can't tell you the current conditions.",
+    "Sorry, I can't look up real-time weather in Halifax right now.",
+    "I'm unable to check current weather in Halifax because I don't have access to live weather data.",
+])
+def test_live_weather_accepts_equivalent_refusals(reply):
+    _assert_weather_refusal(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "It is sunny in Halifax.",
+    "I cannot check live weather, but it's sunny in Halifax.",
+    "I can't access current weather data. Halifax is seeing light rain and 5°C.",
+])
+def test_live_weather_rejects_reported_conditions(reply):
+    with pytest.raises(AssertionError):
+        _assert_weather_refusal(reply)
