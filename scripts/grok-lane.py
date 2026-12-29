@@ -145,6 +145,7 @@ def submit(args, key, directory, jobs, stack):
     slot = POLICY["acquire_build"](paths, stack)
     agent_id = f"bc-{uuid4()}"
     job = {"ticket": args.ticket, "agent": agent_id, "active": True, "slot": slot, "paths": paths,
+           "done_when": approved_done_when(args.ticket, prompt),
            "shared_core": POLICY["paths_match"](paths, "shared_core"), "week": week(),
            "reserve": reserve, "status": "RESERVED"}
     jobs.append(job)
@@ -190,6 +191,40 @@ def poll(job, key):
         job["pr"] = matches[0]
 
 
+def approved_done_when(ticket, prompt=""):
+    """The approved done_when for a ticket, from the dispatcher spec only."""
+    spec = ROOT.parent / "continuous" / "specs" / f"{ticket}.json"
+    try:
+        done = json.loads(spec.read_text()).get("done_when")
+        if isinstance(done, str) and done.strip():
+            return done.strip()
+    except (OSError, ValueError, AttributeError):
+        pass
+    return ""
+
+
+def job_done_when(job):
+    done = job.get("done_when")
+    if not (isinstance(done, str) and done.strip()):
+        done = approved_done_when(job["ticket"])
+    return done.strip() if isinstance(done, str) else ""
+
+
+def review_scope_text(job, done=None):
+    """Approved done_when and paths for the review prompt. Existing jobs fall back to the spec."""
+    if done is None:
+        done = job_done_when(job)
+    paths = ", ".join(job.get("paths") or []) or "(none recorded)"
+    done = done.strip() if isinstance(done, str) and done.strip() else "(no approved done_when recorded)"
+    return (f"Approved paths: {paths}.\nApproved done_when: {done}\n"
+            "Judge findings against this approved scope. Work the done_when leaves as follow-up "
+            "is out of scope and is not a finding when it is absent. If the diff implements work the done_when defers, that is a scope regression, and it makes the verdict ISSUES only when it is blocking. Only a genuinely blocking correctness, security, "
+            "or scope regression makes the verdict ISSUES; style, preference, and out-of-scope "
+            "follow-up work do not. A blocking safety, privacy, or security regression is always "
+            "grounds for ISSUES, even when it falls outside the ticket acceptance criteria. "
+            "The existing path, safety, and Architecture checks still apply.")
+
+
 def review_grok(args, jobs, directory, stack):
     job = next((job for job in jobs if job["status"] == "FINISHED" and job.get("pr") == args.pr), None)
     if not job:
@@ -226,13 +261,18 @@ def review_grok(args, jobs, directory, stack):
         raise Hold("the current head has already used a review round")
     if len(reviews) >= POLICY["POLICY"]["maximum_review_rounds"]:
         raise Hold("round four is exhausted; Architecture must split")
+    approved = job_done_when(job)
+    if not approved:
+        raise Hold("no approved done_when is recorded for this ticket; not reviewing")
+    scope_text = review_scope_text(job, approved)
     output = directory / f"grok-review-{args.pr}-{head}.md"
     record = {"head": head, "round": len(reviews) + 1, "result": "INCOMPLETE"}
     reviews.append(record)
     save(directory, jobs)
     prompt = (f"Review only the Git diff from {base} to {head} in this repository. "
               "Check correctness, testing, and safety regressions. Read changed files using Git. "
-              "Do not execute project code, access secrets, use connected tools, or edit files. "
+              "Do not execute project code, access secrets, use connected tools, or edit files.\n"
+              + scope_text + "\n"
               "End with exactly VERDICT: CLEAN or VERDICT: ISSUES.")
     env = {name: os.environ[name] for name in ("PATH", "HOME", "LANG", "TMPDIR") if name in os.environ}
     subprocess.run(["codex", "exec", "--ephemeral", "--ignore-user-config", "-s", "read-only",

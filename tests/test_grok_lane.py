@@ -217,3 +217,38 @@ def test_main_removes_key_from_environment(lane, monkeypatch, tmp_path):
     assert lane.main() == 1
     assert "GROK_BUILD_API_KEY" not in seen["env"]
     assert "GROK_BUILD_API_KEY" not in lane.os.environ
+
+
+def test_submit_stores_done_when_from_spec(lane, monkeypatch, tmp_path):
+    args, _ = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    specs = tmp_path / "continuous" / "specs"
+    specs.mkdir(parents=True)
+    (specs / "HEA-123.json").write_text('{"done_when": "Component only. Routing remains follow-up work."}')
+    jobs = []
+    _submit(lane, args, tmp_path, jobs)
+    assert jobs[0]["done_when"] == "Component only. Routing remains follow-up work."
+    assert jobs[0]["paths"] == ["scripts/x.py", CASE]
+
+
+def test_review_scope_uses_stored_done_when_and_paths(lane):
+    text = lane.review_scope_text({"ticket": "HEA-548", "paths": ["a.py", "b.yaml"],
+                                   "done_when": "Routing remains follow-up work."})
+    assert "Approved paths: a.py, b.yaml." in text
+    assert "Approved done_when: Routing remains follow-up work." in text
+    assert "Judge findings against this approved scope" in text
+    assert "Only a genuinely blocking correctness, security, or scope regression makes the verdict ISSUES" in text
+
+
+def test_existing_job_picks_up_done_when_from_spec(lane, monkeypatch, tmp_path):
+    monkeypatch.setattr(lane, "ROOT", tmp_path / "repo")
+    specs = tmp_path / "continuous" / "specs"
+    specs.mkdir(parents=True)
+    (specs / "HEA-548.json").write_text('{"done_when": "Natural-language routing remains follow-up work."}')
+    text = lane.review_scope_text({"ticket": "HEA-548", "paths": ["evals/features/x.yaml"]})
+    assert "Approved done_when: Natural-language routing remains follow-up work." in text
+    assert "Approved paths: evals/features/x.yaml." in text
+
+
+def test_missing_spec_does_not_use_scope_text(lane, monkeypatch, tmp_path):
+    monkeypatch.setattr(lane, "ROOT", tmp_path / "repo")
+    assert lane.approved_done_when("HEA-404", "Done when: Something else.\n") == ""
