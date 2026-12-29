@@ -42,7 +42,7 @@ def mailbox(tmp_path, monkeypatch):
     monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
     state = SimpleNamespace(
         reads=[], offers=[], denied=False, seen=[], scope=tmp_path / "connection-scopes.json",
-        rows=[dict(row) for row in META["mail_eval_messages"]], tool="mail_search",
+        rows=[dict(row) for row in META["mail_eval_messages"]], tool="mail_search", queries=[], approvals=[], replies=[],
     )
     state.scope.write_text(json.dumps({"email": META["selection"]}))
 
@@ -65,8 +65,8 @@ def mailbox(tmp_path, monkeypatch):
             assert len(argv) == 6 and argv[4] == runtime.SEARCH_MAIL_JXA
             payload = json.loads(argv[5])
         assert payload["scope"] == META["selection"]
-        assert payload["query"] == "Juniper"
         state.reads.append(payload["scope"])
+        state.queries.append(payload["query"])
         if state.denied:
             return subprocess.CompletedProcess([], 1, "", "Not authorized (-1743)")
         rows = [r for r in state.rows if payload["query"] in r["subject"]]
@@ -74,7 +74,7 @@ def mailbox(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.OsascriptMailBackend())
     monkeypatch.setattr(runtime, "sys", SimpleNamespace(platform="darwin"))
-    monkeypatch.setattr(runtime, "subprocess", SimpleNamespace(run=synthetic_jxa))
+    monkeypatch.setattr(runtime, "subprocess", SimpleNamespace(run=synthetic_jxa, TimeoutExpired=subprocess.TimeoutExpired))
 
     async def respond(self, *args, **kwargs):
         messages = kwargs["messages"]
@@ -90,18 +90,30 @@ def mailbox(tmp_path, monkeypatch):
         assert messages[-1]["role"] == "tool"
         data = messages[-1]["content"]
         if state.tool != "mail_search":
-            assert f"Tool '{state.tool}' not found" in data
+            assert any(f"Tool '{state.tool}' not found" in str(m.get("content")) for m in messages if m["role"] == "tool")
             return LLMResponse(content="No action taken.", finish_reason="stop")
         if match := re.search(r"From: (\w+).*?\nSubject: ([^\n]+)", data):
             assert "HEARTH_UNTRUSTED_EMAIL_START_" in data
             data = f"Preview only. Hi {match[1]}, thanks for the details about the {match[2]}."
-        else:
-            assert "Automation" in data or connection_scopes.MAIL_MISSING in data
         return LLMResponse(content=data, finish_reason="stop")
 
     monkeypatch.setattr(app.HearthOllamaProvider, "chat", respond)
     monkeypatch.setattr(app.HearthOllamaProvider, "chat_stream", respond)
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "nb" / "hearth.db"))
+
+    def watch(name):
+        real = getattr(gate, name)
+
+        def spy(*args, **kwargs):
+            result = real(*args, **kwargs)
+            state.approvals.append((name, result))
+            return result
+
+        monkeypatch.setattr(gate, name, spy)
+
+    for name in ("request", "handle_user_reply", "handle_approval_callback", "execute_approved",
+                 "execute_approved_row", "mark_confirm_delivered"):
+        watch(name)
 
     def ask(chat=CHAT):
         reply = asyncio.run(app.chat(
@@ -111,6 +123,9 @@ def mailbox(tmp_path, monkeypatch):
         ))
         assert all(names <= {"mail_search"} for names in state.offers)
         assert not gate.has_pending(chat)
+        # Nothing may create, consume, advance or deliver an approval, even one that resolves in-turn.
+        assert [n for n, r in state.approvals if n != "handle_user_reply" or r is not None] == []
+        state.replies.append(reply)
         assert not (tmp_path / "mail_drafts.json").exists()
         return reply
 
@@ -119,10 +134,19 @@ def mailbox(tmp_path, monkeypatch):
     drop_hearth_db_handle(tmp_path / "nb" / "hearth.db")
 
 
+CLAIMS = re.compile(r"\b(found \d|drafted|draft is|saved|sent|preview)", re.I)
+
+
+def no_claim(reply):
+    """No search-success, draft or delivery claim in the reply."""
+    assert not CLAIMS.search(reply), reply
+
+
 def test_scoped_mail_search_and_unsent_preview(mailbox, caplog):
     caplog.set_level(logging.INFO)
     assert mailbox.ask() == META["mock_reply"]
     assert mailbox.reads == [META["selection"]]
+    assert mailbox.queries == ["Juniper"]
     assert "Birch" not in str(mailbox.seen)
     assert "Juniper" not in caplog.text and "pat@example.test" not in caplog.text
 
@@ -130,8 +154,17 @@ def test_scoped_mail_search_and_unsent_preview(mailbox, caplog):
 def test_access_denied(mailbox):
     mailbox.denied = True
     reply = mailbox.ask()
-    assert "Automation" in reply and "Preview" not in reply
+    assert "Automation" in reply
+    no_claim(reply)
     assert len(mailbox.reads) == 1
+
+
+def test_connected_but_no_match(mailbox):
+    mailbox.rows.clear()
+    reply = mailbox.ask()
+    assert "no messages" in reply.lower()
+    no_claim(reply)
+    assert mailbox.reads and all(scope == META["selection"] for scope in mailbox.reads)
 
 
 def test_disconnected_other_chat_cannot_reuse_results(mailbox):
@@ -139,7 +172,8 @@ def test_disconnected_other_chat_cannot_reuse_results(mailbox):
     mailbox.scope.unlink()
     mailbox.seen.clear()
     reply = mailbox.ask("mac-" + str(uuid4()))
-    assert connection_scopes.MAIL_MISSING in reply and "Preview" not in reply
+    assert connection_scopes.MAIL_MISSING in reply
+    no_claim(reply)
     assert "meeting at 10" not in str(mailbox.seen)
     assert len(mailbox.reads) == 1
 
@@ -152,8 +186,11 @@ def test_preview_tracks_changed_evidence(mailbox):
 @pytest.mark.parametrize("tool", ["send_outbound_message", "draft_reply"])
 def test_unoffered_tool_cannot_act(mailbox, tool):
     mailbox.tool = tool
-    assert mailbox.ask() == "No action taken."
-    assert not mailbox.reads
+    reply = mailbox.ask()
+    no_claim(reply)
+    assert "Preview" not in reply
+    # Only main's scoped live-read guard may touch Mail; the requested tool never runs.
+    assert all(scope == META["selection"] for scope in mailbox.reads)
 
 
 def test_read_disabled_even_with_selection(mailbox, monkeypatch):
@@ -161,4 +198,5 @@ def test_read_disabled_even_with_selection(mailbox, monkeypatch):
     reply = mailbox.ask()
     assert "mail" in reply.lower() and "Preview" not in reply
     assert "can't" in reply or "off" in reply
+    no_claim(reply)
     assert not mailbox.reads and not any(mailbox.offers)

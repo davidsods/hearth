@@ -1,7 +1,7 @@
 # HEA-551 · Native chat and scoped Mail preview
 
-**Proposal for independent Architecture, privacy and approval review.** Based on
-main `66f92dfd`. This change adds synthetic evidence only. It enables no route.
+**Proposal for independent Architecture, privacy and approval review.** Rebased on
+main `6a757ba0`. This change adds synthetic evidence only. It enables no route.
 
 ## What blocks a direct connection
 
@@ -78,27 +78,63 @@ main `66f92dfd`. This change adds synthetic evidence only. It enables no route.
    missing scope, denied Automation and unavailable services distinctly,
    without claiming success or falling through to another engine.
 
+## Interfaces this design touches
+
+| Ticket | Interface to preserve | What the bridge must not change |
+|--------|----------------------|-------------------------------|
+| HEA-505 | First-launch flow and Connections: one calendar and one mailbox chosen by the user, with the app saying Hearth (not macOS) enforces the choice (`docs/macos-integration.md`). | Scope wording and the `WorkspaceChecks` first-launch card. Chat reads only the selected mailbox. |
+| HEA-509 | `WorkspaceChats.send(in:)` hands the check request first; `HEARTH_NB_MAC_CHECKS_ENABLED` is off by default. | Check-first order, check cards and retry state. Ordinary text may reach the new route only after the check step declines it. |
+| HEA-159 (159b) | `Hearth.app` bundles `HearthNBHost` and a hash-pinned `venv-nb` that the LaunchAgent runs. `DaemonManager.nbCommand` picks the command. `scripts/hearth-nb-host.c` validates arguments. | Pinned release, wheelhouse and LaunchAgent wiring. Adding `mac-chat` to the host argument list is a packaging change owned by HEA-159/248 and needs their review. No new bundler. |
+| HEA-550 | Native chat recovery and persistence in the Swift workspace host: retry of the original unsent draft, durable chat save, other chats left alone. | The workspace remains the one durable history owner. Wire the bridge only after HEA-550 releases its files. |
+
+Open-source options: none fit. The channel uses OS facilities (a private XPC
+service or inherited pipes, audit tokens, code requirements). No third-party
+library is proposed. The synthetic proof uses only existing pytest, PyYAML and
+the nb eval runner.
+
 ## Evidence and acceptance
 
-* `hearth-nb/tests/test_hea551_mac_chat.py` exercises `app.chat` with
-  real routing, registry, scope selection and result formatting. Both
-  model and JXA execution are synthetic. Changing the subject changes
-  the preview. Tests also cover disabled reads, denied Automation,
-  disconnect followed by another chat, and attempts to call the absent
-  send and draft tools. The scripted provider proves transport of
-  evidence within Python. It cannot certify model honesty, the proposed
-  mode, peer authentication, real TCC grants or the native bridge.
-* `evals/features/hea551-mac-chat.yaml` case
-  `scoped-mail-search-and-unsent-preview` uses recorded model steps.
-  Run `python -m hearth_nb.eval --dataset evals/features/hea551-mac-chat.yaml --mock --engine nb --repeat 5 --seed 42`
-  in the nb eval environment. Run the companion pytest for dynamic evidence.
-* After design approval, split the restricted turn mode, private Mail
-  input, and authenticated host integration into separate changes.
-  After HEA-550 releases its files, wire the normal workspace branch
-  while preserving check cards and retry state. In an isolated signed
-  test bundle with fake sources, drive the actual composer and verify
-  durable display, restart, concurrent chats, cancellations, malformed
-  peers, flag-off behavior, missing grants, mid-turn revocation, cloud
-  refusal, outbound denial and unchanged pending actions after failed
-  delivery. Require independent review and required CI on each exact head.
-  No production switch or real mailbox is needed for this experiment.
+Each Done-when clause maps to one named check:
+
+| Clause | Proof |
+|--------|-------|
+| Search and unsent preview through `app.chat` with fake inference and Mail | `test_hea551_mac_chat.py::test_scoped_mail_search_and_unsent_preview`; eval case `mac-chat-synthetic-mail-search-draft` |
+| Changing the matching result changes the preview | `::test_preview_tracks_changed_evidence` |
+| Disconnected chat cannot reuse another chat's evidence | `::test_disconnected_other_chat_cannot_reuse_results`; eval case `mac-chat-mail-disconnected-explains` |
+| Empty or denied results make no search-success or draft claim | `::test_connected_but_no_match`, `::test_access_denied`, `::test_read_disabled_even_with_selection`; eval case `mac-chat-no-tools-claim-without-result` |
+| No Mail write, send or approval | The fixture fails on any network, process, draft save or send. It also watches the approval gate, so a request, callback, execution or delivery mark inside the turn fails every test. `::test_unoffered_tool_cannot_act` covers model requests for absent send and draft tools. |
+
+* `hearth-nb/tests/test_hea551_mac_chat.py` exercises `app.chat` with real
+  routing, registry, scope selection and result formatting. Model and JXA
+  execution are synthetic. On current main, `read_check` may add its own scoped
+  Mail read when a model reply misses; the tests allow only reads inside the
+  selected scope. The scripted provider proves transport of evidence within
+  Python. It cannot certify model honesty, the proposed mode, peer
+  authentication, real TCC grants or the native bridge.
+* `evals/features/hea551-mac-chat.yaml` is Dot's recorded baseline and is
+  unchanged. `evals/features/hea551-mac-chat-agent-bridge.yaml` adds the three
+  ticket cases with recorded replies and forbidden write tools. Run
+  `python -m hearth_nb.eval --dataset evals/features/hea551-mac-chat-agent-bridge.yaml --mock --engine nb --repeat 5 --seed 42`.
+  Recorded replies check tool use and wording, not live model behavior.
+
+## Release gate for the later runtime slice
+
+The runtime slice must not merge to a release, or switch its flag on, until all
+of these pass on the exact head:
+
+1. Independent Architecture review of authenticated host routing, the
+   restricted turn boundary, private input, local-only inference and chat
+   isolation, plus required CI.
+2. The isolated-profile check through the real Mac composer. Use a signed test
+   bundle, a fresh profile and fake sources. Type into the actual composer and
+   verify: durable display and restart, concurrent chats, cancellation,
+   malformed peers, flag-off behavior, missing grants, mid-turn revocation,
+   cloud refusal, outbound denial, and pending actions unchanged after a failed
+   delivery. Keep the HEA-509 check cards and HEA-550 retry state working.
+3. Local `feature_eval_run.py` and focused pytest on a main commit that
+   contains the merged runtime change.
+
+Split the restricted turn mode, private Mail input and authenticated host
+integration into separate changes after design approval. After HEA-550
+releases its files, wire the normal workspace branch. No production switch or
+real mailbox is needed for this slice.
