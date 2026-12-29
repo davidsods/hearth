@@ -70,13 +70,65 @@
       "security": false,
       "title": "Test: The command refuses other accounts before making changes",
       "work": 2
+    },
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 4,
+      "harm": 3,
+      "line": 59,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Build the exact fetched origin/main commit",
+      "work": 2
+    },
+    {
+      "area": "scripts/install-current-main-test-app.sh",
+      "file": "scripts/install-current-main-test-app.sh",
+      "gain": 4,
+      "harm": 4,
+      "line": 113,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": true,
+      "title": "Not done: The command never copies or persists credentials",
+      "work": 2
+    },
+    {
+      "area": "test_install_reports_match_and_rerun_keeps_one_copy_and_data() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 99,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list",
+      "work": 3
+    },
+    {
+      "area": "test_other_account_is_refused_before_any_change() in tests/test_install_current_main_test_app.py",
+      "file": "tests/test_install_current_main_test_app.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 90,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Refuse other accounts before making changes",
+      "work": 2
     }
   ],
   "review": {
     "blocking_level": "P1",
     "branch_diff": "f98843d37b99fe36538d27d68600fe3137fab6e232ca2c4a25a3481fe32c8f1a",
     "changed": "a7c432129612db30bf62624e786a10f3812d1d11e0c9ae7a2fbfda87f6be0ee6",
-    "commit": "dae9f4cac787d2a6f37ec91cbc928f6f3615322d",
+    "commit": "c0b40b5e2d6ec78918acfbdd986e7515554c74f1",
     "dismissals": [],
     "family": "codex",
     "finding_numbers": {
@@ -87,49 +139,48 @@
     },
     "findings": [
       {
-        "body": "Gain 5, Work 2, Harm 4\nRaise: Security\nCase: normal use - a tester reruns the installer after leaving an API token in the test account's Hearth configuration.\nLine 113 copies every line except the current model setting into a temporary file. That includes credentials if any are present, even if no service is connected. The file is created outside the build worktree, so the cleanup trap does not remove it if the update fails before the rename. Use a model-setting path that does not duplicate credentials.",
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Not done\nCase: normal use - a tester runs the documented command from a single-branch checkout of a work branch.\n`git fetch origin main` records the fetched commit in `FETCH_HEAD`. With a fetch refspec that tracks only the work branch, it does not update `origin/main`. Resolving `origin/main` on the next line then either aborts or builds a stale tracking ref. Resolve the commit from the fetch result. The install test uses a default clone, whose fetch refspec masks this failure.",
         "file": "scripts/install-current-main-test-app.sh",
-        "gain": 5,
-        "harm": 4,
-        "line": 113,
-        "priority": "P1",
-        "title": "Security: Updating the model copies existing credentials into a staging file",
-        "work": 2
-      },
-      {
-        "body": "Gain 4, Work 1, Harm 3\nRaise: Functional\nCase: normal use - a tester clones the fix branch with --single-branch and runs the documented command.\nThe fetch obtains main, but line 59 resolves origin/main. Git updates that remote-tracking ref only if the checkout's fetch configuration maps main to it. A single-branch checkout of the fix branch usually has no origin/main, so the command aborts after fetching. If an old ref remains, it builds the old commit. Resolve the commit from this fetch's FETCH_HEAD. The test fixture uses a default clone and does not exercise this layout.",
-        "file": "scripts/install-current-main-test-app.sh",
-        "follow_up": "Named follow-up at the round limit",
         "gain": 4,
         "harm": 3,
         "line": 59,
         "priority": "P1",
-        "title": "Functional: Build the fetched main commit in single-branch checkouts",
-        "work": 1
-      },
-      {
-        "body": "Gain 4, Work 2, Harm 3\nRaise: Gate\nCase: normal use - a tester installs and opens Hearth Test.app on an Apple silicon Mac and sends a synthetic local chat.\nThe fixture at line 38 fabricates the app bundle and its revision stamp. The packaging and signing stand-ins only log calls, and the install test neither checks that those steps ran nor launches the installed app. Its model assertions establish what the script writes to .env, so the test would still pass if the installed app could not launch or ignored both model choices. The HEA-669 eval replays a fixed reply, and the syntax and docs check does not cover these outcomes. The proof list needs a recorded built-artifact check of the separate install and signing path, plus product verification of account-free chat with the default and explicit local models and synthetic data surviving a rerun.",
-        "file": "tests/test_install_current_main_test_app.py",
-        "follow_up": "Named follow-up at the round limit",
-        "gain": 4,
-        "harm": 3,
-        "line": 38,
-        "priority": "P1",
-        "title": "Gate: proof list omits the signed-app and local-chat verification",
+        "required_done_when": true,
+        "title": "Not done: Build the exact fetched origin/main commit",
         "work": 2
       },
       {
-        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - a user starts the installer from the wrong macOS account while origin/main has advanced.\nThe refusal test checks the error, two home directories and a log of stubbed tools. Git is real in this fixture and does not write to that log. If the fetch moves ahead of the account guard, it can update the checkout's refs and FETCH_HEAD while every assertion still passes. Advance the fixture's origin before the refusal and assert that the checkout's fetch state stays unchanged.",
+        "body": "Gain 4, Work 2, Harm 4\nRaise: Security\nCase: normal use - the dedicated account has an existing Hearth `.env` with a saved credential, even though no service is currently connected.\nThe model update copies every line except `HEARTH_OLLAMA_MODEL` to a second file before renaming it. Any credential already in `.env` is copied to disk, and the copy can remain if the command stops before the rename. Use a model-setting path that leaves credential-bearing configuration in place.",
+        "file": "scripts/install-current-main-test-app.sh",
+        "gain": 4,
+        "harm": 4,
+        "line": 113,
+        "priority": "P1",
+        "title": "Not done: The command never copies or persists credentials",
+        "work": 2
+      },
+      {
+        "body": "Gain 4, Work 3, Harm 3\nRaise: Gate\nCase: normal use - a tester builds and opens the app from the dedicated Apple silicon account.\nThe proof list has no built-artifact smoke check for the separate install and signing path or product verification of account-free local chat. The install test fabricates the revision stamp, substitutes both repository packaging and signing scripts, and checks model text in `.env`. It can pass if the real build produces no stamp, the installed bundle cannot launch, or the app ignores the model setting. Record a real macOS run that verifies the signed installed bundle and completes a synthetic local chat with the default and an explicit model.",
+        "file": "tests/test_install_current_main_test_app.py",
+        "gain": 4,
+        "harm": 3,
+        "line": 99,
+        "priority": "P1",
+        "title": "Gate: proof list",
+        "work": 3
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - someone runs the command from the wrong account while the remote has a newer commit.\nThe refusal test checks the exit reason, two home directories, and stubbed tool calls. Git is real and absent from the call log. An installer that fetches before refusing would still pass while writing to the checkout. Advance the fixture's remote and assert that the checkout's tracking ref and fetch state stay unchanged after refusal.",
         "file": "tests/test_install_current_main_test_app.py",
         "gain": 3,
         "harm": 3,
         "line": 90,
         "priority": "P1",
-        "title": "Test: The command refuses other accounts before making changes",
+        "title": "Test: Refuse other accounts before making changes",
         "work": 2
       }
     ],
-    "id": "92907f5a-c6bc-42ad-bae7-719f91ac9c10",
+    "id": "69eb03f5-e9db-477f-bee3-8b274dc4f69f",
     "last_finding_number": 4,
     "review_inputs": {
       "cited": "47749a00d789f199211019f6de9af5af2de02bb38448626b26c2f2cbf4ce70f9",
@@ -141,8 +192,9 @@
     },
     "status": "blocked"
   },
+  "reviewer": "codex",
   "round": 2,
-  "status": "fixing",
+  "status": "hotspot",
   "steps": [
     {
       "at": "2026-12-29T02:43:47.171976+00:00",
@@ -154,26 +206,29 @@
       "step": "resume"
     },
     {
-      "at": "2026-12-29T02:48:09.030233+00:00",
+      "at": "2026-12-29T02:47:08.361230+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T02:48:47.313429+00:00",
       "step": "review"
     },
     {
-      "at": "2026-12-29T02:48:09.081506+00:00",
-      "round": 1,
-      "step": "resume"
-    },
-    {
-      "at": "2026-12-29T02:48:12.250046+00:00",
+      "at": "2026-12-29T02:48:47.329135+00:00",
       "round": 2,
-      "step": "resume"
+      "step": "hold"
     }
   ],
+  "stop": {
+    "at": "2026-12-29T02:48:47.329135+00:00",
+    "file": "scripts/install-current-main-test-app.sh",
+    "wait_id": "9cab61b6-64cf-4595-8f61-05d5ca393985"
+  },
   "stuck": {
-    "close": "7dc80d33-ea34-4ca4-994e-20f2402f928f",
-    "head": "6015a2c8687c915ae46cf045fff0e5d4e4b056f5",
-    "keys": {
-      "the open P0 security: updating the model copies existing credentials into a staging file in scripts/install-current-main-test-app.sh": 1
-    },
+    "close": "a9fc2151-bdea-403b-b385-494b8bd00085",
+    "head": "dae9f4cac787d2a6f37ec91cbc928f6f3615322d",
+    "keys": {},
     "round": 1
   },
   "tool": "claude",

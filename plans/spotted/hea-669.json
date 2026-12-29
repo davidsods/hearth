@@ -1,11 +1,44 @@
 {
   "items": [
     {
+      "key": "bug\tscripts/install-current-main-test-app.sh\tNot done: Build the exact fetched origin/main commit\thea-669",
+      "kind": "bug",
+      "path": "scripts/install-current-main-test-app.sh",
+      "line": 59,
+      "text": "Not done: Build the exact fetched origin/main commit",
+      "from": "blocking",
+      "item": "hea-669",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\tscripts/install-current-main-test-app.sh\tNot done: The command never copies or persists credentials\thea-669",
+      "kind": "bug",
+      "path": "scripts/install-current-main-test-app.sh",
+      "line": 113,
+      "text": "Not done: The command never copies or persists credentials",
+      "from": "blocking",
+      "item": "hea-669",
+      "status": "open",
+      "closed_by": null
+    },
+    {
       "key": "bug\tscripts/install-current-main-test-app.sh\tSecurity: Updating the model copies existing credentials into a staging file\thea-669",
       "kind": "bug",
       "path": "scripts/install-current-main-test-app.sh",
       "line": 113,
       "text": "Security: Updating the model copies existing credentials into a staging file",
+      "from": "blocking",
+      "item": "hea-669",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\ttests/test_install_current_main_test_app.py\tTest: Refuse other accounts before making changes\thea-669",
+      "kind": "bug",
+      "path": "tests/test_install_current_main_test_app.py",
+      "line": 90,
+      "text": "Test: Refuse other accounts before making changes",
       "from": "blocking",
       "item": "hea-669",
       "status": "open",
