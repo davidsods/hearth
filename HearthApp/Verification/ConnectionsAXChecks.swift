@@ -57,20 +57,22 @@ struct ConnectionsAXChecks {
 
     // Press a native button by its VoiceOver label through AppKit's accessibility action, as VoiceOver and keyboard users do.
     // SwiftUI's nodes only implement the informal accessibility methods, so read them by name.
-    static func press(_ label: String, in node: NSObject) -> Bool {
-        if node.value(forKey: "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue,
+    static func press(_ label: String, role: NSAccessibility.Role = .button, in node: NSObject) -> Bool {
+        if node.value(forKey: "accessibilityRole") as? String == role.rawValue,
            node.value(forKey: "accessibilityLabel") as? String == label {
             _ = node.perform(NSSelectorFromString("accessibilityPerformPress"))
             return true
         }
-        return (node.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).contains { press(label, in: $0) }
+        return (node.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).contains { press(label, role: role, in: $0) }
     }
 
     static func verify() async throws {
         DaemonManager.launchctlRunner = NoService()
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-        let support = root.appendingPathComponent(UUID().uuidString)
+        // Connect phases are separate launches that share one support folder.
+        let phase = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "first"
+        let support = root.appendingPathComponent(fixture.connect == nil ? UUID().uuidString : "hea604-support")
         try FirstLocalChatHistory.write([.init(role: "user", content: fixture.title),
                                          .init(role: "assistant", content: fixture.reply)], to: support)
         let store = WorkspaceChats(support: support, reply: { _ in fatalError("Unexpected send") },
@@ -83,8 +85,9 @@ struct ConnectionsAXChecks {
         var granting: FirstLaunchOutcome?
         var pauseRequest = false
         var resumeRequest: CheckedContinuation<Void, Never>?
-        func makeView() -> NSHostingView<MacWorkspace> {
-            NSHostingView(rootView: MacWorkspace(store: store) { service, request in
+        var opened: [URL] = []
+        func makeView() -> NSHostingView<AnyView> {
+            NSHostingView(rootView: AnyView(MacWorkspace(store: store) { service, request in
                 if request {
                     // Only the Connect button may ask macOS; the answer persists like a real grant.
                     precondition(granting != nil && service == .notifications, "Inspecting Connections must never request access")
@@ -98,7 +101,7 @@ struct ConnectionsAXChecks {
                     await withCheckedContinuation { resumeEmail = $0 }
                 }
                 return simulated[service] ?? .pending
-            })
+            }.environment(\.openURL, OpenURLAction { opened.append($0); return .handled })))
         }
         var view = makeView()
         let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 480),
@@ -175,6 +178,28 @@ struct ConnectionsAXChecks {
             // The flag lives in this binary's defaults domain; never leave it set.
             UserDefaults.standard.removeObject(forKey: MacWorkspace.connectNotificationsFlag)
             defer { UserDefaults.standard.removeObject(forKey: MacWorkspace.connectNotificationsFlag) }
+            // Later launches reuse this support folder. Only the synthetic permission is seeded before opening Connections.
+            if phase != "first" {
+                precondition(saved(), "Saved preference must survive the relaunch")
+                UserDefaults.standard.set(true, forKey: MacWorkspace.connectNotificationsFlag)
+                try writeMarker("42")
+                simulated[.notifications] = phase == "restart" ? .connected : .pending
+                try await navigate(connections: true)
+                if phase == "restart" {
+                    try await expect("restart", ["Notifications=" + on], absent: [connectButton, "Turn Off"])
+                } else {
+                    // macOS permission revoked: Hearth still offers Connect and a way to clear its saved preference.
+                    try await expect("revoked", ["Notifications=" + off, connectButton, "AXButton:Turn Off Notifications"],
+                                     absent: ["Notifications=" + on, "(no press)"])
+                    precondition(Self.press("Turn Off Notifications", in: view), "Turn Off press failed")
+                    try await settle()
+                    try await expect("cleared", ["Notifications=" + off, connectButton], absent: ["Turn Off"])
+                    precondition(!saved())
+                }
+                precondition(requests.isEmpty)
+                print("HEA-604 \(phase) checks passed")
+                return
+            }
             // Default off: the old toggle stays, no Connect button, nothing is requested.
             try writeMarker("42")
             try await navigate(connections: true)
@@ -191,8 +216,12 @@ struct ConnectionsAXChecks {
             // Denial: stays disconnected, explains, links to System Settings, saves nothing.
             granting = .denied
             try await press()
-            try await expect("denied", ["Notifications=" + off, denial, settingsLink], absent: [cancelled])
-            precondition(requests == [.notifications] && !saved())
+            try await expect("denied", ["Notifications=" + off, denial, "AXLink:" + settingsLink], absent: [cancelled, "(no press)"])
+            precondition(requests == [.notifications] && !saved() && opened.isEmpty)
+            // Activating the rendered link opens exactly the Notifications pane.
+            precondition(Self.press(settingsLink, role: .link, in: view), "Settings link press failed")
+            try await settle()
+            precondition(opened == [FirstLaunchConnection.notifications.settingsURL], "Link opened \(opened)")
 
             // Cancellation: stays disconnected with retry guidance and no Settings link.
             simulated[.notifications] = .pending
@@ -209,7 +238,8 @@ struct ConnectionsAXChecks {
             try writeMarker("41")
             pauseRequest = false
             resumeRequest?.resume()
-            try await expect("lost access", ["Access controls unavailable"], absent: ["Notifications=" + on])
+            try await expect("lost access", ["Access controls unavailable", "Reopen Connections"],
+                             absent: ["Notifications=", connectButton, "AXButton:Connect"])
             precondition(!saved())
 
             // Access verified again with permission already granted: pressing saves and shows Connected now.
@@ -219,21 +249,8 @@ struct ConnectionsAXChecks {
             try await expect("connected", ["Notifications=" + on], absent: [connectButton])
             precondition(saved())
 
-            // Fresh view of the same support folder restores Connected only with both preference and permission.
-            window.contentView = nil
-            simulated[.notifications] = .pending
-            requests.removeAll()
-            view = makeView()
-            window.contentView = view
-            try await settle()
-            try await navigate(connections: true)
-            try await expect("restart without permission", ["Notifications=" + off, connectButton], absent: ["Notifications=" + on])
-            try await navigate(connections: false)
-            simulated[.notifications] = .connected
-            try await navigate(connections: true)
-            try await expect("restart", ["Notifications=" + on], absent: [connectButton])
-            precondition(requests.isEmpty)
-            print("HEA-604 flag, denial, cancellation, lost access, success and restart checks passed")
+            // Fresh launches (restart, revoked) are run by the test against this same support folder.
+            print("HEA-604 flag, denial, cancellation, lost access and success checks passed")
             return
         }
         if let fallback = fixture.fallback {

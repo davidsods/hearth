@@ -33,9 +33,11 @@ def test_hea555_connections_ax(tmp_path):
     for fixture, key in [(case, "mixed"), (recovery, "fallback"), (connect, "connect")]:
         home = tmp_path / key
         home.mkdir()
-        subprocess.run([str(binary), str(home)], input=json.dumps({
-            "title": fixture["inputs"]["prompt"], key: fixture["metadata"][key],
-            "reply": fixture["metadata"]["mock_reply"],
-        }), text=True, check=True, timeout=25, env={
-            "HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin",
-        })
+        # HEA-604 relaunches the binary on the same home: restart restores Connected, revoked clears the preference.
+        for phase in (["first", "restart", "revoked"] if key == "connect" else ["first"]):
+            subprocess.run([str(binary), str(home), phase], input=json.dumps({
+                "title": fixture["inputs"]["prompt"], key: fixture["metadata"][key],
+                "reply": fixture["metadata"]["mock_reply"],
+            }), text=True, check=True, timeout=25, env={
+                "HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin",
+            })
