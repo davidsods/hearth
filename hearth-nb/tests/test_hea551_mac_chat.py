@@ -445,6 +445,26 @@ def test_scopes_turned_off_while_the_forced_lookup_reads_drops_the_rows(mailbox,
     reply = mailbox.ask()
     assert mailbox.reads == [META["selection"]]
     assert reply == connection_scopes.MAIL_MISSING and "Juniper" not in reply
+    # Every request the model received, not only the last: none may carry the dropped row.
+    assert mailbox.seen
+    assert not any(token in "".join(mailbox.seen) for token in ("Juniper meeting at 10", "pat@example.test", "HEARTH_UNTRUSTED_EMAIL"))
+
+
+def test_account_switched_after_the_tool_check_never_launches_mail(mailbox, monkeypatch):
+    from hearth_nb.tools import mail_read
+
+    real = mail_read.search_mail
+
+    def switch_then_search(**kwargs):
+        # Same mailbox name, different account, between the tool's check and the backend call.
+        other = {**META["selection"], "account": "fixture-b"}
+        mailbox.scope.write_text(json.dumps({"email": other}))
+        return real(**kwargs)
+
+    monkeypatch.setattr(mail_read, "search_mail", switch_then_search)
+    reply = mailbox.ask()
+    assert mailbox.reads == []
+    assert reply == connection_scopes.MAIL_MISSING
 
 
 def test_two_searches_with_different_messages_list_them_and_ask_which(mailbox, monkeypatch):

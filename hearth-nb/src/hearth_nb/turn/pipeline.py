@@ -451,6 +451,7 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
     from hearth_nb import connection_scopes
     from hearth_nb.app import _provider
     from hearth_nb.mail.flags import nb_mail_read_enabled
+    from hearth_nb.mail.runtime import checked_mail_scope
     from nanobot.agent.tools.base import ToolResult
 
     from hearth_nb.tools.mail_read import MailSearchTool
@@ -478,7 +479,12 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
         async def execute(self, **kwargs):  # type: ignore[no-untyped-def]
             if mail_scope() != selected:
                 return ToolResult(connection_scopes.MAIL_MISSING)
-            result = await super().execute(**kwargs)
+            # The backend reads this checked choice, not whatever Connections holds by then.
+            token = checked_mail_scope.set(selected)
+            try:
+                result = await super().execute(**kwargs)
+            finally:
+                checked_mail_scope.reset(token)
             return result if mail_scope() == selected else ToolResult(connection_scopes.MAIL_MISSING)
     # One pinned endpoint serves both the check and the inference call.
     base_url = _pinned_ollama_base(str(config.providers.ollama.api_base or ""))
