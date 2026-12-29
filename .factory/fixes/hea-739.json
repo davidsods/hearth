@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T23:36:52.196746+00:00",
   "base": "1e08e6e22fc639935dd722082004424caffcea9e",
   "branch": "fix/hea-739",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c42a-41b0-7752-b0a4-928c1af6f9ea",
+    "head": null,
+    "start": "d052ca440d83dc28ec1845c8ed6488ccca289050"
+  },
   "done_when": "Contacts lookup, listing, and Me-card reads check the saved Contacts choice before opening the store. Apple Notes search and read check the saved Apple Notes choice before invoking osascript. Missing or invalid choices block the read with scopes on or off. Interactive lookups say \u201cConnect Contacts in Connections, then ask again\u201d or \u201cConnect Apple Notes in Connections, then ask again.\u201d Keep the existing source flags and macOS permission checks. Extend the existing connection-scope eval fixture to exercise the native read boundaries with synthetic spies and a temporary settings file. The new case proves that saving a choice permits the next read, removing it blocks the next read without a restart, disconnected reads never reach either native bridge, and the connected operations perform only reads. Use the fixture path in place of a new pytest file so the YAML case runs within the five-file cap. Remaining work is adding the Mac Connections controls that save and clear both choices, making them available with scopes off, and verifying that UI flow. Keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/connection_scopes.py, hearth-nb/src/hearth_nb/contacts/runtime.py, hearth-nb/src/hearth_nb/tools/apple_notes.py, hearth-nb-dev/src/hearth_nb_dev/eval/connection_scope_fixture.py, evals/features/hea739-connect-before-read-contacts-notes.yaml. Add a NEW eval case at evals/features/hea739-connect-before-read-contacts-notes.yaml naming HEA-739 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
