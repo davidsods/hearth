@@ -16,7 +16,7 @@
   "done_when": "Reproduce Dot\u2019s Mail-then-reminder failure on pinned clean main in a fresh pytest process with an isolated temporary HOME. Reuse the test-only fixture cleanup if the stale reminder context is confirmed, and show that the ordered regression fails before the cleanup and passes after it. Record the commit, Python environment, node order, elapsed time, and failure counts. Coordinate with Duet to recover and rerun the original selection, and verify normal mandatory CI. If the original selection remains unavailable or its connection to the pair remains unverified, record partial evidence and leave that acceptance case open. Change only: hearth-nb/tests/conftest.py, hearth-nb/tests/test_hea582_reminder_isolation.py, evals/features/hea582-pytest-order-isolation.yaml. Add a NEW eval case at evals/features/hea582-pytest-order-isolation.yaml naming HEA-582 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
-  "human_touches": 0,
+  "human_touches": 1,
   "kind": "fix",
   "round": 1,
   "status": "working",
@@ -38,12 +38,11 @@
     "round": null
   },
   "tool": "claude",
+  "touch_ids": [
+    "987a7380a00f8e4786bb5f21"
+  ],
   "touch_tracking": true,
+  "touches": 1,
   "why": "HEA-582 slice: Optimizer: isolate order-dependent local pytest failures before they waste review cycles",
-  "worker": "claude",
-  "worker_question": {
-    "at": "2026-12-29T02:41:36.683375+00:00",
-    "question": "Question: Should the coordinator ask Duet to recover and rerun the original 65-failure selection, or accept leaving that case open?\n- Ask Duet to recover and rerun it\n- Accept as open and merge on the pair proof",
-    "wait_id": "237e01a6-a342-411b-bfb8-b238862282bc"
-  }
+  "worker": "claude"
 }
