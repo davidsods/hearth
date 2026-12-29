@@ -275,10 +275,18 @@ def test_local_zone_reads_the_mac_and_falls_back(monkeypatch):
     assert mc.local_zone() == NY
 
 
+def _src_env() -> dict:
+    """Run the child against this checkout's source, not another installed copy."""
+    import os
+
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")]))}
+
+
 def test_command_is_off_by_default(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("HEARTH_NB_MAC_CHECKS_ENABLED", raising=False)
-    result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input="{}", capture_output=True, text=True, timeout=60)
+    result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input="{}", capture_output=True, text=True, timeout=60, env=_src_env())
     assert result.returncode and "Checks are off." in result.stderr
     assert not list(tmp_path.iterdir())
 
@@ -287,5 +295,5 @@ def test_command_answers_in_json(mac, monkeypatch):
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", "1")
     result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input=json.dumps({"chat": "a", "action": "pause"}),
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, timeout=60, env=_src_env())
     assert "no check in this chat" in json.loads(result.stdout.splitlines()[-1])["reply"], result.stderr
