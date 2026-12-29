@@ -4,15 +4,17 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import shutil
 import ssl
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -23,6 +25,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
+from hearth_nb import tracing
 from hearth_nb.browser import backend, profile, sign_in
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE
 from hearth_nb.browser.route_policy import dispatch_browser_route
@@ -179,6 +182,89 @@ def test_profile_fixture_survives_restart_without_disclosing_secrets():
 def test_signed_in_site_inventory_lists_unexpired_domains_without_cookie_values():
     checks = asyncio.run(probe_site_inventory())
     assert all(checks.values()), checks
+
+
+def test_site_inventory_fixture_detects_leaks_in_its_active_trace_and_logs(monkeypatch):
+    inventory = profile.list_signed_in_sites
+
+    def leaking_inventory():
+        tracing.trace_event("fixture_leak", data=SITE_COOKIE_VALUES[0])
+        logging.getLogger(__name__).debug("fixture leak %s", SITE_COOKIE_VALUES[1])
+        return inventory()
+
+    monkeypatch.setattr(profile, "list_signed_in_sites", leaking_inventory)
+    checks = asyncio.run(probe_site_inventory())
+    assert checks["inventory_trace_recorded"]
+    assert not checks["sentinels_out_of_traces"]
+    assert not checks["sentinels_out_of_results_and_logs"]
+
+
+def _profile_snapshot(path):
+    snapshot = {}
+    for item in (path, *path.rglob("*")):
+        info = item.stat()
+        snapshot[item.relative_to(path)] = (
+            info.st_mode, info.st_ino, info.st_mtime_ns,
+            item.read_bytes() if item.is_file() else None,
+        )
+    return snapshot
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "preferences", "cookies"])
+def test_site_inventory_does_not_change_profile(hearth_data, monkeypatch, state):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    path = profile.signed_in_profile_path()
+    if state != "missing":
+        path.mkdir(mode=0o750)
+    if state in {"preferences", "cookies"}:
+        (path / "Default").mkdir()
+        (path / "Default" / "Preferences").write_text('{"pinned_tabs": [{"url": "https://site.example"}]}')
+    if state == "cookies":
+        write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    before = _profile_snapshot(hearth_data)
+    expected = ("site.example",) if state == "cookies" else ()
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", expected)
+    assert _profile_snapshot(hearth_data) == before
+
+
+def test_site_inventory_handles_wal_without_rewriting_profile(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        store = write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    with closing(sqlite3.connect(store)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        db.execute("UPDATE cookies SET host_key = 'committed.example'")
+        db.commit()
+        assert store.with_name("Cookies-wal").exists()
+        before = _profile_snapshot(path)
+        assert profile.list_signed_in_sites() == profile.SiteInventory("unavailable")
+        assert _profile_snapshot(path) == before
+    before = _profile_snapshot(path)
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("committed.example",))
+    assert _profile_snapshot(path) == before
+
+
+def test_site_inventory_refuses_interrupted_rollback_transaction(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        store = write_cookie_store(path, {"committed.example": (SITE_COOKIE_VALUES[0], 60)})
+    # Force dirty pages into the main file, then exit before SQLite can roll them back.
+    subprocess.run([sys.executable, "-c", """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA journal_mode=DELETE")
+db.execute("PRAGMA cache_size=2")
+db.execute("UPDATE cookies SET host_key = 'uncommitted.example'")
+db.execute("CREATE TABLE spill (data BLOB)")
+db.execute("INSERT INTO spill VALUES (zeroblob(131072))")
+os._exit(0)
+""", str(store)], check=True)
+    assert store.with_name("Cookies-journal").exists()
+    with closing(sqlite3.connect(f"{store.as_uri()}?immutable=1", uri=True)) as db:
+        assert db.execute("SELECT host_key FROM cookies").fetchall() == [("uncommitted.example",)]
+    before = _profile_snapshot(path)
+    assert profile.list_signed_in_sites() == profile.SiteInventory("unavailable")
+    assert _profile_snapshot(path) == before
 
 
 def test_site_inventory_requires_flag_and_returns_generic_status_for_unreadable_data(hearth_data, monkeypatch):

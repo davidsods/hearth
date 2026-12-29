@@ -12,7 +12,7 @@ import stat
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
@@ -33,6 +33,14 @@ def signed_in_profile_path() -> Path:
 @contextmanager
 def lock_signed_in_profile() -> Iterator[Path]:
     """Hold the profile until its Chromium process exits, including on startup failure."""
+    with _signed_in_profile_lock(create=True) as (path, fd):
+        os.fchmod(fd, 0o700)
+        _set_profile_preferences(path, fd)
+        yield path
+
+
+@contextmanager
+def _signed_in_profile_lock(*, create: bool) -> Iterator[tuple[Path, int]]:
     path = signed_in_profile_path()
     if ".." in path.parts:
         raise ValueError("Browser profile path contains a parent traversal")
@@ -50,16 +58,15 @@ def lock_signed_in_profile() -> Iterator[Path]:
         parent = os.fstat(parent_fd)
         if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
             raise PermissionError("Hearth data directory must be controlled by the current user")
-        with suppress(FileExistsError):
-            os.mkdir(path.name, 0o700, dir_fd=parent_fd)
+        if create:
+            with suppress(FileExistsError):
+                os.mkdir(path.name, 0o700, dir_fd=parent_fd)
         fd = os.open(path.name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
         cleanup.callback(os.close, fd)
         if os.fstat(fd).st_uid != os.getuid():
             raise PermissionError("Browser profile must belong to the current user")
         flock(fd, LOCK_EX | LOCK_NB)
-        os.fchmod(fd, 0o700)
-        _set_profile_preferences(path, fd)
-        yield path
+        yield path, fd
 
 
 def _set_profile_preferences(path: Path, fd: int) -> None:
@@ -156,7 +163,15 @@ class SiteInventory:
     domains: tuple[str, ...] = ()
 
 
-def _read_cookie_file(profile_fd: int) -> bytes | None:
+def _cookie_store_path(path: Path, profile_fd: int) -> Path | None:
+    # The immutable SQLite reader relies on Hearth's exclusive ownership and
+    # on there being no transaction sidecars to recover or replay.
+    def check_directory(fd: int) -> None:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise PermissionError("Unsafe Chromium cookie directory")
+
+    check_directory(profile_fd)
     with ExitStack() as cleanup:
         for *folders, name in _COOKIE_FILES:
             fd = profile_fd
@@ -164,14 +179,25 @@ def _read_cookie_file(profile_fd: int) -> bytes | None:
                 for folder in folders:
                     fd = os.open(folder, _DIRECTORY_FLAGS, dir_fd=fd)
                     cleanup.callback(os.close, fd)
-                file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                    check_directory(fd)
             except FileNotFoundError:
                 continue
-            with os.fdopen(file_fd, "rb") as file:
-                info = os.fstat(file.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_COOKIE_DB_BYTES:
-                    raise OSError("Unsafe Chromium cookie file")
-                return file.read(_MAX_COOKIE_DB_BYTES + 1)
+            for suffix in ("-journal", "-wal", "-shm"):
+                try:
+                    os.stat(name + suffix, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                raise OSError("Chromium cookie store has transaction sidecars")
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if (
+                not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or info.st_nlink != 1 or info.st_size > _MAX_COOKIE_DB_BYTES
+            ):
+                raise OSError("Unsafe Chromium cookie file")
+            return path.joinpath(*folders, name)
     return None
 
 
@@ -190,20 +216,16 @@ def list_signed_in_sites() -> SiteInventory:
     if not nb_browser_signed_in_profile_enabled():
         return SiteInventory("disabled")
     try:
-        with lock_signed_in_profile() as path, ExitStack() as cleanup:
-            profile_fd = os.open(path, _DIRECTORY_FLAGS)
-            cleanup.callback(os.close, profile_fd)
-            data = _read_cookie_file(profile_fd)
-            if data is None:
+        with _signed_in_profile_lock(create=False) as (path, profile_fd):
+            store = _cookie_store_path(path, profile_fd)
+            if store is None:
                 return SiteInventory("ok")
-            if len(data) > _MAX_COOKIE_DB_BYTES:
-                return SiteInventory("unavailable")
-            db = sqlite3.connect(":memory:")
-            cleanup.callback(db.close)
-            db.deserialize(data)
-            db.execute("PRAGMA query_only = ON")
             now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
-            rows = db.execute("SELECT host_key FROM cookies WHERE expires_utc > ?", (now,)).fetchall()
+            uri = f"{store.as_uri()}?mode=ro&immutable=1"
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                rows = db.execute("SELECT host_key FROM cookies WHERE expires_utc > ?", (now,)).fetchall()
+    except FileNotFoundError:
+        return SiteInventory("ok")
     except BlockingIOError:
         return SiteInventory("busy")
     except (OSError, ValueError, sqlite3.Error):
