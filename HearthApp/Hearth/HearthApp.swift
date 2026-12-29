@@ -116,6 +116,9 @@ enum SideBySideTest {
     static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Hearth Test", isDirectory: true)
     static var model: String { UserDefaults.standard.string(forKey: "HearthTestModel") ?? "qwen4:35b-a3b" }
+    static func line(_ message: FirstLocalChatMessage) -> String {
+        (message.role == "user" ? "You: " : "Hearth: ") + message.content
+    }
     static var commit: String {
         (Bundle.main.url(forResource: "source-revision", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,7 +149,7 @@ struct SideBySideTestChat: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
-                        Text("\(message.role == "user" ? "You" : "Hearth"): \(message.content)").textSelection(.enabled)
+                        Text(SideBySideTest.line(message)).textSelection(.enabled)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
