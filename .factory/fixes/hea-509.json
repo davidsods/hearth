@@ -40,5 +40,10 @@
   "tool": "claude",
   "touch_tracking": true,
   "why": "HEA-509 slice: Ship the first proactive check end to end",
-  "worker": "claude"
+  "worker": "claude",
+  "worker_question": {
+    "at": "2026-12-29T03:01:01.600476+00:00",
+    "question": "Question: Should the new eval dataset get a baseline file under `evals/baselines/`, which the regression gate wants?\n- Yes, add it in a follow-up.\n- No, the case file alone is enough for now.",
+    "wait_id": "8a58a2be-1625-46a4-b834-921e3424fe75"
+  }
 }
