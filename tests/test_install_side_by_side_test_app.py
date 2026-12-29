@@ -135,7 +135,8 @@ def test_install_stamps_distinct_identity_before_signing_and_leaves_live_hearth_
     calls = rig.calls()  # the id is stamped before signing, so the signature covers it
     assert calls.index("package") < calls.index(f"sign:CFBundleIdentifier={BUNDLE_ID}") < calls.index("verify-Hearth Test.app")
     assert {c for c in calls if c.startswith("launchctl")} == {"launchctl print"}  # read-only registration checks
-    assert f"defaults write {BUNDLE_ID} HearthTestModel -string qwen4:35b-a3b" in calls
+    assert "HearthTestModel=qwen4:35b-a3b" in plist  # signed into the bundle, readable on a sandboxed first launch
+    assert not any(c.startswith("defaults") for c in calls)
     assert "MATCH: installed revision is the remote main tip" in result.stdout
     assert "unchanged after install" in result.stdout and "unchanged after launch" in result.stdout
     assert rig.live_files() == live
@@ -181,10 +182,14 @@ def test_repeat_install_keeps_one_copy_and_a_running_app_blocks_replacement(tmp_
     rig = Rig(tmp_path)
     first = rig.run()
     assert first.returncode == 0, first.stderr
-    again = rig.run("--model", "tiny:1b")
+    again = rig.run()
     assert again.returncode == 0 and "keeping the existing copy" in again.stdout
     assert rig.calls().count("xcodebuild") == 1
-    assert "defaults write com.hearth.app.sidebyside-test HearthTestModel -string tiny:1b" in rig.calls()
+    other = rig.run("--model", "tiny:1b")  # a different model needs a new signed bundle
+    assert other.returncode == 0, other.stderr
+    assert "HearthTestModel=tiny:1b" in (rig.app / "Contents/Info.plist").read_text()
+    assert "HearthTestModel=qwen4:35b-a3b" not in (rig.app / "Contents/Info.plist").read_text()
+    assert rig.calls().count("xcodebuild") == 2
 
     tip = rig.commit("main moved")
     (tmp_path / "running").write_text("")
@@ -195,8 +200,45 @@ def test_repeat_install_keeps_one_copy_and_a_running_app_blocks_replacement(tmp_
     newer = rig.run()
     assert newer.returncode == 0, newer.stderr
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
-    assert rig.calls().count("xcodebuild") == 2
+    assert rig.calls().count("xcodebuild") == 3
     assert sorted(p.name for p in rig.app.parent.iterdir()) == ["Hearth Test.app"]
+
+
+def test_bad_revision_stamp_keeps_the_existing_install(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    assert rig.run().returncode == 0
+    old = (rig.app / "Contents/Resources/source-revision.txt").read_text()
+    rig.commit("main moved")
+    stamp_less = ("echo xcodebuild >> \"$CALLS\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -derivedDataPath ] && d=\"$2\"; shift; done\n"
+                  'app="$d/Build/Products/Release/Hearth.app/Contents"; mkdir -p "$app/Resources" "$app/MacOS"\n'
+                  'echo "CFBundleIdentifier=com.hearth.app" > "$app/Info.plist"; : > "$app/Resources/source-revision.txt"\n'
+                  'echo hearth-side-by-side-isolated-launcher-v1 > "$app/MacOS/Hearth"; chmod +x "$app/MacOS/Hearth"')
+    rig.tool("xcodebuild", stamp_less)
+    result = rig.run()
+    assert result.returncode != 0 and "existing install kept" in result.stderr
+    assert (rig.app / "Contents/Resources/source-revision.txt").read_text() == old
+    assert sorted(p.name for p in rig.app.parent.iterdir()) == ["Hearth Test.app"]
+
+
+def test_swapped_launch_agent_arguments_count_as_a_registration_change(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    registered = tmp_path / "registered"
+    registered.write_text("\tlabel = com.hearth.nb\n\targuments = {\n\t\t/bin/a\n\t\t--b\n\t}\n")
+    rig.tool("open", 'touch "$RUNNING"; printf "\\tlabel = com.hearth.nb\\n\\targuments = {\\n\\t\\t--b\\n\\t\\t/bin/a\\n\\t}\\n" > "$REGISTERED"')
+    result = rig.run("--launch", REGISTERED=str(registered))
+    assert result.returncode != 0 and "changed after launch: registration" in result.stderr
+
+
+def test_unreadable_live_file_fails_the_snapshot(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    secret = rig.support / ".env"
+    secret.chmod(0)
+    try:
+        result = rig.run()
+    finally:
+        secret.chmod(0o600)
+    assert result.returncode != 0 and "cannot read the live Hearth data" in result.stderr
+    assert not rig.app.exists()
 
 
 def test_commit_without_the_isolated_launcher_installs_nothing(tmp_path: Path) -> None:

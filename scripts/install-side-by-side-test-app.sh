@@ -63,16 +63,17 @@ digest() { shasum -a 256 | cut -d' ' -f1; }
 # Hash every file's contents (logs and data included), link targets, names and modes. Output is one digest.
 tree_digest() {
   [[ -e "$1" ]] || { echo absent; return 0; }
-  { find "$1" -type f -exec shasum -a 256 {} + 2>/dev/null
-    find "$1" -type l -exec sh -c 'for l; do printf "%s -> %s\n" "$l" "$(readlink "$l")"; done' sh {} + 2>/dev/null
-    find "$1" -exec stat -f '%N %Sp' {} + 2>/dev/null; } | LC_ALL=C sort | digest
+  # Errors are not suppressed: an unreadable file fails the snapshot instead of dropping out of it.
+  { find "$1" -type f -exec shasum -a 256 {} + &&
+    find "$1" -type l -exec sh -c 'for l; do printf "%s -> %s\n" "$l" "$(readlink "$l")"; done' sh {} + &&
+    find "$1" -exec stat -f '%N %Sp' {} +; } | LC_ALL=C sort | digest
 }
 # Stable registration fields of one job only (label, program, path, arguments); never environment values or counters.
 registration_of() {
   local out
   if out="$(launchctl print "gui/$(id -u)/$1" 2>/dev/null)"; then
     printf '%s\n' "${out}" | grep -E '^[[:space:]]*(label|program|path|type|domain) =' | LC_ALL=C sort
-    printf '%s\n' "${out}" | awk '/^[[:space:]]*arguments = \{/{f=1;next} f&&/^[[:space:]]*\}/{f=0} f' | LC_ALL=C sort
+    printf '%s\n' "${out}" | awk '/^[[:space:]]*arguments = \{/{f=1;next} f&&/^[[:space:]]*\}/{f=0} f'  # argument order matters: not sorted
     echo "registered $1"
   else
     echo "not-registered $1"
@@ -82,16 +83,24 @@ fingerprint() {
   case "$1" in
     app) tree_digest "${LIVE_APP}" ;;
     data) tree_digest "${LIVE_SUPPORT}" ;;
-    agents) [[ -d "${AGENTS}" ]] && { find "${AGENTS}" -name 'com.hearth*' -exec shasum -a 256 {} + 2>/dev/null | LC_ALL=C sort | digest; } || echo absent ;;
+    agents) [[ -d "${AGENTS}" ]] && { find "${AGENTS}" -name 'com.hearth*' -exec shasum -a 256 {} + | LC_ALL=C sort | digest; } || echo absent ;;
     registration) { registration_of com.hearth.daemon; registration_of com.hearth.nb; } | digest ;;
   esac
 }
 PARTS=(app data agents registration)
-for p in "${PARTS[@]}"; do printf -v "BEFORE_${p}" '%s' "$(fingerprint "$p")"; done  # bash 3.2 has no associative arrays
+for p in "${PARTS[@]}"; do  # bash 3.2 has no associative arrays
+  out="$(fingerprint "$p")" || die "cannot read the live Hearth ${p} completely; nothing was changed"
+  printf -v "BEFORE_${p}" '%s' "${out}"
+done
 compare_live() {
   local changed=""
   local key
-  for p in "${PARTS[@]}"; do key="BEFORE_${p}"; [[ "$(fingerprint "$p")" == "${!key}" ]] || changed+=" $p"; done
+  local now
+  for p in "${PARTS[@]}"; do
+    key="BEFORE_${p}"
+    now="$(fingerprint "$p")" || die "cannot read the live Hearth ${p} completely after $1"
+    [[ "${now}" == "${!key}" ]] || changed+=" $p"
+  done
   [[ -z "${changed}" ]] || die "live Hearth changed after $1:${changed}"
   log "Live Hearth app, data, LaunchAgent files and registration are unchanged after $1"
 }
@@ -113,14 +122,17 @@ verify_isolation() {
   codesign --verify --deep --strict "${app}"
 }
 
-installed_revision() {
-  local revision_file="${DEST}/Contents/Resources/source-revision.txt"
+revision_of() {
+  local revision_file="${1}/Contents/Resources/source-revision.txt"
   [[ -f "${revision_file}" ]] && tr -d '[:space:]' < "${revision_file}" || true
 }
+installed_revision() { revision_of "${DEST}"; }
+# The model is baked into the signed Info.plist: a sandboxed first launch cannot read defaults written from outside.
+model_of() { "${PLISTBUDDY}" -c "Print :HearthTestModel" "$1/Contents/Info.plist" 2>/dev/null || true; }
 running=false
 if pgrep -f "${DEST}/Contents/MacOS/" >/dev/null 2>&1; then running=true; fi
 
-if [[ "$(installed_revision)" == "${SHA}" ]]; then
+if [[ "$(installed_revision)" == "${SHA}" && "$(model_of "${DEST}")" == "${MODEL}" ]]; then
   verify_isolation "${DEST}" "existing ${APP_NAME}"
   log "${APP_NAME} already at this commit; keeping the existing copy"
 else
@@ -160,7 +172,7 @@ else
   # Identity is set after packaging and before signing, so the signature covers it.
   PLIST="${APP}/Contents/Info.plist"
   "${PLISTBUDDY}" -c "Set :CFBundleIdentifier ${BUNDLE_ID}" -c "Set :CFBundleName Hearth Test" "${PLIST}"
-  "${PLISTBUDDY}" -c "Add :HearthSideBySideTest bool true" "${PLIST}"
+  "${PLISTBUDDY}" -c "Add :HearthSideBySideTest bool true" -c "Add :HearthTestModel string ${MODEL}" "${PLIST}"
   # Test-only entitlements: App Sandbox on (own container), local network client for Ollama, nothing else.
   cat > "${WORK}/test.entitlements" <<'ENT'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -183,6 +195,10 @@ ENT
   mkdir -p "${DEST_DIR}"
   STAGE="$(mktemp -d "${DEST_DIR}/.hearth-test-stage.XXXXXX")"  # unique to this run; nothing else is removed
   ditto "${APP}" "${STAGE}/${APP_NAME}"
+  # Validate the staged copy first; the existing install is replaced only by a good one.
+  [[ "$(revision_of "${STAGE}/${APP_NAME}")" == "${SHA}" ]] || die "staged bundle revision stamp is '$(revision_of "${STAGE}/${APP_NAME}")', expected ${SHA}; existing install kept"
+  [[ -x "${STAGE}/${APP_NAME}/Contents/MacOS/Hearth" ]] || die "staged Hearth executable is missing; existing install kept"
+  verify_isolation "${STAGE}/${APP_NAME}" "staged bundle"
   rm -rf "${DEST}"
   mv "${STAGE}/${APP_NAME}" "${DEST}"
   rmdir "${STAGE}" && STAGE=""
@@ -196,9 +212,7 @@ got="$(installed_revision)"
 [[ "$(bundle_id_of "${DEST}")" == "${BUNDLE_ID}" ]] || die "installed bundle identifier is not ${BUNDLE_ID}"
 verify_isolation "${DEST}" "installed ${APP_NAME}"
 
-# --- Model lives in the test copy's own preference domain (not the live .env) ---
-defaults write "${BUNDLE_ID}" HearthTestModel -string "${MODEL}"
-if [[ "${running}" == true ]]; then log "Restart ${APP_NAME} to use the model setting"; fi
+[[ "$(model_of "${DEST}")" == "${MODEL}" ]] || die "installed model is not ${MODEL}"
 compare_live install
 
 if [[ "${LAUNCH}" == true ]]; then

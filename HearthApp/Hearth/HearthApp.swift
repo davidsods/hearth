@@ -139,7 +139,7 @@ enum SideBySideTest {
         }
         return support.path.contains(container) && support.resolvingSymlinksInPath().path.contains(container)
     }
-    static var model: String { UserDefaults.standard.string(forKey: "HearthTestModel") ?? "qwen4:35b-a3b" }
+    static var model: String { (Bundle.main.object(forInfoDictionaryKey: "HearthTestModel") as? String) ?? "qwen4:35b-a3b" }
     static func line(_ message: FirstLocalChatMessage) -> String {
         (message.role == "user" ? "You: " : "Hearth: ") + message.content
     }
