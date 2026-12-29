@@ -104,11 +104,11 @@ extension OllamaService {
         local.locale = Locale(identifier: "en_US_POSIX")
         local.calendar = Calendar(identifier: .gregorian)
         local.timeZone = zone
-        local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss XXXXX"
+        local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss xxxxx"
         return """
         \(localChatBasePrompt)
         The Mac’s local clock reads \(local.string(from: now)) (\(zone.identifier)).
-        Use this clock for relative dates. You cannot check live conditions such as the weather.
+        Use this clock for the current date and time and for relative dates. You cannot check live conditions such as the weather.
         """
     }
     static func localReply(
