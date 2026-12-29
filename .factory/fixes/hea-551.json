@@ -2,6 +2,17 @@
   "accounting_since": "2026-12-29T02:50:00.668161+00:00",
   "base": "6a757ba04ff1abcfc54b9deef855a4c6da3d0b10",
   "branch": "fix/hea-551",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "b8ff443e-5b65-4b1a-82f4-0dc938ec949d",
+      "rounds": 0,
+      "start": "2f4edd42a4b16afcc53dc6adedeb07b2843acad0"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
   "done_when": "Rebase Dot\u2019s design and synthetic backend proof onto current main. Keep Dot\u2019s original eval as the recorded baseline and add the three ticket cases to the new eval: mac-chat-synthetic-mail-search-draft, mac-chat-mail-disconnected-explains, and mac-chat-no-tools-claim-without-result. The focused pytest must exercise the existing hearth_nb.app.chat pipeline with fake inference and Mail. Verify that changing the matching synthetic result changes the unsent preview, a disconnected chat cannot reuse another chat\u2019s evidence, and empty or denied results produce no search-success or draft claim. Assert that no Mail write, send, or approval occurs. Pass the focused pytest and the hermetic nb eval. Update the design for independent Architecture review of authenticated host routing, the restricted turn boundary, private input, local-only inference, and chat isolation. Record the interfaces affected by HEA-505, HEA-509, HEA-159, and HEA-550, and define the isolated-profile check through the real Mac composer as a release gate for the later runtime slice. This slice changes only design and synthetic verification. Change only: docs/product-design/hearth-mac/hea551-chat-bridge.md, evals/features/hea551-mac-chat.yaml, hearth-nb/tests/test_hea551_mac_chat.py, evals/features/hea551-mac-chat-agent-bridge.yaml. Add a NEW eval case at evals/features/hea551-mac-chat-agent-bridge.yaml naming HEA-551 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
