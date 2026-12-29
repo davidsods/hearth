@@ -80,11 +80,11 @@ import Foundation
         zone = TimeZone(identifier: "Etc/UTC")!
         try await capture()
         precondition(samples == 4 && prompts.count == 6)
-        precondition(prompts[1].contains("Wednesday, 2025-12-31 23:59:59 -04:00 (America/Halifax)"))
-        precondition(prompts[2].contains("Thursday, 2026-01-01 00:00:00 -04:00 (America/Halifax)"))
-        precondition(prompts[3].contains("Thursday, 2026-01-01 09:45:00 +05:45 (Asia/Kathmandu)"))
-        precondition(prompts[4].contains("Thursday, 2026-01-01 04:00:00 +00:00 (Etc/UTC)"))
-        for prompt in prompts.dropFirst() {
+        precondition(prompts[2].contains("Wednesday, 2025-12-31 23:59:59 -04:00 (America/Halifax)"))
+        precondition(prompts[3].contains("Thursday, 2026-01-01 00:00:00 -04:00 (America/Halifax)"))
+        precondition(prompts[4].contains("Thursday, 2026-01-01 09:45:00 +05:45 (Asia/Kathmandu)"))
+        precondition(prompts[5].contains("Thursday, 2026-01-01 04:00:00 +00:00 (Etc/UTC)"))
+        for prompt in prompts.dropFirst(2) {
             precondition(prompt.contains("no tools") && prompt.contains("cannot check live conditions"))
             precondition(!prompt.contains(fixture.reply))
         }
