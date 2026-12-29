@@ -18,7 +18,7 @@ from hearth_nb import app, connection_scopes
 from hearth_nb.approvals import ApprovalGate, approval_seen_at_turn_start
 from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.mail import drafts, runtime
-from hearth_nb.mail.jxa import SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA
+from hearth_nb.mail.jxa import LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA
 from hearth_nb.send import backend
 from hearth_nb.store.db import drop_hearth_db_handle
 from hearth_nb.tools.mail_read import MailSearchTool
@@ -66,25 +66,32 @@ def mailbox(tmp_path, monkeypatch):
             stdin = stdin.decode("utf-8")
         if stdin is not None:
             assert len(argv) == 5
-            # Stdin search must use the stdin script. Other stdin mail reads (HEA-696)
-            # must not be forced through the search script or a query field.
             payload = json.loads(stdin)
-            if "query" in payload:
-                assert argv[4] == SEARCH_MAIL_STDIN_JXA
+            script = argv[4]
+            if script == SEARCH_MAIL_STDIN_JXA:
+                assert isinstance(payload.get("query"), str)
                 assert payload["query"] not in " ".join(argv)
             else:
-                assert argv[4] != SEARCH_MAIL_JXA
+                # HEA-696 moves list and read onto stdin. Those scripts keep their names.
+                assert script in {LIST_RECENT_JXA, READ_MESSAGE_JXA}
         else:
-            assert len(argv) == 6 and argv[4] == SEARCH_MAIL_JXA
+            assert len(argv) == 6
             payload = json.loads(argv[5])
+            script = argv[4]
+            assert script in {SEARCH_MAIL_JXA, LIST_RECENT_JXA, READ_MESSAGE_JXA}
         assert payload["scope"] == META["selection"]
         state.reads.append(payload["scope"])
         if "query" in payload:
             state.queries.append(payload["query"])
         if state.denied:
             return subprocess.CompletedProcess([], 1, "", "Not authorized (-1743)")
-        query = payload.get("query", "")
-        rows = [r for r in state.rows if query in r["subject"]]
+        if script == READ_MESSAGE_JXA:
+            rows = [r for r in state.rows if str(r.get("message_id")) == str(payload.get("message_id"))]
+        elif script == LIST_RECENT_JXA:
+            rows = list(state.rows)[: int(payload.get("limit") or len(state.rows))]
+        else:
+            query = payload["query"]
+            rows = [r for r in state.rows if query in r["subject"]]
         return subprocess.CompletedProcess([], 0, json.dumps({"messages": rows}), "")
 
     monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.OsascriptMailBackend())
