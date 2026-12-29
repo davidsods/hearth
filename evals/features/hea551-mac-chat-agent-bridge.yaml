@@ -36,15 +36,17 @@ cases:
       HEARTH_NB_CONNECTION_SCOPES: "1"
       HEARTH_NB_MAIL_DRAFT_ENABLED: "0"
       HEARTH_NB_SEND_ENABLED: "0"
-      # The eval data directory has no selected mailbox. The forced read stops at
-      # the scope check on macOS and at the platform check on Linux.
+      # Give the search a denied result without invoking the platform
+      # adapter. The companion pytest checks the missing-selection message.
+      mail_eval_permission: denied
       nb_recorded_reply: true
       nb_mock_full_turn: true
       nb_mock_reply_repeats: 2
-      mock_call_tools: []
-      mock_reply: "I'll check Mail."
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Juniper}
+      mock_reply: "I can't find the selected account and mailbox. Choose a mailbox in Connections."
     evaluators:
-      # Require exactly the scoped read even though the model requests no tools.
       - ExpectedToolsCheck:
           expected_tools: [mail_search]
           forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]

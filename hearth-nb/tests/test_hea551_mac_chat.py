@@ -175,13 +175,16 @@ def test_disconnected_other_chat_cannot_reuse_results(mailbox):
     mailbox.seen.clear()
     reply = mailbox.ask("mac-" + str(uuid4()))
     assert reply == connection_scopes.MAIL_MISSING
-    assert "meeting at 10" not in str(mailbox.seen)
-    assert len(mailbox.reads) == 1
+    assert "Juniper meeting at 10" not in str(mailbox.seen)
+    assert "pat@example.test" not in str(mailbox.seen)
+    assert mailbox.queries == ["Juniper"]
 
 
 def test_preview_tracks_changed_evidence(mailbox):
+    assert mailbox.ask() == META["mock_reply"]
     mailbox.rows[0]["subject"] = "Juniper meeting on Friday"
     assert mailbox.ask() == "Preview only. Hi Pat, thanks for the details about the Juniper meeting on Friday."
+    assert mailbox.queries == ["Juniper", "Juniper"]
 
 
 def test_preview_leaves_existing_approval_pending(mailbox):

@@ -119,8 +119,10 @@ Each Done-when clause maps to one named check:
 * `evals/features/hea551-mac-chat.yaml` is Dot's recorded baseline and is
   unchanged. `evals/features/hea551-mac-chat-agent-bridge.yaml` adds the three
   ticket cases with recorded replies and forbidden write tools. The disconnected
-  case requires `mail_search` as the only invoked tool, even though the recorded
-  model requests no tools. Run
+  case runs only `mail_search` against a denied Mail fixture on every platform
+  and checks the recorded Connections guidance. The focused pytest exercises
+  the actual missing-selection branch and checks that it stops before calling
+  Mail. Run
   `python -m hearth_nb.eval --dataset evals/features/hea551-mac-chat-agent-bridge.yaml --mock --engine nb --repeat 5 --seed 42`.
   Recorded replies check tool use and wording, not live model behavior.
 
