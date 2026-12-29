@@ -1,0 +1,59 @@
+{
+  "items": [
+    {
+      "key": "bug\thearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py\tTest: The risky-type eval exercises PDF body validation\thea-418",
+      "kind": "bug",
+      "path": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py",
+      "line": 178,
+      "text": "Test: The risky-type eval exercises PDF body validation",
+      "from": "blocking",
+      "item": "hea-418",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/src/hearth_nb/browser/download_save.py\tNot done: Enforce the byte cap in the save entry point\thea-418",
+      "kind": "bug",
+      "path": "hearth-nb/src/hearth_nb/browser/download_save.py",
+      "line": 122,
+      "text": "Not done: Enforce the byte cap in the save entry point",
+      "from": "blocking",
+      "item": "hea-418",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/tests/test_hea418_browser_download_save.py\tTest: Approval binds the exact download plan\thea-418",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "line": 51,
+      "text": "Test: Approval binds the exact download plan",
+      "from": "blocking",
+      "item": "hea-418",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/tests/test_hea418_browser_download_save.py\tTest: Oversize streams are refused during the write\thea-418",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "line": 97,
+      "text": "Test: Oversize streams are refused during the write",
+      "from": "blocking",
+      "item": "hea-418",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/tests/test_hea418_browser_download_save.py\tTest: Replay is refused because the approval was consumed\thea-418",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "line": 42,
+      "text": "Test: Replay is refused because the approval was consumed",
+      "from": "blocking",
+      "item": "hea-418",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
