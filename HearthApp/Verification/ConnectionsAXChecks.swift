@@ -207,12 +207,10 @@ struct ConnectionsAXChecks {
                 }
             }
             // Reach the rendered Connect button the way a keyboard-only user does: Tab through the key loop, then press Space.
+            // The test launches this binary with keyboard navigation on for this process only, so the native button is a tab stop.
             func keyboard() async throws {
                 window.makeKeyAndOrderFront(nil)
-                guard let node = Self.find("Connect Notifications", in: view),
-                      let target = node.value(forKey: "accessibilityFrame") as? NSRect else {
-                    preconditionFailure("No Connect button for keyboard")
-                }
+                precondition(Self.find("Connect Notifications", in: view) != nil, "No Connect button for keyboard")
                 _ = window.makeFirstResponder(nil)
                 var tabs = 0
                 while tabs < 12 {
@@ -223,15 +221,6 @@ struct ConnectionsAXChecks {
                 }
                 precondition(Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true, "Tab never reached Connect Notifications in " + String(tabs) + " presses")
                 try await settle()
-                func findButton(_ v: NSView) -> NSView? {
-                    if v.acceptsFirstResponder {
-                        let screen = window.convertToScreen(v.convert(v.bounds, to: nil))
-                        if screen.insetBy(dx: -1, dy: -1).contains(target) { return v }
-                    }
-                    for c in v.subviews { if let found = findButton(c) { return found } }
-                    return nil
-                }
-                if let button = findButton(view) { _ = window.makeFirstResponder(button) }
                 key(" ", code: 49)
                 try await settle()
             }

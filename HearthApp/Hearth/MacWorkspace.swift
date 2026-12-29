@@ -1091,7 +1091,6 @@ private struct WorkspaceConnections: View {
         } else {
             Button("Connect") { connectNotifications() }
                 .accessibilityLabel("Connect Notifications")
-                .focusable()
                 .disabled(connecting)
             // Revoked in macOS while Hearth still has the saved preference: keep a way to clear it.
             if scopes.notifications { Button("Turn Off Notifications") { save { $0.notifications = false } } }
@@ -1114,9 +1113,10 @@ private struct WorkspaceConnections: View {
             // The last poll may be stale: only ask macOS while saved access is still verified.
             guard await DaemonManager.shared.connectionScopeDatabase() == database else { connecting = false; return }
             let outcome = await status(.notifications, true)
-            connecting = false
             // Keep the preference off if saved access was lost while macOS asked.
-            guard await DaemonManager.shared.connectionScopeDatabase() == database else { return }
+            // Stay "connecting" until this second check finishes, so a second press cannot overlap it.
+            guard await DaemonManager.shared.connectionScopeDatabase() == database else { connecting = false; return }
+            connecting = false
             outcomes[.notifications] = outcome
             if outcome == .connected { save { $0.notifications = true } } else { connectOutcome = outcome }
         }
