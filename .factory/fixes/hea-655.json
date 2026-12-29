@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T16:37:39.174775+00:00",
+  "base": "9437ba22a08813b7346083007b240abbd1259cc3",
+  "branch": "fix/hea-655",
+  "done_when": "Behind a default-off HEA-655 flag, an interactive browser turn that explicitly asks to open a page or fill a form at one unambiguous user-supplied web address invokes the registered browser_open tool once as its first tool call. Reuse existing address and intent checks, skip the automatic open if navigation already ran or existing restrictions apply, and leave form edits to the existing browser flow. Extend the unopened-page reply guard so claims that a site does not exist or did not load become an honest statement that Hearth did not open it when there is no page-tool evidence. Search results alone do not count as page-tool evidence. Keep payment, submission, and approval rules intact. Use only synthetic fixtures and hea655- case IDs. Verify the first tool call and exact target for five varied form requests in all five runs per request. Replay both unsupported failure claims with zero page calls and check that a real recorded failure still reports its reason. Regenerate docs/flags.md with scripts/gen-flags-table.py and keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py, hearth-nb/src/hearth_nb/web_turn_reply.py, hearth-nb/src/hearth_nb/flags.py, evals/features/hea655-try-site-before-failure.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea655-try-site-before-failure.yaml naming HEA-655 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T16:37:39.159598+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-655 slice: Asked to fill in a form on a named site, Hearth sometimes says the site doesn't exist without trying it"
+}
