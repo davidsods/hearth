@@ -28,6 +28,9 @@ struct MacWorkspace: View {
     @State private var destination: Destination?
     @State private var showArchived = false
     @State private var archivePrompt: WorkspaceChats.ArchiveActiveCheckPrompt?
+    @State private var renaming = false
+    @State private var renameTarget: URL?
+    @State private var renameDraft = ""
     @State private var finding = false
     @State private var jump: SearchHit?
     @State private var passage: SearchHit?
@@ -109,6 +112,15 @@ struct MacWorkspace: View {
         } message: { prompt in
             Text(prompt.message)
         }
+        .alert("Rename Chat", isPresented: $renaming, presenting: renameTarget) { id in
+            TextField("Chat name", text: $renameDraft)
+            Button("Cancel", role: .cancel) { renameDraft = "" }
+            Button("Save") {
+                let name = renameDraft
+                renameDraft = ""
+                Task { await store.rename(name, in: id) }
+            }
+        }
     }
 
     struct SidebarPosition: Equatable {
@@ -134,10 +146,11 @@ struct MacWorkspace: View {
         return positions
     }
 
-    // Keep unsent text and non-transcript state out of the search view.
+    // Search only saved names and readable history.
     struct SavedTranscript {
         let id: URL
         let title: String
+        let customTitle: String?
         // Resolve the visible text once per snapshot, not on each keystroke.
         // Retain the original row for exact stale-result checks.
         let messages: [(source: FirstLocalChatMessage, displayed: String)]
@@ -147,6 +160,7 @@ struct MacWorkspace: View {
             return chats.reversed().compactMap { chat in
                 guard chat.readable else { return nil }
                 return Self(id: chat.id, title: positions[chat.id]?.spokenTitle(chat.title) ?? chat.title,
+                            customTitle: chat.customTitle,
                             messages: chat.messages.map { row in
                                 (row, ReplyText(row)?.bodyText.string ?? row.content)
                             })
@@ -162,10 +176,12 @@ struct MacWorkspace: View {
         let update: String?
         let excerpt: String
         let range: NSRange
+        var isTitleMatch: Bool { id.offset == -1 }
 
         func isCurrent(in chats: [WorkspaceChats.Chat]) -> Bool {
-            guard let chat = chats.first(where: { $0.id == id.chat }), chat.readable,
-                  chat.messages.indices.contains(id.offset) else { return false }
+            guard let chat = chats.first(where: { $0.id == id.chat }), chat.readable else { return false }
+            if isTitleMatch { return chat.customTitle == content }
+            guard chat.messages.indices.contains(id.offset) else { return false }
             let row = chat.messages[id.offset]
             // The stored UTF-16 range requires identical source units even for
             // canonically equivalent Unicode strings.
@@ -201,6 +217,10 @@ struct MacWorkspace: View {
             guard !words.isEmpty else { return [] }
             var hits: [Self] = []
             for chat in chats {
+                if let name = chat.customTitle, match(words, in: name) != nil {
+                    hits.append(Self(id: ID(chat: chat.id, offset: -1), title: chat.title, role: "",
+                                     content: name, update: nil, excerpt: "", range: NSRange()))
+                }
                 for (offset, message) in chat.messages.enumerated() {
                     let (row, text) = message
                     guard row.role == "user" || row.role == "assistant",
@@ -228,8 +248,9 @@ struct MacWorkspace: View {
         func makeCoordinator() -> Coordinator { Coordinator(self) }
         func makeNSView(context: Context) -> NSTextField {
             let field = NSTextField()
-            field.placeholderString = "Search saved messages"
-            field.setAccessibilityLabel("Search saved messages")
+            let prompt = WorkspaceChats.readableTitlesEnabled ? "Search chat names and messages" : "Search saved messages"
+            field.placeholderString = prompt
+            field.setAccessibilityLabel(prompt)
             field.delegate = context.coordinator
             DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
             return field
@@ -281,7 +302,9 @@ struct MacWorkspace: View {
                 }, cancel: { dismiss() })
                 .onChange(of: query) { selection = nil }
                 if hits.isEmpty {
-                    Text(query.isEmpty ? "Search messages saved on this Mac." : "No matching messages")
+                    Text(query.isEmpty
+                         ? (WorkspaceChats.readableTitlesEnabled ? "Search chats saved on this Mac." : "Search messages saved on this Mac.")
+                         : (WorkspaceChats.readableTitlesEnabled ? "No matching chats or messages" : "No matching messages"))
                         .foregroundStyle(.secondary)
                     Spacer()
                 } else {
@@ -291,10 +314,14 @@ struct MacWorkspace: View {
                                 ForEach(hits) { hit in
                                     Button { open(hit) } label: {
                                         VStack(alignment: .leading) {
-                                            Text(hit.title).font(.headline).lineLimit(1).truncationMode(.middle)
-                                            Text("\(hit.role == "user" ? "You" : "Hearth") · Message \(hit.id.offset + 1)")
-                                                .font(.caption)
-                                            Text(hit.excerpt).lineLimit(2)
+                                            Text(hit.title).font(.headline)
+                                                .lineLimit(WorkspaceChats.readableTitlesEnabled ? nil : 1)
+                                                .truncationMode(.middle)
+                                            if !hit.isTitleMatch {
+                                                Text("\(hit.role == "user" ? "You" : "Hearth") · Message \(hit.id.offset + 1)")
+                                                    .font(.caption)
+                                                Text(hit.excerpt).lineLimit(2)
+                                            }
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(8)
@@ -350,6 +377,7 @@ struct MacWorkspace: View {
                     guard finding, store.target == nil, hit.isCurrent(in: store.chats) else { return }
                     finding = false
                     destination = .chat(hit.id.chat)
+                    if hit.isTitleMatch { passage = nil }
                     jump = hit
                 }
             }
@@ -395,12 +423,22 @@ struct MacWorkspace: View {
         ForEach(chats.reversed()) { chat in
             row(Self.displayTitle(chat), icon: chat.readable ? "bubble" : "exclamationmark.triangle",
                 target: .chat(chat.id), position: positions[chat.id], working: chat.sending,
-                draft: chat.canSend)
+                draft: chat.canSend, wrapsTitle: WorkspaceChats.readableTitlesEnabled)
+                .contextMenu {
+                    if WorkspaceChats.readableTitlesEnabled, chat.readable {
+                        Button("Rename Chat") {
+                            renameTarget = chat.id
+                            renameDraft = chat.title
+                            renaming = true
+                        }
+                    }
+                }
         }
     }
 
     private func row(_ title: String, icon: String, target: Destination,
-                     position: SidebarPosition? = nil, working: Bool = false, draft: Bool = false) -> some View {
+                     position: SidebarPosition? = nil, working: Bool = false, draft: Bool = false,
+                     wrapsTitle: Bool = false) -> some View {
         let selected = destination == target
         let name = position?.spokenTitle(title) ?? title
         return Button {
@@ -409,7 +447,8 @@ struct MacWorkspace: View {
             HStack(spacing: 6) {
                 Label(title, systemImage: working ? "hourglass" : draft ? "pencil" : icon)
                     .truncationMode(.middle)
-                    .lineLimit(1)
+                    .lineLimit(wrapsTitle ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: wrapsTitle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let position {
                     Text(position.marker)
@@ -507,7 +546,8 @@ struct MacWorkspace: View {
     private func conversation(_ chat: WorkspaceChats.Chat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(Self.displayTitle(chat)).font(.title2.weight(.semibold)).lineLimit(1)
+                Text(Self.displayTitle(chat)).font(.title2.weight(.semibold))
+                    .lineLimit(WorkspaceChats.readableTitlesEnabled ? nil : 1)
                     .accessibilityAddTraits(.isHeader)
                 if store.archiveEnabled {
                     Spacer()
@@ -611,7 +651,7 @@ struct MacWorkspace: View {
                         Color.clear.onChange(of: jump, initial: true) { _, hit in
                             guard let hit, hit.id.chat == chat.id else { return }
                             jump = nil
-                            guard store.target == nil, hit.isCurrent(in: store.chats) else { return }
+                            guard !hit.isTitleMatch, store.target == nil, hit.isCurrent(in: store.chats) else { return }
                             let reply = ReplyText(chat.messages[hit.id.offset], highlighting: hit.range)
                             let anchor = reply.anchor(for: hit.range, in: viewport.size)
                             passage = hit
