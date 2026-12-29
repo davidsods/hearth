@@ -93,7 +93,8 @@ private struct Fixture: Decodable {
 
         await browser.refresh()
         precondition(browser.state.status == "Not installed", browser.state.status)
-        precondition(browser.state.action == "Install (about \(arguments[7]) MB)")
+        precondition(browser.state.action == "Install Hearth Browser", browser.state.action ?? "Missing install button")
+        precondition(browser.state.downloadSize == "Approximate download size: \(arguments[7]) MB")
         precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
         UserDefaults.standard.register(defaults: [MacBrowserInstallation.flag: false])
         await browser.install()
@@ -111,9 +112,10 @@ private struct Fixture: Decodable {
         while browser.state == .missing && ContinuousClock.now < deadline { await Task.yield() }
         precondition(browser.state.status == "Installing…" && browser.state.action == nil)
         await browser.refresh() // Reopening Connections while the download runs.
+        precondition(browser.state == .installing)
         await browser.install() // A second window cannot start another download.
         await firstClick.value
-        precondition(browser.state.status.contains("couldn’t install"))
+        precondition(browser.state.status.contains("Check your connection and try again"))
         precondition(browser.state.action == "Retry")
         let firstAttempt = try String(contentsOf: attempts, encoding: .utf8)
         precondition(firstAttempt == "download\n")
@@ -125,6 +127,7 @@ private struct Fixture: Decodable {
         await browser.install()
         precondition(browser.state.status == "Installed", browser.state.status)
         precondition(browser.state.action == nil)
+        precondition(browser.state.downloadSize == nil)
         precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
         await browser.refresh()
         precondition(browser.state.status == "Installed")

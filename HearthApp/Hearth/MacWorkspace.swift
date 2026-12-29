@@ -1006,10 +1006,15 @@ struct ReplyText: NSViewRepresentable {
 
         var action: String? {
             switch self {
-            case .missing: "Install (about \(MacBrowserInstallation.downloadMB) MB)"
+            case .missing: "Install Hearth Browser"
             case .failed: "Retry"
             default: nil
             }
+        }
+
+        var downloadSize: String? {
+            guard self == .missing else { return nil }
+            return "Approximate download size: \(MacBrowserInstallation.downloadMB) MB"
         }
     }
 
@@ -1060,6 +1065,15 @@ private struct BrowserConnection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             LabeledContent("Hearth browser", value: installation.state.status)
+            if let size = installation.state.downloadSize {
+                Text(size)
+                    .foregroundStyle(.secondary)
+            }
+            if installation.state == .installing {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Installing Hearth Browser")
+            }
             if let action = installation.state.action {
                 Button(action) { Task { await installation.install() } }
             }
