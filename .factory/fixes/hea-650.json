@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T12:53:28.671143+00:00",
   "base": "9914cdb82d29e75fe0001c3177a6d967a9b6ba61",
   "branch": "fix/hea-650",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c1dd-0790-73c3-9b4f-9fb894bfcdb9",
+    "head": null,
+    "start": "59f54fd8859bd731a6513d9e36a979bad59a6069"
+  },
   "done_when": "A hermetic read-only proof follows HEA-551's backend test pattern and calls the existing agent with a Mac-scoped conversation key. The reply reflects the heading returned by Hearth's real browser tools using synthetic HTML, and changing the fixture heading changes the reply. When the browser is unavailable, the proof checks for a plain explanation with no invented heading or fallback fetch. Assert that the proof offers no click and performs no click, including when one is requested. Add runnable hermetic eval cases with hea650- names. Main's native composer still uses the text-only Ollama path, so this slice proves backend behavior only. Native wiring depends on the authenticated Mac chat bridge. In-chat click approval and decline belong to a separate follow-up. Change only: hearth-nb/tests/test_hea650_mac_chat_browser.py, evals/features/hea650-mac-chat-browser.yaml. Add a NEW eval case at evals/features/hea650-mac-chat-browser.yaml naming HEA-650 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
