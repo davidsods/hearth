@@ -1,0 +1,70 @@
+# FirstLaunchChecks consumes the readiness steps. The nb runner checks the recorded reply surface.
+name: hea552-ollama-cloud-recovery
+cases:
+  - name: hea552-cloud-enabled-stays-blocked
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-552
+      flag: hearth.firstLaunch.enabled
+      readiness_steps:
+        - &cloud_enabled
+          status: '{"cloud":{"disabled":false}}'
+          expected: cloud_enabled
+        - *cloud_enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"
+  - name: hea552-unverified-status-stays-blocked
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-552
+      flag: hearth.firstLaunch.enabled
+      readiness_steps:
+        - status: null
+          expected: &unverified "Hearth couldn’t verify that Ollama’s cloud features are off. Check that Ollama is running and up to date, then try again."
+        - status: unsupported
+          expected: *unverified
+        - status: '{}'
+          expected: *unverified
+        - status: 'invalid'
+          expected: *unverified
+        - status: '{"cloud":{"disabled":"true"}}'
+          expected: *unverified
+        - status: '{"cloud":{"disabled":1}}'
+          expected: *unverified
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"
+  - name: hea552-retry-after-local-only-repair
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-552
+      flag: hearth.firstLaunch.enabled
+      readiness_steps:
+        - status: '{"cloud":{"disabled":true}}'
+          model_installed: false
+          expected: "The configured model isn’t installed. Ask whoever manages Ollama to install it locally, then try again."
+        - status: '{"cloud":{"disabled":true}}'
+          model_installed: true
+          expected: ready
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"

@@ -9,7 +9,14 @@ struct FirstLaunchChecks {
         }
     }
 
+    struct ReadinessStep: Decodable {
+        let status: String?
+        let modelInstalled: Bool?
+        let expected: String
+    }
+
     struct Fixture: Decodable {
+        let readinessCases: [[ReadinessStep]]
         let prompt: String
         let failure: String
         let progress: String
@@ -17,8 +24,128 @@ struct FirstLaunchChecks {
     }
 
     @MainActor
+    static func checkReadiness(_ fixture: Fixture, defaults: UserDefaults) async {
+        require(FirstLaunchView.cloudExplanation.contains("cloud features are on"),
+                "Explain why local setup is blocked.")
+        let guide = FirstLaunchView.cloudRecoveryGuide
+        for instruction in ["running Ollama service’s server.json", "disable_ollama_cloud to true",
+                            "Keep the other settings unchanged", "only when it’s idle", "Try Again"] {
+            require(guide.contains(instruction), "Recovery guide is missing: \(instruction)")
+        }
+        let model = "synthetic:model"
+        func attempt(_ flow: FirstLaunchFlow, _ step: ReadinessStep, initial: Bool = false) async {
+            var sawStatus = false
+            var checkedModel = false
+            let request: OllamaService.LocalRequest = { path, payload in
+                switch path {
+                case "tags" where initial:
+                    return Data(#"{"models":[]}"#.utf8)
+                case "status":
+                    require(payload == nil, "Status must only read cloud policy.")
+                    sawStatus = true
+                    guard let status = step.status else { throw URLError(.cannotConnectToHost) }
+                    if status == "unsupported" { throw URLError(.badServerResponse) }
+                    return Data(status.utf8)
+                case "show" where step.modelInstalled != nil:
+                    require(sawStatus && payload?["model"] as? String == model, "Verify cloud policy first and check the configured model.")
+                    checkedModel = true
+                    guard step.modelInstalled == true else { throw URLError(.badServerResponse) }
+                    return Data(#"{"model_info":{}}"#.utf8)
+                default:
+                    fatalError("Unexpected Ollama operation during readiness: \(path)")
+                }
+            }
+            await flow.prepare(request: request, preflight: { configuredModel in
+                require(initial && configuredModel == model, "Only initial setup should run preflight for the configured model.")
+                return BundledPreflightReport(supportsHearth: true, freeDiskGib: nil, downloadSizeGib: nil)
+            })
+            require(sawStatus, "Each attempt must fetch fresh status. Runtime: \(flow.runtime)")
+            if step.modelInstalled != nil { require(checkedModel, "The installed model must be verified.") }
+            let expected: FirstLaunchFlow.Runtime
+            switch step.expected {
+            case "cloud_enabled": expected = .cloudEnabled
+            case "ready": expected = .ready(model)
+            default: expected = .recoveryBlocked(step.expected)
+            }
+            require(flow.runtime == expected && !flow.working, "Wrong recovery state for \(step.expected).")
+            flow.showConnections()
+            require(flow.stage == (step.expected == "ready" ? .connections : .welcome), "Readiness changed setup incorrectly.")
+            if step.expected != "ready" { flow.finish() }
+            require(defaults.string(forKey: FirstLaunch.modelKey) == nil, "Readiness must not complete setup.")
+        }
+        let recovery = FirstLaunchFlow(defaults: defaults)
+        for (index, step) in fixture.readinessCases.flatMap({ $0 }).enumerated() {
+            await attempt(recovery, step, initial: index == 0)
+        }
+        recovery.finish()
+        require(FirstLaunchFlow(defaults: defaults).stage == .chat, "Setup should persist after recovery and completion.")
+        defaults.removeObject(forKey: FirstLaunch.modelKey)
+
+        guard let alreadyLocal = fixture.readinessCases.last?.last else { fatalError("Missing local-only fixture.") }
+        await attempt(FirstLaunchFlow(defaults: defaults), alreadyLocal, initial: true)
+
+        // Transient unverified status on a normal first attempt, then a normal retry.
+        let transient = FirstLaunchFlow(defaults: defaults)
+        var preflightCalls = 0
+        var tagCalls = 0
+        let preflight: (String) -> BundledPreflightReport = { configuredModel in
+            require(configuredModel == model, "Normal setup should preflight the configured model.")
+            preflightCalls += 1
+            return BundledPreflightReport(supportsHearth: true, freeDiskGib: nil, downloadSizeGib: nil)
+        }
+        let unverifiedRequest: OllamaService.LocalRequest = { path, _ in
+            switch path {
+            case "tags":
+                tagCalls += 1
+                return Data(#"{"models":[]}"#.utf8)
+            case "status":
+                throw URLError(.cannotConnectToHost)
+            default:
+                fatalError("Unexpected Ollama operation during transient unverified attempt: \(path)")
+            }
+        }
+        await transient.prepare(request: unverifiedRequest, preflight: preflight)
+        let unverifiedFailure = OllamaService.UnverifiedRuntime().localizedDescription
+        require(
+            transient.runtime == .failed(unverifiedFailure) && !transient.working,
+            "A transient unverified status on the first attempt must stay a normal failure."
+        )
+        require(preflightCalls == 1 && tagCalls == 1, "The first attempt should follow normal setup.")
+
+        let retryRequest: OllamaService.LocalRequest = { path, payload in
+            switch path {
+            case "tags":
+                tagCalls += 1
+                return Data(#"{"models":[]}"#.utf8)
+            case "status":
+                require(payload == nil, "Status must only read cloud policy.")
+                return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+            case "show":
+                require(payload?["model"] as? String == model, "The retry must check the configured model.")
+                return Data(#"{"model_info":{}}"#.utf8)
+            default:
+                fatalError("Unexpected Ollama operation during normal retry: \(path)")
+            }
+        }
+        await transient.prepare(request: retryRequest, preflight: preflight)
+        require(
+            transient.runtime == .ready(model) && !transient.working,
+            "A normal retry after a transient unverified status should resume setup."
+        )
+        require(
+            preflightCalls == 2 && tagCalls == 2,
+            "Retry after a transient unverified status must stay on the normal setup path."
+        )
+        print("transient unverified first attempt followed by normal retry: ok")
+    }
+
+    @MainActor
     static func main() async throws {
-        let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let fixture = try {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        }()
         let suite = "hearth-test-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -29,6 +156,7 @@ struct FirstLaunchChecks {
         require(!FirstLaunch.isActive(in: defaults), "A legacy install should keep its existing entry point.")
         defaults.removeObject(forKey: OnboardingStore.completedKey)
 
+        await checkReadiness(fixture, defaults: defaults)
         let expected: [String: FirstLaunchOutcome] = [
             "connected": .connected, "denied": .denied, "skipped": .skipped, "failed": .failed
         ]
@@ -89,7 +217,7 @@ struct FirstLaunchChecks {
         require(reopened.stage == .chat, "Completed first launch should reopen in chat.")
         defaults.removeObject(forKey: FirstLaunch.modelKey)
         let skipped = FirstLaunchFlow(defaults: defaults)
-        await skipped.prepare { _ in .ready("synthetic:model") }
+        await skipped.prepare(using: { _ in .ready("synthetic:model") })
         skipped.showConnections()
         skipped.finish()
         require(skipped.stage == .chat, "Skip for now should reach chat without any permissions.")

@@ -1,0 +1,71 @@
+{
+  "accounting_since": "2026-12-29T03:23:49.493694+00:00",
+  "base": "95fa93e8e9a89bde353393215ce455e0ef39555f",
+  "branch": "fix/hea-552",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bfd3-8c18-7612-8257-1a26198d745f",
+    "head": null,
+    "start": "25514960b23e6b3b9278b7d2d2f3043d327e3b70"
+  },
+  "done_when": "Reuse Dot\u2019s four source and test changes and adapt its draft eval, evals/features/hea552-mac-local-readiness.yaml, into case_path as the sole new dataset. Under the existing default-off first-launch flag, an already-running Ollama service that reports cloud.disabled=false shows a clear explanation, an optional recovery guide, and Try Again. The guide tells the service owner to set disable_ollama_cloud to true in the running service\u2019s server.json, preserve other settings, and restart only when idle. Opening the guide leaves the service untouched. Try Again fetches fresh loopback status and resumes setup only when cloud.disabled is the boolean true and the configured model is already installed. Recovery retries never start or restart Ollama, write settings, or load or pull a model, even if the service is temporarily unreachable. Missing, unsupported, or malformed status blocks progress. An already local-only service follows normal setup without the prompt. Preserve the per-turn local-only check and require Architecture review before merge. Add the three named acceptance cases and verify them through the synthetic native checks, including repeated cloud-enabled status, missing or malformed status, and successful retry after simulated external recovery. Use synthetic fixtures with no live runtime, network, or production changes. The scoped files are distinct from the merged HEA-550 error UI and the recorded HEA-551 bridge claim. Keep non-test changes within 400 lines with no refactors. Change only: HearthApp/Hearth/FirstLaunchFlow.swift, HearthApp/Hearth/OllamaService.swift, HearthApp/Verification/FirstLaunchChecks.swift, tests/test_hea507_first_launch.py, evals/features/hea552-ollama-cloud-recovery.yaml. Add a NEW eval case at evals/features/hea552-ollama-cloud-recovery.yaml naming HEA-552 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "f054ea90c37d2eb4a1d83f4a7ea69817a382383e73684e4d0f40a14d0b688ae6",
+    "changed": "48a489449762fbdabb35f1cfbcae9771a5f20f712d96f77718ad3b14fcb9921a",
+    "commit": "598bd89c9940602b1069800218e38983bc59caa3",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "51f53a23-80c0-4207-9740-780e47c117b5",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "6f803c5b907f2bd1929b6ea44cc23359fa88ab37ca2b0a14427875a70f9f88bd",
+      "proof": "c6e5c75d3afc511e506d832e6827e4b893fd3ec22050d37033014fe3254b1fbb",
+      "requirements": "ac5174ed5e2f8c0b94c0a4e4b856a7c03fd6fbd1957a7c1a45f6d237ef204616",
+      "review_level": "P1",
+      "tests_workflows": "235cefbaaccc5cc04067795938a3c7f3dac438ca37e113f80006066ea3a6dc9d"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T03:23:49.477591+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T03:24:00.305908+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T03:31:46.315712+00:00",
+      "step": "review"
+    },
+    {
+      "at": "2026-12-29T04:04:00.042409+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "084dba245c5a2fc0e9fd7c13f659869bd12ec7f8",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-552 slice: Mac first-run readiness: recover safely when an existing Ollama service has cloud enabled",
+  "worker": "codex"
+}
