@@ -18,9 +18,156 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [
+    {
+      "area": "scripts/install-side-by-side-test-app.sh",
+      "file": "scripts/install-side-by-side-test-app.sh",
+      "gain": 5,
+      "harm": 4,
+      "line": 107,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Functional: Refuse to install a build without the isolated launcher",
+      "work": 2
+    },
+    {
+      "area": "scripts/install-side-by-side-test-app.sh",
+      "file": "scripts/install-side-by-side-test-app.sh",
+      "gain": 4,
+      "harm": 4,
+      "line": 67,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Functional: Live-state checks miss changes to existing data and registered jobs",
+      "work": 2
+    },
+    {
+      "area": "Rig.__init__() in tests/test_install_side_by_side_test_app.py",
+      "file": "tests/test_install_side_by_side_test_app.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 63,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Launch the signed test app and verify isolated local chat",
+      "work": 3
+    },
+    {
+      "area": "HearthApp/Hearth/HearthApp.swift",
+      "file": "HearthApp/Hearth/HearthApp.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 6,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list",
+      "work": 1
+    },
+    {
+      "area": "HearthApp/Verification/AppMenuChecks.swift",
+      "file": "HearthApp/Verification/AppMenuChecks.swift",
+      "gain": 2,
+      "harm": 1,
+      "line": 12,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Keep changes within the five approved paths",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "e88449fa499cbd679d87953eb8f17dbf5b3b01593ca70ad680e5d984b8fb3f96",
+    "changed": "aacfc6691f07873d08ffbd3260096b70acb6398773a9a404a39863f535e4bf3d",
+    "commit": "1c9179c06a921374a7091fe631d1782bd27c8bed",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3,
+      "4": 4,
+      "5": 5
+    },
+    "findings": [
+      {
+        "body": "Gain 5, Work 2, Harm 4\nRaise: Functional\nCase: normal use - Someone runs the documented command from the review branch while origin/main still points to the supplied base.\nThe detached worktree builds only the fetched commit. At the supplied base, HearthApp itself is still the entry point. Stamping a new bundle ID and plist flag on that executable leaves its production startup intact, yet the installer can sign it, place it at the documented destination, and launch it in the live account. Verify that the fetched build contains the isolated entry point before publishing the bundle. The installer should also verify the test marker when reusing a same-commit bundle.",
+        "file": "scripts/install-side-by-side-test-app.sh",
+        "gain": 5,
+        "harm": 4,
+        "line": 107,
+        "priority": "P1",
+        "title": "Functional: Refuse to install a build without the isolated launcher",
+        "work": 2
+      },
+      {
+        "body": "Gain 4, Work 2, Harm 4\nRaise: Functional\nCase: normal use - A startup regression updates an existing live database or reloads the Hearth job with a different configuration.\nThe data fingerprint records only names under the live data directory and skips logs entirely. The registration fingerprint reduces every successful launchctl print to the same value, so it misses changes to the loaded job while it remains registered. The app fingerprint also checks paths, sizes, and modification times without checking contents. These comparisons can report that live Hearth is unchanged after install and launch despite changes to the promised state. Compare the relevant contents and stable registration details without emitting file contents or environment values.",
+        "file": "scripts/install-side-by-side-test-app.sh",
+        "gain": 4,
+        "harm": 4,
+        "line": 67,
+        "priority": "P1",
+        "title": "Functional: Live-state checks miss changes to existing data and registered jobs",
+        "work": 2
+      },
+      {
+        "body": "Gain 4, Work 3, Harm 3\nRaise: Test\nCase: normal use - A tester launches the signed copy, opens Debug, and sends a synthetic prompt to Ollama.\nThe pytest substitutes a stub for open that only creates a marker file. Its build stub also supplies the revision directly, and its signing stub records the bundle ID without authenticating the test flag. The tests therefore pass if the actual executable starts production Hearth, Debug shows the wrong revision, or the app never uses the local chat route. The mock eval supplies its own reply, and the menu check uses inert chat stand-ins. The supplied proof contains no built-artifact result on a 48 GB+ Mac covering the Debug revision, a qwen4:35b-a3b reply, and unchanged live state.",
+        "file": "tests/test_install_side_by_side_test_app.py",
+        "gain": 4,
+        "harm": 3,
+        "line": 63,
+        "priority": "P1",
+        "title": "Test: Launch the signed test app and verify isolated local chat",
+        "work": 3
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Gate\nCase: normal use - The branch reaches merge review with the required architecture review still unaccounted for in the proof list.\nThe acceptance criteria require Architecture to review the isolation design before merge. The proof list names installer tests, an eval, documentation, and a menu compile check. None records or points to an Architecture review of the launch boundary and shared-account isolation. Record the review result or link the required pre-merge check.",
+        "file": "HearthApp/Hearth/HearthApp.swift",
+        "follow_up": "Named follow-up at the round limit",
+        "gain": 3,
+        "harm": 3,
+        "line": 6,
+        "priority": "P1",
+        "title": "Gate: proof list",
+        "work": 1
+      },
+      {
+        "body": "Gain 2, Work 2, Harm 1\nRaise: Not done\nCase: normal use - The branch adds chat stand-ins to the existing app-menu verification file.\nHearthApp/Verification/AppMenuChecks.swift is outside the five paths named in the explicit \u201cChange only\u201d clause. The stand-ins explain why the existing compile check needs an update after HearthApp.swift gains new dependencies. The supplied record contains no scope allowance for that file.",
+        "file": "HearthApp/Verification/AppMenuChecks.swift",
+        "gain": 2,
+        "harm": 1,
+        "line": 12,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Keep changes within the five approved paths",
+        "work": 2
+      }
+    ],
+    "id": "3768590c-9765-4fdc-905b-e796fd566169",
+    "last_finding_number": 5,
+    "review_inputs": {
+      "cited": "9d5401e7fed020230b0a3665e963ae98e6589ef20155ed84052b4c79b8a2d5ed",
+      "product": "8dc6cfdb9c077f033aa521504fa77fb1cbd21c295e91678d5d81c625831440cd",
+      "proof": "63658a69958dfa741f60be73bd6b9b051f1ebd9a7ad7d8fd6578edc360c271fc",
+      "requirements": "6d9e7511c7733306c3113bbff5d4a13e880457192edcfadf9e92a5b5ea1ba7a3",
+      "review_level": "P1",
+      "tests_workflows": "ebbbc9667dfa3c84a998d8f9d7c54460fc116249e9563503cd99703fd3be8f7e"
+    },
+    "status": "blocked"
+  },
   "reviewer": "codex",
   "round": 1,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T07:15:13.240053+00:00",
@@ -30,6 +177,10 @@
       "at": "2026-12-29T07:15:25.452733+00:00",
       "round": 1,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T07:42:25.009915+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
