@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-679 slice: Mac app: offer starter checks after the first connection",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-29T16:01:49.970626+00:00",
+    "question": "Question:  \nMay the coordinator expand the scope to include a Forge-recognized runtime test?",
+    "wait_id": "d9f24828-a355-4d73-9d0f-5526e11fae7d"
+  }
 }
