@@ -74,6 +74,9 @@ def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     assert "ci-check-feature-ticket-case.py" in text
     assert "Include HEA-123 in the PR title" in text
     assert "Never edit an existing eval dataset" in text
+    assert "only at a new eval case path that is itself one of the allowed paths" in text
+    assert "Never create files outside the allowed paths" in text
+    assert "if none is listed" not in text
     assert "cases[].inputs" in text and "nb_mock_full_turn" in text
     assert "direct dependency must be MIT, Apache-2.0 or BSD" in text
     for lic in ("PSF/Python-2.0", "HPND/MIT-CMU", "ISC", "Zlib", "0BSD", "Unlicense"):
