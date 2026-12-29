@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import subprocess
+import sys
 import time
 from collections import defaultdict
 from contextlib import contextmanager
@@ -14,6 +16,11 @@ from pathlib import Path
 from hearth_nb.documents.limits import DOCUMENT_MAX_BYTES_DEFAULT, DOCUMENT_MAX_PAGES_DEFAULT
 from hearth_nb.file_read_turn import _opened_path
 from hearth_nb.tools import file_search as fs
+
+
+class _SearchTimeout(TimeoutError):
+    def __init__(self):
+        super().__init__("Search limit reached. Narrow the folder or filters.")
 
 
 @dataclass(frozen=True)
@@ -73,21 +80,43 @@ def _checked(path, roots, *, expected=None):
         os.close(fd)
 
 
-def _text(fd: int, suffix: str, size: int) -> str:
+_PDF_MATCH = """
+import sys
+
+from pypdf import PdfReader
+
+with open(int(sys.argv[1]), "rb") as stream:
+    reader = PdfReader(stream)
+    if reader.is_encrypted or len(reader.pages) > int(sys.argv[2]):
+        sys.exit(1)
+    text = "\\n".join(page.extract_text() for page in reader.pages)
+    needle = sys.stdin.buffer.read().decode("utf-8")
+    print("1" if needle in text.casefold() else "0")
+"""
+
+
+def _content_matches(fd: int, suffix: str, size: int, needle: str, deadline: float) -> bool:
     if size > DOCUMENT_MAX_BYTES_DEFAULT:
         raise ValueError("Content exceeds document limit")
-    with os.fdopen(fd, "rb", closefd=False) as stream:
-        if suffix in fs._TEXT_SUFFIXES:
-            return stream.read(size).decode("utf-8")
-        if suffix == ".pdf":
-            from pypdf import PdfReader
-
-            try:
-                reader = PdfReader(stream)
-                if not reader.is_encrypted and len(reader.pages) <= DOCUMENT_MAX_PAGES_DEFAULT:
-                    return "\n".join(p.extract_text() for p in reader.pages)
-            except Exception as exc:
-                raise ValueError("Unreadable PDF") from exc
+    if suffix in fs._TEXT_SUFFIXES:
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            return needle in stream.read(size).decode("utf-8").casefold()
+    if suffix == ".pdf":
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _SearchTimeout()
+        # Pass the authorized descriptor. On timeout run() kills and reaps the parser.
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", _PDF_MATCH, str(fd), str(DOCUMENT_MAX_PAGES_DEFAULT)],
+                pass_fds=(fd,), input=needle.encode("utf-8"), stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=remaining, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise _SearchTimeout() from None
+        if result.returncode or result.stdout not in (b"0\n", b"1\n"):
+            raise ValueError("Unreadable PDF")
+        return result.stdout == b"1\n"
     raise ValueError("Unsupported content")
 
 
@@ -114,6 +143,7 @@ def find_files(
     suffix = None if extension is None else "." + extension.casefold().lstrip(".")
     if suffix == "." or (contains is not None and not contains.strip()):
         raise ValueError("Empty filter")
+    needle = None if contains is None else contains.casefold()
 
     deadline = time.monotonic() + fs.WALK_MAX_WALL_SEC
     scanned = skipped = 0
@@ -123,7 +153,7 @@ def find_files(
 
     def check_budget():
         if scanned > fs.WALK_MAX_ENTRIES_SCANNED or time.monotonic() > deadline:
-            raise TimeoutError("Search limit reached. Narrow the folder or filters.")
+            raise _SearchTimeout()
 
     while pending:
         directory = pending.pop()
@@ -150,13 +180,15 @@ def find_files(
                     if info.st_nlink != 1:
                         skipped += 1
                         continue
-                    if contains is not None:
+                    if needle is not None:
                         with _checked(path, roots, expected=info) as source:
-                            if contains.casefold() not in _text(source, ext, info.st_size).casefold():
+                            if not _content_matches(source, ext, info.st_size, needle, deadline):
                                 continue
                     match = Match(path, info.st_size, info.st_mtime_ns)
                     selected[match] = info
                     sizes[match.size].append(match)
+                except _SearchTimeout:
+                    raise
                 except (OSError, ValueError):
                     skipped += 1
 
@@ -166,11 +198,19 @@ def find_files(
             if len(bucket) < 2:
                 continue
             for match in bucket:
+                check_budget()
                 digest = hashlib.sha256()
-                with _checked(match.path, roots, expected=selected[match]) as source:
-                    while chunk := os.read(source, 256 * 1024):
-                        check_budget()
-                        digest.update(chunk)
+                try:
+                    with _checked(match.path, roots, expected=selected[match]) as source:
+                        while chunk := os.read(source, 256 * 1024):
+                            check_budget()
+                            digest.update(chunk)
+                except _SearchTimeout:
+                    raise
+                except OSError:
+                    skipped += 1
+                    del selected[match]
+                    continue
                 groups[match.size, digest.digest()].append(match)
     check_budget()
 

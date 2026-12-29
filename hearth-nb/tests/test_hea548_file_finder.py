@@ -1,6 +1,7 @@
 """HEA-548 synthetic component checks. Never use installed search roots."""
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -26,8 +27,8 @@ def folder(tmp_path, monkeypatch):
 
 
 def snapshot(folder):
-    return {p: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino)
-            for p in folder.rglob("*") if p.is_file()}
+    return {p: (p.read_bytes() if p.is_file() else None, p.stat().st_mtime_ns, p.stat().st_ino)
+            for p in [folder, *folder.rglob("*")]}
 
 
 @pytest.mark.parametrize("case", SUITE["component_cases"], ids=lambda c: c["name"])
@@ -41,7 +42,9 @@ def test_named_case(folder, case):
     report = finder.find_files(folder, **case["filters"])
     assert snapshot(folder) == before
     assert report.skipped == 0
-    assert [m.path for m in report.matches] == [folder / p for p in case["paths"]]
+    assert [(m.path, m.size) for m in report.matches] == [
+        (folder / path, size) for path, size in case["matches"]
+    ]
     for m in report.matches:
         assert (m.size, m.modified_ns) == (len(before[m.path][0]), before[m.path][1])
     assert [[str(m.path.relative_to(folder)) for m in group]
@@ -50,12 +53,25 @@ def test_named_case(folder, case):
 
 
 def test_pdf_content_and_skips(folder):
-    (folder / "terms.pdf").write_bytes(build_text_pdf(["Policy", "Insurance details"]))
+    terms = folder / "terms.pdf"
+    size = terms.write_bytes(build_text_pdf(["Policy", "Insurance details"]))
     (folder / "other.pdf").write_bytes(build_text_pdf(["Not related"]))
     (folder / "broken.pdf").write_bytes(b"broken")
+    before = snapshot(folder)
     report = finder.find_files(folder, extension="pdf", contains="insurance")
-    assert [m.path.name for m in report.matches] == ["terms.pdf"]
+    assert [(m.path, m.size) for m in report.matches] == [(terms, size)]
     assert report.skipped == 1
+    assert snapshot(folder) == before
+
+
+def test_pdf_parser_uses_remaining_deadline(folder, monkeypatch):
+    (folder / "slow.pdf").write_bytes(build_text_pdf(["Insurance"]))
+    monkeypatch.setattr(finder, "_PDF_MATCH", "import time; time.sleep(10)")
+    monkeypatch.setattr(finder.fs, "WALK_MAX_WALL_SEC", 0.5)
+    start = time.monotonic()
+    with pytest.raises(TimeoutError, match="Search limit reached"):
+        finder.find_files(folder, contains="insurance")
+    assert time.monotonic() - start < 5
 
 
 def test_boundary_and_special_entries(folder, monkeypatch):
@@ -82,7 +98,7 @@ def test_disabled_and_limits(folder, monkeypatch):
     monkeypatch.setattr(finder.fs, "WALK_MAX_ENTRIES_SCANNED", 0)
     with pytest.raises(TimeoutError):
         finder.find_files(folder)
-    monkeypatch.setenv("HEARTH_NB_FILE_SEARCH_ENABLED", "0")
+    monkeypatch.delenv("HEARTH_NB_FILE_SEARCH_ENABLED")
     with pytest.raises(PermissionError):
         finder.find_files(folder)
 
@@ -96,7 +112,7 @@ def test_hardlinks_are_not_reclaimable(folder):
     assert report.reclaimable_bytes == 0
 
 
-def test_swap_before_hash_aborts(folder, monkeypatch):
+def test_swap_before_hash_is_skipped(folder, monkeypatch):
     one = folder / "one"
     one.write_bytes(b"abc")
     (folder / "two").write_bytes(b"abc")
@@ -108,8 +124,43 @@ def test_swap_before_hash_aborts(folder, monkeypatch):
         return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", swap)
-    with pytest.raises(OSError, match="changed"):
-        finder.find_files(folder, duplicates=True)
+    report = finder.find_files(folder, duplicates=True)
+    assert [m.path for m in report.matches] == [folder / "two"]
+    assert report.skipped == 1
+    assert not report.duplicates
+
+
+@pytest.mark.parametrize("failure", ["open", "read"])
+def test_unreadable_hash_candidate_does_not_discard_other_matches(folder, monkeypatch, failure):
+    blocked = folder / "blocked"
+    for path in (blocked, folder / "copy-a", folder / "copy-b"):
+        path.write_bytes(b"abc")
+    before = snapshot(folder)
+    real_open, real_read = os.open, os.read
+
+    def fail_open(path, flags, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError("cannot open")
+        return real_open(path, flags, *args, **kwargs)
+
+    def fail_read(fd, size):
+        if finder._opened_path(fd) == blocked:
+            raise OSError("cannot read")
+        return real_read(fd, size)
+
+    with monkeypatch.context() as patch:
+        if failure == "open":
+            patch.setattr(os, "open", fail_open)
+        else:
+            patch.setattr(os, "read", fail_read)
+        report = finder.find_files(folder, duplicates=True)
+
+    expected = [(folder / "copy-a", 3), (folder / "copy-b", 3)]
+    assert [(m.path, m.size) for m in report.matches] == expected
+    assert [[(m.path, m.size) for m in group] for group in report.duplicates] == [expected]
+    assert report.reclaimable_bytes == 3
+    assert report.skipped == 1
+    assert snapshot(folder) == before
 
 
 def test_large_file_metadata_only_and_unique_size_skips_hash(folder, monkeypatch):
@@ -136,6 +187,6 @@ def test_descriptor_outside_root_rejected_before_content(folder, monkeypatch):
         return opened if opened == folder else folder.parent / "other.txt"
 
     monkeypatch.setattr(finder, "_opened_path", redirected)
-    monkeypatch.setattr(finder, "_text", lambda *_: pytest.fail("must not read"))
+    monkeypatch.setattr(finder, "_content_matches", lambda *_: pytest.fail("must not read"))
     report = finder.find_files(folder, contains="fiction")
     assert not report.matches and report.skipped == 1
