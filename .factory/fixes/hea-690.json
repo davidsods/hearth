@@ -2,6 +2,17 @@
   "accounting_since": "2026-12-29T13:45:52.692021+00:00",
   "base": "0d9069ebdaa41b5f02f65752c590f6e296912cb5",
   "branch": "fix/hea-690",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "3874f71e-a345-4837-b6c6-a1fc72a667e1",
+      "rounds": 0,
+      "start": "76e7a4617f93436202af28857eb48e1d4499c8bb"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
   "done_when": "Behind the existing click-by-name flag, a request tied to an explicit page URL can tick the single visible checkbox named Alder Lamp or click the single visible Returns button when the control has no ID. Limit button execution to verifiable native local behavior in the inert browser, such as opening a popover. Reuse the existing name matcher, recheck uniqueness on the current document before acting, and verify the resulting state. Two visible matches ask which control the user means and leave both untouched. Payment, sign-in, booking, account changes, and final submission still hand off before any click. Add the hea690-browser-click-named-element-no-id eval case and focused pytest coverage using two differently worded synthetic pages. Verify the flag-off behavior, checked state, opened panel, and absence of outbound writes. Run the eval with local qwen4:35b-a3b and live search disabled. Keep production changes within 400 lines. Change only: hearth-nb/src/hearth_nb/browser/actions.py, hearth-nb/src/hearth_nb/browser/scope.py, hearth-nb/src/hearth_nb/browser/backend.py, hearth-nb/tests/test_browser_named_element_no_id.py, evals/features/hea690-browser-click-named-element-no-id.yaml. Add a NEW eval case at evals/features/hea690-browser-click-named-element-no-id.yaml naming HEA-690 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
