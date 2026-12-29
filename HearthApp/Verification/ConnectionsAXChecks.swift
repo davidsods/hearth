@@ -113,8 +113,9 @@ struct ConnectionsAXChecks {
             }.environment(\.openURL, OpenURLAction { opened.append($0); return .handled })))
         }
         var view = makeView()
-        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 480),
-                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        // A normal window, like the workspace, so keyboard navigation matches the app.
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
         window.ignoresMouseEvents = true
         window.alphaValue = 0
         window.contentView = view
@@ -205,26 +206,25 @@ struct ConnectionsAXChecks {
                                           isARepeat: false, keyCode: code))
                 }
             }
-            // Focus the rendered Connect button and activate it with Space.
-            // SwiftUIAppKitButton accepts first responder, but canBecomeKeyView stays false here, so Tab cannot move focus.
+            // Reach the rendered Connect button the way a keyboard-only user does: Tab through the key loop, then press Space.
             func keyboard() async throws {
                 window.makeKeyAndOrderFront(nil)
                 guard let node = Self.find("Connect Notifications", in: view),
                       let target = node.value(forKey: "accessibilityFrame") as? NSRect else {
                     preconditionFailure("No Connect button for keyboard")
                 }
-                func findButton(_ v: NSView) -> NSView? {
-                    if v.acceptsFirstResponder {
-                        let screen = window.convertToScreen(v.convert(v.bounds, to: nil))
-                        if screen.insetBy(dx: -1, dy: -1).contains(target) { return v }
-                    }
-                    for c in v.subviews { if let found = findButton(c) { return found } }
-                    return nil
+                func isConnect(_ responder: NSResponder?) -> Bool {
+                    guard let v = responder as? NSView else { return false }
+                    return window.convertToScreen(v.convert(v.bounds, to: nil)).insetBy(dx: -1, dy: -1).contains(target)
                 }
-                guard let button = findButton(view) else { preconditionFailure("Connect button cannot take keyboard focus") }
-                precondition(window.makeFirstResponder(button), "Could not focus Connect Notifications")
+                _ = window.makeFirstResponder(nil)
+                var tabs = 0
+                while !isConnect(window.firstResponder) && tabs < 60 {
+                    key("\t", code: 48)
+                    tabs += 1
+                }
+                precondition(isConnect(window.firstResponder), "Tab never reached Connect Notifications in \(tabs) presses")
                 try await settle()
-                precondition(window.firstResponder === button, "Keyboard focus did not land on Connect Notifications")
                 key(" ", code: 49)
                 try await settle()
             }
@@ -276,6 +276,11 @@ struct ConnectionsAXChecks {
             precondition(Self.press(settingsLink, role: .link, in: view), "Settings link press failed")
             try await settle()
             precondition(opened == [FirstLaunchConnection.notifications.settingsURL], "Link opened \(opened)")
+            // Reopening Connections: the passive check still knows macOS denied access, so the link stays. Nothing is requested.
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("denied after reopen", ["Notifications=" + off, "AXLink:" + settingsLink], absent: ["(no press)"])
+            precondition(requests == [.notifications] && !saved())
 
             // Cancellation: stays disconnected with retry guidance and no Settings link.
             simulated[.notifications] = .pending
@@ -309,12 +314,16 @@ struct ConnectionsAXChecks {
                          "lost access still offers Connect: \(lost)")
             precondition(!saved())
 
-            // Access verified again with permission already granted: pressing saves and shows Connected now.
+            // Access verified again, permission still pending: Connect grants it, saves, and the first render shows Connected.
             try writeMarker("42")
+            simulated[.notifications] = .pending
             try await expect("recovered", ["Notifications=" + off, connectButton])
+            let before = requests.count
             try await press()
-            try await expect("connected", ["Notifications=" + on], absent: [connectButton])
-            precondition(saved())
+            let after = await texts()
+            precondition(requests.count == before + 1, "Connect did not request the first-time grant")
+            precondition(after.contains("Notifications=" + on) && !after.contains(connectButton) && saved(),
+                         "First render after grant was not Connected: \(after)")
 
             // Fresh launches (restart, revoked) are run by the test against this same support folder.
             print("HEA-604 flag, denial, cancellation, lost access and success checks passed")

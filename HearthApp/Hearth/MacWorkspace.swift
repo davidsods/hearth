@@ -1094,7 +1094,8 @@ private struct WorkspaceConnections: View {
                 .disabled(connecting)
             // Revoked in macOS while Hearth still has the saved preference: keep a way to clear it.
             if scopes.notifications { Button("Turn Off Notifications") { save { $0.notifications = false } } }
-            if connectOutcome == .denied {
+            // The passive check keeps the denial known after the pane is reopened.
+            if connectOutcome == .denied || outcomes[.notifications] == .denied {
                 Text("macOS blocked notifications for Hearth. Allow Hearth in Notifications in System Settings, then come back and press Connect.")
                 Link("Open Notifications in System Settings", destination: FirstLaunchConnection.notifications.settingsURL)
             } else if connectOutcome != nil {
