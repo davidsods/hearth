@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T07:19:57.985658+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T07:20:07.440316+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "f0ab4b7fbee83ba15efcc4ffde7f63a6267e4789",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-697 slice: Document comparison recognizes a renamed heading"
+  "why": "HEA-697 slice: Document comparison recognizes a renamed heading",
+  "worker": "codex"
 }
