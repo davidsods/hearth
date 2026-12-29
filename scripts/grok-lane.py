@@ -96,7 +96,9 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
         "License rule: any new direct dependency must be MIT, Apache-2.0 or BSD; no GPL, LGPL, "
         "AGPL, MPL or other copyleft licenses. Prefer adding no dependencies. "
         "For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD) "
-        "first, and name the one chosen or say why none fit in the PR description."
+        "first, and name the one chosen or say why none fit in the PR description. "
+        "When you add or choose a dependency or open-source option, name the package and its "
+        "version in the PR description and briefly say why it beat the alternatives."
     )
     return {"agentId": agent_id, "name": ticket,
             "model": {"id": "composer-2.5", "params": [{"id": "fast", "value": "false"}]},
@@ -127,15 +129,22 @@ def git(*args, timeout=120):
                           check=False)
 
 
-def exists_at(sha, rel):
-    """True when the path is in the commit's tree, False when it is absent; Hold if main cannot be inspected."""
-    unavailable = Hold("cannot inspect main locally to confirm the eval case path is new")
+def ensure_commit(sha):
+    """Make the commit available locally, fetching it from origin once if missing; Hold if it stays missing."""
     commit = f"{sha}^{{commit}}"
     try:
         if git("cat-file", "-e", commit).returncode != 0:
             git("fetch", "--no-tags", "origin", sha)
             if git("cat-file", "-e", commit).returncode != 0:
-                raise unavailable
+                raise Hold("cannot inspect main locally to confirm the eval case path is new")
+    except (OSError, subprocess.SubprocessError):
+        raise Hold("cannot inspect main locally to confirm the eval case path is new") from None
+
+
+def exists_at(sha, rel):
+    """True when the path is in the commit's tree, False when it is absent; Hold if main cannot be inspected."""
+    unavailable = Hold("cannot inspect main locally to confirm the eval case path is new")
+    try:
         result = git("ls-tree", "--name-only", sha, "--", rel)
     except (OSError, subprocess.SubprocessError):
         raise unavailable from None
@@ -201,6 +210,7 @@ def submit(args, key, directory, jobs, stack):
     main_sha = POLICY["github"]("api", "repos/davidsods/hearth/branches/main")["commit"]["sha"]
     if not SHA.fullmatch(main_sha):
         raise Hold("GitHub did not return a main commit SHA")
+    ensure_commit(main_sha)
     if any(ancestor_is_file(main_sha, path) for path in paths if is_case_path(path)):
         raise Hold("an eval case path has an ancestor that is a file at main; it cannot be created")
     if all(exists_at(main_sha, path) for path in paths if is_case_path(path)):

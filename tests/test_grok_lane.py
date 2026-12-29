@@ -50,6 +50,7 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": SHA}})
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
     monkeypatch.setitem(policy, "paths_match", lambda paths, kind: False)
+    monkeypatch.setattr(lane, "ensure_commit", lambda sha: None)
     monkeypatch.setattr(lane, "exists_at", lambda sha, rel: False)
     monkeypatch.setattr(lane, "ancestor_is_file", lambda sha, rel: False)
     args = argparse.Namespace(ticket="HEA-123", paths=["scripts/x.py", "evals/features/hea123-case.yaml"], prompt=scope, safety="normal")
@@ -82,6 +83,7 @@ def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     assert "GPL, LGPL, AGPL, MPL" in text
     assert "Prefer adding no dependencies" in text
     assert "open-source options" in text and "name the one chosen" in text
+    assert "name the package and its version" in text and "beat the alternatives" in text
 
 
 def test_uncapped_flag_skips_weekly_ceiling(lane, monkeypatch, tmp_path):
@@ -330,3 +332,36 @@ def test_submit_holds_when_case_path_ancestor_is_file(lane, monkeypatch, tmp_pat
     with pytest.raises(lane.Hold, match="ancestor"):
         _submit(lane, args, tmp_path, jobs)
     assert not sent and not jobs
+
+
+def test_submit_fetches_missing_main_commit_before_case_checks(lane, monkeypatch, tmp_path):
+    import subprocess
+    origin = tmp_path / "origin"
+    origin.mkdir()
+
+    def run(cwd, *a):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                              cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    run(origin, "init", "-q")
+    (origin / "evals").mkdir()
+    (origin / "evals" / "old.yaml").write_text("x: 1\n")
+    run(origin, "add", ".")
+    run(origin, "commit", "-q", "-m", "one")
+    run(tmp_path, "clone", "-q", str(origin), str(tmp_path / "clone"))
+    (origin / "evals" / "other.yaml").write_text("y: 1\n")
+    run(origin, "add", ".")
+    run(origin, "commit", "-q", "-m", "two")
+    main_sha = run(origin, "rev-parse", "HEAD")
+
+    real_ensure, real_exists, real_ancestor = lane.ensure_commit, lane.exists_at, lane.ancestor_is_file
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    clone = tmp_path / "clone"
+    monkeypatch.setattr(lane, "ROOT", clone)
+    monkeypatch.setitem(lane.POLICY, "github", lambda *a: {"commit": {"sha": main_sha}})
+    monkeypatch.setattr(lane, "ensure_commit", real_ensure)
+    monkeypatch.setattr(lane, "exists_at", real_exists)
+    monkeypatch.setattr(lane, "ancestor_is_file", real_ancestor)
+    assert subprocess.run(["git", "cat-file", "-e", f"{main_sha}^{{commit}}"], cwd=clone).returncode != 0
+    _submit(lane, args, tmp_path, [])
+    assert sent
+    assert subprocess.run(["git", "cat-file", "-e", f"{main_sha}^{{commit}}"], cwd=clone).returncode == 0
