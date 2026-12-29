@@ -40,5 +40,10 @@
   "tool": "claude",
   "touch_tracking": true,
   "why": "HEA-670 slice: Mac chat knows today's date by default",
-  "worker": "claude"
+  "worker": "claude",
+  "worker_question": {
+    "at": "2026-12-29T11:03:56.224056+00:00",
+    "question": "Question: Who runs the live qwen4:35b-a3b Mac check, since it needs the Mac app and Ollama?\n- Coordinator runs it on the Mac\n- Add a later round for the Mac eval step",
+    "wait_id": "277b1951-86d6-430a-a24b-aade370cad3e"
+  }
 }
