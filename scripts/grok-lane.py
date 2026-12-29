@@ -223,7 +223,7 @@ def review_scope_text(job):
     done = done.strip() if isinstance(done, str) and done.strip() else "(no approved done_when recorded)"
     return (f"Approved paths: {paths}.\nApproved done_when: {done}\n"
             "Judge findings against this approved scope. Work the done_when leaves as follow-up "
-            "is out of scope and is not a finding. Only a genuinely blocking correctness, security, "
+            "is out of scope and is not a finding when it is absent. If the diff implements work the done_when defers, that is a scope regression and makes the verdict ISSUES. Only a genuinely blocking correctness, security, "
             "or scope regression makes the verdict ISSUES; style, preference, and out-of-scope "
             "follow-up work do not. A blocking safety, privacy, or security regression is always "
             "grounds for ISSUES, even when it falls outside the ticket acceptance criteria. "
