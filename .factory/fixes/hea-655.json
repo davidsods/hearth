@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T16:37:39.159598+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T16:37:49.992918+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "f40dfd0c6d21e535827c794aceafb6d44bef7c9c",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-655 slice: Asked to fill in a form on a named site, Hearth sometimes says the site doesn't exist without trying it"
+  "why": "HEA-655 slice: Asked to fill in a form on a named site, Hearth sometimes says the site doesn't exist without trying it",
+  "worker": "codex"
 }
