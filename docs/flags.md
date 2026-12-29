@@ -56,6 +56,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_GATED_SEND_ENABLED` | off | HEA-224 |  |
 | `HEARTH_NB_GOALS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_GOOGLE_CONNECT_ENABLED` | off | HEA-258 |  |
+| `HEARTH_NB_HIDE_RAW_TOOL_CALLS_ENABLED` | off | HEA-665 |  |
 | `HEARTH_NB_HISTORY_ENABLED` | off | HEA-48 |  |
 | `HEARTH_NB_IDLE_BACKGROUND_ENABLED` | off | HEA-501 |  |
 | `HEARTH_NB_IMAGE_TOOLKIT_ENABLED` | off | HEA-545 |  |
