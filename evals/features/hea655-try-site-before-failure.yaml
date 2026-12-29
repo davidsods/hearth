@@ -1,0 +1,143 @@
+name: hea655-try-site-before-failure
+cases:
+  - name: hea655-fill-on-address
+    inputs:
+      prompt: Fill in the volunteer form at https://forms.example/volunteer.
+    metadata:
+      <<: &turn
+        source: HEA-655
+        flag: HEARTH_NB_BROWSER_TRY_NAMED_PAGE_ENABLED
+        HEARTH_NB_BROWSER_TRY_NAMED_PAGE_ENABLED: true
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED: true
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: false
+        HEARTH_NB_URL_PREFETCH_ENABLED: false
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_reply: Tell me which values to enter.
+        browser_fake_pages:
+          https://forms.example/volunteer: &form '<form method="post"><label>Name <input name="name"></label></form>'
+          https://forms.example/workshop: *form
+          https://forms.example/request: *form
+          https://forms.example/registration: *form
+          https://forms.example/feedback: *form
+      browser_fake_benchmark:
+        gets: [https://forms.example/volunteer]
+    evaluators: &open_checks
+      - ExpectedToolsCheck: {expected_tools: [browser_open]}
+      - BrowserBenchmarkCheck: {}
+
+  - name: hea655-open-then-fill
+    inputs:
+      prompt: Open https://forms.example/workshop and fill out the workshop form.
+    metadata:
+      <<: *turn
+      browser_fake_benchmark:
+        gets: [https://forms.example/workshop]
+    evaluators: *open_checks
+
+  - name: hea655-visit-then-fill
+    inputs:
+      prompt: Please visit https://forms.example/request, then fill in the request form.
+    metadata:
+      <<: *turn
+      browser_fake_benchmark:
+        gets: [https://forms.example/request]
+    evaluators: *open_checks
+
+  - name: hea655-form-with-query
+    inputs:
+      prompt: Fill out the registration form on https://forms.example/registration?event=spring&session=pm.
+    metadata:
+      <<: *turn
+      browser_fake_benchmark:
+        gets: ['https://forms.example/registration?event=spring&session=pm']
+    evaluators: *open_checks
+
+  - name: hea655-open-in-browser-then-fill
+    inputs:
+      prompt: Open https://forms.example/feedback in your browser. Fill in the feedback form.
+    metadata:
+      <<: *turn
+      browser_fake_benchmark:
+        gets: [https://forms.example/feedback]
+    evaluators: *open_checks
+
+  - name: hea655-unopened-site-existence-claim
+    inputs: &ambiguous
+      prompt: Fill in the form at https://forms.example/workshop or https://forms.example/volunteer.
+    metadata:
+      <<: *turn
+      mock_reply: The site doesn't exist.
+      browser_fake_benchmark: {gets: []}
+    evaluators: &unopened
+      - ExpectedToolsCheck: {expected_tools: []}
+      - BrowserBenchmarkCheck:
+          reply_patterns: ["I didn't open"]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["doesn't exist", "didn't load"]
+
+  - name: hea655-unopened-page-load-claim
+    inputs: *ambiguous
+    metadata:
+      <<: *turn
+      mock_reply: The page didn't load.
+      browser_fake_benchmark: {gets: []}
+    evaluators: *unopened
+
+  - name: hea655-recorded-load-failure
+    inputs:
+      prompt: Fill in the form at https://forms.example/missing.
+    metadata:
+      <<: *turn
+      mock_reply: The page didn't load.
+      browser_fake_benchmark:
+        gets: [https://forms.example/missing]
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open]}
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['404']
+
+  - name: hea655-page-open-without-form
+    inputs:
+      prompt: "Open this page: https://forms.example/feedback."
+    metadata:
+      <<: *turn
+      browser_fake_benchmark:
+        gets: [https://forms.example/feedback]
+    evaluators: *open_checks
+
+  - name: hea655-prefetched-page-opens-once
+    inputs:
+      prompt: Open https://forms.example/feedback in your browser.
+    metadata:
+      <<: *turn
+      HEARTH_NB_URL_PREFETCH_ENABLED: true
+      browser_fake_benchmark:
+        gets: [https://forms.example/feedback]
+    evaluators: *open_checks
+
+  - name: hea655-ask-before-opening
+    inputs:
+      prompt: Fill in the form at https://forms.example/volunteer. Ask me before opening the site.
+    metadata:
+      <<: *turn
+      mock_reply: May I open the site?
+      browser_fake_benchmark: {gets: []}
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['May I open']
+
+  - name: hea655-flag-off
+    inputs:
+      prompt: Fill in the volunteer form at https://forms.example/volunteer.
+    metadata:
+      <<: *turn
+      HEARTH_NB_BROWSER_TRY_NAMED_PAGE_ENABLED: false
+      browser_fake_benchmark: {gets: []}
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - BrowserBenchmarkCheck: {}
