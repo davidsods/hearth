@@ -3,7 +3,7 @@ name: hea696-all-mail-reads-private
 cases:
   - name: hea696-private-list-recent
     inputs:
-      prompt: What are my latest emails?
+      prompt: Which emails in my inbox are itineraries?
     metadata:
       source: HEA-696
       area: mail
@@ -25,7 +25,7 @@ cases:
           exact_text: "Your latest email is the Cedar itinerary from Ari."
   - name: hea696-private-read-message
     inputs:
-      prompt: Open the Cedar itinerary email, message 21.
+      prompt: Read the email with message_id 21
     metadata:
       source: HEA-696
       area: mail

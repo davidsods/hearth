@@ -98,11 +98,28 @@ def test_failed_lookup_surfaces_no_echoed_details(boundary, caplog, tool, scoped
     assert not any(marker in caplog.text for marker in MARKERS)
 
 
-def test_oversized_lookup_is_refused_before_launch(boundary):
+@pytest.mark.parametrize("extra_bytes", [0, 1])
+def test_lookup_enforces_utf8_byte_limit_before_launch(boundary, extra_bytes):
     calls, reply, scope = boundary
     scope(False)
-    result = runtime.OsascriptMailBackend().read_message(message_id="x" * (256 * 1024))
-    assert result.permission == "unavailable" and not calls
+    reply["proc"] = ok(MESSAGE)
+    limit = 256 * 1024
+    overhead = len(json.dumps({"message_id": "", "scoped": False}).encode("utf-8"))
+    multibyte_chars, ascii_chars = divmod(limit + extra_bytes - overhead, 2)
+    message_id = "é" * multibyte_chars + "x" * ascii_chars
+    request = json.dumps({"message_id": message_id, "scoped": False}, ensure_ascii=False)
+    assert len(request.encode("utf-8")) == limit + extra_bytes
+    assert len(request) < limit
+
+    result = runtime.OsascriptMailBackend().read_message(message_id=message_id)
+
+    if extra_bytes:
+        assert result.permission == "unavailable"
+        assert not calls
+    else:
+        assert result.permission == "granted"
+        assert len(calls) == 1
+        assert calls[0][1] == request
 
 
 def test_lookup_outside_the_selected_mailbox_never_launches(boundary):
