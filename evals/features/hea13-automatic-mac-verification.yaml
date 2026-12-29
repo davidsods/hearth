@@ -1,0 +1,16 @@
+# New HEA-13 case for the feature-ticket case gate (mock turn, hermetic).
+name: hea13-automatic-mac-verification
+cases:
+  - name: hea13-automatic-mac-verification-recorded-reply
+    inputs:
+      prompt: HEA-13 recorded case
+    metadata:
+      source: HEA-13
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: HEA-13 case recorded.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: HEA-13 case recorded.
