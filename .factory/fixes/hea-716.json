@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T22:43:05.078296+00:00",
+  "base": "a64abb00b8fc77956712ac10498bdc4f6fff3f4e",
+  "branch": "fix/hea-716",
+  "done_when": "Behind the existing default-off Mac flag, Connections shows Not installed, a separate approximate download size for the pinned Playwright bundle (210 MB on Apple silicon and 220 MB on Intel), and an Install Hearth Browser button. The status check stays offline. Clicking Install starts one download and shows an indeterminate progress indicator. A fresh check confirms Installed, and failure shows clear guidance with a Retry button. Reproduce the HEA-672 verification failure before changing installer code and limit any DaemonManager fix to the verified cause within the existing Python and cache setup. Use the new eval case and synthetic fixtures to verify both development and bundled Python paths, zero downloads before a click, one install in flight across pane reopen, and successful retry. Required CI passes, and the local feature eval and focused Mac pytest pass on a main commit containing the merge. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/DaemonManager.swift, HearthApp/Verification/WorkspaceChecks.swift, tests/test_hea627_mac_debug_browser_status.py, evals/features/hea716-mac-browser-install-size-verify.yaml. Add a NEW eval case at evals/features/hea716-mac-browser-install-size-verify.yaml naming HEA-716 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T22:43:05.063937+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-716 slice: Connections: show download size before installing Hearth's browser in the Mac app (HEA-672 follow-up)"
+}
