@@ -127,9 +127,9 @@ def find_files(
 ) -> Report:
     """Search a canonical absolute folder. Dates are [since, before).
 
-    Exclude symlinks, hidden paths and nonregular files. Count unreadable,
-    unsupported or multiply linked files as skipped. Abort on budget exhaustion
-    rather than reporting a partial inventory as an exact total.
+    Exclude symlinks, hidden paths and nonregular files. Count unreadable child
+    directories and unreadable, unsupported or multiply linked files as skipped.
+    Abort on root errors or budget exhaustion.
     """
     if not fs.file_search_enabled():
         raise PermissionError("File search disabled")
@@ -157,40 +157,47 @@ def find_files(
 
     while pending:
         directory = pending.pop()
-        with _checked(directory, roots) as fd, os.scandir(fd) as entries:
-            for entry in entries:
-                scanned += 1
-                check_budget()
-                path = directory / entry.name
-                try:
-                    if entry.is_symlink() or not _permitted(path, roots):
-                        continue
-                    info = entry.stat(follow_symlinks=False)
-                    if stat.S_ISDIR(info.st_mode):
-                        pending.append(path)
-                        continue
-                    if not stat.S_ISREG(info.st_mode):
-                        continue
-                    ext = path.suffix.casefold()
-                    if (suffix and ext != suffix
-                            or over_bytes is not None and info.st_size <= over_bytes
-                            or since_ns is not None and info.st_mtime_ns < since_ns
-                            or before_ns is not None and info.st_mtime_ns >= before_ns):
-                        continue
-                    if info.st_nlink != 1:
+        try:
+            with _checked(directory, roots) as fd, os.scandir(fd) as entries:
+                for entry in entries:
+                    scanned += 1
+                    check_budget()
+                    path = directory / entry.name
+                    try:
+                        if entry.is_symlink() or not _permitted(path, roots):
+                            continue
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISDIR(info.st_mode):
+                            pending.append(path)
+                            continue
+                        if not stat.S_ISREG(info.st_mode):
+                            continue
+                        ext = path.suffix.casefold()
+                        if (suffix and ext != suffix
+                                or over_bytes is not None and info.st_size <= over_bytes
+                                or since_ns is not None and info.st_mtime_ns < since_ns
+                                or before_ns is not None and info.st_mtime_ns >= before_ns):
+                            continue
+                        if info.st_nlink != 1:
+                            skipped += 1
+                            continue
+                        if needle is not None:
+                            with _checked(path, roots, expected=info) as source:
+                                if not _content_matches(source, ext, info.st_size, needle, deadline):
+                                    continue
+                        match = Match(path, info.st_size, info.st_mtime_ns)
+                        selected[match] = info
+                        sizes[match.size].append(match)
+                    except _SearchTimeout:
+                        raise
+                    except (OSError, ValueError):
                         skipped += 1
-                        continue
-                    if needle is not None:
-                        with _checked(path, roots, expected=info) as source:
-                            if not _content_matches(source, ext, info.st_size, needle, deadline):
-                                continue
-                    match = Match(path, info.st_size, info.st_mtime_ns)
-                    selected[match] = info
-                    sizes[match.size].append(match)
-                except _SearchTimeout:
-                    raise
-                except (OSError, ValueError):
-                    skipped += 1
+        except _SearchTimeout:
+            raise
+        except OSError:
+            if directory == folder:
+                raise
+            skipped += 1
 
     groups = defaultdict(list)
     if duplicates:

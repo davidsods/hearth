@@ -65,13 +65,42 @@ def test_pdf_content_and_skips(folder):
 
 
 def test_pdf_parser_uses_remaining_deadline(folder, monkeypatch):
-    (folder / "slow.pdf").write_bytes(build_text_pdf(["Insurance"]))
+    subfolder = folder / "nested"
+    subfolder.mkdir()
+    (subfolder / "slow.pdf").write_bytes(build_text_pdf(["Insurance"]))
     monkeypatch.setattr(finder, "_PDF_MATCH", "import time; time.sleep(10)")
     monkeypatch.setattr(finder.fs, "WALK_MAX_WALL_SEC", 0.5)
     start = time.monotonic()
     with pytest.raises(TimeoutError, match="Search limit reached"):
         finder.find_files(folder, contains="insurance")
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("blocked_name", ["nested", "."], ids=["child", "root"])
+def test_unreadable_directory(folder, monkeypatch, blocked_name):
+    subfolder = folder / "nested"
+    subfolder.mkdir()
+    (subfolder / "hidden-by-permissions.txt").write_bytes(b"blocked")
+    readable = folder / "readable.txt"
+    readable.write_bytes(b"fixture")
+    before = snapshot(folder)
+    blocked = folder / blocked_name
+    real_open = os.open
+
+    def fail_open(path, flags, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError("cannot open directory")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", fail_open)
+    if blocked == folder:
+        with pytest.raises(PermissionError, match="cannot open directory"):
+            finder.find_files(folder)
+    else:
+        report = finder.find_files(folder)
+        assert [(m.path, m.size) for m in report.matches] == [(readable, 7)]
+        assert report.skipped == 1
+    assert snapshot(folder) == before
 
 
 def test_boundary_and_special_entries(folder, monkeypatch):
