@@ -8,6 +8,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | Flag | Default | Owner | Default-on approval |
 |------|---------|-------|-------------------|
 | `HEARTH_EGRESS_EVAL_MODE` | off | HEA-176 |  |
+| `HEARTH_FILE_COMPARE` | off | HEA-532 |  |
 | `HEARTH_MCP_ENABLED` | off | HEA-140 |  |
 | `HEARTH_NB_APPLE_NOTES_ENABLED` | off | HEA-112 |  |
 | `HEARTH_NB_APPLE_NOTES_WRITE_ENABLED` | off | HEA-415 |  |

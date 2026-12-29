@@ -175,6 +175,28 @@ The focused installer tests use a local Git origin and stubbed macOS tools. They
 
 ---
 
+## Test copy next to Hearth in the same account (HEA-687)
+
+Install the newest `origin/main` as **`~/Applications/Hearth Test.app`** while your normal Hearth keeps running in the same Mac account.
+
+```bash
+scripts/install-side-by-side-test-app.sh --launch            # qwen4:35b-a3b, needs 48 GB+
+scripts/install-side-by-side-test-app.sh --model NAME        # or HEARTH_TEST_MODEL=NAME
+```
+
+The installer reuses HEA-669's build, packaging and ad hoc signing steps. It enables the test launcher at compile time and signs the bundle with its own identifier and preference domain (`com.hearth.app.sidebyside-test`), test key, model setting, and entitlements for App Sandbox and the Ollama network client. It verifies the launcher marker, test key, identifier and sandbox signature before replacement and on reuse.
+The test launcher requires both identity stamps to open the local-chat window. It never starts the normal app lifecycle, updater, daemon or connections. Chat uses the existing local Ollama route, which verifies the model and that Ollama cloud is off. Synthetic history stays under `~/Library/Containers/com.hearth.app.sidebyside-test/Data/Library/Application Support/Hearth Test`. The window refuses to load history if the sandbox or data path check fails.
+The installer stages each build separately and rechecks the destination and running state before replacement. A second run with the same commit and model keeps the existing copy.
+The installer compares private digests of the live app, live data and logs, LaunchAgent files, and stable job registration fields after installation and again after launch. It resolves the live data root for each snapshot and stops if it cannot read it or the digests differ. Run while Hearth is idle to avoid log changes. The installer and test window copy, print and store no credentials.
+
+**Verify on a 48 GB+ Mac after Architecture reviews isolation**
+
+1. Run the command above. Confirm both `unchanged` lines and a final `MATCH`.
+2. In the test window, open **Debug** and confirm its source revision equals `git rev-parse origin/main`.
+3. With Ollama running and `qwen4:35b-a3b` available, send `Reply with exactly HEA-687-OK.` and confirm the reply. Use synthetic text only.
+
+---
+
 ## Logs and troubleshooting
 
 | What | Where |

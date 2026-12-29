@@ -1,6 +1,21 @@
 import SwiftUI
 
+/// A test build can only start the isolated scene. A normal build rejects either test stamp.
 @main
+enum HearthLauncher {
+    static func main() {
+        let testID = Bundle.main.bundleIdentifier == "com.hearth.app.sidebyside-test"
+        let testKey = Bundle.main.object(forInfoDictionaryKey: "HearthSideBySideTest")
+        #if HEARTH_SIDE_BY_SIDE_TEST
+        guard testID, testKey as? Bool == true else { exit(EXIT_FAILURE) }
+        SideBySideTestApp.main()
+        #else
+        guard !testID, testKey == nil else { exit(EXIT_FAILURE) }
+        HearthApp.main()
+        #endif
+    }
+}
+
 struct HearthApp: App {
     @NSApplicationDelegateAdaptor(HearthAppDelegate.self) private var appDelegate
     @ObservedObject private var appState = HearthServices.appState
@@ -98,3 +113,89 @@ struct HearthHelp: View {
         .frame(minWidth: 340, minHeight: 220)
     }
 }
+
+#if HEARTH_SIDE_BY_SIDE_TEST
+private enum SideBySideTest {
+    static let launcherMarker = "hearth-side-by-side-isolated-launcher-v1"
+    static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Hearth Test", isDirectory: true)
+    /// Fail closed: sandboxed, inside this bundle's own container, and no symbolic link along the way.
+    static var storageIsolated: Bool {
+        guard ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil,
+              let bundleID = Bundle.main.bundleIdentifier else { return false }
+        let container = "/Containers/\(bundleID)/"
+        var url = support
+        while url.path != "/" {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil { return false }
+            url.deleteLastPathComponent()
+        }
+        return support.path.contains(container) && support.resolvingSymlinksInPath().path.contains(container)
+    }
+    static let model = Bundle.main.object(forInfoDictionaryKey: "HearthTestModel") as? String ?? "qwen4:35b-a3b"
+    static let commit = Bundle.main.url(forResource: "source-revision", withExtension: "txt")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
+        .flatMap { $0.isEmpty ? nil : $0 } ?? "Not stamped"
+}
+
+private struct SideBySideTestApp: App {
+    var body: some Scene {
+        Window("Hearth Test", id: "side-by-side-test") {
+            if SideBySideTest.storageIsolated { SideBySideTestChat() }
+            else { Text("Sandbox storage is unavailable. Reinstall Hearth Test with the side-by-side installer.").padding(24) }
+        }
+            .defaultSize(width: 560, height: 520)
+    }
+}
+
+/// Chat over the existing verified local Ollama route only. Synthetic history stays in `SideBySideTest.support`.
+private struct SideBySideTestChat: View {
+    @State private var messages = SideBySideTest.storageIsolated ? FirstLocalChatHistory.load(from: SideBySideTest.support) : []
+    @State private var draft = ""
+    @State private var status = ""
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            DisclosureGroup("Debug") {
+                Text("Source revision: \(SideBySideTest.commit)")
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Text("Model: \(SideBySideTest.model)")
+                Text("Isolation: \(SideBySideTest.launcherMarker)")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
+                        Text("\(message.role == "user" ? "You" : "Hearth"): \(message.content)").textSelection(.enabled)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
+            HStack {
+                TextField("Message (synthetic only)", text: $draft).onSubmit(send)
+                Button("Send", action: send).disabled(busy || draft.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 420, minHeight: 320)
+    }
+
+    private func send() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !text.isEmpty, SideBySideTest.storageIsolated else { return }
+        busy = true
+        draft = ""
+        status = "Waiting for the local model…"
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let reply = try await OllamaService.localReply(
+                    model: SideBySideTest.model, messages: messages + [.init(role: "user", content: text)])
+                messages = try await FirstLocalChatHistory.save(user: text, reply: reply, to: SideBySideTest.support)
+                status = ""
+            } catch {
+                status = "Local chat is unavailable: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+#endif
