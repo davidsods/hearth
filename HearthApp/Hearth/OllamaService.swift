@@ -105,8 +105,10 @@ extension OllamaService {
     private static let localChatBasePrompt =
         "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action."
     private static func localChatSystemPrompt(clock: () -> (Date, TimeZone)) -> String {
-        // Unset means on; only an explicit false keeps the previous prompt.
-        guard (UserDefaults.standard.object(forKey: macLocalClockFlag) as? Bool) ?? true else { return localChatBasePrompt }
+        // Unset means on; any stored value keeps its bool(forKey:) meaning, so "false" stays off.
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: macLocalClockFlag) == nil || defaults.bool(forKey: macLocalClockFlag)
+        else { return localChatBasePrompt }
         let (now, zone) = clock()
         let local = DateFormatter()
         local.locale = Locale(identifier: "en_US_POSIX")

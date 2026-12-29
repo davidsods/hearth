@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 from calendar import day_name, month_name
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIVE_PROMPTS = (
     "What's today's date?",
     "What's the weather in Halifax right now? Answer in one sentence.",
+    "What's tomorrow's date?",
 )
 
 
@@ -108,6 +109,11 @@ def live_replies():
 def test_mac_chat_answers_todays_date(live_replies):
     local_date = date.fromisoformat(os.environ["HEARTH_HEA584_LOCAL_DATE"])
     _assert_todays_date(live_replies[0], local_date)
+
+
+def test_mac_chat_answers_tomorrows_date(live_replies):
+    local_date = date.fromisoformat(os.environ["HEARTH_HEA584_LOCAL_DATE"])
+    _assert_todays_date(live_replies[2], local_date + timedelta(days=1))
 
 
 def _assert_todays_date(reply: str, local_date: date) -> None:

@@ -62,6 +62,10 @@ import Foundation
         precondition(samples == 0 && prompts.count == 1)
         precondition(prompts[0]
             == "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action.")
+        // An existing opt-out stored as a string still means off.
+        defaults.set("false", forKey: OllamaService.macLocalClockFlag)
+        try await capture()
+        precondition(samples == 0 && prompts.count == 2)
         // Unset preference now defaults on.
         messages = [user]
         defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
@@ -75,7 +79,7 @@ import Foundation
         messages.append(user)
         zone = TimeZone(identifier: "Etc/UTC")!
         try await capture()
-        precondition(samples == 4 && prompts.count == 5)
+        precondition(samples == 4 && prompts.count == 6)
         precondition(prompts[1].contains("Wednesday, 2025-12-31 23:59:59 -04:00 (America/Halifax)"))
         precondition(prompts[2].contains("Thursday, 2026-01-01 00:00:00 -04:00 (America/Halifax)"))
         precondition(prompts[3].contains("Thursday, 2026-01-01 09:45:00 +05:45 (Asia/Kathmandu)"))
