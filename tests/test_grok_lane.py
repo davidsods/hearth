@@ -289,8 +289,8 @@ def test_committed_toml_enables_lane_with_two_concurrent_and_valid_budget():
     assert config["enabled"] is True
     assert config["maximum_concurrent"] == 2
     budget = config.get("weekly_tokens")
-    assert (config.get("uncapped") is True or budget == -1
-            or (config.get("uncapped") is False and type(budget) is int and budget > 0))
+    # David left the weekly amount uncapped for now.
+    assert config.get("uncapped") is True or (type(budget) is int and budget == -1)
     assert config["reserve_tokens_per_run"] > 0
 
 
