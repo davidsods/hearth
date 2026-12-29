@@ -530,7 +530,8 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
         # The tool's own denial or no-match text, or nothing the model made up.
         reply = read.strip() or _NO_REPLY
     elif len(ids) > 1:
-        reply = f"{_mail_list("\n".join(searches))}\n\nWhich message do you mean?"
+        listing = _mail_list("\n".join(searches))
+        reply = f"{listing}\n\nWhich message do you mean?"
     else:
         reply = f"{result.final_content or _NO_REPLY}\n\n{_PREVIEW_ONLY}"
     return redact_reply(block_system_prompt_leak_reply(reply, system_prompt=composed))
