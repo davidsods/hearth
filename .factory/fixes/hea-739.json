@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T23:36:52.180237+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T23:37:10.000889+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "01f83ef390dfbb4fe267f5aa6bccc43e012ebf66",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-739 slice: Connect-before-read for Contacts and Apple Notes (HEA-709 follow-up)"
+  "why": "HEA-739 slice: Connect-before-read for Contacts and Apple Notes (HEA-709 follow-up)",
+  "worker": "codex"
 }
