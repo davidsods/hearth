@@ -27,6 +27,11 @@ def selection(key: str):
         return json.loads((get_settings().data_dir / "connection-scopes.json").read_text()).get(key)
 
 
+def has_saved_connection(source: str) -> bool:
+    """Whole-source choices require explicit consent, independent of the scopes flag."""
+    return selection(source) is True
+
+
 def calendar_identifier() -> str | None:
     choice = selection("calendar")
     identifier = choice.get("id") if isinstance(choice, dict) else None
