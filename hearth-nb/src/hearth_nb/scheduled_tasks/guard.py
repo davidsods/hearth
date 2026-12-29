@@ -38,18 +38,23 @@ HOLDABLE_WRITE_TOOLS: frozenset[str] = frozenset({
 
 _ACTIVE: ContextVar[bool] = ContextVar("hearth_nb_scheduled_run_active", default=False)
 _BUTTON_REPLY = re.compile(r"^\s*(?:yes|no)\s*:", re.IGNORECASE)
+_PAGE_URL = re.compile(r"""https?://[^\s<>"'“”‘’`]+(?<![.!?,;:)\]}])""", re.IGNORECASE)
+_POLITE_COMMAND = r"(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
 _PAGE_EDIT_COMMAND = re.compile(
-    r"(?:^|[.!?,;\n]|\b(?:and|then)\s+)\s*(?:please\s+)?"
+    rf"(?:^|[.!?,;\n]|\b(?:and|then)\s+)\s*{_POLITE_COMMAND}"
     r"(?:use (?:the|your) (?:web )?browser to\s+)?"
     r"(?P<tool>browser_)?(?:click(?!\s+(?:through|rates?)\b)|fill(?!\s+(?:me|us)\s+in\b))\b(?!-)",
     re.IGNORECASE,
 )
-_OPEN_PAGE_COMMAND = re.compile(r"^\s*(?:please\s+)?(?:open|visit|load|go to|navigate to)\s+", re.IGNORECASE)
+_OPEN_PAGE_COMMAND = re.compile(
+    rf"^\s*{_POLITE_COMMAND}(?:open|visit|load|go to|navigate to|pull up)\s+", re.IGNORECASE,
+)
 _PAGE_EDIT_TARGET = re.compile(
     r"\s+(?:(?:on|in|out)\s+)?(?:#[a-z]|(?:the|a|this|that)\s+"
     r"(?:button|checkbox|link|form|field|text box)\b)",
     re.IGNORECASE,
 )
+_PAGE_EDIT_AT_URL = re.compile(r"[^.!?;\n\0]*\s+(?:at|on|in)\s+\0", re.IGNORECASE)
 _SCHEDULED_CLICK_FILL_REFUSAL = (
     "I can't click or fill in pages while you're away. Ask me in chat when you're back."
 )
@@ -77,11 +82,14 @@ def _scheduled_browser_click_fill_refusal(request_text: str) -> str | None:
         return None
     # Scheduled runs always block browser tools. Classify the request without
     # consulting the interactive tool allowlist.
-    for command in _PAGE_EDIT_COMMAND.finditer(request_text):
+    # Mask URL contents while preserving surrounding punctuation and match offsets.
+    masked = _PAGE_URL.sub(lambda url: "\0" * len(url[0]), request_text)
+    for command in _PAGE_EDIT_COMMAND.finditer(masked):
         before_command = request_text[:command.start()]
         if (
             command["tool"]
-            or _PAGE_EDIT_TARGET.match(request_text, command.end())
+            or _PAGE_EDIT_TARGET.match(masked, command.end())
+            or _PAGE_EDIT_AT_URL.match(masked, command.end())
             or user_message_wants_browser_read_turn(request_text)
             or (_OPEN_PAGE_COMMAND.match(before_command) and user_message_contains_https_url(before_command))
         ):

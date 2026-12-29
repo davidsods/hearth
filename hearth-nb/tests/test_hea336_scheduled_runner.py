@@ -228,6 +228,9 @@ _FILL_FIXTURE = 'Use your browser to open https://shop.example/unattended and fi
     _FILL_FIXTURE,
     "Open https://shop.example/unattended and click Continue.",
     "Use your browser to open https://shop.example/unattended and click Continue.",
+    "Could you click the Continue button at https://shop.example/checkout?",
+    "Pull up https://shop.example/checkout and click Continue.",
+    "Pull up https://shop.example/checkout. Click Continue.",
     'Fill in the form with "gift wrap".',
 ])
 def test_scheduled_click_or_fill_refused_plain_when_hea610_flag_on(env, monkeypatch, request_text, browser_actions) -> None:
@@ -275,6 +278,18 @@ def test_scheduled_read_only_request_unchanged_when_hea610_flag_on(env, monkeypa
     _script(monkeypatch, _call("list_calendar_events", {}), LLMResponse(content="Today: 10:00 Standup", finish_reason="stop"))
     result = _run(_job("what's on my calendar today"), [cal], env)
     assert cal.calls and "Standup" in result.reply and not result.held_approval
+
+
+def test_scheduled_read_only_url_with_click_hostname_reaches_chat(env, monkeypatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED", "1")
+    reply = "The weekly report is ready."
+    seen = _script(monkeypatch, LLMResponse(content=reply, finish_reason="stop"))
+
+    result = _run(_job("Use your browser to read https://reports.click/weekly and summarize it."), [], env)
+
+    assert seen and result.reply == reply and not result.held_approval
 
 
 def test_scheduled_click_through_rate_runs_spreadsheet_query(env, monkeypatch) -> None:
