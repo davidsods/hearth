@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-29T02:36:44.124685+00:00",
+  "base": "6a757ba04ff1abcfc54b9deef855a4c6da3d0b10",
+  "branch": "fix/hea-666",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bfa8-f836-7c62-945a-d73c9b5c6e31",
+    "head": null,
+    "start": "2e943f8b285a64d042bef367e471ce490c8759b9"
+  },
+  "done_when": "The export test passes with a fixed timestamp containing .411123 and checks the ZIP for card-specific digits in both spaced and compact forms. An end-to-end negative control bypasses card masking, confirms that the generated ZIP contains the raw card, and verifies that the same leak assertion rejects it. The new feature eval covers card redaction with synthetic data. Change only: hearth-nb/tests/test_hea543_data_export.py, evals/features/hea666-export-timestamp.yaml. Add a NEW eval case at evals/features/hea666-export-timestamp.yaml naming HEA-666 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "8a1cf3e217889e405146700e6f9bfdeba014ffa046ee1460279911df521a22e6",
+    "changed": "e95b9fad2fb20e09ed960518dfacbccc06f897a5dea5a646963da69d606b4c9d",
+    "commit": "424fa57f4d137d77ee288daf117f7b2e9d38f521",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "7a89bbf6-76cc-4542-8213-04a51fd981fb",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "72274481a1bd0646974dbb674b5f17be4ba2ed57edd2dc69d6c438b5155ca9c7",
+      "proof": "f44c30e00e006fd912939a1079ea1d7d9aa28632098455665b830cddcc4aa67f",
+      "requirements": "2c30679eea164876dbf17c37626aa529ba503811278580b80887009c91de6447",
+      "review_level": "P1",
+      "tests_workflows": "96f01d92bcdab6ff933bcaf31760e6f101c070be902e0e1a39d73262d82b3d81"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T02:36:44.109006+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T02:37:25.003518+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T02:43:18.513217+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "39e52f0f7e02ca3d1183fd913e63f4cfecef4928",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-666 slice: Flaky test: test_no_secret_reaches_the_zip fails when a timestamp happens to contain \"4111\"",
+  "worker": "codex"
+}
