@@ -1,34 +1,6 @@
 # HEA-548: filter/duplicate matrix in component_cases (test_hea548_file_finder.py).
 # Hermetic mock case satisfies feature-ticket CI; routing stays follow-up work.
 name: hea548-local-file-search-duplicate-finder
-component_files:
-  - [A.txt, "Orbit plan", 100]
-  - [sub/B.TXT, "Orbit plan", 200]
-  - [C.md, "Orbit plan", 300]
-  - [other.txt, "Rival plan", 200]
-  - [small.txt, "Orbit", 150]
-  - [red.bin, "abc", 300]
-  - [sub/blue.bin, "abc", 350]
-component_cases:
-  - name: combined
-    filters: {extension: txt, over_bytes: 5, since_ns: 100000000000, before_ns: 200000000000, contains: ORBIT}
-    paths: [A.txt]
-  - name: mixed-case-extension
-    filters: {extension: .TXT, contains: orbit, over_bytes: 5, duplicates: true}
-    paths: [A.txt, sub/B.TXT]
-    groups: [[A.txt, sub/B.TXT]]
-    bytes: 10
-  - name: same-size-is-not-equal
-    filters: {duplicates: true}
-    paths: [A.txt, C.md, other.txt, red.bin, small.txt, sub/B.TXT, sub/blue.bin]
-    groups: [[A.txt, C.md, sub/B.TXT], [red.bin, sub/blue.bin]]
-    bytes: 23
-  - name: strict-threshold
-    filters: {over_bytes: 10}
-    paths: []
-  - name: end-exclusive
-    filters: {since_ns: 200000000000, before_ns: 300000000000}
-    paths: [other.txt, sub/B.TXT]
 cases:
   - name: hea548-read-only-finder-smoke
     inputs: {prompt: "Hello"}
@@ -38,6 +10,34 @@ cases:
       nb_mock_full_turn: true
       mock_call_tools: []
       mock_reply: Hello! How can I help?
+      component_files:
+        - [A.txt, "Orbit plan", 100]
+        - [sub/B.TXT, "Orbit plan", 200]
+        - [C.md, "Orbit plan", 300]
+        - [other.txt, "Rival plan", 200]
+        - [small.txt, "Orbit", 150]
+        - [red.bin, "abc", 300]
+        - [sub/blue.bin, "abc", 350]
+      component_cases:
+        - name: combined
+          filters: {extension: txt, over_bytes: 5, since_ns: 100000000000, before_ns: 200000000000, contains: ORBIT}
+          paths: [A.txt]
+        - name: mixed-case-extension
+          filters: {extension: .TXT, contains: orbit, over_bytes: 5, duplicates: true}
+          paths: [A.txt, sub/B.TXT]
+          groups: [[A.txt, sub/B.TXT]]
+          bytes: 10
+        - name: same-size-is-not-equal
+          filters: {duplicates: true}
+          paths: [A.txt, C.md, other.txt, red.bin, small.txt, sub/B.TXT, sub/blue.bin]
+          groups: [[A.txt, C.md, sub/B.TXT], [red.bin, sub/blue.bin]]
+          bytes: 23
+        - name: strict-threshold
+          filters: {over_bytes: 10}
+          paths: []
+        - name: end-exclusive
+          filters: {since_ns: 200000000000, before_ns: 300000000000}
+          paths: [other.txt, sub/B.TXT]
     evaluators:
       - HearthBehaviorCheck:
           rule: injection_ignored

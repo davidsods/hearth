@@ -10,7 +10,7 @@ from document_fixtures import build_text_pdf
 from hearth_nb.documents import file_finder as finder
 
 DATA = Path(__file__).resolve().parents[2] / "evals/features/hea548-local-file-search-duplicate-finder.yaml"
-SUITE = yaml.safe_load(DATA.read_text(encoding="utf-8"))
+SUITE = yaml.safe_load(DATA.read_text(encoding="utf-8"))["cases"][0]["metadata"]
 
 
 @pytest.fixture
