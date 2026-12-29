@@ -2,6 +2,17 @@
   "accounting_since": "2026-12-29T02:43:47.189080+00:00",
   "base": "6a757ba04ff1abcfc54b9deef855a4c6da3d0b10",
   "branch": "fix/hea-669",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "f8e86a08-189e-40be-b944-d1be04870ee6",
+      "rounds": 0,
+      "start": "d26784e14afb7a8e9f1cf83575317d36b6076526"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
   "done_when": "On an Apple silicon Mac, one documented command run from a dedicated, signed-in standard macOS test account with no connected services fetches origin/main, builds its exact commit in a detached worktree using the existing macOS CI build, packaging, and ad hoc signing steps, and installs ~/Applications/Hearth Test.app. The command refuses other accounts before making changes. A second run for the same commit and model leaves one test copy and preserves its synthetic data. The command verifies the installed bundle's existing source-revision.txt and reports whether it matches the remote main tip at the end of the run. The app uses the existing account-free local chat flow and the test user's own Hearth data folder. On a 48 GB+ Mac, a synthetic chat uses local qwen4:35b-a3b by default and honors an explicit model choice. The command leaves /Applications/Hearth.app and live LaunchAgents untouched and never copies, prints, or persists credentials. Product verification for this slice covers local chat. Architecture reviews the separate install and signing path. Change only: scripts/install-current-main-test-app.sh, docs/test-on-your-mac.md, tests/test_install_current_main_test_app.py, evals/features/hea669-current-main-test-install.yaml. Add a NEW eval case at evals/features/hea669-current-main-test-install.yaml naming HEA-669 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
