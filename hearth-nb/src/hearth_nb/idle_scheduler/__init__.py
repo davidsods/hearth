@@ -40,7 +40,12 @@ class IdleScheduler:
         self.model = settings.ollama_model
         self.cooldown, self.clock, self.power = cooldown, clock, power
         self._composer_activity = self.data_dir / "nb" / "mac-composer-activity"
-        self._composer_mtime: int | None = None
+        # A marker left by a previous session is only the starting baseline.
+        self._composer_mtime: int | None
+        try:
+            self._composer_mtime = self._composer_activity.stat().st_mtime_ns
+        except OSError:
+            self._composer_mtime = None
         self.db = sqlite3.connect(get_hearth_db(settings.data_dir).path, timeout=0)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(
