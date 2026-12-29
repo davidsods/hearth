@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T22:33:00.072349+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T22:33:14.911691+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "db3e056ad2220979790560c2fd09fb01f64fe5fc",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-714 slice: Connections: start and verify the hearth-nb scope service so Connections never dead-ends on Access controls unavailable"
+  "why": "HEA-714 slice: Connections: start and verify the hearth-nb scope service so Connections never dead-ends on Access controls unavailable",
+  "worker": "codex"
 }
