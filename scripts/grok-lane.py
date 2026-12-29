@@ -201,7 +201,7 @@ def approved_done_when(ticket, prompt=""):
     except (OSError, ValueError, AttributeError):
         pass
     match = re.search(
-        r"^Done when:[ \t]*(.*?)(?=\n(?:Add a NEW |For substantial |No refactors\b)|\Z)",
+        r"^Done when:[ \t]*(.*?)(?=\n\s*\n(?:Add a NEW eval case|For substantial work|No refactors\.)|\Z)",
         prompt or "", re.S | re.M)
     return " ".join(match.group(1).split()) if match else ""
 
@@ -258,6 +258,9 @@ def review_grok(args, jobs, directory, stack):
         raise Hold("the current head has already used a review round")
     if len(reviews) >= POLICY["POLICY"]["maximum_review_rounds"]:
         raise Hold("round four is exhausted; Architecture must split")
+    scope_text = review_scope_text(job)
+    if "(no approved done_when recorded)" in scope_text:
+        raise Hold("no approved done_when is recorded for this ticket; not reviewing")
     output = directory / f"grok-review-{args.pr}-{head}.md"
     record = {"head": head, "round": len(reviews) + 1, "result": "INCOMPLETE"}
     reviews.append(record)
@@ -265,7 +268,7 @@ def review_grok(args, jobs, directory, stack):
     prompt = (f"Review only the Git diff from {base} to {head} in this repository. "
               "Check correctness, testing, and safety regressions. Read changed files using Git. "
               "Do not execute project code, access secrets, use connected tools, or edit files.\n"
-              + review_scope_text(job) + "\n"
+              + scope_text + "\n"
               "End with exactly VERDICT: CLEAN or VERDICT: ISSUES.")
     env = {name: os.environ[name] for name in ("PATH", "HOME", "LANG", "TMPDIR") if name in os.environ}
     subprocess.run(["codex", "exec", "--ephemeral", "--ignore-user-config", "-s", "read-only",
