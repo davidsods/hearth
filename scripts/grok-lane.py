@@ -145,6 +145,7 @@ def submit(args, key, directory, jobs, stack):
     slot = POLICY["acquire_build"](paths, stack)
     agent_id = f"bc-{uuid4()}"
     job = {"ticket": args.ticket, "agent": agent_id, "active": True, "slot": slot, "paths": paths,
+           "done_when": approved_done_when(args.ticket, prompt),
            "shared_core": POLICY["paths_match"](paths, "shared_core"), "week": week(),
            "reserve": reserve, "status": "RESERVED"}
     jobs.append(job)
@@ -190,6 +191,33 @@ def poll(job, key):
         job["pr"] = matches[0]
 
 
+def approved_done_when(ticket, prompt=""):
+    """The approved done_when for a ticket: the dispatcher spec first, else the scope file text."""
+    spec = ROOT.parent / "continuous" / "specs" / f"{ticket}.json"
+    try:
+        done = json.loads(spec.read_text()).get("done_when")
+        if isinstance(done, str) and done.strip():
+            return done.strip()[:4000]
+    except (OSError, ValueError, AttributeError):
+        pass
+    match = re.search(r"^Done when:\s*(.+?)(?:\n\s*\n|\Z)", prompt or "", re.S | re.M)
+    return " ".join(match.group(1).split())[:4000] if match else ""
+
+
+def review_scope_text(job):
+    """Approved done_when and paths for the review prompt. Existing jobs fall back to the spec."""
+    done = job.get("done_when")
+    if not (isinstance(done, str) and done.strip()):
+        done = approved_done_when(job["ticket"])
+    paths = ", ".join(job.get("paths") or []) or "(none recorded)"
+    done = done.strip() if isinstance(done, str) and done.strip() else "(no approved done_when recorded)"
+    return (f"Approved paths: {paths}.\nApproved done_when: {done}\n"
+            "Judge every finding against this approved scope. Work the done_when leaves as follow-up "
+            "is out of scope and is not a finding. Only a genuinely blocking correctness, security, "
+            "or scope regression makes the verdict ISSUES; style, preference, and out-of-scope "
+            "follow-up work do not. The existing path, safety, and Architecture checks still apply.")
+
+
 def review_grok(args, jobs, directory, stack):
     job = next((job for job in jobs if job["status"] == "FINISHED" and job.get("pr") == args.pr), None)
     if not job:
@@ -232,7 +260,8 @@ def review_grok(args, jobs, directory, stack):
     save(directory, jobs)
     prompt = (f"Review only the Git diff from {base} to {head} in this repository. "
               "Check correctness, testing, and safety regressions. Read changed files using Git. "
-              "Do not execute project code, access secrets, use connected tools, or edit files. "
+              "Do not execute project code, access secrets, use connected tools, or edit files.\n"
+              + review_scope_text(job) + "\n"
               "End with exactly VERDICT: CLEAN or VERDICT: ISSUES.")
     env = {name: os.environ[name] for name in ("PATH", "HOME", "LANG", "TMPDIR") if name in os.environ}
     subprocess.run(["codex", "exec", "--ephemeral", "--ignore-user-config", "-s", "read-only",
