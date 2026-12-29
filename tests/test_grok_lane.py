@@ -232,7 +232,7 @@ def test_submit_stores_done_when_from_spec(lane, monkeypatch, tmp_path):
 
 def test_done_when_falls_back_to_scope_text(lane, monkeypatch, tmp_path):
     monkeypatch.setattr(lane, "ROOT", tmp_path / "repo")
-    text = "Ticket: HEA-9\n\nDone when: Port the finder.\nRouting remains follow-up work.\n\nNo refactors.\n"
+    text = "Ticket: HEA-9\n\nDone when: Port the finder.\nRouting remains follow-up work.\n\nNo refactors. Non-test changes stay within 400 lines.\n"
     assert lane.approved_done_when("HEA-9", text) == "Port the finder. Routing remains follow-up work."
 
 
