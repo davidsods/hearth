@@ -279,9 +279,6 @@ private struct Fixture: Decodable {
                     case "approve":
                         try show(payload["chat"]!, "on", next: "today at 7:00 PM")
                         return "It's on. First check: today at 7:00 PM."
-                    case "say" where payload["text"] == "Remind me every weekday at 9 AM to water the basil":
-                        return "Here's the reminder I'd set up. It's off until you turn it on."
-                    case "say" where payload["text"] == "Yes": return "It's on. Next reminder: Tuesday at 9:00 AM."
                     case "say": return ""
                     default: fatalError("Unexpected action")
                     }
@@ -324,28 +321,23 @@ private struct Fixture: Decodable {
         await store.send(in: id)
         precondition(store.chats[1].messages.last?.content == "Ordinary reply")
 
-        // HEA-649: a weekday reminder is confirmed in typed chat; its due run adds one update and one notification.
+        // HEA-649: a due weekday reminder adds one update to its own chat and one notification, however often the app refreshes.
+        // The typed proposal and "yes" run through the real service in the Python tests; no helper process is started here.
         log.fails = false
         log.running = true
         let reminders = store.create()!, reminderChat = reminders.lastPathComponent
         func lastMessages(_ chat: URL) -> [String] { store.chats.first { $0.id == chat }!.messages.map(\.content) }
-        for text in ["Remind me every weekday at 9 AM to water the basil", "Yes"] {
-            store.setDraft(text, in: reminders)
-            await store.send(in: reminders)
-        }
-        precondition(lastMessages(reminders) == ["Remind me every weekday at 9 AM to water the basil",
-            "Here's the reminder I'd set up. It's off until you turn it on.", "Yes", "It's on. Next reminder: Tuesday at 9:00 AM."])
         let before = log.notified.count, others = store.chats.filter { $0.id != reminders }.map { $0.messages.count }
         let due = "\(reminderChat)/routine-2030-01-08"
         try JSONSerialization.data(withJSONObject: ["checks": [], "updates": [["id": due, "chat": reminderChat, "text": "Reminder: water the basil"]]])
             .write(to: snapshot, options: .atomic)
         for _ in 0..<3 { await store.refreshChecks() }
-        precondition(lastMessages(reminders).suffix(1) == ["Reminder: water the basil"] && lastMessages(reminders).count == 5)
+        precondition(lastMessages(reminders) == ["Reminder: water the basil"])
         precondition(log.notified.count == before + 1 && log.notified.last == due)
         precondition(store.chats.filter { $0.id != reminders }.map { $0.messages.count } == others)
         let afterRestart = make()
         await afterRestart.refreshChecks()
-        precondition(log.notified.count == before + 1 && afterRestart.chats.first { $0.id == reminders }!.messages.count == 5)
+        precondition(log.notified.count == before + 1 && afterRestart.chats.first { $0.id == reminders }!.messages.count == 1)
     }
 
     /// HEA-505: first launch, skip every connection, ask in chat, choose a calendar, approve, and get the update in that chat.
