@@ -58,10 +58,11 @@ class Rig:
             "sysctl": 'echo "${FAKE_MEM:-51539607552}"',
             "sleep": "exit 0",
             "pgrep": '[ -e "$RUNNING" ]',
-            "launchctl": 'echo "launchctl $1" >> "$CALLS"; exit 1',
+            "launchctl": 'echo "launchctl $1" >> "$CALLS"; [ -n "$REGISTERED" ] && cat "$REGISTERED" && exit 0; exit 1',
             "defaults": 'echo "defaults $*" >> "$CALLS"',
             "open": 'touch "$RUNNING"; [ -z "$MUTATE" ] || echo changed >> "$HOME/Library/Application Support/Hearth/.env"',
             "codesign": (
+                '[ "$1" = -d ] && { cat "${@: -1}/entitlements.copy"; exit 0; }\n'
                 '[ "$1 $2 $3" = "--verify --deep --strict" ] || exit 2\n'
                 '[ -x "$4/Contents/MacOS/Hearth" ] || exit 3\n'
                 'echo "verify-$(basename "$4")" >> "$CALLS"'
@@ -74,7 +75,7 @@ class Rig:
                 'mkdir -p "$app/Resources" "$app/MacOS"\n'
                 'echo "CFBundleIdentifier=com.hearth.app" > "$app/Info.plist"\n'
                 'git rev-parse HEAD > "$app/Resources/source-revision.txt"\n'
-                'touch "$app/MacOS/Hearth"; chmod +x "$app/MacOS/Hearth"'
+                'echo "${LAUNCHER_MARKER-hearth-side-by-side-isolated-launcher-v1}" > "$app/MacOS/Hearth"; chmod +x "$app/MacOS/Hearth"'
             ),
         }.items():
             self.tool(name, body)
@@ -82,7 +83,10 @@ class Rig:
         stubs = {
             "package-bundled-daemon.sh": 'echo package >> "$CALLS"',
             # Records the identity the bundle carries at the moment it is signed.
-            "codesign-hearth-app.sh": 'echo "sign:$(grep ^CFBundleIdentifier= "$1/Contents/Info.plist")" >> "$CALLS"',
+            "codesign-hearth-app.sh": (
+                'echo "sign:$(grep ^CFBundleIdentifier= "$1/Contents/Info.plist")" >> "$CALLS"\n'
+                'cp "$HEARTH_CODE_SIGN_ENTITLEMENTS" "$1/entitlements.copy"'
+            ),
         }
         for name, body in stubs.items():
             stub = self.origin / "scripts" / name
@@ -193,3 +197,54 @@ def test_repeat_install_keeps_one_copy_and_a_running_app_blocks_replacement(tmp_
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
     assert rig.calls().count("xcodebuild") == 2
     assert sorted(p.name for p in rig.app.parent.iterdir()) == ["Hearth Test.app"]
+
+
+def test_commit_without_the_isolated_launcher_installs_nothing(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    result = rig.run(LAUNCHER_MARKER="")
+    assert result.returncode != 0 and "not the isolated test launcher" in result.stderr
+    assert not rig.app.exists() and "package" not in rig.calls()
+    assert not any("defaults" in c for c in rig.calls())
+
+
+def test_reuse_rechecks_launcher_and_sandbox_before_keeping_a_copy(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    assert rig.run().returncode == 0
+    entitlements = (rig.app / "entitlements.copy").read_text()
+    assert "app-sandbox" in entitlements and "automation" not in entitlements
+    (rig.app / "Contents/MacOS/Hearth").write_text("production entry point\n")
+    again = rig.run()
+    assert again.returncode != 0 and "no isolated test launcher" in again.stderr
+    (rig.app / "Contents/MacOS/Hearth").write_text("hearth-side-by-side-isolated-launcher-v1\n")
+    (rig.app / "entitlements.copy").write_text("<dict></dict>")
+    assert "not signed with App Sandbox" in rig.run().stderr
+
+
+def test_staging_never_deletes_a_neighbouring_directory(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    neighbour = rig.app.parent / "Hearth Test.app.new"
+    neighbour.mkdir(parents=True)
+    (neighbour / "keep.txt").write_text("mine")
+    assert rig.run().returncode == 0
+    assert (neighbour / "keep.txt").read_text() == "mine"
+    assert sorted(p.name for p in rig.app.parent.iterdir()) == ["Hearth Test.app", "Hearth Test.app.new"]
+
+
+def test_live_check_sees_log_contents_and_the_current_job_but_ignores_counters(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    (rig.support / "logs").mkdir()
+    (rig.support / "logs" / "daemon.log").write_text("one\n")
+    registered = tmp_path / "registered"
+    registered.write_text("\tlabel = com.hearth.nb\n\tpid = 1\n\truns = 1\n")
+    assert rig.run("--launch", REGISTERED=str(registered)).returncode == 0
+    # A pid or run-count change is not a registration change; a different program is.
+    rig.tool("open", 'touch "$RUNNING"; printf "\\tlabel = com.hearth.nb\\n\\tpid = 2\\n\\truns = 9\\n" > "$REGISTERED"')
+    assert rig.run("--launch", REGISTERED=str(registered)).returncode == 0
+    rig.tool("open", 'touch "$RUNNING"; printf "\\tlabel = com.hearth.nb\\n\\tprogram = /elsewhere\\n" > "$REGISTERED"')
+    moved = rig.run("--launch", REGISTERED=str(registered))
+    assert moved.returncode != 0 and "changed after launch: registration" in moved.stderr
+    # Same size and name as before, so only the contents of a log reveal the change.
+    rig.tool("open", 'touch "$RUNNING"; printf "two\\n" > "$HOME/Library/Application Support/Hearth/logs/daemon.log"')
+    logged = rig.run("--launch", REGISTERED=str(registered))
+    assert logged.returncode != 0 and "changed after launch: data" in logged.stderr
+    assert "two" not in logged.stdout + logged.stderr

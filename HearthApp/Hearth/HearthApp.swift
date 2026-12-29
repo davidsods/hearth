@@ -1,11 +1,17 @@
 import SwiftUI
 
-/// Picks the app at launch. Only a bundle signed by `install-side-by-side-test-app.sh` takes the test route (HEA-687);
-/// it never builds `HearthApp`, so its lifecycle, updater, daemon, LaunchAgent and connections are not reached.
+/// Picks the app at launch (HEA-687). A bundle that claims the test identity by its identifier OR its test key must
+/// have both, or it quits: it never falls back to the normal app. The test route never builds `HearthApp`, so its
+/// lifecycle, updater, daemon, LaunchAgent and connections are not reached.
+/// The installer looks for `SideBySideTest.launcherMarker` in the built executable before it publishes or reuses a bundle.
 @main
 enum HearthLauncher {
     static func main() {
-        if SideBySideTest.isActive { SideBySideTestApp.main() } else { HearthApp.main() }
+        switch SideBySideTest.mode {
+        case .test: SideBySideTestApp.main()
+        case .normal: HearthApp.main()
+        case .broken: exit(EXIT_FAILURE)
+        }
     }
 }
 
@@ -110,11 +116,29 @@ struct HearthHelp: View {
 /// Local-chat-only identity of the side-by-side test copy. The installer stamps the bundle id and Info.plist key; it writes the model into this bundle id's own preference domain.
 enum SideBySideTest {
     static let bundleID = "com.hearth.app.sidebyside-test"
-    static var isActive: Bool {
-        Bundle.main.bundleIdentifier == bundleID && Bundle.main.object(forInfoDictionaryKey: "HearthSideBySideTest") as? Bool == true
+    static let launcherMarker = "hearth-side-by-side-isolated-launcher-v1"
+    enum Mode { case normal, test, broken }
+    static var mode: Mode {
+        let byID = Bundle.main.bundleIdentifier == bundleID
+        let key = Bundle.main.object(forInfoDictionaryKey: "HearthSideBySideTest")
+        if byID && key as? Bool == true { return .test }
+        return (byID || key != nil) ? .broken : .normal
     }
+    /// The signed App Sandbox gives this bundle its own container; outside it there is no route to live Hearth data.
+    static var sandboxed: Bool { ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil }
     static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Hearth Test", isDirectory: true)
+    /// Fail closed: sandboxed, inside this bundle's own container, and no symbolic link along the way.
+    static var storageIsolated: Bool {
+        guard sandboxed else { return false }
+        let container = "/Containers/" + bundleID + "/"
+        var url = support
+        while url.path != "/" {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil { return false }
+            url.deleteLastPathComponent()
+        }
+        return support.path.contains(container) && support.resolvingSymlinksInPath().path.contains(container)
+    }
     static var model: String { UserDefaults.standard.string(forKey: "HearthTestModel") ?? "qwen4:35b-a3b" }
     static func line(_ message: FirstLocalChatMessage) -> String {
         (message.role == "user" ? "You: " : "Hearth: ") + message.content
@@ -127,14 +151,17 @@ enum SideBySideTest {
 
 struct SideBySideTestApp: App {
     var body: some Scene {
-        Window("Hearth Test", id: "side-by-side-test") { SideBySideTestChat() }
+        Window("Hearth Test", id: "side-by-side-test") {
+            if SideBySideTest.storageIsolated { SideBySideTestChat() }
+            else { Text("Hearth Test has no sandboxed data folder of its own, so it loaded no chat history. Reinstall it with scripts/install-side-by-side-test-app.sh.").padding(24) }
+        }
             .defaultSize(width: 560, height: 520)
     }
 }
 
 /// Chat over the existing verified local Ollama route only. Synthetic history stays in `SideBySideTest.support`.
 struct SideBySideTestChat: View {
-    @State private var messages = FirstLocalChatHistory.load(from: SideBySideTest.support)
+    @State private var messages = SideBySideTest.storageIsolated ? FirstLocalChatHistory.load(from: SideBySideTest.support) : []
     @State private var draft = ""
     @State private var status = ""
     @State private var busy = false
@@ -145,6 +172,7 @@ struct SideBySideTestChat: View {
                 Text("Source revision: \(SideBySideTest.commit.isEmpty ? "Not stamped" : SideBySideTest.commit)")
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 Text("Model: \(SideBySideTest.model)")
+                Text("Isolation: \(SideBySideTest.launcherMarker)")
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -165,7 +193,7 @@ struct SideBySideTestChat: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !text.isEmpty else { return }
+        guard !busy, !text.isEmpty, SideBySideTest.storageIsolated else { return }
         busy = true; draft = ""; status = "Waiting for the local model…"
         Task { @MainActor in
             defer { busy = false }

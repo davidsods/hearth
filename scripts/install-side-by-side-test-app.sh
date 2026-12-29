@@ -26,6 +26,7 @@ LIVE_SUPPORT="${HOME}/Library/Application Support/Hearth"
 AGENTS="${HOME}/Library/LaunchAgents"
 PLISTBUDDY="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 LAUNCH=false
+MARKER="hearth-side-by-side-isolated-launcher-v1"  # must match SideBySideTest.launcherMarker in HearthApp.swift
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
@@ -59,15 +60,30 @@ fi
 
 # --- Fingerprints of the live Hearth. Digests only: no contents or environment values leave here ---
 digest() { shasum -a 256 | cut -d' ' -f1; }
+# Hash every file's contents (logs and data included), link targets, names and modes. Output is one digest.
+tree_digest() {
+  [[ -e "$1" ]] || { echo absent; return 0; }
+  { find "$1" -type f -exec shasum -a 256 {} + 2>/dev/null
+    find "$1" -type l -exec sh -c 'for l; do printf "%s -> %s\n" "$l" "$(readlink "$l")"; done' sh {} + 2>/dev/null
+    find "$1" -exec stat -f '%N %Sp' {} + 2>/dev/null; } | LC_ALL=C sort | digest
+}
+# Stable registration fields of one job only (label, program, path, arguments); never environment values or counters.
+registration_of() {
+  local out
+  if out="$(launchctl print "gui/$(id -u)/$1" 2>/dev/null)"; then
+    printf '%s\n' "${out}" | grep -E '^[[:space:]]*(label|program|path|type|domain) =' | LC_ALL=C sort
+    printf '%s\n' "${out}" | awk '/^[[:space:]]*arguments = \{/{f=1;next} f&&/^[[:space:]]*\}/{f=0} f' | LC_ALL=C sort
+    echo "registered $1"
+  else
+    echo "not-registered $1"
+  fi
+}
 fingerprint() {
   case "$1" in
-    app) [[ -e "${LIVE_APP}" ]] && find "${LIVE_APP}" -exec stat -f '%N %z %m' {} + 2>/dev/null | LC_ALL=C sort | digest || echo absent ;;
-    data)
-      [[ -d "${LIVE_SUPPORT}" ]] || { echo absent; return 0; }
-      { find "${LIVE_SUPPORT}" \( -path "${LIVE_SUPPORT}/logs" -o -path "${LIVE_SUPPORT}/data" \) -prune -o -type f -exec shasum -a 256 {} + 2>/dev/null
-        find "${LIVE_SUPPORT}/data" 2>/dev/null; } | LC_ALL=C sort | digest ;;
+    app) tree_digest "${LIVE_APP}" ;;
+    data) tree_digest "${LIVE_SUPPORT}" ;;
     agents) [[ -d "${AGENTS}" ]] && { find "${AGENTS}" -name 'com.hearth*' -exec shasum -a 256 {} + 2>/dev/null | LC_ALL=C sort | digest; } || echo absent ;;
-    registration) { launchctl print "gui/$(id -u)/com.hearth.daemon" >/dev/null 2>&1 && echo registered || echo not-registered; } | digest ;;
+    registration) { registration_of com.hearth.daemon; registration_of com.hearth.nb; } | digest ;;
   esac
 }
 PARTS=(app data agents registration)
@@ -86,6 +102,17 @@ git -C "${REPO}" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
 SHA="$(git -C "${REPO}" rev-parse --verify origin/main)"
 log "Commit ${SHA}"
 
+# Evidence the bundle really starts the isolated test window and is sandboxed. Checked before publish and on reuse.
+verify_isolation() {
+  local app="$1" what="$2" exe="$1/Contents/MacOS/Hearth"
+  [[ -f "${exe}" ]] && grep -aq "${MARKER}" "${exe}" || die "${what} has no isolated test launcher; refusing"
+  [[ "$("${PLISTBUDDY}" -c "Print :HearthSideBySideTest" "${app}/Contents/Info.plist" 2>/dev/null || true)" == "true" ]] || die "${what} lacks the test identity key; refusing"
+  [[ "$(bundle_id_of "${app}")" == "${BUNDLE_ID}" ]] || die "${what} bundle identifier is not ${BUNDLE_ID}; refusing"
+  codesign -d --entitlements :- "${app}" 2>/dev/null | tr -d '[:space:]' | grep -q '<key>com.apple.security.app-sandbox</key><true/>' \
+    || die "${what} is not signed with App Sandbox; refusing"
+  codesign --verify --deep --strict "${app}"
+}
+
 installed_revision() {
   local revision_file="${DEST}/Contents/Resources/source-revision.txt"
   [[ -f "${revision_file}" ]] && tr -d '[:space:]' < "${revision_file}" || true
@@ -94,11 +121,14 @@ running=false
 if pgrep -f "${DEST}/Contents/MacOS/" >/dev/null 2>&1; then running=true; fi
 
 if [[ "$(installed_revision)" == "${SHA}" ]]; then
+  verify_isolation "${DEST}" "existing ${APP_NAME}"
   log "${APP_NAME} already at this commit; keeping the existing copy"
 else
   [[ "${running}" == false ]] || die "${APP_NAME} is running; quit it first to replace it"
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/hearth-test-build.XXXXXX")"
+  STAGE=""
   cleanup() {
+    [[ -z "${STAGE}" ]] || rm -rf "${STAGE}"
     git -C "${REPO}" worktree remove --force "${WORK}/src" >/dev/null 2>&1 || true
     git -C "${REPO}" worktree prune >/dev/null 2>&1 || true
     rm -rf "${WORK}"
@@ -124,22 +154,38 @@ else
   APP="${WORK}/DerivedData/Build/Products/Release/Hearth.app"
   [[ -d "${APP}" ]] || die "build produced no Hearth.app"
 
+  # The built commit must already carry the isolated launcher; otherwise its executable would start production Hearth.
+  grep -aq "${MARKER}" "${APP}/Contents/MacOS/Hearth" || die "origin/main ${SHA} builds the normal Hearth entry point, not the isolated test launcher; nothing installed"
   bash scripts/package-bundled-daemon.sh "${APP}"
   # Identity is set after packaging and before signing, so the signature covers it.
   PLIST="${APP}/Contents/Info.plist"
   "${PLISTBUDDY}" -c "Set :CFBundleIdentifier ${BUNDLE_ID}" -c "Set :CFBundleName Hearth Test" "${PLIST}"
   "${PLISTBUDDY}" -c "Add :HearthSideBySideTest bool true" "${PLIST}"
+  # Test-only entitlements: App Sandbox on (own container), local network client for Ollama, nothing else.
+  cat > "${WORK}/test.entitlements" <<'ENT'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>
+ENT
   HEARTH_CODE_SIGN_IDENTITY=- \
-  HEARTH_CODE_SIGN_ENTITLEMENTS="${WORK}/src/HearthApp/Hearth/Hearth.entitlements" \
+  HEARTH_CODE_SIGN_ENTITLEMENTS="${WORK}/test.entitlements" \
     bash scripts/codesign-hearth-app.sh "${APP}"
-  codesign --verify --deep --strict "${APP}"
+  verify_isolation "${APP}" "built bundle"
 
   log "Installing ${DEST}"
   mkdir -p "${DEST_DIR}"
-  rm -rf "${DEST}.new"
-  ditto "${APP}" "${DEST}.new"
+  STAGE="$(mktemp -d "${DEST_DIR}/.hearth-test-stage.XXXXXX")"  # unique to this run; nothing else is removed
+  ditto "${APP}" "${STAGE}/${APP_NAME}"
   rm -rf "${DEST}"
-  mv "${DEST}.new" "${DEST}"
+  mv "${STAGE}/${APP_NAME}" "${DEST}"
+  rmdir "${STAGE}" && STAGE=""
   cd "${REPO}"
 fi
 
@@ -148,7 +194,7 @@ got="$(installed_revision)"
 [[ "${got}" == "${SHA}" ]] || die "installed source-revision.txt is '${got:-empty}', expected ${SHA}"
 [[ -x "${DEST}/Contents/MacOS/Hearth" ]] || die "installed Hearth executable is missing or not executable"
 [[ "$(bundle_id_of "${DEST}")" == "${BUNDLE_ID}" ]] || die "installed bundle identifier is not ${BUNDLE_ID}"
-codesign --verify --deep --strict "${DEST}"
+verify_isolation "${DEST}" "installed ${APP_NAME}"
 
 # --- Model lives in the test copy's own preference domain (not the live .env) ---
 defaults write "${BUNDLE_ID}" HearthTestModel -string "${MODEL}"
