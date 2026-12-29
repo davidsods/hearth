@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -19,6 +20,12 @@ _REQUEST = re.compile(
     re.IGNORECASE,
 )
 _HEADING = re.compile(r"^(?:#{1,6}\s+|section\s+\d|§\s*\d)", re.I)
+_VALUE = re.compile(
+    r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+\d{1,2}(?:,\s*\d{4})?\b|[$€£]?\d+(?:[.,]\d+)*%?",
+    re.IGNORECASE,
+)
+_FIELD_SEPARATOR = re.compile(r"(?<!\d):")
 _LIMIT = "I couldn't compare both documents in full. Please try shorter, text-only versions."
 
 
@@ -40,7 +47,6 @@ def _read(path: Path, roots: list[Path], settings) -> list[Line] | str:
 
     if path.suffix.lower() not in {".pdf", ".docx", ".md", ".txt"}:
         return COULD_NOT_READ
-    pages: list[int] = []
     with tempfile.TemporaryDirectory(prefix="hearth-compare-") as work:
         copy = Path(work) / path.name
         if error := _copy_local_file(path, copy, roots, settings.document_max_bytes):
@@ -48,19 +54,23 @@ def _read(path: Path, roots: list[Path], settings) -> list[Line] | str:
         result = extract_local_document(
             copy, filename=path.name, mime_type=None, declared_bytes=None,
             max_bytes=settings.document_max_bytes, max_pages=settings.document_max_pages,
-            max_stored_chars=settings.document_max_stored_chars, pdf_page_numbers=pages,
+            max_stored_chars=settings.document_max_stored_chars,
         )
     name = safe_display_name(path.name)
+    is_pdf = result.kind == "pdf"
+    if is_pdf and result.pages_total > max(1, settings.document_max_pages):
+        return _LIMIT
     if not result.ok:
         if result.reason in {"image_only", "empty"}:
             return f"{name} has no extractable text. Please provide a text version."
         return result.user_message or COULD_NOT_READ
     if result.chars_total >= settings.document_max_stored_chars:
         return _LIMIT
-    if result.kind == "pdf" and len(pages) != result.pages_total:
+    # Without the citation filter, the extractor keeps empty page segments.
+    if is_pdf and len(result.segments) != result.pages_total:
         return _LIMIT
     # Plain text and Office segments can split a line at the character budget.
-    parts = result.segments if pages else ("".join(result.segments),)
+    parts = result.segments if is_pdf else ("".join(result.segments),)
     lines = []
     for i, part in enumerate(parts):
         section = ""
@@ -70,13 +80,54 @@ def _read(path: Path, roots: list[Path], settings) -> list[Line] | str:
                 continue
             if _HEADING.match(text):
                 section = text.lstrip("# ").strip() if len(text) <= 100 else ""
-            where = f"page {pages[i]}" if pages else f"line {number}"
-            if section and not pages:
+            where = f"page {i + 1}" if is_pdf else f"line {number}"
+            if section and not is_pdf:
                 where = f"{section}, {where}"
             if len(lines) >= 10_000:
                 return _LIMIT
             lines.append(Line(text, f"{name}, {where}"))
     return lines or COULD_NOT_READ
+
+
+def _change_value(text: str) -> tuple[tuple[str, str] | None, str]:
+    parts = _FIELD_SEPARATOR.split(text, maxsplit=1)
+    if len(parts) == 2 and all(part.strip() for part in parts):
+        label, value = (part.strip() for part in parts)
+        return ("field", label), value
+    template, count = _VALUE.subn("#", text)
+    if count and any(char.isalpha() for char in template):
+        return ("prose", template), text
+    return None, text
+
+
+def _block_changes(old: list[Line], new: list[Line]) -> list[str]:
+    old_values = [_change_value(line.text) for line in old]
+    new_values = [_change_value(line.text) for line in new]
+    old_counts = Counter(key for key, _ in old_values)
+    new_counts = Counter(key for key, _ in new_values)
+    # Pair only keys that identify exactly one line on each side of this block.
+    matches = {
+        key: (index, value)
+        for index, (key, value) in enumerate(new_values)
+        if key is not None and old_counts[key] == new_counts[key] == 1
+    }
+    changes = []
+    paired = set()
+    for before, (key, prior) in zip(old, old_values):
+        match = matches.get(key)
+        if match is None or key is None or prior == match[1]:
+            changes.append(f"Removed ({before.reference}): “{before.text}”")
+            continue
+        index, current = match
+        paired.add(index)
+        label = f"{key[1]} changed" if key[0] == "field" else "Changed"
+        changes.append(
+            f"{label} from “{prior}” ({before.reference}) to “{current}” ({new[index].reference})."
+        )
+    for index, line in enumerate(new):
+        if index not in paired:
+            changes.append(f"Added ({line.reference}): “{line.text}”")
+    return changes
 
 
 def _summary(old: list[Line], new: list[Line]) -> str:
@@ -92,20 +143,7 @@ def _summary(old: list[Line], new: list[Line]) -> str:
     for kind, start, end, left, right in diff.get_opcodes():
         if kind == "equal":
             continue
-        # Pair only matching field labels, never infer a relationship between
-        # an unrelated removed clause and a new one in the same block.
-        if end - start == right - left == 1:
-            before, after = old[start], new[left]
-            label, _, prior = before.text.partition(":")
-            other, _, current = after.text.partition(":")
-            if label and label == other and prior.strip() and current.strip():
-                changes.append(f"{label} changed from “{prior.strip()}” ({before.reference}) "
-                               f"to “{current.strip()}” ({after.reference}).")
-                continue
-        for line in old[start:end]:
-            changes.append(f"Removed ({line.reference}): “{line.text}”")
-        for line in new[left:right]:
-            changes.append(f"Added ({line.reference}): “{line.text}”")
+        changes.extend(_block_changes(old[start:end], new[left:right]))
     # ThreadHistory treats replies headed "Content from " as untrusted source text.
     # Keep that header separate from the sanitized excerpts so it always survives.
     header = (

@@ -44,12 +44,42 @@ def test_cited_clauses_and_unchanged_sources(docs):
     assert before == {p: p.read_bytes() for p in docs.iterdir()}
 
 
-def test_page_and_paragraph(docs):
-    (docs / "old.pdf").write_bytes(build_text_pdf(["Schedule", "Start: May 1, 2027"]))
-    write_docx(docs / "new.docx", "Schedule\nStart: May 8, 2027")
+def test_adjacent_fields_and_numeric_prose(docs):
+    (docs / "old.txt").write_text(
+        "Section 1 Lease\nRent: $900\nStart: May 1\nDeposit is $500.\nKeys are due May 1.\n"
+        "Tenant must sweep."
+    )
+    (docs / "new.md").write_text(
+        "Section 1 Lease\nStart: May 8\nRent: $950\nDeposit is $550.\nKeys are due June 8.\n"
+        "Owner must repair."
+    )
+    reply = turn("Compare old.txt with new.md").reply
+    assert (
+        "Rent changed from “$900” (old.txt, Section 1 Lease, line 2) "
+        "to “$950” (new.md, Section 1 Lease, line 3)"
+    ) in reply
+    assert (
+        "Start changed from “May 1” (old.txt, Section 1 Lease, line 3) "
+        "to “May 8” (new.md, Section 1 Lease, line 2)"
+    ) in reply
+    assert (
+        "Changed from “Deposit is $500.” (old.txt, Section 1 Lease, line 4) "
+        "to “Deposit is $550.” (new.md, Section 1 Lease, line 4)"
+    ) in reply
+    assert (
+        "Changed from “Keys are due May 1.” (old.txt, Section 1 Lease, line 5) "
+        "to “Keys are due June 8.” (new.md, Section 1 Lease, line 5)"
+    ) in reply
+    assert "Removed (old.txt, Section 1 Lease, line 6): “Tenant must sweep.”" in reply
+    assert "Added (new.md, Section 1 Lease, line 6): “Owner must repair.”" in reply
+
+
+@pytest.mark.parametrize("first_page", ["Schedule", ""])
+def test_page_and_paragraph(docs, first_page):
+    (docs / "old.pdf").write_bytes(build_text_pdf([first_page, "Start: May 1, 2027", ""]))
+    write_docx(docs / "new.docx", "Start: May 8, 2027")
     reply = turn("Compare old.pdf with new.docx").reply
-    assert "old.pdf, page 2" in reply and "May 1, 2027" in reply
-    assert "new.docx, line 2" in reply and "May 8, 2027" in reply
+    assert "Start changed from “May 1, 2027” (old.pdf, page 2) to “May 8, 2027” (new.docx, line 1)" in reply
 
 
 def test_identical(docs):
@@ -168,9 +198,17 @@ def test_truncated_text_cannot_report_equality(docs, monkeypatch):
     assert "couldn't compare" in turn("Compare a.txt to b.txt").reply
 
 
-def test_pdf_page_limit_cannot_report_equality(docs, monkeypatch):
+@pytest.mark.parametrize("first_page", ["Shared", ""])
+def test_pdf_page_limit_reports_incomplete_comparison(docs, monkeypatch, first_page):
     monkeypatch.setenv("HEARTH_DOCUMENT_MAX_PAGES", "1")
-    (docs / "a.pdf").write_bytes(build_text_pdf(["Shared", "Different"]))
+    (docs / "a.pdf").write_bytes(build_text_pdf([first_page, "Different"]))
+    (docs / "b.txt").write_text("Shared")
+    assert "couldn't compare" in turn("Compare a.pdf to b.txt").reply
+
+
+def test_pdf_character_budget_cannot_skip_a_page_silently(docs, monkeypatch):
+    monkeypatch.setenv("HEARTH_DOCUMENT_MAX_STORED_CHARS", "9")
+    (docs / "a.pdf").write_bytes(build_text_pdf(["Different", "Shared"]))
     (docs / "b.txt").write_text("Shared")
     assert "couldn't compare" in turn("Compare a.pdf to b.txt").reply
 
