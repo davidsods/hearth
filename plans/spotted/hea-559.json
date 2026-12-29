@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "key": "bug\tHearthApp/Verification/StopReplyChecks.swift\tTest: A successful reply that completes after Stop never reaches saved history\thea-559",
+      "kind": "bug",
+      "path": "HearthApp/Verification/StopReplyChecks.swift",
+      "line": 135,
+      "text": "Test: A successful reply that completes after Stop never reaches saved history",
+      "from": "blocking",
+      "item": "hea-559",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\tHearthApp/Verification/StopReplyChecks.swift\tTest: Each overlapping chat receives its own reply\thea-559",
+      "kind": "bug",
+      "path": "HearthApp/Verification/StopReplyChecks.swift",
+      "line": 51,
+      "text": "Test: Each overlapping chat receives its own reply",
+      "from": "blocking",
+      "item": "hea-559",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\tHearthApp/Verification/StopReplyChecks.swift\tTest: Stop returns focus to the editable composer\thea-559",
+      "kind": "bug",
+      "path": "HearthApp/Verification/StopReplyChecks.swift",
+      "line": 123,
+      "text": "Test: Stop returns focus to the editable composer",
+      "from": "blocking",
+      "item": "hea-559",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
