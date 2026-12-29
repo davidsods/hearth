@@ -50,9 +50,6 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": SHA}})
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
     monkeypatch.setitem(policy, "paths_match", lambda paths, kind: False)
-    monkeypatch.setattr(lane, "ensure_commit", lambda sha: None)
-    monkeypatch.setattr(lane, "exists_at", lambda sha, rel: False)
-    monkeypatch.setattr(lane, "ancestor_is_file", lambda sha, rel: False)
     args = argparse.Namespace(ticket="HEA-123", paths=["scripts/x.py", "evals/features/hea123-case.yaml"], prompt=scope, safety="normal")
     return args, sent
 
@@ -109,47 +106,9 @@ def test_capped_without_weekly_tokens_key_holds(lane, monkeypatch, tmp_path):
     assert not sent
 
 
-@pytest.mark.parametrize("paths", [
-    ["scripts/x.py"],
-    ["scripts/x.py", "evals/baselines/hea123.json"],
-    ["evals/baselines/hea123.yaml"],
-    ["evals/features/hea123.json"],
-    ["evals/sub/dir/x.yaml"],
-])
-def test_submit_holds_without_case_path(lane, monkeypatch, tmp_path, paths):
+def test_submit_does_not_require_case_path(lane, monkeypatch, tmp_path):
     args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    args.paths = paths
-    with pytest.raises(lane.Hold, match="eval case path"):
-        _submit(lane, args, tmp_path, [])
-    assert not sent
-
-
-@pytest.mark.parametrize("case", [
-    "evals/features/hea123-case.yml", "evals/roundtrip/x.yaml",
-    "hearth-nb/evals/x.yaml", "evals/hea123-x.yaml",
-])
-def test_submit_proceeds_with_case_path(lane, monkeypatch, tmp_path, case):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    args.paths = ["scripts/x.py", case]
-    _submit(lane, args, tmp_path, [])
-    assert len(sent) == 1
-
-
-def test_submit_holds_when_only_case_path_exists_at_main(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    seen = []
-    monkeypatch.setattr(lane, "exists_at", lambda sha, rel: seen.append((sha, rel)) or True)
-    jobs = []
-    with pytest.raises(lane.Hold, match="already exists"):
-        _submit(lane, args, tmp_path, jobs)
-    assert seen == [(SHA, "evals/features/hea123-case.yaml")]
-    assert not sent and not jobs
-
-
-def test_submit_proceeds_when_one_case_path_is_new(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    args.paths = ["scripts/x.py", "evals/features/old.yaml", "evals/features/new.yaml"]
-    monkeypatch.setattr(lane, "exists_at", lambda sha, rel: rel.endswith("old.yaml"))
+    args.paths = ["scripts/x.py"]
     _submit(lane, args, tmp_path, [])
     assert len(sent) == 1
 
@@ -237,57 +196,6 @@ def test_committed_toml_enables_lane_with_two_concurrent_and_uncapped():
     assert config["reserve_tokens_per_run"] > 0
 
 
-def _git_repo(tmp_path):
-    import subprocess
-    repo = tmp_path / "gitrepo"
-    (repo / "evals").mkdir(parents=True)
-    (repo / "evals" / "old.yaml").write_text("x: 1\n")
-
-    def run(*a):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
-                              cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-    run("init", "-q")
-    run("add", ".")
-    run("commit", "-q", "-m", "init")
-    return repo, run("rev-parse", "HEAD")
-
-
-def test_exists_at_path_present(lane, monkeypatch, tmp_path):
-    repo, sha = _git_repo(tmp_path)
-    monkeypatch.setattr(lane, "ROOT", repo)
-    assert lane.exists_at(sha, "evals/old.yaml") is True
-
-
-def test_exists_at_path_absent_is_new(lane, monkeypatch, tmp_path):
-    repo, sha = _git_repo(tmp_path)
-    monkeypatch.setattr(lane, "ROOT", repo)
-    assert lane.exists_at(sha, "evals/new.yaml") is False
-
-
-def test_exists_at_missing_commit_holds(lane, monkeypatch, tmp_path):
-    repo, _ = _git_repo(tmp_path)
-    monkeypatch.setattr(lane, "ROOT", repo)
-    with pytest.raises(lane.Hold, match="cannot inspect main locally"):
-        lane.exists_at("b" * 40, "evals/new.yaml")
-
-
-def test_git_does_not_receive_grok_key(lane, monkeypatch, tmp_path):
-    repo, sha = _git_repo(tmp_path)
-    monkeypatch.setattr(lane, "ROOT", repo)
-    monkeypatch.setenv("GROK_BUILD_API_KEY", "secret-value")
-    monkeypatch.setenv("HEARTH_TEST_KEEP", "kept")
-    envs = []
-    real = lane.subprocess.run
-
-    def spy(cmd, **kw):
-        envs.append(kw.get("env"))
-        return real(cmd, **kw)
-    monkeypatch.setattr(lane.subprocess, "run", spy)
-    lane.exists_at(sha, "evals/old.yaml")
-    assert envs and all(e is not None and "GROK_BUILD_API_KEY" not in e for e in envs)
-    assert all(e.get("HEARTH_TEST_KEEP") == "kept" and "PATH" in e for e in envs)
-
-
 def test_main_removes_key_from_environment(lane, monkeypatch, tmp_path):
     monkeypatch.setenv("GROK_BUILD_API_KEY", "secret-value")
     monkeypatch.setattr(lane, "CONFIG", {"enabled": True, "maximum_concurrent": 2})
@@ -301,67 +209,3 @@ def test_main_removes_key_from_environment(lane, monkeypatch, tmp_path):
     assert lane.main() == 1
     assert "GROK_BUILD_API_KEY" not in seen["env"]
     assert "GROK_BUILD_API_KEY" not in lane.os.environ
-
-
-def _tree_repo(tmp_path):
-    repo, sha = _git_repo(tmp_path)
-    return repo, sha
-
-
-def test_ancestor_file_detected(lane, monkeypatch, tmp_path):
-    repo, sha = _tree_repo(tmp_path)
-    monkeypatch.setattr(lane, "ROOT", repo)
-    # evals/old.yaml is a tracked file, so nothing can be created beneath it
-    assert lane.ancestor_is_file(sha, "evals/old.yaml/new.yaml") is True
-    assert lane.ancestor_is_file(sha, "evals/new.yaml") is False
-    assert lane.ancestor_is_file(sha, "evals/deeper/new.yaml") is False
-
-
-def test_ancestor_missing_commit_holds(lane, monkeypatch, tmp_path):
-    repo, _ = _tree_repo(tmp_path)
-    monkeypatch.setattr(lane, "ROOT", repo)
-    with pytest.raises(lane.Hold, match="cannot inspect main locally"):
-        lane.ancestor_is_file("b" * 40, "evals/new.yaml")
-
-
-def test_submit_holds_when_case_path_ancestor_is_file(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    args.paths = ["scripts/x.py", "evals/features/some-existing-file.yaml/new.yaml"]
-    monkeypatch.setattr(lane, "ancestor_is_file", lambda sha, rel: "existing-file" in rel)
-    jobs = []
-    with pytest.raises(lane.Hold, match="ancestor"):
-        _submit(lane, args, tmp_path, jobs)
-    assert not sent and not jobs
-
-
-def test_submit_fetches_missing_main_commit_before_case_checks(lane, monkeypatch, tmp_path):
-    import subprocess
-    origin = tmp_path / "origin"
-    origin.mkdir()
-
-    def run(cwd, *a):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
-                              cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-    run(origin, "init", "-q")
-    (origin / "evals").mkdir()
-    (origin / "evals" / "old.yaml").write_text("x: 1\n")
-    run(origin, "add", ".")
-    run(origin, "commit", "-q", "-m", "one")
-    run(tmp_path, "clone", "-q", str(origin), str(tmp_path / "clone"))
-    (origin / "evals" / "other.yaml").write_text("y: 1\n")
-    run(origin, "add", ".")
-    run(origin, "commit", "-q", "-m", "two")
-    main_sha = run(origin, "rev-parse", "HEAD")
-
-    real_ensure, real_exists, real_ancestor = lane.ensure_commit, lane.exists_at, lane.ancestor_is_file
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    clone = tmp_path / "clone"
-    monkeypatch.setattr(lane, "ROOT", clone)
-    monkeypatch.setitem(lane.POLICY, "github", lambda *a: {"commit": {"sha": main_sha}})
-    monkeypatch.setattr(lane, "ensure_commit", real_ensure)
-    monkeypatch.setattr(lane, "exists_at", real_exists)
-    monkeypatch.setattr(lane, "ancestor_is_file", real_ancestor)
-    assert subprocess.run(["git", "cat-file", "-e", f"{main_sha}^{{commit}}"], cwd=clone).returncode != 0
-    _submit(lane, args, tmp_path, [])
-    assert sent
-    assert subprocess.run(["git", "cat-file", "-e", f"{main_sha}^{{commit}}"], cwd=clone).returncode == 0

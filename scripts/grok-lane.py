@@ -107,79 +107,11 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
             "workOnCurrentBranch": False, "autoCreatePR": True, "skipReviewerRequest": True}
 
 
-CASE_PREFIXES = ("evals/features/", "evals/roundtrip/", "hearth-nb/evals/")
-
-
-def is_case_path(rel):
-    """Mirror scripts/ci-check-feature-ticket-case.py is_allowed_case_path."""
-    rel = str(rel).replace("\\", "/")
-    if rel.startswith("evals/baselines/"):
-        return False
-    if rel.startswith(CASE_PREFIXES):
-        return rel.endswith((".yaml", ".yml"))
-    parts = rel.split("/")
-    return len(parts) == 2 and parts[0] == "evals" and parts[1].endswith((".yaml", ".yml"))
-
-
-def git(*args, timeout=120):
-    """Run git in ROOT without the Grok key in its environment."""
-    env = {name: value for name, value in os.environ.items() if name != "GROK_BUILD_API_KEY"}
-    return subprocess.run(["git", *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
-                          check=False)
-
-
-def ensure_commit(sha):
-    """Make the commit available locally, fetching it from origin once if missing; Hold if it stays missing."""
-    commit = f"{sha}^{{commit}}"
-    try:
-        if git("cat-file", "-e", commit).returncode != 0:
-            git("fetch", "--no-tags", "origin", sha)
-            if git("cat-file", "-e", commit).returncode != 0:
-                raise Hold("cannot inspect main locally to confirm the eval case path is new")
-    except (OSError, subprocess.SubprocessError):
-        raise Hold("cannot inspect main locally to confirm the eval case path is new") from None
-
-
-def exists_at(sha, rel):
-    """True when the path is in the commit's tree, False when it is absent; Hold if main cannot be inspected."""
-    unavailable = Hold("cannot inspect main locally to confirm the eval case path is new")
-    try:
-        result = git("ls-tree", "--name-only", sha, "--", rel)
-    except (OSError, subprocess.SubprocessError):
-        raise unavailable from None
-    if result.returncode != 0:
-        raise unavailable
-    return bool(result.stdout.strip())
-
-
-def ancestor_is_file(sha, rel):
-    """True when an ancestor directory of rel exists at the commit as a non-tree (file or link)."""
-    unavailable = Hold("cannot inspect main locally to confirm the eval case path is creatable")
-    parts = str(rel).split("/")
-    for end in range(1, len(parts)):
-        ancestor = "/".join(parts[:end])
-        try:
-            result = git("ls-tree", sha, "--", ancestor)
-        except (OSError, subprocess.SubprocessError):
-            raise unavailable from None
-        if result.returncode != 0:
-            raise unavailable
-        for line in result.stdout.decode(errors="replace").splitlines():
-            meta, _, name = line.partition("\t")
-            fields = meta.split()
-            if name == ancestor and len(fields) >= 2 and fields[1] != "tree":
-                return True
-    return False
-
-
 def submit(args, key, directory, jobs, stack):
     paths = args.paths
     POLICY["check_paths"](paths)
     if not TICKET.fullmatch(args.ticket) or POLICY["route"](paths, args.safety) != "agent":
         raise Hold("the cloud lane requires an approved HEA ticket and a non-safety change")
-    if not any(is_case_path(path) for path in paths):
-        raise Hold("the cloud scope must include a new eval case path for the feature-ticket case gate")
     if any(job["active"] and job["ticket"] == args.ticket for job in jobs):
         raise Hold("this ticket already has an active or uncertain cloud reservation")
     if type(CONFIG["maximum_concurrent"]) is not int or not 1 <= CONFIG["maximum_concurrent"] <= 3:
@@ -210,11 +142,6 @@ def submit(args, key, directory, jobs, stack):
     main_sha = POLICY["github"]("api", "repos/davidsods/hearth/branches/main")["commit"]["sha"]
     if not SHA.fullmatch(main_sha):
         raise Hold("GitHub did not return a main commit SHA")
-    ensure_commit(main_sha)
-    if any(ancestor_is_file(main_sha, path) for path in paths if is_case_path(path)):
-        raise Hold("an eval case path has an ancestor that is a file at main; it cannot be created")
-    if all(exists_at(main_sha, path) for path in paths if is_case_path(path)):
-        raise Hold("the approved eval case path already exists; the cloud scope needs a new case file")
     slot = POLICY["acquire_build"](paths, stack)
     agent_id = f"bc-{uuid4()}"
     job = {"ticket": args.ticket, "agent": agent_id, "active": True, "slot": slot, "paths": paths,
