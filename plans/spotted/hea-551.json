@@ -54,6 +54,17 @@
       "item": "hea-551",
       "status": "open",
       "closed_by": null
+    },
+    {
+      "key": "edge\thearth-nb/src/hearth_nb/read_check.py\tforced mail_search runs with the raw user sentence as query when a reply misses.",
+      "kind": "edge",
+      "path": "hearth-nb/src/hearth_nb/read_check.py",
+      "line": 228,
+      "text": "forced mail_search runs with the raw user sentence as query when a reply misses.",
+      "from": "worker",
+      "item": "hea-551",
+      "status": "open",
+      "closed_by": null
     }
   ]
 }
