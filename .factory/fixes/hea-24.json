@@ -1,0 +1,71 @@
+{
+  "accounting_since": "2026-12-28T17:59:04.213747+00:00",
+  "base": "3759a8cad2ddc7c374604603f8d62a12282822b8",
+  "branch": "fix/hea-24",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bdce-7aff-7580-8f3b-f66703312deb",
+    "head": null,
+    "start": "438d5586cae07bd205c4787019c42a20989b8087"
+  },
+  "done_when": "Update docs/AFTER-EVERY-TASK.md so the after-every-task checklist says to check Actions, run verify, pick the next Product-ordered item, and record the next wake source. Change only that doc.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "5824eed03ad53c8a8c874ad702859ce32879b9fd1de60bc04cf4cf65aa897ae3",
+    "changed": "125afcb709193f9ee660b92369295b56559e04669dd6da054eb42001626fb437",
+    "commit": "b5b8441b92bd6374be6850a9a6efe8e8d75ccbe0",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "99f56891-34eb-4e94-8637-52228f911b06",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "6cb12f235f7881a4f19a6e6bab0b6cb1b4f95526130442a055920303f598efe3",
+      "proof": "039ea3503ed7da9de7ed30997ead65b17c703ab02a82b8d85898d09949fe857e",
+      "requirements": "2aa7deff39a31311810a837446bd819955d8be33de92715790f9301be7dc53f4",
+      "review_level": "P1",
+      "tests_workflows": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-28T17:59:04.182777+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-28T17:59:13.218755+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-28T18:01:00.521146+00:00",
+      "step": "review"
+    },
+    {
+      "at": "2026-12-29T02:40:47.712007+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "99f3facd1478ef713863cd12599d476d41a77281",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-24 slice: Pip never goes idle: every open task has a wake source and a next step",
+  "worker": "codex"
+}
