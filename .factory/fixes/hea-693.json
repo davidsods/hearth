@@ -2,6 +2,17 @@
   "accounting_since": "2026-12-29T09:51:28.540649+00:00",
   "base": "b7b9866b24cc4a85306744c0e2f01b1409eaf6d3",
   "branch": "fix/hea-693",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "d3bbdbae-ded6-4b05-901f-bcdc005bf805",
+      "rounds": 0,
+      "start": "25f099287131932d396614095a6fcf76ad005536"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
   "done_when": "The trusted Mac entry to app.chat selects an explicit read-only mode and prefixes the raw chat ID with mac: before any state access. Payload fields cannot change the mode. The restricted pipeline branches before normal preparation, direct handlers, approval and undo handling, prefetch, memory writes, and tool registration. It creates a fresh registry containing only the built-in scoped Mail search when Mail reading and Connections scope are enabled. Inference uses verified local Ollama and fails closed if local model metadata or cloud-disabled status cannot be verified. The branch skips scheduled work, saves, sends, approval handling, and confirmation delivery. Synthetic pytest proves that a preview stays in chat with approvals inserted before and during the turn, that typed yes leaves the full approval rows unchanged, and that a Mac chat cannot touch a Telegram approval with the same raw ID. Replace the existing Mac test's approval-reminder expectation and retain non-Mac approval coverage. Route the new hermetic eval through the real Mac entry and check that typed yes cannot advance a seeded approval. Keep production changes within 400 lines and the host and Swift wiring out of scope. Architecture reviews before merge. Change only: hearth-nb/src/hearth_nb/app.py, hearth-nb/src/hearth_nb/turn/pipeline.py, hearth-nb/tests/test_hea551_mac_chat.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, evals/features/hea693-read-only-turn-mode.yaml. Add a NEW eval case at evals/features/hea693-read-only-turn-mode.yaml naming HEA-693 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
