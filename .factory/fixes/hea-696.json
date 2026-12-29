@@ -18,9 +18,58 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [
+    {
+      "area": "test_oversized_lookup_is_refused_before_launch() in hearth-nb/tests/test_hea696_private_mail_reads.py",
+      "file": "hearth-nb/tests/test_hea696_private_mail_reads.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 104,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Prove the 256 KiB UTF-8 limit before subprocess launch",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "bb7c225ada334fd72bc671f401d8b03b73db3411319b9db2b304e3f9c716c10e",
+    "changed": "45fb80f1419c792fbcb3b3d3a6b4547e56aea0105270184ec896df77dfc03add",
+    "commit": "3745f545d78cb008ba66c643426cdcfa3bd4e1fd",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - A lookup contains a multibyte mailbox name or scope path.\nThe only size-limit test uses an ASCII message ID. The serialized request exceeds 256 KiB by both character count and byte count, so the test still passes if the runtime measures characters instead of UTF-8 bytes. It also passes if the limit is lowered substantially. Test a serialized multibyte request at exactly 256 KiB and another just over it, then assert that only the first reaches the subprocess.",
+        "file": "hearth-nb/tests/test_hea696_private_mail_reads.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 104,
+        "priority": "P1",
+        "title": "Test: Prove the 256 KiB UTF-8 limit before subprocess launch",
+        "work": 2
+      }
+    ],
+    "id": "d4448d6e-9ced-4445-b224-9a4093fb8e73",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "9aa249ecae43036745321487b2cb5b63500f77b2fdc42ce316be3ff5f101d9c5",
+      "product": "8d61b610f175342a611f7fb567a06d7ca958c32c9ed64165e5b551af502df6c2",
+      "proof": "c61c9ed073b87c17162c737806f52a3fd95d539545ee33f57992b99e9e9f647d",
+      "requirements": "6a7e9e7090f9b7d10fca2e0e65e60474b4fb6ad78cac660708899911b6946525",
+      "review_level": "P1",
+      "tests_workflows": "a654b5851b4b84181508eb702d16535835003b8fb76c7a76b798a9d511402c16"
+    },
+    "status": "blocked"
+  },
   "reviewer": "codex",
   "round": 1,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T07:48:55.102264+00:00",
@@ -30,6 +79,10 @@
       "at": "2026-12-29T07:49:03.275746+00:00",
       "round": 1,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T08:11:32.455535+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
