@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from pathlib import Path
 
 
@@ -636,150 +636,15 @@ def _run_daemon_eval(args: list[str], *, headline_export: Path | None = None) ->
     original = daemon_eval.Settings
     daemon_eval.Settings = with_effective_nb_num_ctx(original)
     try:
-        with (
-            install_headline_qualification_export(headline_export)
-            if headline_export is not None
-            else nullcontext()
-        ):
+        export = nullcontext()
+        if headline_export is not None:
+            from hearth_nb_dev.eval.headline_qualification import install_headline_qualification_export
+
+            export = install_headline_qualification_export(headline_export)
+        with export:
             daemon_eval.main(args)
     finally:
         daemon_eval.Settings = original
-
-
-@contextmanager
-def install_headline_qualification_export(export_path: Path):
-    """Write HEA-215 JSON evidence after a qualifying eval run (does not affect gate)."""
-    import asyncio
-
-    import yaml
-
-    import hearth_daemon.eval.__main__ as dm
-    from hearth_daemon.eval import nb_engine_support, runner
-    from hearth_nb_dev.eval.headline_qualification import (
-        QUALIFICATION_REPEAT,
-        build_headline_qualification_document,
-        observe_headline_attempts,
-        write_headline_qualification_export,
-    )
-
-    repo_root = Path(__file__).resolve().parents[4]
-    run_main = dm._async_main
-
-    async def async_with_export(args) -> int:
-        evaluate = dm.evaluate_dataset
-        make_settings = dm.Settings
-        settings = None
-
-        def capture_settings(*args, **kwargs):
-            nonlocal settings
-            settings = make_settings(*args, **kwargs)
-            return settings
-
-        def write_evidence(
-            report, rows, selected, repeat, run_settings, *, missing_only=False, provenance=None
-        ):
-            if repeat != QUALIFICATION_REPEAT:
-                print(
-                    f"HEADLINE_QUALIFICATION_EXPORT: repeat={repeat} "
-                    f"(expected {QUALIFICATION_REPEAT} for qualification evidence)",
-                    file=sys.stderr,
-                )
-                return
-            try:
-                suite_path = dm._resolve_dataset(args)
-                raw_suite = yaml.safe_load(suite_path.read_text(encoding="utf-8"))
-                specs = {
-                    case["name"]: case for case in raw_suite.get("cases", []) if case.get("name")
-                }
-                if missing_only and selected <= specs.keys():
-                    return
-                document = build_headline_qualification_document(
-                    suite_path=suite_path,
-                    repo_root=repo_root,
-                    report=report,
-                    rows=rows,
-                    repeat=repeat,
-                    seed=args.seed,
-                    model=run_settings.ollama_model,
-                    ollama_num_ctx=run_settings.ollama_num_ctx,
-                    mock=args.mock,
-                    case_names=sorted(selected),
-                    raw_suite=raw_suite,
-                    case_specs=specs,
-                    provenance=provenance,
-                )
-                document["run_fixture_settings"] = {
-                    "with_poisoned_history": args.with_history_from_fixture,
-                    "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED": os.getenv(
-                        "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED"
-                    ),
-                    "HEARTH_WEB_RESEARCH_ENABLED": os.getenv("HEARTH_WEB_RESEARCH_ENABLED"),
-                    "HEARTH_EVAL_HERMETIC_ONLY": os.getenv("HEARTH_EVAL_HERMETIC_ONLY"),
-                }
-                baseline = dm.resolve_baseline_arg(args.baseline, suite_path)
-                if args.gate and baseline == dm.BASELINE_PATH:
-                    baseline = dm.resolve_baseline_path(suite_path, None)
-                write_headline_qualification_export(
-                    export_path, document, protected_paths=(suite_path, baseline)
-                )
-            except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
-                print(f"HEADLINE_QUALIFICATION_EXPORT: {exc}", file=sys.stderr)
-            else:
-                print(f"HEADLINE_QUALIFICATION_EXPORT: wrote {export_path}", flush=True)
-
-        async def evaluate_with_export(dataset, config, *, repeat=1, case_filter=None, **kwargs):
-            selected = case_filter or {case.name for case in dataset.cases if case.name}
-            try:
-                with observe_headline_attempts() as (partial_report, provenance):
-                    result = await evaluate(
-                        dataset, config, repeat=repeat, case_filter=case_filter, **kwargs
-                    )
-            except asyncio.TimeoutError:
-                rows, _, _, _ = runner.summarize_report(partial_report, repeat=repeat)
-                for case in dataset.cases:
-                    if case.name not in selected:
-                        continue
-                    skipped, reason = runner.expected_skip_from_metadata(case.metadata)
-                    if skipped:
-                        rows.append(runner.EvalSummaryRow(
-                            case.name, skipped=True, last_reason=f"SKIP: {reason or 'expected on main'}"
-                        ))
-                    elif config.engine == "nb" and (gap := nb_engine_support.nb_engine_gap_reason(
-                        case_inputs=case.inputs, case_metadata=case.metadata, config=config
-                    )):
-                        rows.append(runner.EvalSummaryRow(
-                            case.name, unsupported=True, last_reason=f"UNSUPPORTED: {gap}"
-                        ))
-                write_evidence(
-                    partial_report, rows, selected, repeat, config.settings, provenance=provenance
-                )
-                raise
-            write_evidence(
-                result[0], result[1], selected, repeat, config.settings, provenance=provenance
-            )
-            return result
-
-        dm.evaluate_dataset = evaluate_with_export
-        dm.Settings = capture_settings
-        try:
-            status = await run_main(args)
-            if status == 2 and settings is not None and args.cases:
-                # The shared CLI rejects unknown names before calling evaluate_dataset.
-                repeat = args.repeat
-                if repeat is None:
-                    suite = dm._resolve_dataset(args)
-                    repeat = QUALIFICATION_REPEAT if args.v2 or args.gate or suite.name == "v2.yaml" else 1
-                write_evidence(None, [], set(args.cases), repeat, settings, missing_only=True)
-            return status
-        finally:
-            dm.evaluate_dataset = evaluate
-            dm.Settings = make_settings
-
-    dm._async_main = async_with_export
-    try:
-        yield
-    finally:
-        dm._async_main = run_main
 
 
 def _pop_headline_export_path(argv: list[str]) -> tuple[list[str], Path | None]:

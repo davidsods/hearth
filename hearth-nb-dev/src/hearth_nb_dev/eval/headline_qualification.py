@@ -1,71 +1,31 @@
-"""HEA-215: optional JSON export of local headline-set qualification evidence."""
+"""Opt-in HEA-215 evidence from the developer eval CLI."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import os
 import subprocess
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Mapping
 from unittest.mock import patch
 
-SCHEMA_ID = "hea-215-headline-qualification/1"
+import yaml
+
 QUALIFICATION_REPEAT = 5
-PILOT_TIMEZONE_SUITE = "evals/reliability-everyday.yaml"
-PILOT_TIMEZONE_CASES = (
-    "hea79-timezone-pt-london",
-    "hea79-dst-gap",
-    "hea79-ambiguous-ist",
-)
-
-_SETUP_METADATA_SKIP = frozenset({"description", "source", "area"})
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
-def sha256_digest(value: object) -> str:
+def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-
-
-def fixture_settings(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(metadata, dict):
-        return {}
-    return {k: v for k, v in metadata.items() if k not in _SETUP_METADATA_SKIP}
-
-
-def stimulus_digest(
-    *,
-    channel: str,
-    metadata: Mapping[str, Any] | None,
-    inputs: Mapping[str, Any] | None,
-) -> str:
-    inputs_copy = dict(inputs or {})
-    prompt = inputs_copy.pop("prompt", "")
-    setup = fixture_settings(metadata)
-    return sha256_digest([channel, setup, inputs_copy, prompt])
-
-
-def outcome_digest(
-    *,
-    suite_evaluators: object,
-    case_evaluators: object,
-    expected_output: object,
-) -> str:
-    return sha256_digest([suite_evaluators, case_evaluators, expected_output])
-
-
-def planned_provider(*, suite_rel: str, case_name: str, metadata: Mapping[str, Any] | None) -> str:
-    meta = metadata if isinstance(metadata, dict) else {}
-    if suite_rel == PILOT_TIMEZONE_SUITE or case_name.startswith("hea409-"):
-        return "deterministic"
-    if meta.get("nb_recorded_reply"):
-        return "recorded"
-    return "unknown"
 
 
 @contextmanager
 def observe_headline_attempts():
-    """Collect graded outcomes before pydantic-evals assembles the suite report."""
+    """Keep graded attempts even if the suite never assembles its final report."""
     from pydantic_evals import dataset
     from pydantic_evals.reporting import EvaluationReport, ReportCaseFailure
 
@@ -75,41 +35,41 @@ def observe_headline_attempts():
     from hearth_nb_dev.eval import nb_mock_replay
 
     report = EvaluationReport(name="headline qualification progress", cases=[], failures=[])
-    provenance: dict[str, tuple[str, str]] = {}
-    active = ContextVar("headline_attempt_evidence", default=None)
+    provenance = {}
+    active = ContextVar("headline_attempt_providers", default=None)
     run_case = dataset._run_task_and_evaluators
     next_reply = eval_recorded_reply.next_eval_llm_response
     finalize_mock = nb_mock_replay._nb_finalize_mock_reply
     build_request = HearthOllamaProvider._build_kwargs
     record_tool = TracingHook.record_deterministic_tool
 
-    def record(provider: str, kind: str) -> None:
-        if (evidence := active.get()) is not None:
-            evidence[provider] = kind
+    def record(provider):
+        if (providers := active.get()) is not None:
+            providers.add(provider)
 
     def observe_reply():
         reply = next_reply()
         if reply is not None:
-            record("recorded", "recorded_replay")
+            record("recorded")
         return reply
 
     async def observe_mock(*args, **kwargs):
         result = await finalize_mock(*args, **kwargs)
-        record("recorded", "recorded_replay")
+        record("recorded")
         return result
 
     def observe_request(*args, **kwargs):
         request = build_request(*args, **kwargs)
-        record("ollama", "inference")
+        record("ollama")
         return request
 
     def observe_tool(*args, **kwargs):
         record_tool(*args, **kwargs)
-        record("deterministic", "deterministic")
+        record("deterministic")
 
     async def observe_case(*args, **kwargs):
-        evidence = {}
-        token = active.set(evidence)
+        providers = set()
+        token = active.set(providers)
         try:
             result = await run_case(*args, **kwargs)
         finally:
@@ -118,10 +78,10 @@ def observe_headline_attempts():
             report.failures.append(result)
         else:
             report.cases.append(result)
-        # A provider that participated takes precedence over deterministic tools.
-        for provider in ("recorded", "ollama", "deterministic"):
-            if provider in evidence:
-                provenance[result.name] = (provider, evidence[provider])
+        # Give a participating model precedence over deterministic tools.
+        for provider in ("ollama", "recorded", "deterministic"):
+            if provider in providers:
+                provenance[result.name] = provider
                 break
         return result
 
@@ -135,186 +95,214 @@ def observe_headline_attempts():
         yield report, provenance
 
 
-def _provenance(run: Any, tools: list[str]) -> tuple[str, str]:
-    if "everyday" in tools:
-        return "deterministic", "deterministic"
-    if provider := run.attributes.get("provider"):
-        return str(provider), "inference"
-    return "unknown", "unknown"
-
-
-def _resolve_revision(repo_root: Path) -> str:
-    try:
-        out = subprocess.check_output(
-            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        return out.strip()
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return ""
-
-
-def _suite_rel(path: Path, repo_root: Path) -> str:
-    try:
-        return str(path.resolve().relative_to(repo_root.resolve()))
-    except ValueError:
-        return path.name
-
-
-def _attempt_records(
-    report: Any,
-    *,
-    case_name: str,
-    repeat: int,
-    disposition: str,
-    provenance: Mapping[str, tuple[str, str]] | None = None,
-) -> list[dict[str, Any]]:
+def _attempt_records(report, provenance, case_name, disposition):
     from hearth_daemon.eval.reliability import tools_from_run
     from hearth_daemon.eval.runner import _case_passed, _trace_id_of
 
-    runs = {run.name: run for run in report.cases} if report is not None else {}
-    failures = {failure.name: failure for failure in report.failures} if report is not None else {}
+    runs = {run.name: run for run in report.cases} if report else {}
+    failures = {failure.name: failure for failure in report.failures} if report else {}
     attempts = []
-    observed = provenance or {}
-    for index in range(1, repeat + 1):
-        name = f"{case_name} [{index}/{repeat}]" if repeat > 1 else case_name
+    for index in range(1, QUALIFICATION_REPEAT + 1):
+        name = f"{case_name} [{index}/{QUALIFICATION_REPEAT}]"
         attempt = {
             "index": index,
-            "outcome": "unobserved" if disposition in {"scored", "incomplete"} else disposition,
+            "outcome": "unobserved" if disposition == "incomplete" else disposition,
             "passed": None,
             "trace_id": "",
             "tools": [],
-            "observed_provider": "unknown",
-            "evidence_kind": "unknown",
         }
-        if name in runs:
-            run = runs[name]
+        provider = provenance.get(name)
+        if run := runs.get(name):
             tools = tools_from_run(run)
-            provider, evidence = observed[name] if name in observed else _provenance(run, tools)
+            if provider is None and (observed := run.attributes.get("provider")):
+                provider = str(observed)
+            if provider is None and "everyday" in tools:
+                provider = "deterministic"
             attempt.update(
                 outcome="completed",
                 passed=_case_passed(run),
                 trace_id=_trace_id_of(run),
                 tools=tools,
-                observed_provider=provider,
-                evidence_kind=evidence,
             )
-        elif name in failures:
-            provider, evidence = observed.get(name, ("unknown", "unknown"))
-            attempt.update(
-                outcome="error",
-                passed=False,
-                error=failures[name].error_message or "case raised",
-                observed_provider=provider,
-                evidence_kind=evidence,
-            )
+        elif failure := failures.get(name):
+            attempt.update(outcome="error", passed=False, error=failure.error_message)
+        attempt["observed_provider"] = provider or "unknown"
+        attempt["evidence_kind"] = {
+            "recorded": "recorded_replay",
+            "deterministic": "deterministic",
+        }.get(provider, "inference" if provider else "unknown")
         attempts.append(attempt)
     return attempts
 
 
-def _disposition(row: Any | None, *, exists: bool, repeat: int) -> str:
-    if row is None:
-        return "incomplete" if exists else "missing"
-    if row.skipped:
-        return "skipped"
-    if row.unsupported:
-        return "unsupported"
-    if row.run_count < repeat:
-        return "incomplete"
-    return "scored"
+def _nonrunning_rows(dataset, selected, config):
+    from hearth_daemon.eval.nb_engine_support import nb_engine_gap_reason
+    from hearth_daemon.eval.runner import EvalSummaryRow, expected_skip_from_metadata
+
+    for case in dataset.cases:
+        if case.name not in selected:
+            continue
+        skip, reason = expected_skip_from_metadata(case.metadata)
+        if skip:
+            yield EvalSummaryRow(case.name, skipped=True, last_reason=reason)
+        elif gap := nb_engine_gap_reason(
+            case_inputs=case.inputs, case_metadata=case.metadata, config=config
+        ):
+            yield EvalSummaryRow(case.name, unsupported=True, last_reason=gap)
 
 
 def build_headline_qualification_document(
-    *,
-    suite_path: Path,
-    repo_root: Path,
-    report: Any,
-    rows: list[Any],
-    repeat: int,
-    seed: int,
-    model: str,
-    ollama_num_ctx: int | None,
-    mock: bool,
-    case_names: list[str],
-    raw_suite: Mapping[str, Any],
-    case_specs: Mapping[str, Mapping[str, Any]],
-    provenance: Mapping[str, tuple[str, str]] | None = None,
-) -> dict[str, Any]:
+    suite_path, args, settings, selected, report, rows, provenance, *, repo_root=REPO_ROOT
+):
     from hearth_daemon.eval.runner import EvalSummaryRow
     from hearth_nb_dev.eval.reliability_report import _group
 
-    suite_rel = _suite_rel(suite_path, repo_root)
-    by_row = {row.name: row for row in rows}
-    suite_evaluators = raw_suite.get("evaluators")
-    cases_out: list[dict[str, Any]] = []
-    for name in case_names:
-        spec = case_specs.get(name, {})
-        meta = spec.get("metadata") if isinstance(spec.get("metadata"), dict) else {}
-        inputs = spec.get("inputs") if isinstance(spec.get("inputs"), dict) else {}
-        channel = str(meta.get("channel") or "local")
-        row = by_row.get(name)
-        disposition = _disposition(row, exists=name in case_specs, repeat=repeat)
-        attempts = _attempt_records(
-            report, case_name=name, repeat=repeat, disposition=disposition, provenance=provenance
-        )
+    suite_path = suite_path.resolve()
+    suite = str(suite_path)
+    if suite_path.is_relative_to(repo_root):
+        suite = suite_path.relative_to(repo_root).as_posix()
+    raw = yaml.safe_load(suite_path.read_text(encoding="utf-8"))
+    specs = {case.get("name"): case for case in raw["cases"]}
+    by_name = {row.name: row for row in rows}
+    cases = []
+    for name in sorted(selected):
+        spec = specs.get(name, {})
+        meta = spec.get("metadata") or {}
+        inputs = dict(spec.get("inputs") or {})
+        prompt = inputs.pop("prompt", "")
+        fixtures = {k: v for k, v in meta.items() if k not in {"description", "source", "area"}}
+        channel = meta.get("channel", "local")
+        row = by_name.get(name)
+        disposition = "incomplete"
+        if row and row.skipped:
+            disposition = "skipped"
+        elif row and row.unsupported:
+            disposition = "unsupported"
+        elif name not in specs:
+            disposition = "missing"
+        attempts = _attempt_records(report, provenance, name, disposition)
         run_count = sum(attempt["passed"] is not None for attempt in attempts)
-        if disposition == "scored" and run_count < repeat:
-            disposition = "incomplete"
-        sti = stimulus_digest(channel=channel, metadata=meta, inputs=inputs)
-        out_d = outcome_digest(
-            suite_evaluators=suite_evaluators,
-            case_evaluators=spec.get("evaluators"),
-            expected_output=spec.get("expected_output"),
-        )
-        cases_out.append(
+        if disposition == "incomplete" and run_count == QUALIFICATION_REPEAT:
+            disposition = "scored"
+        planned = "unknown"
+        if suite == "evals/reliability-everyday.yaml" or name.startswith("hea409-"):
+            planned = "deterministic"
+        elif meta.get("nb_recorded_reply"):
+            planned = "recorded"
+        outcome = [raw.get("evaluators"), spec.get("evaluators"), spec.get("expected_output")]
+        cases.append(
             {
-                "suite": suite_rel,
+                "suite": suite,
                 "case": name,
                 "channel": channel,
-                "cohort": _group(
-                    EvalSummaryRow(name, area=str(meta.get("area") or ""))
-                ),
-                "planned_provider": planned_provider(
-                    suite_rel=suite_rel, case_name=name, metadata=meta
-                ),
-                "disposition": disposition,
+                "cohort": _group(EvalSummaryRow(name, area=meta.get("area") or "")),
+                "planned_provider": planned,
                 "qualification": "unscored",
-                "stimulus_digest": sti,
-                "outcome_digest": out_d,
-                "fixture_settings": fixture_settings(meta),
-                "input_fixture_settings": {key: value for key, value in inputs.items() if key != "prompt"},
+                "disposition": disposition,
+                "fixture_settings": fixtures,
+                "input_fixture_settings": inputs,
+                "stimulus_digest": _digest([channel, fixtures, inputs, prompt]),
+                "outcome_digest": _digest(outcome),
                 "pass_count": sum(attempt["passed"] is True for attempt in attempts),
                 "run_count": run_count,
                 "attempts": attempts,
-                "last_reason": row.last_reason if row else (
-                    "case not present in suite" if disposition == "missing" else "no attempt results"
-                ),
+                "last_reason": row.last_reason if row else "",
             }
         )
+    revision = subprocess.check_output(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"], text=True
+    ).strip()
     return {
-        "schema": SCHEMA_ID,
+        "schema": "hea-215-headline-qualification/1",
         "ticket": "HEA-215",
-        "revision": _resolve_revision(repo_root),
-        "suite": suite_rel,
-        "repeat": repeat,
-        "seed": seed,
-        "model": model,
-        "ollama_num_ctx": ollama_num_ctx,
-        "mock": mock,
-        "pilot_timezone_cases": list(PILOT_TIMEZONE_CASES),
-        "cases": cases_out,
+        "revision": revision,
+        "suite": suite,
+        "repeat": QUALIFICATION_REPEAT,
+        "seed": args.seed,
+        "model": settings.ollama_model,
+        "ollama_num_ctx": settings.ollama_num_ctx,
+        "mock": args.mock,
+        "run_fixture_settings": {
+            "with_poisoned_history": args.with_history_from_fixture,
+            "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED": os.getenv("HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED"),
+            "HEARTH_WEB_RESEARCH_ENABLED": os.getenv("HEARTH_WEB_RESEARCH_ENABLED"),
+            "HEARTH_EVAL_HERMETIC_ONLY": os.getenv("HEARTH_EVAL_HERMETIC_ONLY"),
+        },
+        "cases": cases,
     }
 
 
-def write_headline_qualification_export(
-    path: Path, document: Mapping[str, Any], *, protected_paths: tuple[Path, ...] = ()
-) -> None:
-    resolved = path.resolve()
-    for protected in protected_paths:
-        if resolved == protected.resolve() or (
-            path.exists() and protected.exists() and path.samefile(protected)
-        ):
-            raise ValueError(f"export path aliases eval input {protected}")
+def write_headline_qualification_export(path, document):
+    payload = json.dumps(document, indent=2, sort_keys=True)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with path.open("x", encoding="utf-8") as out:
+        out.write(payload + "\n")
+
+
+@contextmanager
+def install_headline_qualification_export(export_path: Path):
+    import hearth_daemon.eval.__main__ as dm
+
+    run_main = dm._async_main
+
+    async def async_with_export(args):
+        evaluate = dm.evaluate_dataset
+        make_settings = dm.Settings
+        settings = None
+        evidence = None
+
+        def capture_settings(*args, **kwargs):
+            nonlocal settings
+            settings = make_settings(*args, **kwargs)
+            return settings
+
+        async def evaluate_with_export(dataset, config, *, repeat=1, case_filter=None, **kwargs):
+            nonlocal evidence
+            if repeat != QUALIFICATION_REPEAT:
+                print(
+                    f"HEADLINE_QUALIFICATION_EXPORT: requires {QUALIFICATION_REPEAT} repeats",
+                    file=sys.stderr,
+                )
+                return await evaluate(dataset, config, repeat=repeat, case_filter=case_filter, **kwargs)
+            selected = case_filter or {case.name for case in dataset.cases if case.name}
+            with observe_headline_attempts() as (partial, provenance):
+                try:
+                    result = await evaluate(
+                        dataset, config, repeat=repeat, case_filter=case_filter, **kwargs
+                    )
+                except asyncio.TimeoutError:
+                    rows = list(_nonrunning_rows(dataset, selected, config))
+                    evidence = (selected, partial, rows, provenance)
+                    raise
+            evidence = (selected, result[0], result[1], provenance)
+            return result
+
+        with (
+            patch.object(dm, "Settings", capture_settings),
+            patch.object(dm, "evaluate_dataset", evaluate_with_export),
+        ):
+            status = await run_main(args)
+        if evidence is None and (status != 2 or settings is None or not args.cases):
+            return status
+        try:
+            suite_path = dm._resolve_dataset(args)
+            if evidence is None:
+                # The CLI rejects unknown names before entering the runner.
+                repeat = args.repeat
+                if repeat is None and (args.v2 or args.gate or suite_path.name == "v2.yaml"):
+                    repeat = dm.DEFAULT_REPEAT_V2
+                selected = set(args.cases)
+                known = {case.name for case in dm.load_dataset(suite_path).cases}
+                if repeat != QUALIFICATION_REPEAT or selected <= known:
+                    return status
+                evidence = (selected, None, [], {})
+            document = build_headline_qualification_document(suite_path, args, settings, *evidence)
+            write_headline_qualification_export(export_path, document)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError, yaml.YAMLError) as exc:
+            print(f"HEADLINE_QUALIFICATION_EXPORT: {exc}", file=sys.stderr)
+        else:
+            print(f"HEADLINE_QUALIFICATION_EXPORT: wrote {export_path}", flush=True)
+        return status
+
+    with patch.object(dm, "_async_main", async_with_export):
+        yield

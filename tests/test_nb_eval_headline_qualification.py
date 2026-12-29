@@ -6,10 +6,10 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
-import yaml
 
 from hearth_daemon.eval.runner import EvalSummaryRow
 from pydantic_evals.reporting import EvaluationReport, ReportCase, ReportCaseFailure
@@ -54,93 +54,53 @@ def test_pop_headline_export_path_removes_flag(qualification) -> None:
     assert "--headline-qualification-export" not in stripped
 
 
-def test_timezone_stimulus_digests_match_roster(qualification) -> None:
-    from tests.test_hea215_candidates import ROSTER, describe
-
-    rows = {
-        (row["suite"], row["case"]): row["stimulus"]
-        for row in __import__("csv").DictReader(ROSTER.open(encoding="utf-8"))
-    }
-    raw = yaml.safe_load(EVERYDAY.read_text(encoding="utf-8"))
-    for name in qualification.PILOT_TIMEZONE_CASES:
-        spec = next(c for c in raw["cases"] if c["name"] == name)
-        meta = spec.get("metadata") or {}
-        digest = qualification.stimulus_digest(channel="local", metadata=meta, inputs=spec["inputs"])
-        key = ("evals/reliability-everyday.yaml", name)
-        assert digest == rows[key], name
-        assert describe(key[0], name)["provider"] == "deterministic"
-
-
-def test_build_export_marks_skipped_unsupported_incomplete(qualification) -> None:
-    report = EvaluationReport(name="stub", cases=[], failures=[])
-    rows = [
-        EvalSummaryRow("skipped-a", skipped=True, pass_count=5, run_count=5),
-        EvalSummaryRow("gap-b", unsupported=True, pass_count=0, run_count=5),
-        EvalSummaryRow("part-c", pass_count=3, run_count=3),
-    ]
-    doc = qualification.build_headline_qualification_document(
-        suite_path=EVERYDAY,
-        repo_root=ROOT,
-        report=report,
-        rows=rows,
-        repeat=qualification.QUALIFICATION_REPEAT,
-        seed=42,
-        model="qwen4:35b-a3b",
-        ollama_num_ctx=32768,
-        mock=True,
-        case_names=["skipped-a", "gap-b", "part-c", "missing-d", "not-run-e"],
-        raw_suite={"cases": []},
-        case_specs={"not-run-e": {}},
+def _document(qualification, dataset, selected, report=None, rows=()):
+    return qualification.build_headline_qualification_document(
+        dataset,
+        SimpleNamespace(seed=42, mock=True, with_history_from_fixture=False),
+        SimpleNamespace(ollama_model="qwen4:35b-a3b", ollama_num_ctx=32768),
+        selected,
+        report,
+        rows,
+        {},
     )
-    by_name = {entry["case"]: entry for entry in doc["cases"]}
-    assert by_name["skipped-a"]["disposition"] == "skipped"
-    assert all(a["outcome"] == "skipped" for a in by_name["skipped-a"]["attempts"])
-    assert by_name["gap-b"]["disposition"] == "unsupported"
-    assert by_name["part-c"]["disposition"] == "incomplete"
-    assert by_name["missing-d"]["disposition"] == "missing"
-    assert by_name["not-run-e"]["disposition"] == "incomplete"
-    assert by_name["skipped-a"]["run_count"] == 0
+
+
+def test_timezone_stimulus_digests_match_roster(qualification) -> None:
+    import csv
+
+    from tests.test_hea215_candidates import ROSTER, ZONES
+
+    with ROSTER.open(encoding="utf-8") as source:
+        roster = {(row["suite"], row["case"]): row for row in csv.DictReader(source)}
+    for case in _document(qualification, EVERYDAY, ZONES)["cases"]:
+        row = roster[case["suite"], case["case"]]
+        assert case["stimulus_digest"] == row["stimulus"]
+        assert case["outcome_digest"] == row["outcome"]
+        assert case["planned_provider"] == row["provider"] == "deterministic"
+
+
+def test_build_export_marks_skipped_unsupported_missing_incomplete(qualification) -> None:
+    rows = [
+        EvalSummaryRow("hea79-dst-gap", skipped=True, pass_count=5, run_count=5),
+        EvalSummaryRow("hea79-ambiguous-ist", unsupported=True, run_count=5),
+    ]
+    selected = ["hea79-dst-gap", "hea79-ambiguous-ist", "hea79-timezone-pt-london", "missing"]
+    doc = _document(qualification, EVERYDAY, selected, rows=rows)
+    by_name = {case["case"]: case for case in doc["cases"]}
+    for name, disposition, outcome in zip(
+        selected,
+        ("skipped", "unsupported", "incomplete", "missing"),
+        ("skipped", "unsupported", "unobserved", "missing"),
+        strict=True,
+    ):
+        case = by_name[name]
+        assert case["disposition"] == disposition
+        assert [attempt["outcome"] for attempt in case["attempts"]] == [outcome] * 5
+        assert case["run_count"] == 0
+        assert case["qualification"] == "unscored"
     assert doc["schema"].startswith("hea-215")
     assert doc["ticket"] == "HEA-215"
-    assert all(c["qualification"] == "unscored" for c in doc["cases"])
-
-
-def test_feature_case_export_document_matches_yaml(tmp_path: Path, qualification) -> None:
-    dataset = ROOT / "evals/features/hea215-headline-qualification.yaml"
-    raw = yaml.safe_load(dataset.read_text(encoding="utf-8"))
-    spec = raw["cases"][0]
-    report = EvaluationReport(name=raw["name"], cases=[], failures=[])
-    rows = [
-        EvalSummaryRow(
-            spec["name"],
-            area=str((spec.get("metadata") or {}).get("area") or ""),
-            pass_count=qualification.QUALIFICATION_REPEAT,
-            run_count=qualification.QUALIFICATION_REPEAT,
-            pass_rate=1.0,
-        )
-    ]
-    out = tmp_path / "qual.json"
-    document = qualification.build_headline_qualification_document(
-        suite_path=dataset,
-        repo_root=ROOT,
-        report=report,
-        rows=rows,
-        repeat=qualification.QUALIFICATION_REPEAT,
-        seed=42,
-        model="qwen4:35b-a3b",
-        ollama_num_ctx=32768,
-        mock=True,
-        case_names=[spec["name"]],
-        raw_suite=raw,
-        case_specs={spec["name"]: spec},
-    )
-    qualification.write_headline_qualification_export(out, document)
-    payload = json.loads(out.read_text(encoding="utf-8"))
-    case = payload["cases"][0]
-    assert case["case"] == "hea215-export-smoke"
-    assert case["planned_provider"] == "recorded"
-    assert case["disposition"] == "incomplete"
-    assert len(case["attempts"]) == qualification.QUALIFICATION_REPEAT
 
 
 def test_attempts_preserve_original_slots(qualification) -> None:
@@ -171,7 +131,7 @@ def test_attempts_preserve_original_slots(qualification) -> None:
     )
     report = EvaluationReport(name="stub", cases=[run], failures=[failure])
     attempts = qualification._attempt_records(
-        report, case_name=name, repeat=5, disposition="incomplete"
+        report, {}, name, "incomplete"
     )
     assert [attempt["outcome"] for attempt in attempts] == [
         "unobserved", "error", "completed", "unobserved", "unobserved",
@@ -222,6 +182,14 @@ def test_calendar_export_distinguishes_direct_handler_from_replay(tmp_path: Path
         ] == [(provider, kind, ["list_calendar_events"])] * 5
 
 
+def test_export_refuses_existing_file(tmp_path: Path, qualification) -> None:
+    out = tmp_path / "out.json"
+    qualification.write_headline_qualification_export(out, {"original": True})
+    with pytest.raises(FileExistsError):
+        qualification.write_headline_qualification_export(out, {"replacement": True})
+    assert json.loads(out.read_text(encoding="utf-8")) == {"original": True}
+
+
 @pytest.mark.parametrize("baseline_kind", [None, "explicit", "gate_default", "nb"])
 def test_headline_export_hook_writes_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification, baseline_kind
@@ -231,13 +199,12 @@ def test_headline_export_hook_writes_file(
 
     import hearth_daemon.eval.__main__ as dm
     from hearth_daemon.eval.runner import RunMetrics
-    from hearth_nb_dev.eval.__main__ import install_headline_qualification_export
+    from hearth_nb_dev.eval.headline_qualification import install_headline_qualification_export
 
     dataset_path = ROOT / "evals/features/hea215-headline-qualification.yaml"
     export = tmp_path / "hook.json"
     baseline = tmp_path / "baseline.json"
     baseline.write_text('{"baseline": true}', encoding="utf-8")
-    from types import SimpleNamespace
 
     dataset = SimpleNamespace(
         cases=[SimpleNamespace(name="hea215-export-smoke")],
@@ -261,11 +228,13 @@ def test_headline_export_hook_writes_file(
         return report, rows, 1, 1, metrics
 
     async def fake_async_main(args: object) -> int:
+        dm.Settings()
         await dm.evaluate_dataset(
             dataset, config, repeat=getattr(args, "repeat", 5), case_filter=None
         )
         return 0
 
+    monkeypatch.setattr(dm, "Settings", lambda: config.settings)
     monkeypatch.setattr(dm, "evaluate_dataset", fake_evaluate)
     monkeypatch.setattr(dm, "_async_main", fake_async_main)
 
@@ -311,7 +280,7 @@ def test_suite_timeout_keeps_graded_attempts(
 
     import hearth_daemon.eval.__main__ as dm
     from hearth_daemon.eval import runner
-    from hearth_nb_dev.eval.__main__ import install_headline_qualification_export
+    from hearth_nb_dev.eval.headline_qualification import install_headline_qualification_export
 
     attempt_count = 0
 
@@ -378,10 +347,9 @@ def test_unknown_selection_exports_without_changing_eval_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification
 ) -> None:
     import asyncio
-    from types import SimpleNamespace
 
     import hearth_daemon.eval.__main__ as dm
-    from hearth_nb_dev.eval.__main__ import install_headline_qualification_export
+    from hearth_nb_dev.eval.headline_qualification import install_headline_qualification_export
 
     settings = SimpleNamespace(ollama_model="qwen4:35b-a3b", ollama_num_ctx=32768)
     monkeypatch.setattr(dm, "Settings", lambda **kwargs: settings)
