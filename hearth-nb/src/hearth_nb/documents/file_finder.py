@@ -76,6 +76,12 @@ def _checked(path, roots, *, expected=None):
         yield fd
         if _snapshot(os.fstat(fd)) != _snapshot(info):
             raise OSError("Source changed during search")
+        if expected is None:
+            opened = _opened_path(fd)
+            if opened != path or not _permitted(opened, roots):
+                raise PermissionError("Outside the allowed folder")
+            if not os.path.samestat(info, opened.stat(follow_symlinks=False)):
+                raise OSError("Path changed")
     finally:
         os.close(fd)
 
@@ -157,6 +163,8 @@ def find_files(
 
     while pending:
         directory = pending.pop()
+        child_directories = []
+        directory_matches = {}
         try:
             with _checked(directory, roots) as fd, os.scandir(fd) as entries:
                 for entry in entries:
@@ -168,7 +176,7 @@ def find_files(
                             continue
                         info = entry.stat(follow_symlinks=False)
                         if stat.S_ISDIR(info.st_mode):
-                            pending.append(path)
+                            child_directories.append(path)
                             continue
                         if not stat.S_ISREG(info.st_mode):
                             continue
@@ -186,8 +194,7 @@ def find_files(
                                 if not _content_matches(source, ext, info.st_size, needle, deadline):
                                     continue
                         match = Match(path, info.st_size, info.st_mtime_ns)
-                        selected[match] = info
-                        sizes[match.size].append(match)
+                        directory_matches[match] = info
                     except _SearchTimeout:
                         raise
                     except (OSError, ValueError):
@@ -198,6 +205,12 @@ def find_files(
             if directory == folder:
                 raise
             skipped += 1
+            continue
+
+        pending.extend(child_directories)
+        selected.update(directory_matches)
+        for match in directory_matches:
+            sizes[match.size].append(match)
 
     groups = defaultdict(list)
     if duplicates:

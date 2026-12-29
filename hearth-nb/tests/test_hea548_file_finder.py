@@ -122,6 +122,38 @@ def test_boundary_and_special_entries(folder, monkeypatch):
         finder.find_files(folder)
 
 
+def test_failed_final_directory_validation_discards_scan(folder, monkeypatch):
+    child = folder / "child"
+    nested = child / "nested"
+    nested.mkdir(parents=True)
+    readable = folder / "readable.txt"
+    for path in (readable, child / "copy.txt", nested / "nested.txt"):
+        path.write_bytes(b"fixture")
+    before = snapshot(folder)
+    real_path = finder._opened_path
+    child_checks = 0
+
+    def descriptor_path(fd):
+        nonlocal child_checks
+        opened = real_path(fd)
+        if opened == nested:
+            pytest.fail("must not scan a child of the rejected directory")
+        if opened == child:
+            child_checks += 1
+            if child_checks == 2:
+                return folder.parent / child.name
+        return opened
+
+    monkeypatch.setattr(finder, "_opened_path", descriptor_path)
+    report = finder.find_files(folder, duplicates=True)
+
+    assert [(m.path, m.size) for m in report.matches] == [(readable, 7)]
+    assert report.skipped == 1
+    assert not report.duplicates
+    assert report.reclaimable_bytes == 0
+    assert snapshot(folder) == before
+
+
 def test_disabled_and_limits(folder, monkeypatch):
     (folder / "one.txt").write_text("fixture")
     monkeypatch.setattr(finder.fs, "WALK_MAX_ENTRIES_SCANNED", 0)
