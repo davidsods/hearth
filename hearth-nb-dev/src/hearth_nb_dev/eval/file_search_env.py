@@ -87,6 +87,15 @@ def enable_eval_file_search(runtime: _EvalWorkDir):
     )
     if doc_defaulted:
         os.environ[doc_key] = "1"
+    compare_key = "HEARTH_FILE_COMPARE"
+    compare_defaulted = (
+        fixture_root is not None
+        and os.environ.get(roots_key) == fixture_root
+        and file_read_on
+        and compare_key not in os.environ
+    )
+    if compare_defaulted:
+        os.environ[compare_key] = "1"
     # When no data dir is set (the default is the checkout's ./data, which may be read-only),
     # stage local-file copies in the throwaway eval work dir. A caller-set data dir is kept,
     # so traces and documents stay where the caller looks for them.
@@ -102,6 +111,8 @@ def enable_eval_file_search(runtime: _EvalWorkDir):
     try:
         yield
     finally:
+        if compare_defaulted:
+            os.environ.pop(compare_key, None)
         if prev_flag is None:
             os.environ.pop(flag_key, None)
         else:

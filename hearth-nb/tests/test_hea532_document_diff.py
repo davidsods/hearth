@@ -1,6 +1,7 @@
 """Synthetic local file turns only. No Spotlight, provider or installed state."""
 
 import asyncio
+from threading import Event
 
 import pytest
 
@@ -19,6 +20,7 @@ def docs(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
+    monkeypatch.setenv("HEARTH_FILE_COMPARE", "1")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(folder))
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda *_: [])
     return folder
@@ -30,10 +32,11 @@ def turn(prompt):
 
 def test_cited_clauses_and_unchanged_sources(docs):
     old, new = docs / "Old copy.txt", docs / "New copy.md"
-    old.write_text("Section 2 Rent\nRent: $900\nSection 3 Duties\nTenant must sweep.")
+    old.write_text("\n\nSection 2 Rent\nRent: $900\nSection 3 Duties\nTenant must sweep.")
     new.write_text("Section 2 Rent\nRent: $950\nSection 3 Duties\nOwner must repair.")
     before = {p: p.read_bytes() for p in docs.iterdir()}
     reply = turn('Compare local files "Old copy.txt" and "New copy.md".').reply
+    assert "Line numbers refer to the extracted text." in reply
     assert "Old copy.txt, Section 2 Rent, line 2" in reply and "$900" in reply
     assert "New copy.md, Section 2 Rent, line 2" in reply and "$950" in reply
     assert "Removed (Old copy.txt, Section 3 Duties, line 4): “Tenant must sweep.”" in reply
@@ -55,10 +58,73 @@ def test_identical(docs):
     assert "No material differences" in turn("Compare a.txt vs b.md").reply
 
 
+@pytest.mark.asyncio
+async def test_document_quotes_are_untrusted_on_the_next_turn(docs, monkeypatch):
+    from nanobot.agent.runner import AgentRunResult, AgentRunner
+
+    from hearth_nb.app import chat
+    from hearth_nb.thread_history import fence_is_closed
+    from hearth_nb.turn_policy import TurnRoute
+
+    quoted = "Tenant must remove the blue awning."
+    (docs / "a.txt").write_text("Lease\n")
+    (docs / "b.txt").write_text(f"Lease\n{quoted}\n")
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    seen = []
+
+    async def capture_messages(self, spec):
+        seen.extend(spec.initial_messages)
+        return AgentRunResult(final_content="Understood.", messages=[])
+
+    monkeypatch.setattr(AgentRunner, "run", capture_messages)
+    chat_args = dict(settings=load_settings(), chat_id="compare-history", turn_route=TurnRoute(tool_profile="none"))
+    assert quoted in await chat("Compare a.txt and b.txt", **chat_args)
+    assert not seen
+    await chat("Can you explain the change in simpler words?", **chat_args)
+
+    matches = [message for message in seen if quoted in message["content"]]
+    assert len(matches) == 1
+    assert matches[0]["role"] == "user"
+    assert "HEARTH_UNTRUSTED_PAGE_START:" in matches[0]["content"]
+    assert fence_is_closed(matches[0]["content"])
+
+
 def test_no_text(docs):
     (docs / "scan.pdf").write_bytes(build_text_pdf([""]))
     (docs / "b.txt").write_text("Terms.")
     assert "no extractable text" in turn("Compare scan.pdf and b.txt").reply
+
+
+@pytest.mark.asyncio
+async def test_slow_extraction_returns_timeout(docs, monkeypatch):
+    from hearth_nb.documents import compare
+    from hearth_nb.documents.limits import TIMEOUT_REPLY
+
+    for name in ("a.txt", "b.txt"):
+        (docs / name).write_text("Some text.")
+    started = Event()
+    release = Event()
+    extract = compare.extract_local_document
+
+    def slow_extract(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(compare, "extract_local_document", slow_extract)
+    monkeypatch.setenv("HEARTH_DOCUMENT_EXTRACT_TIMEOUT_SEC", "0.25")
+    try:
+        result = await asyncio.wait_for(
+            file_read_turn.try_file_read_turn(
+                "Compare a.txt and b.txt", settings=load_settings(), chat_id="fixture",
+            ),
+            timeout=2,
+        )
+        assert started.is_set()
+        assert result.reply == TIMEOUT_REPLY
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("escape", ["absolute", "symlink", "parent"])
@@ -78,6 +144,14 @@ def test_no_roots(docs, monkeypatch):
 
 
 def test_default_off(docs, monkeypatch):
+    monkeypatch.delenv("HEARTH_FILE_COMPARE")
+    (docs / "a.txt").write_text("Some text.")
+    (docs / "b.txt").write_text("Changed text.")
+    assert turn("Compare a.txt and b.txt") is None
+    assert "opened it" in turn("Open a.txt").reply
+
+
+def test_requires_file_read_flag(docs, monkeypatch):
     monkeypatch.delenv("HEARTH_NB_FILE_READ")
     assert turn("Compare a.txt and b.txt") is None
 

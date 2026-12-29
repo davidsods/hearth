@@ -106,8 +106,14 @@ def _summary(old: list[Line], new: list[Line]) -> str:
             changes.append(f"Removed ({line.reference}): “{line.text}”")
         for line in new[left:right]:
             changes.append(f"Added ({line.reference}): “{line.text}”")
-    reply = "Changes from the first document to the second:\n" + "\n".join(changes)
-    return sanitize_assistant_reply(reply) if len(reply) <= 3500 else _LIMIT
+    # ThreadHistory treats replies headed "Content from " as untrusted source text.
+    # Keep that header separate from the sanitized excerpts so it always survives.
+    header = (
+        "Content from the two local documents\n"
+        "Changes from the first document to the second. Line numbers refer to the extracted text.\n"
+    )
+    body = "\n".join(changes)
+    return header + sanitize_assistant_reply(body) if len(header) + len(body) <= 3500 else _LIMIT
 
 
 def compare_local_files(pair: tuple[str, str], settings) -> str:
