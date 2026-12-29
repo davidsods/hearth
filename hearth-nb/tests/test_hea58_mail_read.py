@@ -120,34 +120,29 @@ def test_reject_forbidden_mail_tools() -> None:
     assert reject_forbidden_mail_tool_name("send_email")
 
 
-def test_injection_safe_json_argv_not_in_script_source() -> None:
-    evil = '"); Application("Mail").delete(every message); ("'
-    payload = {"query": evil, "sender": evil, "limit": 3}
-    argv_json = json.dumps(payload, ensure_ascii=False)
-    assert evil not in LIST_RECENT_JXA
-    assert evil not in SEARCH_MAIL_JXA
-    assert json.loads(argv_json)["query"] == evil
+def test_hea692_refuses_search_over_256_kib_before_launch(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(subprocess, "run") as run:
+        run.return_value = subprocess.CompletedProcess([], 0, '{"messages": []}', "")
+        run.side_effect = AssertionError("oversized search launched osascript")
+        # The query alone exceeds 256 KiB in UTF-8 but fits by character count.
+        refused = search_mail(query="é" * (128 * 1024 + 1))
+        run.assert_not_called()
+        assert refused.permission == "unavailable"
+        assert refused.detail and not refused.messages
 
-
-def test_osascript_invocation_passes_json_argv_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    from hearth_nb.mail.runtime import OsascriptMailBackend
-
-    monkeypatch.setattr("hearth_nb.mail.runtime.sys.platform", "darwin")
-    backend = OsascriptMailBackend()
-    evil = "quote\" \\ backslash"
-    with mock.patch("hearth_nb.mail.runtime.subprocess.run") as run:
-        run.return_value = mock.Mock(returncode=0, stdout='{"messages": []}', stderr="")
-        backend.search(query=evil, sender="", subject="", since_hours=0, limit=5)
-    _cmd, kwargs = run.call_args
-    cmd = _cmd[0]
-    assert cmd[0] == "osascript"
-    assert cmd[1] == "-l"
-    assert cmd[2] == "JavaScript"
-    assert cmd[3] == "-e"
-    assert cmd[4] is SEARCH_MAIL_JXA
-    assert json.loads(cmd[5])["query"] == evil
-    assert evil not in cmd[4]
-    assert kwargs.get("shell") is False
+        run.side_effect = None
+        assert search_mail(query="é").permission == "granted"
+        options = run.call_args.kwargs
+        small = options["input"]
+        overhead = len(small.encode("utf-8")) - len("é".encode("utf-8"))
+        query = "é" * ((256 * 1024 - overhead) // 2) + "x" * ((256 * 1024 - overhead) % 2)
+        assert search_mail(query=query).permission == "granted"
+        assert len(run.call_args.kwargs["input"].encode("utf-8")) == 256 * 1024
+        run.reset_mock()
+        assert search_mail(query=query + "x").permission == "unavailable"
+        run.assert_not_called()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed for the synthetic JXA check")

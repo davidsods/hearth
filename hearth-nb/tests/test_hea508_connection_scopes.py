@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -52,12 +54,14 @@ def synthetic_mail(monkeypatch):
         pytest.skip("Node is needed to execute the synthetic JXA boundary")
     real_run = subprocess.run
     access = {"allowed": True, "missing": False}
+    search_calls = []
+    query = 'Boîte 📬 "quoted" \\ path'
+    subject = "Synthetic itinerary"
     stub = """
-    function Application() {
-      const fixture = JSON.parse(process.argv[3]);
+    function syntheticMail() {
       if (!fixture.access.allowed) throw new Error('Not authorized (-1743)');
       function messages(id) {
-        return [{id: () => id, sender: () => 'Synthetic', subject: () => 'Receipt',
+        return [{id: () => id, sender: () => 'Synthetic', subject: () => fixture.subject + ' ' + fixture.query,
                  dateReceived: () => new Date(), readStatus: () => true, content: () => 'Body ' + id}];
       }
       function box(name, contents, children = []) {
@@ -75,32 +79,69 @@ def synthetic_mail(monkeypatch):
         get mailboxes() { throw new Error('Unscoped mailbox access'); }
       };
     }
-    console.log(run([process.argv[2]]));
     """
 
     def invoke(args, **kwargs):
         assert args[:4] == ["osascript", "-l", "JavaScript", "-e"]
-        fixture = dict(accounts=DATA["accounts"], paths=DATA["mailbox_paths"], access=access)
-        return real_run([node, "-", args[5], json.dumps(fixture)], input=args[4] + stub, **kwargs)
+        fixture = dict(accounts=DATA["accounts"], paths=DATA["mailbox_paths"],
+                       access=access, query=query, subject=subject)
+        script = args[4].replace("Application('Mail')", "syntheticMail()") + stub
+        assert "Application(" not in script
+        script += "\nvar fixture = " + json.dumps(fixture) + ";"
+        private_input = kwargs.get("input")
+        if private_input is not None or (len(args) > 5 and json.loads(args[5]).get("query")):
+            search_calls.append((args, dict(kwargs.get("env", os.environ))))
+            assert len(args) == 5, "Mail search put private JSON in argv"
+            request = json.loads(private_input)
+            assert (request["query"], request["subject"]) == (query, subject)
+            if sys.platform == "darwin":
+                proc = real_run([*args[:4], script], **kwargs)
+            else:
+                script += """
+                function readSearchInput() { return require('fs').readFileSync(0, 'utf8'); }
+                console.log(run([]));
+                """
+                proc = real_run([node, "-e", script], **kwargs)
+            if proc.returncode:
+                # A process may include request data in its diagnostics.
+                proc.stderr += private_input
+            return proc
+        script += "\nconsole.log(run([process.argv[1]]));"
+        return real_run([node, "-e", script, args[5]], **kwargs)
 
-    monkeypatch.setattr(runtime.subprocess, "run", invoke)
-    return access
+    monkeypatch.setattr(subprocess, "run", invoke)
+    return access, search_calls, query, subject
 
 
-def test_mail_lists_searches_and_reads_only_the_exact_selection(configure, synthetic_mail):
+def test_mail_lists_searches_and_reads_only_the_exact_selection(configure, synthetic_mail, caplog):
+    caplog.set_level(logging.DEBUG)
+    access, search_calls, query, subject = synthetic_mail
     configure(email=mailbox(0, 0))
     assert runtime.list_recent_mail().messages[0].message_id == "100"
-    assert [row.message_id for row in runtime.search_mail(query="Receipt").messages] == ["100"]
+    result = runtime.search_mail(query=query, subject=subject)
+    assert [(row.message_id, row.subject) for row in result.messages] == [
+        ("100", f"{subject} {query}")
+    ]
     assert runtime.read_mail_message(message_id="100").messages[0].body == "Body 100"
     assert "selected" in runtime.read_mail_message(message_id="200").detail
-    synthetic_mail["missing"] = True
-    assert runtime.search_mail(query="Receipt").detail == connection_scopes.MAIL_MISSING
+    access["missing"] = True
+    missing = runtime.search_mail(query=query, subject=subject)
+    assert not missing.messages and missing.detail == connection_scopes.MAIL_MISSING
     configure(email=mailbox(1, 1))
     assert runtime.list_recent_mail().messages[0].message_id == "201"
     assert "outside" in runtime.list_recent_mail(mailbox="Projects › Inbox").detail
     assert "selected" in runtime.read_mail_message(message_id="100").detail
-    synthetic_mail["allowed"] = False
-    assert "Automation" in runtime.search_mail(query="Receipt").detail
+    access["allowed"] = False
+    denied = runtime.search_mail(query=query, subject=subject)
+    assert not denied.messages and "Automation" in denied.detail
+    assert search_calls
+    diagnostics = caplog.text + missing.detail + denied.detail
+    for argv, env in search_calls:
+        for marker in ("Boîte", subject, DATA["accounts"][0]["id"], DATA["accounts"][1]["id"],
+                       *(part for path in DATA["mailbox_paths"] for part in path)):
+            assert marker not in " ".join(argv)
+            assert all(marker not in key and marker not in value for key, value in env.items())
+            assert marker not in diagnostics
     configure()
     assert runtime.list_recent_mail().detail == connection_scopes.MAIL_MISSING
 
