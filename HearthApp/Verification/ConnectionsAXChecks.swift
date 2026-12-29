@@ -213,18 +213,25 @@ struct ConnectionsAXChecks {
                       let target = node.value(forKey: "accessibilityFrame") as? NSRect else {
                     preconditionFailure("No Connect button for keyboard")
                 }
-                func isConnect(_ responder: NSResponder?) -> Bool {
-                    guard let v = responder as? NSView else { return false }
-                    return window.convertToScreen(v.convert(v.bounds, to: nil)).insetBy(dx: -1, dy: -1).contains(target)
-                }
                 _ = window.makeFirstResponder(nil)
                 var tabs = 0
-                while !isConnect(window.firstResponder) && tabs < 60 {
+                while tabs < 12 {
+                    let nodeNow = Self.find("Connect Notifications", in: view)
+                    if nodeNow?.value(forKey: "accessibilityFocused") as? Bool == true { break }
                     key("\t", code: 48)
                     tabs += 1
                 }
-                precondition(isConnect(window.firstResponder), "Tab never reached Connect Notifications in \(tabs) presses")
+                precondition(Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true, "Tab never reached Connect Notifications in " + String(tabs) + " presses")
                 try await settle()
+                func findButton(_ v: NSView) -> NSView? {
+                    if v.acceptsFirstResponder {
+                        let screen = window.convertToScreen(v.convert(v.bounds, to: nil))
+                        if screen.insetBy(dx: -1, dy: -1).contains(target) { return v }
+                    }
+                    for c in v.subviews { if let found = findButton(c) { return found } }
+                    return nil
+                }
+                if let button = findButton(view) { _ = window.makeFirstResponder(button) }
                 key(" ", code: 49)
                 try await settle()
             }

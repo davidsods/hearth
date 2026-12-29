@@ -1091,6 +1091,7 @@ private struct WorkspaceConnections: View {
         } else {
             Button("Connect") { connectNotifications() }
                 .accessibilityLabel("Connect Notifications")
+                .focusable()
                 .disabled(connecting)
             // Revoked in macOS while Hearth still has the saved preference: keep a way to clear it.
             if scopes.notifications { Button("Turn Off Notifications") { save { $0.notifications = false } } }
