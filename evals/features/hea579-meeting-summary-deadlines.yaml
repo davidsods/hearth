@@ -1,7 +1,7 @@
 # HEA-534 recorded structured answer in CI. The meeting fixture checks real fake-store
 # counts after every turn (missing counts mean zero). The companion pytest checks
 # the structured session and saved note independently of the displayed wording.
-name: hea579-meeting-facts
+name: hea579-meeting-summary-deadlines
 cases:
   - name: hea579-pilot-notes-only
     inputs: {prompt: Hello}
@@ -15,9 +15,8 @@ cases:
           - summary: The pilot will ship to 12 volunteers.
             decisions: [{text: "Ship the pilot to 12 volunteers, not 20", lines: [2]}]
             action_items:
-              - {text: Send the rollout outline, owner: Rowan, due: "Jan 8, 2027", lines: [3]}
-              - {text: Check accessibility before launch, owner: "", due: "", lines: [4]}
-            open_questions: []
+              - {text: Send the rollout outline, owner: "", due: "Jan 8", lines: [3]}
+            open_questions: [{text: "Who should check accessibility before launch?", lines: [4]}]
         turns:
           - say: |
               Clean up these meeting notes:

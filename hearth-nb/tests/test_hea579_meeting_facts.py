@@ -14,7 +14,7 @@ from hearth_nb.mail.fixture import fixture_backend_has_no_send_surface
 from hearth_nb.tools import apple_notes
 from test_hea534_meeting_notes import _CHAT, _confirm, _say, _written, local  # noqa: F401
 
-_PATH = Path(__file__).resolve().parents[2] / "evals/features/hea579-meeting-facts.yaml"
+_PATH = Path(__file__).resolve().parents[2] / "evals/features/hea579-meeting-summary-deadlines.yaml"
 _SCRIPT = yaml.safe_load(_PATH.read_text())["cases"][0]["metadata"]["meeting_notes"]
 
 
@@ -48,6 +48,9 @@ def test_pilot_chat_and_destination(local, answer):
     assert not local.gate.has_pending(_CHAT) and _written(local) == (0, 0, 0)
     session, = notes._SESSIONS.values()
     _check_pilot(session.meeting)
+    shown_actions = reply.split("Action items\n", 1)[1].split("\n\n", 1)[0]
+    assert "rollout outline (Rowan, due Jan 8, 2027)" in shown_actions
+    assert "accessibility before launch (no owner given, no date given)" in shown_actions
     assert "Nothing is saved yet" in reply
     preview = _say(local, save["say"])
     assert "Create an Apple note" in preview and local.gate.has_pending(_CHAT)
@@ -55,9 +58,11 @@ def test_pilot_chat_and_destination(local, answer):
     assert approve["say"] == "yes"
     approved = {k: json.loads(v) for k, v in re.findall(r"^(Folder|Title|Text) = (.+)$", preview, re.M)}
     assert approved["Folder"] == "Notes" and approved["Title"] == "Pilot planning"
-    _confirm(local, preview, answer)
+    result = _confirm(local, preview, answer)
     assert _written(local) == (0, int(answer == "yes"), 0)
     assert not local.gate.has_pending(_CHAT)
+    if answer == "no":
+        assert "Cancelled" in result
     if answer == "yes":
         row, = apple_notes._TEST_NOTES_ROWS
         body = row["body"]
