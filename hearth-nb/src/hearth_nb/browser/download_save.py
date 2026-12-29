@@ -7,22 +7,25 @@ the browser, and preparing or declining a plan never creates a folder or file.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import secrets
+import stat
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
+
+from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 APPROVAL_TTL_SECONDS = 600
 DOWNLOADS_DIRNAME = "downloads"
 _PDF_TYPE = "application/pdf"
-_PDF_MAGIC = b"%PDF-"
 _MAX_STEM = 80
 _UNSAFE = re.compile(r"[^A-Za-z0-9 _-]+")
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -38,10 +41,7 @@ class DownloadPlan:
     content_type: str
     size: int
     folder: str
-
-    def digest(self) -> str:
-        body = json.dumps([self.filename, self.content_type, self.size, self.folder])
-        return hashlib.sha256(body.encode()).hexdigest()
+    payload_sha256: bytes
 
 
 def downloads_folder(data_dir: Path) -> Path:
@@ -60,15 +60,19 @@ def sanitize_pdf_name(raw: str) -> str:
     return f"{stem}.pdf"
 
 
-def prepare_download_plan(data_dir: Path, filename: str, content_type: str, size: int) -> DownloadPlan:
-    """Validate the offer and describe it. Pure: no folder or file is created."""
+def prepare_download_plan(
+    data_dir: Path, filename: str, content_type: str, size: int, *, payload_sha256: bytes,
+) -> DownloadPlan:
+    """Describe an offer with a digest from the trusted payload source. Creates nothing."""
     if str(content_type or "").split(";", 1)[0].strip().lower() != _PDF_TYPE:
         raise DownloadRefused("Only PDF files can be saved.")
     if type(size) is not int or size <= 0:
         raise DownloadRefused("The file size is unknown, so it cannot be saved.")
     if size > MAX_DOWNLOAD_BYTES:
         raise DownloadRefused(f"That file is larger than the {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MB limit.")
-    return DownloadPlan(sanitize_pdf_name(filename), _PDF_TYPE, size, str(downloads_folder(data_dir)))
+    if type(payload_sha256) is not bytes or len(payload_sha256) != hashlib.sha256().digest_size:
+        raise DownloadRefused("The file cannot be verified, so it cannot be saved.")
+    return DownloadPlan(sanitize_pdf_name(filename), _PDF_TYPE, size, str(downloads_folder(data_dir)), payload_sha256)
 
 
 def render_preview(plan: DownloadPlan) -> str:
@@ -84,11 +88,11 @@ class DownloadApprovals:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        self._open: dict[str, tuple[str, float]] = {}
+        self._open: dict[str, tuple[DownloadPlan, float]] = {}
 
     def issue(self, plan: DownloadPlan) -> str:
         token = secrets.token_urlsafe(16)
-        self._open[token] = (plan.digest(), self._clock() + APPROVAL_TTL_SECONDS)
+        self._open[token] = (plan, self._clock() + APPROVAL_TTL_SECONDS)
         return token
 
     def decline(self, token: str) -> None:
@@ -97,7 +101,7 @@ class DownloadApprovals:
     def consume(self, token: str, plan: DownloadPlan) -> bool:
         """Spend the token. A wrong plan or a late reply also spends it."""
         held = self._open.pop(str(token), None)
-        return held is not None and held[0] == plan.digest() and self._clock() <= held[1]
+        return held is not None and held[0] is plan and self._clock() <= held[1]
 
 
 @contextmanager
@@ -124,45 +128,74 @@ def _open_folder(path: Path, *, create: bool = False) -> Iterator[int]:
         yield fd
 
 
+def _require_private_folder(folder_stat: os.stat_result) -> None:
+    if stat.S_IMODE(folder_stat.st_mode) != 0o700 or folder_stat.st_uid != os.geteuid():
+        raise DownloadRefused("The downloads folder must be private to Hearth to save this file.")
+
+
+def _verify_destination(folder: Path, folder_fd: int) -> None:
+    with _open_folder(folder) as current_fd:
+        current = os.fstat(current_fd)
+        if not os.path.samestat(os.fstat(folder_fd), current):
+            raise DownloadRefused("The downloads folder changed, so nothing was saved.")
+        _require_private_folder(current)
+
+
+def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
+    out.seek(0)
+    if written != plan.size or hashlib.file_digest(out, "sha256").digest() != plan.payload_sha256:
+        raise DownloadRefused("The file is not the PDF you approved, so nothing was saved.")
+    out.seek(0)
+    try:
+        has_pages = len(PdfReader(out, strict=True).pages) > 0
+    except (PyPdfError, AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+        has_pages = False
+    if not has_pages:
+        raise DownloadRefused("The file is not a readable PDF, so nothing was saved.")
+
+
 def save_download(
     plan: DownloadPlan, approvals: DownloadApprovals, token: str, chunks: Iterable[bytes], *, data_dir: Path,
 ) -> Path:
     """Write the approved bytes once, under Hearth's trusted data directory."""
     if not approvals.consume(token, plan):
         raise DownloadRefused("There is no valid yes for this file, so nothing was saved.")
-    validated = prepare_download_plan(data_dir, plan.filename, plan.content_type, plan.size)
+    validated = prepare_download_plan(
+        data_dir, plan.filename, plan.content_type, plan.size, payload_sha256=plan.payload_sha256,
+    )
     if plan != validated:
         raise DownloadRefused("The file details do not match a safe Hearth download.")
 
     folder = Path(validated.folder)
     with _open_folder(folder, create=True) as folder_fd:
-        os.fchmod(folder_fd, 0o700)
+        _require_private_folder(os.fstat(folder_fd))
         temp_name = f".download-{secrets.token_hex(16)}.part"
-        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
+        fd = os.open(temp_name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
         try:
-            written, head = 0, b""
-            with os.fdopen(fd, "wb") as out:
+            written = 0
+            with os.fdopen(fd, "w+b") as out:
                 for chunk in chunks:
                     payload = memoryview(chunk).cast("B")
                     written += len(payload)
                     if written > validated.size:
                         raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
-                    head += payload[: len(_PDF_MAGIC) - len(head)]
                     out.write(payload)
                 out.flush()
+                _verify_pdf(out, validated, written)
                 os.fsync(out.fileno())
-            if written != validated.size or head != _PDF_MAGIC:
-                raise DownloadRefused("The file is not the PDF you approved, so nothing was saved.")
 
-            # The returned path must still name the directory opened for this save.
-            with _open_folder(folder) as current_fd:
-                if not os.path.samestat(os.fstat(folder_fd), os.fstat(current_fd)):
-                    raise DownloadRefused("The downloads folder changed, so nothing was saved.")
+            _verify_destination(folder, folder_fd)
             try:
                 os.link(temp_name, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd,
                         follow_symlinks=False)
             except FileExistsError:
                 raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
+            # The link can succeed through the original descriptor after a rename.
+            try:
+                _verify_destination(folder, folder_fd)
+            except (DownloadRefused, OSError):
+                os.unlink(validated.filename, dir_fd=folder_fd)
+                raise
             return folder / validated.filename
         finally:
             with suppress(FileNotFoundError):

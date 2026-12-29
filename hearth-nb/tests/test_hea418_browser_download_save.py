@@ -3,22 +3,39 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 import yaml
+from pypdf import PdfWriter
 
 from hearth_nb.browser.download_save import (
     MAX_DOWNLOAD_BYTES, DownloadApprovals, DownloadRefused, prepare_download_plan, render_preview, save_download,
 )
 
-PDF = b"%PDF-1.4\nsynthetic\n"
 _DATASET = Path(__file__).resolve().parents[2] / "evals/features/hea418-browser-download-confirm.yaml"
 
 
-def _plan(tmp_path, name="Trip Notes.pdf", kind="application/pdf", size=len(PDF)):
-    return prepare_download_plan(tmp_path, name, kind, size)
+def _pdf(width):
+    writer = PdfWriter()
+    writer.add_blank_page(width, 100)
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+PDF = _pdf(100)
+OTHER_PDF = _pdf(200)
+
+
+def _plan(tmp_path, name="Trip Notes.pdf", kind="application/pdf", size=None, *, body=PDF):
+    return prepare_download_plan(
+        tmp_path, name, kind, len(body) if size is None else size, payload_sha256=hashlib.sha256(body).digest(),
+    )
 
 
 def test_preview_and_decline_create_nothing(tmp_path):
@@ -47,12 +64,37 @@ def test_approved_save_writes_one_private_file_then_refuses_replay(tmp_path):
 
 def test_approval_for_another_plan_is_refused_and_spent(tmp_path):
     approvals = DownloadApprovals()
-    token = approvals.issue(_plan(tmp_path, "One.pdf"))
+    approved = _plan(tmp_path, "One.pdf")
+    token = approvals.issue(approved)
     with pytest.raises(DownloadRefused):
         save_download(_plan(tmp_path, "Two.pdf"), approvals, token, [PDF], data_dir=tmp_path)
     with pytest.raises(DownloadRefused):
-        save_download(_plan(tmp_path, "One.pdf"), approvals, token, [PDF], data_dir=tmp_path)
+        save_download(approved, approvals, token, [PDF], data_dir=tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("body", [PDF, OTHER_PDF])
+def test_separate_offer_with_identical_preview_cannot_reuse_approval(tmp_path, body):
+    first, second = _plan(tmp_path), _plan(tmp_path, body=body)
+    assert PDF != OTHER_PDF and len(PDF) == len(OTHER_PDF)
+    assert render_preview(first) == render_preview(second)
+    approvals = DownloadApprovals()
+    token = approvals.issue(first)
+    with pytest.raises(DownloadRefused, match="There is no valid yes"):
+        save_download(second, approvals, token, [body], data_dir=tmp_path)
+    with pytest.raises(DownloadRefused, match="There is no valid yes"):
+        save_download(first, approvals, token, [PDF], data_dir=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_approved_offer_cannot_save_different_same_size_pdf(tmp_path):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    token = approvals.issue(plan)
+    with pytest.raises(DownloadRefused, match="not the PDF you approved"):
+        save_download(plan, approvals, token, [OTHER_PDF], data_dir=tmp_path)
+    with pytest.raises(DownloadRefused, match="There is no valid yes"):
+        save_download(plan, approvals, token, [PDF], data_dir=tmp_path)
+    assert list((tmp_path / "downloads").iterdir()) == []
 
 
 def test_late_approval_is_refused(tmp_path):
@@ -69,11 +111,23 @@ def test_late_approval_is_refused(tmp_path):
 def test_existing_file_is_never_overwritten(tmp_path):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     folder = tmp_path / "downloads"
-    folder.mkdir()
+    folder.mkdir(mode=0o700)
     (folder / "Trip Notes.pdf").write_bytes(b"mine")
-    with pytest.raises(DownloadRefused):
+    with pytest.raises(DownloadRefused, match="already saved"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     assert [(p.name, p.read_bytes()) for p in folder.iterdir()] == [("Trip Notes.pdf", b"mine")]
+
+
+def test_existing_nonprivate_folder_is_refused_with_permissions_unchanged(tmp_path):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    folder.mkdir()
+    folder.chmod(0o755)
+
+    with pytest.raises(DownloadRefused, match="must be private"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert (folder.stat().st_mode & 0o777) == 0o755
+    assert list(folder.iterdir()) == []
 
 
 @pytest.mark.parametrize("raw", ["../../etc/evil.pdf", "..\\..\\win\\evil.pdf", ".hidden.pdf", "a.exe.pdf", "ré\x00sumé.pdf"])
@@ -102,6 +156,7 @@ def test_risky_offers_are_refused_without_touching_disk(tmp_path, name, kind, si
     {"content_type": "text/html"},
     {"size": True},
     {"size": MAX_DOWNLOAD_BYTES + 1},
+    {"payload_sha256": b""},
 ])
 def test_issued_noncanonical_plan_is_refused_and_spent_before_writing(tmp_path, changes):
     data_dir = tmp_path / "hearth"
@@ -159,11 +214,37 @@ def test_replaced_folder_is_refused_and_partial_removed_from_original(tmp_path):
     assert list(folder.iterdir()) == []
 
 
-@pytest.mark.parametrize("body", [[PDF, b"x"], [PDF[:-1]], [b"MZ" + b"x" * (len(PDF) - 2)]])
-def test_wrong_size_or_non_pdf_body_leaves_no_file(tmp_path, body):
+def test_folder_replacement_at_link_rolls_back_publication(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    moved = tmp_path / "moved"
+    link = os.link
+
+    def replace_before_link(*args, **kwargs):
+        folder.rename(moved)
+        folder.mkdir(mode=0o700)
+        return link(*args, **kwargs)
+
+    monkeypatch.setattr(os, "link", replace_before_link)
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert list(moved.iterdir()) == []
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("body", [[PDF, b"x"], [PDF[:-1]]])
+def test_wrong_size_leaves_no_file(tmp_path, body):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     with pytest.raises(DownloadRefused):
         save_download(plan, approvals, approvals.issue(plan), body, data_dir=tmp_path)
+    assert list((tmp_path / "downloads").iterdir()) == []
+
+
+@pytest.mark.parametrize("body", [b"MZ" + b"x" * (len(PDF) - 2), b"%PDF-", PDF.split(b"xref")[0]])
+def test_malformed_approved_body_leaves_no_file(tmp_path, body):
+    plan, approvals = _plan(tmp_path, body=body), DownloadApprovals()
+    with pytest.raises(DownloadRefused, match="not a readable PDF"):
+        save_download(plan, approvals, approvals.issue(plan), [body], data_dir=tmp_path)
     assert list((tmp_path / "downloads").iterdir()) == []
 
 

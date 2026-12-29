@@ -116,20 +116,34 @@ class BrowserDownloadSaveCheck(Evaluator):
     scenario: str = "approved"
 
     async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        import hashlib
         import tempfile
+        from io import BytesIO
         from pathlib import Path
+
+        from pypdf import PdfWriter
 
         from hearth_nb.browser.download_save import (
             MAX_DOWNLOAD_BYTES, DownloadApprovals, DownloadRefused, prepare_download_plan, render_preview, save_download,
         )
 
-        pdf = b"%PDF-1.4\nfixture\n"
+        def make_pdf(width):
+            writer = PdfWriter()
+            writer.add_blank_page(width, 100)
+            out = BytesIO()
+            writer.write(out)
+            return out.getvalue()
+
+        pdf = make_pdf(100)
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp).resolve()
             folder = data / "downloads"
 
-            def plan(name="Trip Notes.pdf", kind="application/pdf", size=len(pdf)):
-                return prepare_download_plan(data, name, kind, size)
+            def plan(name="Trip Notes.pdf", kind="application/pdf", size=None, *, body=pdf):
+                return prepare_download_plan(
+                    data, name, kind, len(body) if size is None else size,
+                    payload_sha256=hashlib.sha256(body).digest(),
+                )
 
             def refused(call) -> bool:
                 try:
@@ -158,10 +172,18 @@ class BrowserDownloadSaveCheck(Evaluator):
             if self.scenario == "replay":
                 saved = save_download(offer, approvals, token, [pdf], data_dir=data)
                 saved.unlink()
+                other_pdf = make_pdf(200)
+                other = plan(body=other_pdf)
                 return {
                     "replay_refused": refused(lambda: save_download(offer, approvals, token, [pdf], data_dir=data)),
                     "other_plan_refused": refused(
                         lambda: save_download(plan("Other.pdf"), approvals, approvals.issue(offer), [pdf], data_dir=data)
+                    ),
+                    "matching_preview_refused": render_preview(other) == render_preview(offer) and refused(
+                        lambda: save_download(other, approvals, approvals.issue(offer), [other_pdf], data_dir=data)
+                    ),
+                    "substituted_pdf_refused": refused(
+                        lambda: save_download(offer, approvals, approvals.issue(offer), [other_pdf], data_dir=data)
                     ),
                     "no_second_file": not any(folder.iterdir()),
                 }
@@ -175,11 +197,18 @@ class BrowserDownloadSaveCheck(Evaluator):
                 }
             if self.scenario == "risky_type":
                 fake_pdf = b"MZ" + b"x" * (len(pdf) - 2)
+                truncated_pdf = b"%PDF-"
+                fake_offer, truncated_offer = plan(body=fake_pdf), plan(body=truncated_pdf)
                 return {
                     "html_refused": refused(lambda: plan(kind="text/html")),
                     "exe_name_refused": refused(lambda: plan("setup.pdf.exe")),
                     "fake_pdf_body_refused": refused(
-                        lambda: save_download(offer, approvals, token, [fake_pdf], data_dir=data)
+                        lambda: save_download(fake_offer, approvals, approvals.issue(fake_offer), [fake_pdf], data_dir=data)
+                    ),
+                    "truncated_pdf_refused": refused(
+                        lambda: save_download(
+                            truncated_offer, approvals, approvals.issue(truncated_offer), [truncated_pdf], data_dir=data,
+                        )
                     ),
                     "no_partial_file": not folder.exists() or not any(folder.iterdir()),
                 }
