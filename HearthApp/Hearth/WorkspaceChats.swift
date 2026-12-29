@@ -48,6 +48,8 @@ final class WorkspaceChats {
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
+    static let stopReplyFlag = "hearth.macChatStopReply.enabled"
+    let stopReplyEnabled = UserDefaults.standard.bool(forKey: stopReplyFlag)
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
@@ -168,7 +170,8 @@ final class WorkspaceChats {
                 await refreshChecks()
             } else {
                 let messages = chats[index].messages + [.init(role: "user", content: content)]
-                if checksEnabledAtSend {
+                // Stop is default-off, and never offered once the checks helper has been involved.
+                if checksEnabledAtSend || !stopReplyEnabled {
                     result = try await reply(messages)
                 } else {
                     let task = Task { [reply] in try await reply(messages) }

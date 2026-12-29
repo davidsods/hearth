@@ -8,7 +8,7 @@ cases:
         for four
     metadata:
       source: HEA-559
-      flag: hearth.macWorkspace.enabled
+      flag: hearth.macChatStopReply.enabled
       other: "Other conversation"
       nb_recorded_reply: true
       nb_mock_full_turn: true

@@ -29,6 +29,8 @@ struct StopReplyChecks {
     static func verify() async throws {
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        try await verifyFlagOff(fixture, root: root)
+        UserDefaults.standard.set(true, forKey: WorkspaceChats.stopReplyFlag)
         try await verifyStop(fixture, root: root, lateFailure: false)
         try await verifyStop(fixture, root: root, lateFailure: true)
         try await verifyHelperFallback(fixture, root: root)
@@ -170,6 +172,26 @@ struct StopReplyChecks {
             precondition(history.map(\.content) == [text, fixture.reply])
             precondition(chat.messages.map(\.content) == [text, fixture.reply] && chat.draft.isEmpty)
         }
+    }
+
+    static func verifyFlagOff(_ fixture: Fixture, root: URL) async throws {
+        // Default-off: a pending tool-free reply exposes no Stop task.
+        UserDefaults.standard.removeObject(forKey: WorkspaceChats.stopReplyFlag)
+        var release: CheckedContinuation<Void, Never>?
+        let store = WorkspaceChats(support: root.appendingPathComponent(UUID().uuidString),
+            reply: { _ in
+                await withCheckedContinuation { release = $0 }
+                return .init(role: "assistant", content: fixture.reply)
+            }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
+            runtime: .init(enabled: { false }))
+        let id = store.create()!
+        store.setDraft(fixture.prompt, in: id)
+        let send = Task { await store.send(in: id) }
+        while release == nil { await Task.yield() }
+        precondition(store.chats[0].sending && store.chats[0].pendingText == nil, "Stop is on without its flag")
+        release!.resume()
+        _ = await send.value
+        precondition(store.chats[0].messages.count == 2)
     }
 
     static func verifyHelperFallback(_ fixture: Fixture, root: URL) async throws {
