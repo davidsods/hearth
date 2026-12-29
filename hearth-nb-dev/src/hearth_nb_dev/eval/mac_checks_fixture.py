@@ -1,5 +1,6 @@
 """Replay one Mac chat's early-meeting check: synthetic calendar, scripted model reads, fake clock (HEA-505, HEA-509, HEA-510)."""
 
+import asyncio
 import json
 import os
 from collections import deque
@@ -10,6 +11,62 @@ from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo("America/New_York")
 CHAT = "synthetic-chat"
+
+
+async def _replay_starter_preview(data_dir, script):
+    """Use the Mac helper with one selected calendar and a header-only mailbox."""
+    from hearth_nb import calendar_read, mac_checks
+    from hearth_nb.mail import runtime as mail
+    from hearth_nb.settings import reload_settings
+
+    class HeaderMailbox:
+        def list_recent(self, *, limit, mailbox, since_hours):
+            assert mailbox == "Projects", mailbox
+            return mail.MailListResult(tuple(
+                mail.MailMessageRow(str(i), sender, "Project notes", "", False, "")
+                for i, sender in enumerate(script["senders"])
+            ), "granted")
+
+    scopes = data_dir / "connection-scopes.json"
+    now = datetime.now(ZONE)
+    meetings = [calendar_read.CalendarEvent("Weekly planning", now + timedelta(days=d),
+                 now + timedelta(days=d, minutes=30)) for d in (1, 8)]
+    calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend(meetings))
+    mail.set_mail_backend_for_tests(HeaderMailbox())
+    try:
+        with patch.dict(os.environ, {
+            "HEARTH_DATA_DIR": str(data_dir),
+            "HEARTH_HEARTH_DB": str(data_dir / "hearth.db"),
+            "HEARTH_NB_CONNECTION_SCOPES": "1",
+            "HEARTH_USER_TIMEZONE": ZONE.key,
+        }):
+            reload_settings()
+
+            async def preview(chat):
+                payload = json.dumps({"chat": chat, "action": "starter_preview"})
+                return json.loads(await asyncio.to_thread(mac_checks.run_cli, payload))["reply"]
+
+            choices = {"calendar": {"id": "synthetic", "label": "Work"},
+                       "email": {"account": "Test", "path": ["Projects"]},
+                       "starterPreviewChat": CHAT}
+            scopes.write_text(json.dumps(choices))
+            before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+            reply = await preview(CHAT)
+            assert 3 <= len(reply.splitlines()) <= 5, reply
+            assert all(phrase in reply for phrase in script["suggestions"]), reply
+            assert await preview("another-chat") == ""
+            with patch.dict(os.environ, {"HEARTH_NB_CONNECTION_SCOPES": "0"}):
+                assert await preview(CHAT) == ""
+            assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
+            scopes.write_text(json.dumps(choices | {"email": None}))
+            before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+            reply = await preview(CHAT)
+            assert "what's on your calendar" in reply and "new mail" not in reply, reply
+            assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
+    finally:
+        mail.reset_mail_backend_for_tests()
+        calendar_read.set_calendar_backend_for_tests(None)
+        reload_settings()
 
 
 @contextmanager
@@ -23,6 +80,13 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
 
     data_dir = work_dir / "nb-mac-checks"
     data_dir.mkdir(parents=True, exist_ok=True)
+    if "starter_preview" in script:
+        async def replay_starters(_settings):
+            await _replay_starter_preview(data_dir, script["starter_preview"])
+
+        yield replay_starters
+        return
+
     now, responses = [0.0], deque(script.get("structured", ()))
 
     async def respond(settings, *, model_cls, **kwargs):

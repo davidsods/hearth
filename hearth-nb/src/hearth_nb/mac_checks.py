@@ -205,8 +205,16 @@ async def _read(settings: Any, text: str, check: Check | None) -> _Request | Non
 
 async def handle(settings: Any, payload: dict) -> dict:
     """One action from the app. An empty reply means the message is ordinary chat."""
-    store, chat, now = CheckStore(settings.data_dir), str(payload["chat"]), datetime.fromtimestamp(clock(), local_zone())
-    action, check = str(payload["action"]), store.get(chat)
+    action, chat = str(payload["action"]), str(payload["chat"])
+    if action == "starter_preview":
+        from hearth_nb.starter_routines import mac_preview
+
+        if not chat or not connection_scopes.enabled() or connection_scopes.selection("starterPreviewChat") != chat:
+            return {"reply": ""}
+        return {"reply": await mac_preview()}
+
+    store, now = CheckStore(settings.data_dir), datetime.fromtimestamp(clock(), local_zone())
+    check = store.get(chat)
     if action == "say":
         text = str(payload.get("text") or "")
         words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
