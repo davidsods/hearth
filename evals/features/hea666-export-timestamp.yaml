@@ -1,0 +1,20 @@
+# HEA-666: approving a data export hides synthetic cards in both formats.
+name: hea666-export-timestamp
+cases:
+  - name: hea666-export-hides-spaced-and-compact-cards
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-666
+      flag: HEARTH_NB_DATA_EXPORT_ENABLED
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      data_export:
+        preferences:
+          bank: "My card number is 4111 1111 1111 1111"
+          backup_bank: "My card number is 4111111111111111"
+          favorite_tea: "Fixture oolong"
+        turns:
+          - {say: "Export all my Hearth data", reply: ["need your approval"]}
+          - {say: "yes", reply: ["Saved", "I hid passwords or keys in 2 of them"], saved: ["Fixture oolong", "(left out: this looked like a password or a bank card)"]}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}

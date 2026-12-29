@@ -178,27 +178,37 @@ def test_turning_the_flag_off_after_asking_saves_nothing(local, monkeypatch):
 # ---------------------------------------------------------------- secrets
 
 
-def _assert_card_hidden(contents):
+def _assert_card_hidden(files):
     # Eight leading digits catch even a partial leak, unlike four digits
     # which can occur in the microseconds of an unrelated timestamp.
-    assert "41111111" not in re.sub(r"[\s-]", "", contents)
+    for name, contents in files.items():
+        assert "41111111" not in re.sub(r"[\s-]", "", contents), f"Card digits leaked in {name}"
 
 
-@pytest.mark.parametrize("separator", [" ", "", "-", "\u00a0"])
-def test_hea666_rejects_unmasked_card(separator):
-    card = separator.join(["4111", "1111", "1111", "1111"])
-    with pytest.raises(AssertionError):
-        _assert_card_hidden(f"my card number is {card}")
+@pytest.fixture(params=["4111 1111 1111 1111", "4111111111111111"], ids=["spaced", "compact"])
+def card_value(request):
+    return f"my card number is {request.param}"
 
 
-def test_no_secret_reaches_the_zip(local, monkeypatch):
+def test_hea666_rejects_unmasked_card_in_export(local, monkeypatch, card_value):
+    hearth_db_store(local.data).set_preference("bank", card_value)
+    detect_secret = data_export.contains_secret
+    # Inject a card-detector miss for this value in both masking and ZIP validation.
+    monkeypatch.setattr(data_export, "contains_secret", lambda text: text != card_value and detect_secret(text))
+
+    _, files = _export(local)
+    assert any(card_value in contents for contents in files.values())
+    with pytest.raises(AssertionError, match="Card digits leaked in"):
+        _assert_card_hidden(files)
+
+
+def test_no_secret_reaches_the_zip(local, monkeypatch, card_value):
     timestamp = "2026-05-01T09:00:00.411123+00:00"
-    monkeypatch.setattr("hearth_nb.document_memory._utc_now", lambda: timestamp)
     monkeypatch.setenv("HEARTH_TELEGRAM_BOT_TOKEN", _TOKEN)
     fill(local)
     store = hearth_db_store(local.data)
     store.set_preference("router_password", "tulip-fixture")
-    store.set_preference("bank", "my card number is 4111 1111 1111 1111")
+    _insert(local, "preferences", key="bank", value=card_value, source="user", updated_at=timestamp)
     _note(local, f"Bot: {_TOKEN}")
     _note(local, f"Service login {_PLAIN} for the fixture")
     _note(local, "Header was Authorization: Bearer abcdefabcdefabcdef0123456789")
@@ -208,7 +218,7 @@ def test_no_secret_reaches_the_zip(local, monkeypatch):
     everything = "\n".join(files.values())
     leaked = [s for s in (_TOKEN, _PLAIN, "tulip-fixture", "abcdefabcdef", "sk-fixture") if s in everything]
     assert not leaked
-    _assert_card_hidden(everything)
+    _assert_card_hidden(files)
     [bank] = [row for row in json.loads(files["data/preferences.json"]) if row["key"] == "bank"]
     assert bank["updated_at"] == timestamp and bank["value"] == data_export.HIDDEN
     readable = files["readable/preferences.md"]
