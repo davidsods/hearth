@@ -1089,7 +1089,7 @@ private struct WorkspaceConnections: View {
         if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) { notificationsRow }
         else {
             Toggle("Mac notifications", isOn: Binding(get: { scopes.notifications }, set: { enabled in
-                save { $0.notifications = enabled }; if enabled { Task { await refresh(.notifications) } }
+                if save({ $0.notifications = enabled }) && enabled { Task { await refresh(.notifications) } }
             }))
             if outcomes[.notifications] == .denied { Link("Notifications Access Denied", destination: FirstLaunchConnection.notifications.settingsURL) }
         }

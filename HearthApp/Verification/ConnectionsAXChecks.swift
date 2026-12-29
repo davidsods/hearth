@@ -416,6 +416,27 @@ struct ConnectionsAXChecks {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: scopesFile.path)
             let afterLocked = try Data(contentsOf: scopesFile)
             precondition(afterLocked == readable, "Locked scopes file was overwritten")
+            // HEA-698 with the flag off: scope saves still apply to what is on disk and never overwrite unreadable data.
+            UserDefaults.standard.removeObject(forKey: MacWorkspace.connectNotificationsFlag)
+            try readable.write(to: scopesFile, options: .atomic)
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("flag off folder", ["AXButton:Disconnect Files"], absent: [connectButton])
+            var newer = seededFolder
+            newer.notifications = true
+            try newer.save(in: support)
+            precondition(Self.press("Disconnect Files", in: view), "Disconnect Files press failed")
+            try await settle()
+            let merged = try JSONDecoder().decode(ConnectionScopes.self, from: Data(contentsOf: scopesFile))
+            precondition(merged.notifications && merged.folders.isEmpty, "Flag-off save used stale choices instead of the newer file")
+            try seededFolder.save(in: support)
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("flag off folder again", ["AXButton:Disconnect Files"], absent: ["Hearth couldn’t save the connection change."])
+            try unreadable.write(to: scopesFile, options: .atomic)
+            precondition(Self.press("Disconnect Files", in: view), "Disconnect Files press failed")
+            try await expect("flag off unreadable", ["Hearth couldn’t save the connection change."])
+            precondition(try Data(contentsOf: scopesFile) == unreadable, "Flag-off save overwrote malformed scopes")
             // Relaunch phases start from a saved grant.
             var granted2 = ConnectionScopes()
             granted2.notifications = true
