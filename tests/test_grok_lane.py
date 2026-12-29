@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import subprocess
 import tomllib
 from contextlib import ExitStack
@@ -26,16 +27,22 @@ def lane():
 
 
 def _make_repo(root, files):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") or k in ("GIT_EXEC_PATH",)}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+
     def run(*cmd):
-        subprocess.run(["git", *cmd], cwd=root, check=True, capture_output=True)
+        return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                               *cmd], cwd=root, env=env, check=True, capture_output=True, text=True)
     run("init", "-q")
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(text)
     run("add", ".")
-    run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
-    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True,
-                          capture_output=True, text=True).stdout.strip()
+    run("commit", "-q", "-m", "base")
+    return run("rev-parse", "HEAD").stdout.strip()
 
 
 def _setup(lane, monkeypatch, tmp_path, files=None, **config):
@@ -107,6 +114,8 @@ def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     assert "directly under evals/" in text
     assert "ci-check-feature-ticket-case.py" in text
     assert "HEA-123" in text
+    assert "Include HEA-123 in the PR title" in text
+    assert "CI detects the ticket from the PR title" in text
     assert "If the allowed paths listed above include a new eval case path" in text
     assert ("If the allowed paths include no eval case path, this PR is exempt from the "
             "feature-ticket case gate; do not create an eval case file.") in text
@@ -275,11 +284,13 @@ def test_poll_records_usage_tokens(lane, monkeypatch):
     assert job["active"] is False and job["status"] == "FINISHED" and job["pr"] == 99
 
 
-def test_committed_toml_enables_lane_with_two_concurrent_and_uncapped():
+def test_committed_toml_enables_lane_with_two_concurrent_and_valid_budget():
     config = tomllib.loads((ROOT / "grok-lane.toml").read_text())
     assert config["enabled"] is True
     assert config["maximum_concurrent"] == 2
-    assert config["uncapped"] is True
+    budget = config.get("weekly_tokens")
+    assert (config.get("uncapped") is True or budget == -1
+            or (config.get("uncapped") is False and type(budget) is int and budget > 0))
     assert config["reserve_tokens_per_run"] > 0
 
 

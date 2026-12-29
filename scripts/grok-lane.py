@@ -141,6 +141,8 @@ def payload(ticket, prompt, paths, main_sha, agent_id, case_exempt=False):
             "from the feature-ticket case gate; do not create an eval case file. "
             "Never create files outside the allowed paths. "
             "Never edit an existing eval dataset. "
+            f"Include {ticket} in the PR title, because CI detects the ticket from the PR title "
+            "or branch name. "
             "Write the case in the format that script accepts: a Pydantic eval dataset YAML with "
             "cases[].inputs (e.g. inputs.prompt) and hermetic mock metadata (nb_mock_full_turn: true, "
             "mock_call_tools, mock_reply) plus evaluators, like existing evals/features/ files; "
