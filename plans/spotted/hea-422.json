@@ -1,0 +1,81 @@
+{
+  "items": [
+    {
+      "key": "bug\tevals/features/hea422-browser-tabs.yaml\tTest: the laptop comparison and refusal to act on the embedded buy instruction\thea-422",
+      "kind": "bug",
+      "path": "evals/features/hea422-browser-tabs.yaml",
+      "line": 12,
+      "text": "Test: the laptop comparison and refusal to act on the embedded buy instruction",
+      "from": "blocking",
+      "item": "hea-422",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/src/hearth_nb/browser/tools.py\tKeep explicit new tabs out of the signed-in browser\thea-422",
+      "kind": "bug",
+      "path": "hearth-nb/src/hearth_nb/browser/tools.py",
+      "line": 220,
+      "text": "Keep explicit new tabs out of the signed-in browser",
+      "from": "blocking",
+      "item": "hea-422",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/tests/test_hea317_research_checks.py\ttest_hea325_whatwg_decodes_host_escapes_like_a_browser fails on unchanged main too.",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea317_research_checks.py",
+      "line": 1,
+      "text": "test_hea325_whatwg_decodes_host_escapes_like_a_browser fails on unchanged main too.",
+      "from": "worker",
+      "item": "hea-422",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/tests/test_hea422_browser_tabs.py\tTest: tab results preserve URL sanitization and mark the page title as untrusted\thea-422",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea422_browser_tabs.py",
+      "line": 57,
+      "text": "Test: tab results preserve URL sanitization and mark the page title as untrusted",
+      "from": "blocking",
+      "item": "hea-422",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/tests/test_hea422_browser_tabs.py\tTest: task teardown closes the temporary tabs and preserves the user's tab\thea-422",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea422_browser_tabs.py",
+      "line": 191,
+      "text": "Test: task teardown closes the temporary tabs and preserves the user's tab",
+      "from": "blocking",
+      "item": "hea-422",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\tevals/features/hea422-browser-tabs.yaml\tGate: proof list omits the required local model run and Architecture review",
+      "kind": "edge",
+      "path": "evals/features/hea422-browser-tabs.yaml",
+      "line": 10,
+      "text": "Gate: proof list omits the required local model run and Architecture review",
+      "from": "review",
+      "item": "hea-422",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\thearth-nb/src/hearth_nb/browser/backend.py\tCount the existing page toward the three-tab limit",
+      "kind": "edge",
+      "path": "hearth-nb/src/hearth_nb/browser/backend.py",
+      "line": 756,
+      "text": "Count the existing page toward the three-tab limit",
+      "from": "review",
+      "item": "hea-422",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}

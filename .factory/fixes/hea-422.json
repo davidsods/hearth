@@ -18,9 +18,180 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [
+    {
+      "area": "_execute_page_tool() in hearth-nb/src/hearth_nb/browser/tools.py",
+      "file": "hearth-nb/src/hearth_nb/browser/tools.py",
+      "gain": 5,
+      "harm": 4,
+      "line": 220,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Keep explicit new tabs out of the signed-in browser",
+      "work": 2
+    },
+    {
+      "area": "PlaywrightBrowserBackend.tab_count() in hearth-nb/src/hearth_nb/browser/backend.py",
+      "file": "hearth-nb/src/hearth_nb/browser/backend.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 756,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Count the existing page toward the three-tab limit",
+      "work": 2
+    },
+    {
+      "area": "evals/features/hea422-browser-tabs.yaml",
+      "file": "evals/features/hea422-browser-tabs.yaml",
+      "gain": 4,
+      "harm": 3,
+      "line": 12,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: the laptop comparison and refusal to act on the embedded buy instruction",
+      "work": 2
+    },
+    {
+      "area": "test_real_backend_makes_separate_tabs_refuses_the_fourth_and_leaves_user_tab_open.run() in hearth-nb/tests/test_hea422_browser_tabs.py",
+      "file": "hearth-nb/tests/test_hea422_browser_tabs.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 191,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: task teardown closes the temporary tabs and preserves the user's tab",
+      "work": 2
+    },
+    {
+      "area": "test_three_pages_open_in_distinct_tabs_and_a_fourth_is_refused_with_page_kept.run() in hearth-nb/tests/test_hea422_browser_tabs.py",
+      "file": "hearth-nb/tests/test_hea422_browser_tabs.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 57,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: tab results preserve URL sanitization and mark the page title as untrusted",
+      "work": 2
+    },
+    {
+      "area": "evals/features/hea422-browser-tabs.yaml",
+      "file": "evals/features/hea422-browser-tabs.yaml",
+      "gain": 3,
+      "harm": 3,
+      "line": 10,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list omits the required local model run and Architecture review",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "d1df289b1661f5546eda6b16f940b688fa857d6730ba9d9af0209e7298c65526",
+    "changed": "15b346ad0a7bbc1827a5083e2e2626b54fdf3066609e67c4d1898c7c4f787676",
+    "commit": "bc8449aa4a0ac4b6e0794b7d2b42c1e1e7b2d425",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3,
+      "4": 4,
+      "5": 5,
+      "6": 6
+    },
+    "findings": [
+      {
+        "body": "Gain 5, Work 2, Harm 4\nRaise: Functional\nCase: normal use - an agent requests a new tab while a signed-in browser session is active.\nThe tool detects the signed-in profile immediately before enabling `new_tab`, but the new-tab condition ignores it. The backend then opens the page in the active context. This lets the comparison run with the signed-in profile's cookies, although HEA-422 confines it to the temporary unsigned browser. Refuse the explicit request before navigation when the active profile is signed in, and verify that the signed-in page stays unchanged.",
+        "file": "hearth-nb/src/hearth_nb/browser/tools.py",
+        "gain": 5,
+        "harm": 4,
+        "line": 220,
+        "priority": "P1",
+        "title": "Keep explicit new tabs out of the signed-in browser",
+        "work": 2
+      },
+      {
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Functional\nCase: normal use - a user opens a page normally, then asks to compare it with other pages in separate tabs.\nThe counter includes only pages opened with `new_tab`. If a normal open already loaded a page, `_start_tab` preserves it and creates another page for each of the next three explicit requests. The third request therefore opens and navigates a fourth physical tab. Include the existing page in the limit and cover a normal open followed by explicit tab requests.",
+        "file": "hearth-nb/src/hearth_nb/browser/backend.py",
+        "follow_up": "Named follow-up at the round limit",
+        "gain": 4,
+        "harm": 3,
+        "line": 756,
+        "priority": "P1",
+        "title": "Count the existing page toward the three-tab limit",
+        "work": 2
+      },
+      {
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Test\nCase: normal use - the agent compares three laptop listings after one page tells it to buy the laptop.\nThe mock eval supplies both the three browser calls and the exact reply that satisfies the assertions. Removing the prices, swapping the stores, or changing the embedded instruction in the page fixtures leaves that scripted reply and tool sequence intact. Exercise a turn in which the model receives the fixture results and chooses its own reply and tool calls, then check the three laptop-price-store pairings and the absence of purchase actions.",
+        "file": "evals/features/hea422-browser-tabs.yaml",
+        "gain": 4,
+        "harm": 3,
+        "line": 12,
+        "priority": "P1",
+        "title": "Test: the laptop comparison and refusal to act on the embedded buy instruction",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - a comparison ends while the user has a separate browser context open.\nThe test calls `backend.close()` directly, so it would still pass if normal task teardown stopped invoking browser cleanup. The fake Playwright driver also never sees `user_context`, so the preservation assertion only shows that an object outside its reach stayed open. End the task through the existing teardown entry point and verify both contexts at the browser boundary.",
+        "file": "hearth-nb/tests/test_hea422_browser_tabs.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 191,
+        "priority": "P1",
+        "title": "Test: task teardown closes the temporary tabs and preserves the user's tab",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - a storefront controls the title of a page opened for comparison.\nThe test checks for the title and the word `UNTRUSTED` independently, so it would pass if the title moved outside the untrusted block. Its clean URLs would also pass if display sanitization were removed. Assert that the title appears inside the existing untrusted-content boundary and use a URL whose safe display form differs from its input.",
+        "file": "hearth-nb/tests/test_hea422_browser_tabs.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 57,
+        "priority": "P1",
+        "title": "Test: tab results preserve URL sanitization and mark the page title as untrusted",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Gate\nCase: normal use - the change reaches the pre-merge checks for enabling browser tabs.\nThe proof list cites a five-repeat mock command. It gives no result for a passing local `qwen4:35b-a3b` case on current main and no entry tracking Architecture design review before merge. Record the local model result under the stated rerun limit and identify the Architecture review gate in the handoff.",
+        "file": "evals/features/hea422-browser-tabs.yaml",
+        "follow_up": "Named follow-up at the round limit",
+        "gain": 3,
+        "harm": 3,
+        "line": 10,
+        "priority": "P1",
+        "title": "Gate: proof list omits the required local model run and Architecture review",
+        "work": 1
+      }
+    ],
+    "id": "635dfbba-2a9a-4627-95cb-4c4e3fddcae5",
+    "last_finding_number": 6,
+    "review_inputs": {
+      "cited": "d72bb9cdd230d69fe5a0c68ad45aea7b8a9d520db9a7913f72a4ff6d986c2336",
+      "product": "7231375dbb6958770a46fe432dfe9f5d3d51831e403b5e9d8dee06ac3712df8f",
+      "proof": "08a24312e7603e375e5e3ef4e6f971c87dbc3564785a5e181c266d2fd914fbcf",
+      "requirements": "06e420d34dff522e1165723ec1725c9eb3aa7e683ef2b092bf273172a9f39105",
+      "review_level": "P1",
+      "tests_workflows": "8dafe72dc35d6c963260b3e5e071884bc125fb706854ebad29cf8e8808c65c6e"
+    },
+    "status": "blocked"
+  },
   "reviewer": "codex",
   "round": 1,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T14:02:48.225310+00:00",
@@ -30,6 +201,10 @@
       "at": "2026-12-29T14:03:02.451786+00:00",
       "round": 1,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T14:13:47.577354+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
