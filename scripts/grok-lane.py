@@ -200,6 +200,8 @@ def approved_done_when(ticket, prompt=""):
             return done.strip()
     except (OSError, ValueError, AttributeError):
         pass
+    if prompt and ticket not in prompt:
+        return ""
     match = re.search(
         r"^Done when:[ \t]*(.*?)(?=\n\s*\n(?:Add a NEW eval case at |For substantial work, look for existing |No refactors\. Non-test)|\Z)",
         prompt or "", re.S | re.M)
