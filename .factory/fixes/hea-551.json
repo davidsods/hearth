@@ -165,6 +165,7 @@
     },
     "status": "blocked"
   },
+  "reviewer": "codex",
   "round": 1,
   "status": "fixing",
   "steps": [
