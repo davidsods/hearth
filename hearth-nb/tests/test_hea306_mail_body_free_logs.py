@@ -31,6 +31,7 @@ _MAIL_TURNS = (
 
 @pytest.fixture
 def mailbox(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     sentinel = f"HEA306-SENTINEL-{uuid4().hex}"
     message = {
         "message_id": "306",

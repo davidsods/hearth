@@ -48,7 +48,8 @@ REF = datetime(2026, 12, 7, 18, 0, tzinfo=ZoneInfo("UTC"))
 
 
 @pytest.fixture(autouse=True)
-def _reset_backends() -> None:
+def _reset_backends(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     reset_calendar_write_backend_for_tests()
     reset_calendar_write_idempotency_for_tests()
     reset_calendar_event_registry_for_tests()

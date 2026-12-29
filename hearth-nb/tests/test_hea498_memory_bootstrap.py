@@ -64,6 +64,7 @@ def conversation(monkeypatch, tmp_path, settings):
     outside = tmp_path / "outside.txt"
     outside.write_text("Unapproved folder sentinel.")
     (root / "outside.md").symlink_to(outside)
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(root))
 
     now = datetime.now(timezone.utc)

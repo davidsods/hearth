@@ -17,6 +17,7 @@ EVENT = calendar_read.CalendarEvent("Synthetic dentist", START + timedelta(hours
 
 @pytest.fixture
 def read(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "1")
 
     monkeypatch.setattr(oauth_flow, "is_google_connected", lambda: True)
