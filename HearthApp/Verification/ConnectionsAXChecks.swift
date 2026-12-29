@@ -436,7 +436,8 @@ struct ConnectionsAXChecks {
             try unreadable.write(to: scopesFile, options: .atomic)
             precondition(Self.press("Disconnect Files", in: view), "Disconnect Files press failed")
             try await expect("flag off unreadable", ["Hearth couldn’t save the connection change."])
-            precondition(try Data(contentsOf: scopesFile) == unreadable, "Flag-off save overwrote malformed scopes")
+            let afterFlagOff = try Data(contentsOf: scopesFile)
+            precondition(afterFlagOff == unreadable, "Flag-off save overwrote malformed scopes")
             // Relaunch phases start from a saved grant.
             var granted2 = ConnectionScopes()
             granted2.notifications = true
