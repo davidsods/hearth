@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T16:17:35.606099+00:00",
   "base": "b20043aaae024f6a6a0fa2dbc7c45b1eca83e198",
   "branch": "fix/hea-680",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c297-e7ec-7f41-a575-60178cbb4ba4",
+    "head": null,
+    "start": "f03bc4a12bf1bacd9837d0426102485380dc745a"
+  },
   "done_when": "A read-only Mac helper action behind the existing default-off HEA-500 flag returns three to five structured ideas with display text and a composer draft from selected synthetic Calendar and Mail data. It checks connection scope before reading, omits failed or unavailable sources without returning private error details, and returns an empty list when the flag is off or no source is connected. The action bypasses check storage and sends nothing. The new eval case hea680-mac-day-one-ideas exercises the helper with synthetic fixtures. Remaining work is to wire the app to the helper, show the ideas once after first connection, verify that clicking only fills the composer, and preserve the existing general starter when the helper returns no ideas. Change only: hearth-nb/src/hearth_nb/day_one_ideas.py, hearth-nb/src/hearth_nb/mac_checks.py, hearth-nb-dev/src/hearth_nb_dev/eval/mac_checks_fixture.py, hearth-nb/tests/test_hea500_native_ideas.py, evals/features/hea680-mac-day-one-ideas.yaml. Add a NEW eval case at evals/features/hea680-mac-day-one-ideas.yaml naming HEA-680 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
