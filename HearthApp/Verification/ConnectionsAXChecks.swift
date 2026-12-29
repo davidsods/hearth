@@ -403,6 +403,18 @@ struct ConnectionsAXChecks {
             try await expect("unreadable scopes", ["Hearth couldn’t save the connection change."])
             let afterPress = try Data(contentsOf: ConnectionScopes.file(in: support))
             precondition(afterPress == unreadable, "Unreadable scopes file was overwritten")
+            // HEA-698: a file that exists but cannot be read (not a missing file) also shows the error and stays unchanged.
+            let scopesFile = ConnectionScopes.file(in: support)
+            let readable = try JSONEncoder().encode(seededFolder)
+            try readable.write(to: scopesFile, options: .atomic)
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("folder before locked file", ["AXButton:Disconnect Files"], absent: ["Hearth couldn’t save the connection change."])
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: scopesFile.path)
+            precondition(Self.press("Disconnect Files", in: view), "Disconnect Files press failed")
+            try await expect("locked scopes", ["Hearth couldn’t save the connection change."])
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: scopesFile.path)
+            precondition(try Data(contentsOf: scopesFile) == readable, "Locked scopes file was overwritten")
             // Relaunch phases start from a saved grant.
             var granted2 = ConnectionScopes()
             granted2.notifications = true
