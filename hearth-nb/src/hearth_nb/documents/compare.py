@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 import tempfile
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -136,20 +136,67 @@ def _block_changes(old: list[Line], new: list[Line]) -> list[str]:
     return changes
 
 
-def _summary(old: list[Line], new: list[Line]) -> str:
-    first = [(line.section, line.text) for line in old]
-    second = [(line.section, line.text) for line in new]
-    if first == second:
-        return "No material differences in the extracted text."
-    # Bound quadratic work on repetitive documents and never silently cut a result.
-    if len(old) * len(new) > 4_000_000:
-        return _LIMIT
-    diff = SequenceMatcher(None, first, second, autojunk=False)
+def _line_changes(old: list[Line], new: list[Line]) -> list[str]:
+    diff = SequenceMatcher(
+        None,
+        [(line.section, line.text) for line in old],
+        [(line.section, line.text) for line in new],
+        autojunk=False,
+    )
     changes = []
     for kind, start, end, left, right in diff.get_opcodes():
         if kind == "equal":
             continue
         changes.extend(_block_changes(old[start:end], new[left:right]))
+    return changes
+
+
+def _rename_candidates(lines: list[Line], shared_headings: set[str]):
+    starts = [i for i, line in enumerate(lines) if _HEADING.match(line.text)]
+    candidates = defaultdict(list)
+    for start, end in zip(starts, starts[1:] + [len(lines)]):
+        if lines[start].section in shared_headings or start + 1 == end:
+            continue
+        # Require the entire ordered body to agree, allowing only the same
+        # numeric/date edits that the line diff already knows how to explain.
+        signature = tuple(_change_value(line.text)[0] or line.text for line in lines[start + 1:end])
+        candidates[signature].append(range(start, end))
+    return candidates
+
+
+def _summary(old: list[Line], new: list[Line]) -> str:
+    if [line.text for line in old] == [line.text for line in new]:
+        return "No material differences in the extracted text."
+    # Bound quadratic work on repetitive documents and never silently cut a result.
+    if len(old) * len(new) > 4_000_000:
+        return _LIMIT
+    # Existing headings take precedence over body matches, including repeats.
+    shared_headings = {line.section for line in old} & {line.section for line in new}
+    old_candidates = _rename_candidates(old, shared_headings)
+    new_candidates = _rename_candidates(new, shared_headings)
+    changes = []
+    renamed_old, renamed_new = set(), set()
+    for signature, prior in old_candidates.items():
+        current = new_candidates.get(signature, ())
+        if len(prior) != 1 or len(current) != 1:
+            continue
+        before, after = prior[0], current[0]
+        old_heading, new_heading = old[before.start], new[after.start]
+        changes.append(
+            f"Renamed “{redact_reply(old_heading.section)}” ({old_heading.reference}) "
+            f"to “{redact_reply(new_heading.section)}” ({new_heading.reference})."
+        )
+        # The paired bodies share a diff context while keeping their original citations.
+        changes.extend(_line_changes(
+            old[before.start + 1:before.stop],
+            [replace(line, section=old_heading.section) for line in new[after.start + 1:after.stop]],
+        ))
+        renamed_old.update(before)
+        renamed_new.update(after)
+    changes.extend(_line_changes(
+        [line for i, line in enumerate(old) if i not in renamed_old],
+        [line for i, line in enumerate(new) if i not in renamed_new],
+    ))
     # ThreadHistory treats replies headed "Content from " as untrusted source text.
     # Keep that header separate from the sanitized excerpts so it always survives.
     header = (

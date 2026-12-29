@@ -38,6 +38,17 @@ def eval_file_search_fixture_root(work_dir: Path) -> Path:
                           "Section 3 Duties\nTenant must sweep the porch.\n"),
         ("Alder-new.md", "Section 1 Lease\nRent: $950\nStart: May 8, 2027\n"
                          "Section 3 Duties\nOwner must repair the fence.\n"),
+        ("Juniper-old.md", "# Entrance\nUse the north gate.\n"
+                           "# Directions\nUse the north gate.\n"
+                           "# Booking\nCall the caretaker to reserve the hall.\nDeposit: $75\n"
+                           "# Parking\nPark behind the barn.\n"
+                           "# Keys\nCollect a key at reception.\n"
+                           "# Spare keys\nCollect a key at reception.\n"),
+        ("Juniper-new.md", "# Entrance\nUse the north gate.\n"
+                           "# Arrival\nUse the north gate.\n"
+                           "# Reservations\nCall the caretaker to reserve the hall.\nDeposit: $90\n"
+                           "# Recycling\nLeave bottles in the green bin.\n"
+                           "# Lockbox\nCollect a key at reception.\n"),
         ("Quasar.Final.md", "Synthetic approved document edition.\n"),
         ("Quasar.rtf.txt", "Synthetic double-extension non-match.\n"),
     ):
