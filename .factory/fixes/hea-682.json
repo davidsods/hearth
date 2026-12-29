@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T16:35:50.405533+00:00",
   "base": "b20043aaae024f6a6a0fa2dbc7c45b1eca83e198",
   "branch": "fix/hea-682",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c2a8-9b96-7b52-acaa-40e0b4679cac",
+    "head": null,
+    "start": "88f87978f67dd962c46197d16eef66afd4b293be"
+  },
   "done_when": "A Mac-specific candidate function, guarded by the existing default-off opportunities flag, reuses HEA-503 calendar overlap detection and returns at most one candidate with a stable key. It reads only the calendar explicitly selected in Mac Connections and returns no candidate when quiet hours apply, the selection or permission is missing, or there is no eligible overlap. Synthetic fixtures verify these outcomes and verify that the function performs no sends, model calls, or writes. The existing Telegram path keeps its behavior. A later slice must wire the function into the native idle runtime without a Telegram dependency, deliver at most one suggestion per local day, persist it in Mac chat across relaunch, and add the \u201cDon\u2019t suggest things like this\u201d action with durable suppression by kind. Change only: hearth-nb/src/hearth_nb/opportunities.py, hearth-nb-dev/src/hearth_nb_dev/eval/opportunities_fixture.py, hearth-nb/tests/test_native_idle_opportunities.py, evals/features/hea682-mac-idle-opportunities.yaml. Add a NEW eval case at evals/features/hea682-mac-idle-opportunities.yaml naming HEA-682 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
