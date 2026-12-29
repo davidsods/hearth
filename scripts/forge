@@ -13,6 +13,8 @@ MESSAGE = (
 
 
 def main() -> int:
+    # The dispatcher owns builds; never wake Forge's background runner.
+    os.environ["FORGE_NO_RUNNER"] = "1"
     args = sys.argv[1:]
     if args and args[0] == "work" and os.environ.get("HEARTH_FORGE_DISPATCH") != "1":
         print(MESSAGE, file=sys.stderr)

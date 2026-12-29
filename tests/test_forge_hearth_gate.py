@@ -706,3 +706,45 @@ def test_review_holds_when_marker_exists_and_diff_is_normal(tmp_path, monkeypatc
         "paths": [NORMAL_FILE], "base": "origin/main"})()
     assert "dispatched with --safety architecture" in _hold_message(gate, gate.review, args)
     assert not any(c[:3] == ["gh", "pr", "merge"] for c in calls)
+
+
+def _launch_dispatch(tmp_path, monkeypatch, note):
+    gate = _gate()
+    monkeypatch.setattr(gate, "acquire_build", lambda paths, stack: None)
+    monkeypatch.setattr(gate, "preflight", lambda paths, item: 0)
+    monkeypatch.setattr(gate, "safety_marker", lambda item: tmp_path / "marker")
+    _write_record(tmp_path, [NORMAL_FILE])
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs.get("env", {})))
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    args = type("Args", (), {
+        "item": "hea-605", "paths": [NORMAL_FILE], "safety": "normal", "check": False,
+        "checkout": tmp_path, "tool": "codex", "note": note,
+    })()
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: b"https://github.com/davidsods/hearth.git")
+    gate.dispatch(args)
+    return calls
+
+
+def test_dispatch_passes_optional_note_to_forge_work(tmp_path, monkeypatch):
+    calls = _launch_dispatch(tmp_path, monkeypatch, "Do not touch evals/baselines.")
+    command, env = calls[-1]
+    assert command[-2:] == ["--note", "Do not touch evals/baselines."]
+    assert env["HEARTH_FORGE_DISPATCH"] == "1"
+    assert env["FORGE_NO_RUNNER"] == "1"
+
+
+def test_dispatch_without_note_keeps_existing_command(tmp_path, monkeypatch):
+    calls = _launch_dispatch(tmp_path, monkeypatch, None)
+    command, env = calls[-1]
+    assert "--note" not in command
+    assert command[-3:] == ["work", "hea-605", "--tool"] or command[-4:-1] == ["work", "hea-605", "--tool"]
+    assert env["FORGE_NO_RUNNER"] == "1"
+
+
+def test_repo_forge_wrapper_sets_no_runner():
+    text = (ROOT / "scripts" / "forge").read_text()
+    assert 'os.environ["FORGE_NO_RUNNER"] = "1"' in text

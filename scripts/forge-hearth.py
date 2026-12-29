@@ -17,6 +17,7 @@ POLICY = tomllib.loads((ROOT / "forge-hearth.toml").read_text())
 FORGE_ROOT = ROOT.parent
 FORGE_ENV = {
     **os.environ,
+    "FORGE_NO_RUNNER": "1",
     "XDG_CONFIG_HOME": str(FORGE_ROOT / ".forge-config"),
     "XDG_DATA_HOME": str(FORGE_ROOT / ".forge-data"),
     "PATH": str(FORGE_ROOT / ".venv/bin") + os.pathsep + os.environ.get("PATH", ""),
@@ -359,8 +360,13 @@ def dispatch(args):
             temporary = marker.with_name(marker.name + ".tmp")
             temporary.write_text("dispatched with --safety architecture; Architecture owns the merge\n")
             os.replace(temporary, marker)
-        subprocess.run([str(ROOT / "scripts/forge"), "work", args.item, "--tool", args.tool],
-                       cwd=args.checkout, env={**FORGE_ENV, "HEARTH_FORGE_DISPATCH": "1"}, check=True)
+        command = [str(ROOT / "scripts/forge"), "work", args.item, "--tool", args.tool]
+        note = getattr(args, "note", None)
+        if note is not None:
+            # Optional coordinator answer to an open worker question; every gate check above still ran.
+            command += ["--note", note]
+        subprocess.run(command, cwd=args.checkout,
+                       env={**FORGE_ENV, "HEARTH_FORGE_DISPATCH": "1", "FORGE_NO_RUNNER": "1"}, check=True)
 
 
 def main():
@@ -369,6 +375,7 @@ def main():
     build = sub.add_parser("dispatch")
     build.add_argument("--tool", choices=["codex", "claude"], default="codex")
     build.add_argument("--check", action="store_true", help="check gates without launching Forge")
+    build.add_argument("--note", default=None, help="answer an open worker question; passed to forge work --note")
     for command in ("dispatch", "review", "verify"):
         child = sub.choices[command] if command == "dispatch" else sub.add_parser(command)
         child.add_argument("--checkout", type=Path, default=ROOT)
