@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
-import sys
+import plistlib
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,49 @@ while [ "$#" -gt 1 ]; do
     Set) grep -v "^$key=" "$f" > "$f.tmp" || true; echo "$key=$val" >> "$f.tmp"; mv "$f.tmp" "$f" ;;
   esac
 done
+"""
+
+ENGINE_ROOT = "Contents/Resources/hearth-nb"
+ENGINE_ARCHES = ("arm64", "x86_64")
+ENGINE_ENTITLEMENTS = {
+    "com.apple.security.app-sandbox": True,
+    "com.apple.security.inherit": True,
+}
+
+# Model the platform's signing interface and keep results alongside the fixture
+# so they travel with the bundle and can be inspected or damaged between runs.
+CODESIGN = r"""
+target="${@: -1}"
+case "$1" in
+  -d)
+    if [[ -d "$target" ]]; then exec cat "$target/entitlements.copy"; fi
+    exec cat "$target.entitlements.copy"
+    ;;
+  --verify)
+    if [[ -d "$target" ]]; then
+      [ -x "$target/Contents/MacOS/Hearth" ] || exit 3
+      echo "verify-$(basename "$target")" >> "$CALLS"
+    else
+      [ -x "$target" ] && [ -f "$target.signature" ] || exit 3
+    fi
+    ;;
+  --force)
+    entitlements=""
+    while [ "$#" -gt 1 ]; do
+      [ "$1" != --entitlements ] || entitlements="$2"
+      shift
+    done
+    if [[ -d "$target" ]]; then
+      echo "sign:$(grep ^CFBundleIdentifier= "$target/Contents/Info.plist")" >> "$CALLS"
+      cp "$entitlements" "$target/entitlements.copy"
+    elif [[ -n "$entitlements" ]]; then
+      echo "sign-engine:$target" >> "$CALLS"
+      touch "$target.signature"
+      cp "$entitlements" "$target.entitlements.copy"
+    fi
+    ;;
+  *) exit 2 ;;
+esac
 """
 
 
@@ -70,11 +114,12 @@ class Rig:
             "launchctl": 'echo "launchctl $1" >> "$CALLS"; [ -n "$REGISTERED" ] && cat "$REGISTERED" && exit 0; exit "${LAUNCHCTL_FAIL:-113}"',
             "defaults": 'echo "defaults $*" >> "$CALLS"',
             "open": 'touch "$RUNNING"; [ -z "$MUTATE" ] || echo changed >> "$HOME/Library/Application Support/Hearth/.env"',
-            "codesign": (
-                '[ "$1" = -d ] && { cat "${@: -1}/entitlements.copy"; exit 0; }\n'
-                '[ "$1 $2 $3" = "--verify --deep --strict" ] || exit 2\n'
-                '[ -x "$4/Contents/MacOS/Hearth" ] || exit 3\n'
-                'echo "verify-$(basename "$4")" >> "$CALLS"'
+            "codesign": CODESIGN,
+            "file": (
+                'case "$2" in */hearth-nb/python-*/bin/python3*) '
+                'arch="$(basename "$(dirname "$(dirname "$2")")")"; '
+                'echo "Mach-O 64-bit executable ${arch#python-}" ;; '
+                '*) exec /usr/bin/file "$@" ;; esac'
             ),
             "xcode-select": 'echo "${FAKE_DEVDIR:-$HOME/fake-xcode/Xcode.app/Contents/Developer}"',
             "ditto": 'cp -R "$1" "$2"',
@@ -91,18 +136,21 @@ class Rig:
         }.items():
             self.tool(name, body)
         self.git("init", "-b", "main", str(self.origin), cwd=tmp_path)
-        stubs = {
-            "package-bundled-daemon.sh": 'echo package >> "$CALLS"',
-            # Records the identity the bundle carries at the moment it is signed.
-            "codesign-hearth-app.sh": (
-                'echo "sign:$(grep ^CFBundleIdentifier= "$1/Contents/Info.plist")" >> "$CALLS"\n'
-                'cp "$HEARTH_CODE_SIGN_ENTITLEMENTS" "$1/entitlements.copy"'
-            ),
-        }
-        for name, body in stubs.items():
-            stub = self.origin / "scripts" / name
-            stub.parent.mkdir(exist_ok=True)
-            stub.write_text(body + "\n")
+        scripts = self.origin / "scripts"
+        scripts.mkdir()
+        (scripts / "package-bundled-daemon.sh").write_text(
+            'echo package >> "$CALLS"\n'
+            'for arch in arm64 x86_64; do\n'
+            '  bin="$1/Contents/Resources/hearth-nb/python-$arch/bin"\n'
+            '  mkdir -p "$bin"\n'
+            '  echo synthetic-python > "$bin/python3.12"\n'
+            '  chmod +x "$bin/python3.12"\n'
+            '  ln -s python3.12 "$bin/python3"\n'
+            'done\n'
+        )
+        (scripts / "codesign-hearth-app.sh").write_bytes(
+            (ROOT / "scripts/codesign-hearth-app.sh").read_bytes()
+        )
         (self.origin / "HearthApp" / "Hearth.xcodeproj").mkdir(parents=True)
         (self.origin / "HearthApp" / "Hearth.xcodeproj" / "project.pbxproj").write_text("x")
         self.commit("first")
@@ -115,7 +163,7 @@ class Rig:
 
     def after_staged_verification(self, command: str) -> None:
         with (self.bin / "codesign").open("a") as stub:
-            stub.write(f'case "$4" in */.hearth-test-stage.*/*) {command} ;; esac\n')
+            stub.write(f'case "$target" in */.hearth-test-stage.*/*.app) {command} ;; esac\n')
 
     def git(self, *args: str, cwd: Path) -> str:
         return subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True,
@@ -138,6 +186,19 @@ class Rig:
         return {str(p): p.read_text() for r in roots for p in r.rglob("*") if p.is_file()}
 
 
+def _assert_signed_engine(rig: Rig) -> None:
+    calls = rig.calls()
+    outer_sign = calls.index(f"sign:CFBundleIdentifier={BUNDLE_ID}")
+    for arch in ENGINE_ARCHES:
+        python = (rig.app / ENGINE_ROOT / f"python-{arch}/bin/python3").resolve()
+        assert python.with_name(f"{python.name}.signature").is_file()
+        entitlements = python.with_name(f"{python.name}.entitlements.copy")
+        assert plistlib.loads(entitlements.read_bytes()) == ENGINE_ENTITLEMENTS
+        signs = [i for i, call in enumerate(calls)
+                 if call.startswith("sign-engine:") and f"/python-{arch}/bin/" in call]
+        assert signs and max(signs) < outer_sign
+
+
 def test_install_stamps_distinct_identity_before_signing_and_leaves_live_hearth_alone(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     tip = rig.commit("second")
@@ -147,6 +208,7 @@ def test_install_stamps_distinct_identity_before_signing_and_leaves_live_hearth_
     plist = (rig.app / "Contents/Info.plist").read_text()
     assert f"CFBundleIdentifier={BUNDLE_ID}" in plist and "HearthSideBySideTest=true" in plist
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
+    _assert_signed_engine(rig)
     calls = rig.calls()  # the id is stamped before signing, so the signature covers it
     assert "build-arg:SWIFT_ACTIVE_COMPILATION_CONDITIONS=HEARTH_SIDE_BY_SIDE_TEST" in calls
     assert calls.index("package") < calls.index(f"sign:CFBundleIdentifier={BUNDLE_ID}") < calls.index("verify-Hearth Test.app")
@@ -363,6 +425,69 @@ def test_reuse_rechecks_launcher_and_sandbox_before_keeping_a_copy(tmp_path: Pat
     assert "not signed with App Sandbox" in rig.run().stderr
 
 
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        ("missing", "missing or outside the bundle"),
+        ("external", "missing or outside the bundle"),
+        ("signature", "failed signature verification"),
+        ("inheritance", "lacks sandbox inheritance entitlements"),
+        ("sandbox", "lacks sandbox inheritance entitlements"),
+    ],
+)
+def test_reuse_refuses_invalid_engine_executable(
+    tmp_path: Path, damage: str, message: str
+) -> None:
+    rig = Rig(tmp_path)
+    first = rig.run()
+    assert first.returncode == 0, first.stderr
+    stamp = rig.app / "Contents/Resources/source-revision.txt"
+    before = stamp.read_bytes()
+    live = rig.live_files()
+    entry = rig.app / ENGINE_ROOT / "python-x86_64/bin/python3"
+    python = entry.resolve()
+    if damage == "missing":
+        python.unlink()
+    elif damage == "external":
+        outside = tmp_path / "python3"
+        outside.write_bytes(python.read_bytes())
+        outside.chmod(0o755)
+        entry.unlink()
+        entry.symlink_to(outside)
+    elif damage == "signature":
+        python.with_name(f"{python.name}.signature").unlink(missing_ok=True)
+    else:
+        entitlements = dict(ENGINE_ENTITLEMENTS)
+        key = ("com.apple.security.inherit" if damage == "inheritance"
+               else "com.apple.security.app-sandbox")
+        entitlements[key] = False
+        python.with_name(f"{python.name}.entitlements.copy").write_bytes(plistlib.dumps(entitlements))
+    result = rig.run("--launch")
+    assert result.returncode != 0
+    assert "x86_64" in result.stderr and message in result.stderr
+    assert not Path(rig.env["RUNNING"]).exists()
+    assert stamp.read_bytes() == before
+    assert rig.live_files() == live
+
+
+def test_staging_checks_engine_signature_before_replacing_test_copy(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    first = rig.run()
+    assert first.returncode == 0, first.stderr
+    stamp = rig.app / "Contents/Resources/source-revision.txt"
+    before = stamp.read_bytes()
+    live = rig.live_files()
+    rig.commit("main moved")
+    rig.tool("ditto", r'''cp -R "$1" "$2" || exit
+rm -f "$2/Contents/Resources/hearth-nb/python-arm64/bin/python3.12.signature"
+''')
+    result = rig.run()
+    assert result.returncode != 0
+    assert "staged bundle" in result.stderr and "arm64 failed signature verification" in result.stderr
+    assert stamp.read_bytes() == before
+    assert rig.live_files() == live
+
+
 def test_staging_never_deletes_a_neighbouring_directory(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     neighbour = rig.app.parent / "Hearth Test.app.new"
@@ -573,6 +698,10 @@ def _artifact_rig(tmp_path: Path) -> Rig:
     (built / "Resources").mkdir()
     (built / "MacOS" / "Hearth").write_text("hearth-side-by-side-isolated-launcher-v1\n")
     (built / "MacOS" / "Hearth").chmod(0o755)
+    for arch in ENGINE_ARCHES:
+        interpreter = built / "Resources/hearth-nb" / f"python-{arch}/bin/python3"
+        interpreter.parent.mkdir(parents=True)
+        interpreter.write_text("synthetic-python")
     rig.artifact_contents = built
     rig.tool("gh", """
 echo "gh DOLLARS" >> "CALLS"
@@ -583,7 +712,7 @@ case "D2" in
         mkdir -p "Ddest"; (cd "ARTSRC" && "$PYBIN" -m zipfile -c "Ddest/Hearth-side-by-side.zip" Hearth.app) ;;
 esac
 """.replace("DOLLARS", "$" + "*").replace("D{", "$" + "{").replace("D2", "$" + "2").replace("Dsha", "$" + "sha").replace("ORIGIN", "$" + "ORIGIN").replace("CALLS", "$" + "CALLS").replace("Dprev", "$" + "prev").replace("Da", "$" + "a").replace("Ddest", "$" + "dest").replace("ARTSRC", "$" + "ARTSRC"))
-    rig.tool("ditto", '[ "$1" = -x ] && { mkdir -p "$4"; "$PYBIN" -m zipfile -e "$3" "$4"; chmod +x "$4/Hearth.app/Contents/MacOS/Hearth"; exit; }; cp -R "$1" "$2"')
+    rig.tool("ditto", '[ "$1" = -x ] && { mkdir -p "$4"; "$PYBIN" -m zipfile -e "$3" "$4"; chmod +x "$4/Hearth.app/Contents/MacOS/Hearth" "$4/Hearth.app/Contents/Resources/hearth-nb/"python-*/bin/python3; exit; }; cp -R "$1" "$2"')
     return rig
 
 
@@ -593,6 +722,8 @@ def test_without_xcode_the_installer_uses_the_matching_successful_artifact(tmp_p
     (rig.artifact_contents / "Resources" / "source-revision.txt").write_text(tip + "\n")
     result = rig.run("--launch", ORIGIN=str(rig.origin), ARTSRC=str(rig.artifact_contents.parent.parent), PYBIN=sys.executable)
     assert result.returncode == 0, result.stderr
+    _assert_signed_engine(rig)
+    assert "package" not in rig.calls()
     assert "xcodebuild" not in rig.calls()
     gh = [c for c in rig.calls() if c.startswith("gh ")]
     assert any("--repo github.com/davidsods/hearth" in c and "--commit " + tip in c and "side-by-side-test-build.yml" in c for c in gh)
