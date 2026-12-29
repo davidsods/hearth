@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T12:05:48.840937+00:00",
+  "base": "36f38b52bff027ea8746f750891034197a381501",
+  "branch": "fix/hea-699",
+  "done_when": "The Mac read-only search passes the checked Connections selection to the Mail backend through a context variable that the existing worker-thread helper carries. The backend refuses before launching Mail if access is off or the selection differs, and builds the search payload from the checked selection. A synthetic test switches to a different account with the same mailbox name between the tool check and the backend call and asserts that the Mail subprocess is never invoked. The forced-lookup test inspects every captured model request and verifies that it contains none of the dropped row data. The new full-turn Mac eval uses an empty synthetic mailbox, requires mail_search, and expects exactly 'No matching messages in Mail.' so both the generic fallback and the scripted model reply fail the case. Change only: hearth-nb/src/hearth_nb/mail/runtime.py, hearth-nb/src/hearth_nb/turn/pipeline.py, hearth-nb/tests/test_hea551_mac_chat.py, evals/features/hea699-scoped-mail-lookup.yaml. Add a NEW eval case at evals/features/hea699-scoped-mail-lookup.yaml naming HEA-699 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T12:05:48.824937+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-699 slice: Mac chat email lookups stay inside the mailbox the user chose"
+}
