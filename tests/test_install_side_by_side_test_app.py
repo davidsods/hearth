@@ -413,3 +413,70 @@ def test_reloaded_job_with_new_environment_is_a_change_without_printing_values(t
     result = rig.run("--launch", REGISTERED=str(registered))
     assert result.returncode != 0 and "changed after launch: registration" in result.stderr
     assert "synthetic" not in result.stdout + result.stderr
+
+
+VOLATILE = ("logs/hearth-daemon.stderr.log", "data/launchd-snapshot-history.json", "data/runtime-status.json")
+
+
+def _seed_live_support(rig: Rig) -> None:
+    for rel in VOLATILE:
+        path = rig.support / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("before\n")
+    (rig.support / "data" / "hearth.db").write_text("db-before")
+    (rig.support / "install-receipt.json").write_text("{}")
+    (rig.support / "logs" / "daemon.log").write_text("one\n")
+
+
+def _rewrite_during_launch(rig: Rig, command: str) -> None:
+    rig.tool("open", f'touch "$RUNNING"; {command}')
+
+
+@pytest.mark.parametrize("rel", VOLATILE)
+def test_daemon_written_files_may_change_contents_but_not_mode_or_existence(tmp_path: Path, rel: str) -> None:
+    rig = Rig(tmp_path)
+    _seed_live_support(rig)
+    target = rig.support / rel
+    _rewrite_during_launch(rig, f'printf "after-volatile-change\\n" > "$HOME/Library/Application Support/Hearth/{rel}"')
+    ok = rig.run("--launch")
+    assert ok.returncode == 0, ok.stderr
+    assert "unchanged after launch" in ok.stdout
+
+    _rewrite_during_launch(rig, f'chmod 600 "$HOME/Library/Application Support/Hearth/{rel}"')
+    target.chmod(0o644)
+    mode = rig.run("--launch")
+    assert mode.returncode != 0 and "changed after launch: data" in mode.stderr
+    assert f"data: {rel}" in mode.stderr
+
+    target.chmod(0o644)
+    _rewrite_during_launch(rig, f'rm "$HOME/Library/Application Support/Hearth/{rel}"')
+    gone = rig.run("--launch")
+    assert gone.returncode != 0 and f"data: {rel}" in gone.stderr
+
+
+@pytest.mark.parametrize("rel", [".env", "data/hearth.db", "install-receipt.json", "logs/daemon.log", "logs/hearth-daemon.stdout.log"])
+def test_protected_live_files_and_other_logs_still_count_content_changes(tmp_path: Path, rel: str) -> None:
+    rig = Rig(tmp_path)
+    _seed_live_support(rig)
+    (rig.support / "logs" / "hearth-daemon.stdout.log").write_text("out\n")
+    _rewrite_during_launch(rig, f'printf "protected-change-marker\\n" > "$HOME/Library/Application Support/Hearth/{rel}"')
+    result = rig.run("--launch")
+    assert result.returncode != 0 and "changed after launch: data" in result.stderr
+    assert f"data: {rel}" in result.stderr
+    assert "protected-change-marker" not in result.stdout + result.stderr
+    assert SECRET not in result.stdout + result.stderr
+
+
+def test_mismatch_lists_only_changed_relative_paths(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    _seed_live_support(rig)
+    _rewrite_during_launch(
+        rig,
+        'printf "protected-change-marker\\n" >> "$HOME/Library/Application Support/Hearth/.env"; '
+        'printf "volatile\\n" >> "$HOME/Library/Application Support/Hearth/logs/hearth-daemon.stderr.log"',
+    )
+    result = rig.run("--launch")
+    assert result.returncode != 0
+    listed = [line for line in result.stderr.splitlines() if line.startswith("  ")]
+    assert listed == ["  data: .env"]
+    assert "protected-change-marker" not in result.stderr and SECRET not in result.stderr

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Install origin/main as "~/Applications/Hearth Test.app" (HEA-687). See docs/test-on-your-mac.md.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,47 +58,54 @@ require_stopped() {
   esac
 }
 
-digest() { shasum -a 256 | cut -d' ' -f1; }
-# Hash every file's contents (logs and data included), link targets, names and modes. Output is one digest.
-tree_digest() {
-  { find "$1" -type f -exec shasum -a 256 {} + &&
-    find "$1" -type l -exec sh -c 'for l; do target=$(readlink "$l") || exit 1; printf "%s -> %s\n" "$l" "$target"; done' sh {} + &&
-    find "$1" -exec stat -f '%N %Sp' {} +; } | LC_ALL=C sort | digest
-}
-data_digest() {
-  local root
-  # Resolve afresh. If the root is missing, verify its nearest existing ancestor too.
-  root="$(python3 - "${LIVE_SUPPORT}" <<'PY'
+manifest() { python3 - "$1" "$2" <<'PY'
+import hashlib, os, stat, sys
 from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-for entry in (path, *path.parents):
-    try:
-        entry.lstat()
-    except FileNotFoundError:
-        continue
-    resolved = entry.resolve(strict=True)
-    if entry == path:
-        print(f"{resolved}/.")
-    break
+kind, arg = sys.argv[1], Path(sys.argv[2])
+VOLATILE = {"logs/hearth-daemon.stderr.log", "data/launchd-snapshot-history.json", "data/runtime-status.json"}
+if kind == "data":
+    root = None
+    for entry in (arg, *arg.parents):
+        try:
+            entry.lstat()
+        except FileNotFoundError:
+            continue
+        resolved = entry.resolve(strict=True)
+        if entry == arg:
+            root = resolved
+        break
+    if root is None:
+        print("absent"); sys.exit(0)
+    if not root.is_dir() or root.is_symlink():
+        sys.exit(1)
+elif not os.path.lexists(arg):
+    print("absent"); sys.exit(0)
+else:
+    root = arg
+out = ['.\troot\t' + str(root)] if kind == 'data' else []
+for base, dirs, files in os.walk(root):
+    for name in dirs + files:
+        p, rel = os.path.join(base, name), os.path.relpath(os.path.join(base, name), root)
+        st = os.lstat(p)
+        if kind == "agents" and not name.startswith("com.hearth"):
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            what = "-> " + os.readlink(p)
+        elif stat.S_ISREG(st.st_mode) and not (kind == "data" and rel in VOLATILE):
+            what = hashlib.sha256(open(p, "rb").read()).hexdigest()
+        else:
+            what = ""
+        out.append(f"{rel}\t{stat.filemode(st.st_mode)}\t{what}")
+print("\n".join(sorted(out)))
 PY
-)" || return 1
-  if [[ -z "${root}" ]]; then
-    echo absent
-  else
-    root="${root%/.}"
-    [[ -d "${root}" && ! -L "${root}" ]] && tree_digest "${root}"
-  fi
 }
 registration_of() {
-  # launchctl exits 113 for "no such job"; any other failure is a read error and fails the snapshot.
   local out rc=0
   out="$(launchctl print "gui/$(id -u)/$1" 2>/dev/null)" || rc=$?
   if [[ "${rc}" -eq 0 ]]; then
     printf '%s\n' "${out}" | grep -E '^[[:space:]]*(label|program|path|type|domain|working directory|stdout path|stderr path) =' | LC_ALL=C sort
     printf '%s\n' "${out}" | awk '/^[[:space:]]*arguments = \{/{f=1;next} f&&/^[[:space:]]*\}/{f=0} f'  # argument order matters: not sorted
-    printf 'environment %s\n' "$(printf '%s\n' "${out}" | awk '/^[[:space:]]*environment = \{/{f=1;next} f&&/^[[:space:]]*\}/{f=0} f' | LC_ALL=C sort | digest)"
+    printf 'environment %s\n' "$(printf '%s\n' "${out}" | awk '/^[[:space:]]*environment = \{/{f=1;next} f&&/^[[:space:]]*\}/{f=0} f' | LC_ALL=C sort | shasum -a 256)"
     echo "registered $1"
   elif [[ "${rc}" -eq 113 ]]; then
     echo "not-registered $1"
@@ -108,20 +114,16 @@ registration_of() {
     return 1
   fi
 }
-agents_digest() {
-  [[ -d "${AGENTS}" ]] || { echo absent; return 0; }
-  find "${AGENTS}" -name 'com.hearth*' -exec shasum -a 256 {} + | LC_ALL=C sort | digest
-}
 fingerprint() {
   case "$1" in
-    app) if [[ -e "${LIVE_APP}" ]]; then tree_digest "${LIVE_APP}"; else echo absent; fi ;;
-    data) data_digest ;;
-    agents) agents_digest ;;
-    registration) { registration_of com.hearth.daemon && registration_of com.hearth.nb; } | digest ;;
+    app) manifest app "${LIVE_APP}" ;;
+    data) manifest data "${LIVE_SUPPORT}" ;;
+    agents) manifest agents "${AGENTS}" ;;
+    registration) { registration_of com.hearth.daemon && registration_of com.hearth.nb; } | shasum -a 256 ;;
   esac
 }
 snapshot_live() {
-  local p key now changed=""
+  local p key now changed="" paths=""
   for p in app data agents registration; do
     key="BEFORE_${p}"
     now="$(fingerprint "$p")" || die "cannot read the live Hearth ${p} completely $1"
@@ -129,9 +131,11 @@ snapshot_live() {
       printf -v "${key}" '%s' "${now}"
     elif [[ "${now}" != "${!key}" ]]; then
       changed+=" $p"
+      if [[ "${p}" == registration ]]; then paths+=$'  registration\n'; continue; fi
+      paths+="$(diff <(printf '%s\n' "${!key}") <(printf '%s\n' "${now}") | awk -F '\t' '/^[<>] / {print substr($1, 3)}' | LC_ALL=C sort -u | sed "s|^|  ${p}: |" || true)"$'\n'
     fi
   done
-  [[ -z "${changed}" ]] || die "live Hearth changed $1:${changed}"
+  if [[ -n "${changed}" ]]; then printf '%s' "${paths}" >&2; die "live Hearth changed $1:${changed}"; fi
   if [[ "$1" != "before install" ]]; then log "Live Hearth app, data, LaunchAgent files and registration are unchanged $1"; fi
 }
 snapshot_live "before install"
