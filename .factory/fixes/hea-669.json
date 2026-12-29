@@ -141,7 +141,7 @@
     },
     "status": "blocked"
   },
-  "round": 1,
+  "round": 2,
   "status": "fixing",
   "steps": [
     {
@@ -161,13 +161,20 @@
       "at": "2026-12-29T02:48:09.081506+00:00",
       "round": 1,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T02:48:12.250046+00:00",
+      "round": 2,
+      "step": "resume"
     }
   ],
   "stuck": {
-    "close": null,
-    "head": "2e5975fb85b3c7363aaa59900900b6953e57942e",
-    "keys": {},
-    "round": null
+    "close": "7dc80d33-ea34-4ca4-994e-20f2402f928f",
+    "head": "6015a2c8687c915ae46cf045fff0e5d4e4b056f5",
+    "keys": {
+      "the open P0 security: updating the model copies existing credentials into a staging file in scripts/install-current-main-test-app.sh": 1
+    },
+    "round": 1
   },
   "tool": "claude",
   "touch_tracking": true,
