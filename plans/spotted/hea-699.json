@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "key": "bug\thearth-nb/tests/test_hea551_mac_chat.py\tTest: Prove the backend rejects disabled access and uses the checked mailbox\thea-699",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea551_mac_chat.py",
+      "line": 453,
+      "text": "Test: Prove the backend rejects disabled access and uses the checked mailbox",
+      "from": "blocking",
+      "item": "hea-699",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "improve\thearth-nb/src/hearth_nb/mail/runtime.py\tthe Mail backend's scope check duplicates mail_scope() in pipeline.py.",
+      "kind": "improve",
+      "path": "hearth-nb/src/hearth_nb/mail/runtime.py",
+      "line": 397,
+      "text": "the Mail backend's scope check duplicates mail_scope() in pipeline.py.",
+      "from": "worker",
+      "item": "hea-699",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
