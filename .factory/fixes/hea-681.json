@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T16:28:09.697679+00:00",
   "base": "b20043aaae024f6a6a0fa2dbc7c45b1eca83e198",
   "branch": "fix/hea-681",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c2a1-9650-79b2-9096-d381dee0d0a0",
+    "head": null,
+    "start": "919e3bac9d269c0246851db7cf157725e0fc043f"
+  },
   "done_when": "The existing default-off idle scheduler consumes a process-shared Mac composer activity marker whose only information is its modification time. A synthetic writer signals the first edit before any send, then signals draft clear. The scheduler interrupts the in-flight step at its existing checkpoint, preserves completed steps, starts no new work during the cooldown, and resumes at the saved checkpoint when the cooldown expires. The eval case hea681-mac-typing-pauses-background exercises this with a temporary data directory, a fake clock, and synthetic work only. Remaining for HEA-681: wire native composer edits and draft clear to the marker, add native turn-start and turn-end coordination that waits for the background step to stop before replying and releases on success, failure, or cancellation, and extend the eval to cover the native boundary and foreground non-overlap. Change only: hearth-nb/src/hearth_nb/idle_scheduler/__init__.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, hearth-nb/tests/test_native_idle_preemption.py, evals/features/hea681-mac-typing-pauses-background.yaml. Add a NEW eval case at evals/features/hea681-mac-typing-pauses-background.yaml naming HEA-681 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
