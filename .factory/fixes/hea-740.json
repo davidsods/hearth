@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-740 slice: Connect-before-read for files in connected folders (HEA-709 follow-up)",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-29T23:59:09.539961+00:00",
+    "question": "Question:  \nMay I update the older pytest and shared eval fixtures to save synthetic Connections selections so their existing checks can run under the new rule?",
+    "wait_id": "d5321df5-bf6c-43b7-9b26-6aabc9308ebf"
+  }
 }
