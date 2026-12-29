@@ -60,6 +60,56 @@ def api(path, key, payload=None):
     return result
 
 
+CASE_PREFIXES = ("evals/features/", "evals/roundtrip/", "hearth-nb/evals/")
+
+
+def is_allowed_case_path(rel):
+    """Mirror is_allowed_case_path in scripts/ci-check-feature-ticket-case.py."""
+    rel = rel.replace("\\", "/")
+    if rel.startswith("evals/baselines/"):
+        return False
+    if rel.startswith(CASE_PREFIXES):
+        return rel.endswith((".yaml", ".yml"))
+    parts = rel.split("/")
+    return len(parts) == 2 and parts[0] == "evals" and parts[1].endswith((".yaml", ".yml"))
+
+
+def git(*args):
+    env = {k: v for k, v in os.environ.items() if k != "GROK_BUILD_API_KEY"}
+    return subprocess.run(["git", *args], cwd=ROOT, env=env, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=120, check=False)
+
+
+def require_new_case_path(paths, main_sha):
+    """Hold unless one allowed path is a usable, not-yet-existing eval case path at main."""
+    message = ("the cloud scope must include a new eval case path, or pass --case-exempt "
+               "for a PR exempt from the feature-ticket case gate")
+    candidates = [p for p in paths if is_allowed_case_path(p)]
+    if not candidates:
+        raise Hold(message)
+    try:
+        if git("cat-file", "-e", f"{main_sha}^{{commit}}").returncode != 0:
+            git("fetch", "--no-tags", "origin", main_sha)
+            if git("cat-file", "-e", f"{main_sha}^{{commit}}").returncode != 0:
+                raise Hold("cannot inspect the main commit locally; fetch it and retry")
+        for path in candidates:
+            parts = path.replace("\\", "/").split("/")
+            usable = True
+            for end in range(1, len(parts) + 1):
+                listing = git("ls-tree", main_sha, "--", "/".join(parts[:end]))
+                if listing.returncode != 0:
+                    raise Hold("cannot inspect the main commit; fix the checkout and retry")
+                entry = listing.stdout.split("\t", 1)[0].split()
+                if entry and (end == len(parts) or entry[1] != "tree"):
+                    usable = False  # path exists at main, or an ancestor is a file
+                    break
+            if usable:
+                return
+    except (OSError, subprocess.SubprocessError):
+        raise Hold("cannot inspect the main commit; fix the checkout and retry") from None
+    raise Hold(message)
+
+
 def save(directory, jobs):
     with NamedTemporaryFile(mode="w", prefix="grok-", dir=directory, delete=False) as file:
         json.dump(jobs, file, indent=2)
@@ -87,8 +137,8 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
         "scripts/ci-check-feature-ticket-case.py: a new YAML file under evals/features/, "
         "evals/roundtrip/, or hearth-nb/evals/, or a YAML file directly under evals/ "
         "(never evals/baselines/), whose path or contents "
-        f"name {ticket}. If the allowed paths include no eval case path, do not create one, "
-        "unless the PR is exempt from the feature-ticket case gate anyway. "
+        f"name {ticket}. If the allowed paths include no eval case path, this PR is exempt "
+        "from the feature-ticket case gate; do not create an eval case file. "
         "Never create files outside the allowed paths. "
         "Never edit an existing eval dataset. "
         "Write the case in the format that script accepts: a Pydantic eval dataset YAML with "
@@ -144,6 +194,8 @@ def submit(args, key, directory, jobs, stack):
     main_sha = POLICY["github"]("api", "repos/davidsods/hearth/branches/main")["commit"]["sha"]
     if not SHA.fullmatch(main_sha):
         raise Hold("GitHub did not return a main commit SHA")
+    if not args.case_exempt:
+        require_new_case_path(paths, main_sha)
     slot = POLICY["acquire_build"](paths, stack)
     agent_id = f"bc-{uuid4()}"
     job = {"ticket": args.ticket, "agent": agent_id, "active": True, "slot": slot, "paths": paths,
@@ -260,6 +312,8 @@ def main():
     start.add_argument("--paths", nargs="+", required=True)
     start.add_argument("--prompt", type=Path, required=True)
     start.add_argument("--safety", choices=["normal", "architecture"], required=True)
+    start.add_argument("--case-exempt", action="store_true",
+                       help="caller verified this PR is exempt from the feature-ticket case gate")
     sub.add_parser("poll")
     review = sub.add_parser("review")
     review.add_argument("pr", type=int)
