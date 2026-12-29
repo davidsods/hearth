@@ -49,6 +49,8 @@ def eval_file_search_fixture_root(work_dir: Path) -> Path:
                            "# Reservations\nCall the caretaker to reserve the hall.\nDeposit: $90\n"
                            "# Recycling\nLeave bottles in the green bin.\n"
                            "# Lockbox\nCollect a key at reception.\n"),
+        ("Cedar-old.md", "# Notes\nTBD\n# Fees\nDeposit: $5\n"),
+        ("Cedar-new.md", "# Misc\nTBD\n# Charges\nDeposit: $9\n"),
         ("Quasar.Final.md", "Synthetic approved document edition.\n"),
         ("Quasar.rtf.txt", "Synthetic double-extension non-match.\n"),
     ):

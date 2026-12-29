@@ -181,6 +181,17 @@ def _summary(old: list[Line], new: list[Line]) -> str:
         if len(prior) != 1 or len(current) != 1:
             continue
         before, after = prior[0], current[0]
+        # A unique signature still needs unchanged prose. Short placeholders and
+        # field lines cannot establish that two sections are the same.
+        old_body = old[before.start + 1:before.stop]
+        new_body = new[after.start + 1:after.stop]
+        if not any(
+            left.text == right.text
+            and not _FIELD_SEPARATOR.search(left.text)
+            and len(re.findall(r"[^\W\d_]+", left.text)) >= 4
+            for left, right in zip(old_body, new_body)
+        ):
+            continue
         old_heading, new_heading = old[before.start], new[after.start]
         changes.append(
             f"Renamed “{redact_reply(old_heading.section)}” ({old_heading.reference}) "
@@ -188,8 +199,8 @@ def _summary(old: list[Line], new: list[Line]) -> str:
         )
         # The paired bodies share a diff context while keeping their original citations.
         changes.extend(_line_changes(
-            old[before.start + 1:before.stop],
-            [replace(line, section=old_heading.section) for line in new[after.start + 1:after.stop]],
+            old_body,
+            [replace(line, section=old_heading.section) for line in new_body],
         ))
         renamed_old.update(before)
         renamed_new.update(after)
