@@ -218,6 +218,8 @@ async def _execute_page_tool(
             set_browser_session(session)
         scope.signed_in_profile = isinstance(session, PlaywrightBrowserBackend) and session.signed_in_profile
         new_tab = new_tab and bool(url) and tool == "browser_open" and nb_browser_tabs_enabled()
+        if new_tab and scope.signed_in_profile:
+            return ToolResult("Separate tabs are only available in the temporary browser, not the signed-in one.")
         if new_tab and session.tab_count >= MAX_BROWSER_TABS:
             # HEA-422: refuse before any tab is made or page is loaded, so the current page stays.
             return ToolResult(
@@ -349,7 +351,8 @@ async def _execute_page_tool(
                 raw_text = source_text = pattern.sub("••••", fitted)
         if new_tab and tool == "browser_open" and state.title:
             # The title is page text, so it travels inside the untrusted block.
-            raw_text = source_text = f"Page title: {state.title}\n{raw_text}"
+            title = pattern.sub("••••", scope.mask_filled(state.title))
+            raw_text = source_text = f"Page title: {title}\n{raw_text}"
         if tool == "browser_read":
             if scope.signed_in_profile and isinstance(session, PlaywrightBrowserBackend):
                 controls = await session.capture_visible_controls()  # Rendered controls only.

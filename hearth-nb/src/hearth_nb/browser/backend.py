@@ -259,7 +259,7 @@ class FakeBrowserBackend(BrowserBackend):
 
     @property
     def tab_count(self) -> int:  # type: ignore[override]  # reason: the fake counts its own tab list
-        return len(self.tabs)
+        return len(self.tabs) or (1 if self.page is not None else 0)
 
     async def open_url(
         self, url: str, *, tool: str, scope: BrowserHostScope, new_tab: bool = False,
@@ -289,10 +289,13 @@ class FakeBrowserBackend(BrowserBackend):
             links = tuple(extract_links(url, html)[:_MAX_PAGE_LINKS])
         except Exception:  # noqa: BLE001
             links = None
+        previous = self.page
         self.page = BrowserPageState(
             url=url, html=html, text=text, links=links, title=document_title_from_html(html)
         )
         if new_tab:
+            if not self.tabs and previous is not None:
+                self.tabs.append(previous)
             self.tabs.append(self.page)
         return self.page
 
@@ -753,13 +756,19 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     @property
     def tab_count(self) -> int:  # type: ignore[override]  # reason: derived from the pages this backend opened
-        return len(self._tab_pages)
+        if self._tab_pages:
+            return len(self._tab_pages)
+        return 1 if self.page is not None and not self._primary_page_closed() else 0
 
     async def _start_tab(self) -> None:
         """HEA-422: give the next page its own tab. A blank first page is reused; others stay open."""
-        if self.page is None and not self._tab_pages and not self._primary_page_closed():
+        if self._primary_page_closed():
+            pass
+        elif not self._tab_pages and self.page is None:
             self._tab_pages.append(self._page)
             return
+        elif not self._tab_pages:
+            self._tab_pages.append(self._page)  # The ordinary page counts toward the cap.
         await self._new_primary_page()
         self._tab_pages.append(self._page)
 
@@ -784,6 +793,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return
 
         async def _route(route: Any, request: Any) -> None:
+            if len(self._tab_pages) > 1:
+                # HEA-422: a retained tab must not borrow the active page's host permissions.
+                try:
+                    owner = request.frame.page
+                except Exception:  # noqa: BLE001  # reason: an early navigation may have no frame yet
+                    owner = None
+                if owner is not self._page:
+                    return await route.abort("blockedbyclient")
             if origin := self._manual_origin:
                 redirects = self._pending_redirects
                 form_post = self._manual_form_post

@@ -13,7 +13,12 @@ import pytest
 from hearth_nb.browser import backend as backend_mod
 from hearth_nb.browser import profile as profile_mod
 from hearth_nb.browser.backend import FakeBrowserBackend, PlaywrightBrowserBackend
-from hearth_nb.browser.runtime import begin_browser_turn, set_browser_session
+from hearth_nb.browser.runtime import (
+    begin_browser_turn,
+    browser_host_scope,
+    close_browser_turn_session,
+    set_browser_session,
+)
 from hearth_nb.browser.tools import BrowserOpenTool
 
 LAPTOPS = {
@@ -79,7 +84,7 @@ def test_new_tab_is_ignored_and_not_advertised_while_flag_is_off(monkeypatch: py
         assert "new_tab" not in tool.parameters["properties"]
         result = await tool.execute("https://shop.example/aero", new_tab=True)
         assert "Aero 14" in result and "tab 1 of" not in result
-        assert backend.tab_count == 0
+        assert backend.tabs == []
 
     asyncio.run(run())
 
@@ -183,13 +188,98 @@ def test_real_backend_makes_separate_tabs_refuses_the_fourth_and_leaves_user_tab
         pages = contexts[0].pages
         live = [p for p in pages if p.gotos]
         assert len(live) == 3 and len({id(p) for p in live}) == 3
+        assert all(not p.closed for p in live)
         assert sorted(p.url for p in live) == sorted(LAPTOPS)
         before = len(pages)
         assert "at most 3 tabs" in await tool.execute(FOURTH, new_tab=True)
         assert len(pages) == before and all(FOURTH not in p.gotos for p in pages)
         assert backend.page is not None and backend.page.url == "https://shop.example/cirrus"
-        await backend.close()  # the existing task teardown
-        assert all(p.closed for p in pages)
+        await close_browser_turn_session()  # the existing task teardown
+        assert all(p.closed for p in live)
         assert not user_page.closed
+
+    asyncio.run(run())
+
+
+def test_ordinary_open_counts_toward_the_cap_and_refusal_keeps_the_page(tabs_on) -> None:
+    backend = FakeBrowserBackend(fixtures=_pages())
+
+    async def run() -> None:
+        begin_browser_turn(PROMPT)
+        set_browser_session(backend)
+        tool = BrowserOpenTool()
+        await tool.execute("https://shop.example/aero")
+        await tool.execute("https://shop.example/bolt", new_tab=True)
+        await tool.execute("https://shop.example/cirrus", new_tab=True)
+        current = backend.page
+        assert backend.tab_count == 3
+        assert "at most 3 tabs" in await tool.execute(FOURTH, new_tab=True)
+        assert backend.page is current and backend.tab_count == 3
+
+    asyncio.run(run())
+
+
+def test_page_title_is_masked_like_the_body(tabs_on) -> None:
+    secret = "hunter2pass"
+    page = f"<html><head><title>Aero {secret}</title></head><body><p>Aero 14</p></body></html>"
+    backend = FakeBrowserBackend(fixtures={"https://shop.example/aero": page})
+
+    async def run() -> None:
+        begin_browser_turn(PROMPT)
+        set_browser_session(backend)
+        scope = browser_host_scope()
+        assert scope is not None
+        scope._filled_details.append(secret)  # a value already typed into a page
+        result = await BrowserOpenTool().execute("https://shop.example/aero", new_tab=True)
+        assert secret not in result and "Aero" in result
+
+    asyncio.run(run())
+
+
+def test_signed_in_profile_refuses_new_tab_before_any_navigation(tabs_on) -> None:
+    backend = PlaywrightBrowserBackend(signed_in=True)
+    calls: list[str] = []
+
+    async def no_open(*a: Any, **k: Any) -> Any:
+        calls.append("open")
+
+    backend.open_url = no_open  # type: ignore[method-assign]  # reason: any navigation is a failure
+
+    async def run() -> None:
+        begin_browser_turn(PROMPT)
+        set_browser_session(backend)
+        result = await BrowserOpenTool().execute("https://shop.example/aero", new_tab=True)
+        assert "temporary browser" in result and calls == [] and backend._tab_pages == []
+
+    asyncio.run(run())
+
+
+def test_background_tab_requests_are_blocked_by_the_route_policy(
+    tabs_on, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    captured: list[Any] = []
+
+    async def capture_route(self: Any, _pattern: str, handler: Any) -> None:
+        captured.append(handler)
+
+    monkeypatch.setattr(_Context, "route", capture_route)
+    contexts = _fake_playwright(monkeypatch, tmp_path, _Context())
+    backend = PlaywrightBrowserBackend()
+    aborted: list[str] = []
+
+    class _Route:
+        async def abort(self, reason: str) -> None:
+            aborted.append(reason)
+
+    async def run() -> None:
+        begin_browser_turn(PROMPT)
+        set_browser_session(backend)
+        tool = BrowserOpenTool()
+        for url in list(LAPTOPS)[:2]:
+            await tool.execute(url, new_tab=True)
+        first = contexts[0].pages[0]
+        request = types.SimpleNamespace(url="https://shop.example/x.png", frame=types.SimpleNamespace(page=first))
+        await captured[0](_Route(), request)
+        assert aborted == ["blockedbyclient"] and first is not backend._page
 
     asyncio.run(run())
