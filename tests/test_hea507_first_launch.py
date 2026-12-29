@@ -13,12 +13,16 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# A cold Swift SDK module cache can take longer than the suite default.
+@pytest.mark.timeout(230)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
     app = ROOT / "HearthApp/Hearth"
     case = yaml.safe_load((ROOT / "evals/features/hea507-mac-first-launch-connections.yaml").read_text())["cases"][0]
     metadata = case["metadata"]
+    recovery = yaml.safe_load((ROOT / "evals/features/hea552-ollama-cloud-recovery.yaml").read_text())
     fixture = {
+        "readinessCases": [case["metadata"]["readiness_steps"] for case in recovery["cases"]],
         "prompt": case["inputs"]["prompt"],
         "failure": metadata["runtime_failure"],
         "progress": metadata["runtime_progress"],
@@ -56,6 +60,7 @@ def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
         (
             candidate
             for candidate in (
+                sys.executable if sys.version_info >= (3, 11) else None,
                 "/Applications/Hearth.app/Contents/Resources/hearth-nb/python-arm64/bin/python3",
                 shutil.which("python3.13"),
                 shutil.which("python3.12"),
@@ -67,7 +72,15 @@ def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
         None,
     )
     assert python, "Python 3.11+ is required for the draft-storage policy"
-    env = dict(os.environ, HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED="1")
+    env = dict(
+        os.environ,
+        HOME=str(tmp_path),
+        CFFIXED_USER_HOME=str(tmp_path),
+        XDG_CONFIG_HOME=str(tmp_path),
+        OLLAMA_MODELS=str(tmp_path / "models"),
+        HEARTH_OLLAMA_MODEL="synthetic:model",
+        HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED="1",
+    )
     subprocess.run(
         [str(binary), str(guards), python, str(tmp_path / "history")],
         input=json.dumps(fixture), text=True, check=True, timeout=30, env=env,

@@ -27,6 +27,7 @@ enum FirstLaunchOutcome: String {
 final class FirstLaunchFlow {
     enum Stage { case welcome, connections, chat }
     enum Runtime: Equatable {
+        case cloudEnabled, recoveryBlocked(String)
         case preparing(String = "Preparing the local model…"), failed(String, installOllama: Bool = false), ready(String)
     }
     typealias Progress = @MainActor @Sendable (String) -> Void
@@ -44,14 +45,27 @@ final class FirstLaunchFlow {
     }
     var current: FirstLaunchConnection? { queue.first }
     func outcome(_ connection: FirstLaunchConnection) -> FirstLaunchOutcome { outcomes[connection] ?? .pending }
-    func prepare(using prepareRuntime: @MainActor (@escaping Progress) async -> Runtime = FirstLaunchMac.prepare) async {
+    func prepare(
+        request: OllamaService.LocalRequest = OllamaService.localRequest,
+        using prepareRuntime: (@MainActor (@escaping Progress) async -> Runtime)? = nil
+    ) async {
         guard stage == .welcome, !working else { return }
+        let recoveryOnly: Bool
+        switch runtime {
+        case .cloudEnabled, .recoveryBlocked: recoveryOnly = true
+        default: recoveryOnly = false
+        }
         working = true
         runtime = .preparing()
         var acceptingProgress = true
-        runtime = await prepareRuntime { [weak self] line in
+        let onProgress: Progress = { [weak self] line in
             guard acceptingProgress, let percent = line.range(of: #"\b[0-9]{1,3}%"#, options: .regularExpression) else { return }
             self?.runtime = .preparing("Downloading the local model… \(line[percent])")
+        }
+        if let prepareRuntime {
+            runtime = await prepareRuntime(onProgress)
+        } else {
+            runtime = await FirstLaunchMac.prepare(recoveryOnly: recoveryOnly, request: request, onProgress: onProgress)
         }
         acceptingProgress = false
         working = false
@@ -103,14 +117,22 @@ final class FirstLaunchFlow {
     }
 }
 @MainActor enum FirstLaunchMac {
-    static func prepare(onProgress: @escaping FirstLaunchFlow.Progress) async -> FirstLaunchFlow.Runtime {
+    static func prepare(
+        recoveryOnly: Bool, request: OllamaService.LocalRequest, onProgress: @escaping FirstLaunchFlow.Progress
+    ) async -> FirstLaunchFlow.Runtime {
         let environment = ProcessInfo.processInfo.environment
         let model = EnvConfigStore.configuredModel(at: .shared, environment: environment) ?? MacPreflightService.recommendedModel()
+        if recoveryOnly {
+            return await checkReadiness(await OllamaService.cloudStatus(request)) {
+                if await OllamaService.isLocalModelAvailable(model, request: request) { return .ready(model) }
+                return .recoveryBlocked("The configured model isn’t installed. Ask whoever manages Ollama to install it locally, then try again.")
+            }
+        }
         let preflight = MacPreflightService.evaluate(model: model)
         guard preflight.supportsHearth else { return .failed("Hearth requires a Mac with Apple silicon.") }
         let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.electron.ollama")
         let cli = OllamaService.ollamaExecutable() ?? app?.appendingPathComponent("Contents/Resources/ollama").path
-        if !(await OllamaService.isReachable()) {
+        if (try? await request("tags", nil)) == nil {
             guard let cli else { return .failed("Install Ollama, then try again.", installOllama: true) }
             let server = Process()
             server.executableURL = URL(fileURLWithPath: cli)
@@ -124,12 +146,25 @@ final class FirstLaunchFlow {
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
-        guard await OllamaService.cloudDisabled() else { return .failed(OllamaService.UnverifiedRuntime().localizedDescription) }
-        if await OllamaService.isLocalModelAvailable(model) { return .ready(model) }
-        if preflight.shouldDeferDownload(modelReady: false, enabled: true) { return .failed("Free up space to download the model.") }
-        let result = await OllamaService.pullModel(model, findExecutable: { cli }) { line in Task { @MainActor in onProgress(line) } }
-        if case let .failed(message) = result { return .failed(message) }
-        return await OllamaService.isLocalModelAvailable(model) ? .ready(model) : .failed("Local model unavailable. Try again.")
+        return await checkReadiness(await OllamaService.cloudStatus(request)) {
+            if await OllamaService.isLocalModelAvailable(model, request: request) { return .ready(model) }
+            if preflight.shouldDeferDownload(modelReady: false, enabled: true) { return .failed("Free up space to download the model.") }
+            let result = await OllamaService.pullModel(model, findExecutable: { cli }) { line in Task { @MainActor in onProgress(line) } }
+            if case let .failed(message) = result { return .failed(message) }
+            return await OllamaService.isLocalModelAvailable(model, request: request) ? .ready(model) : .failed("Local model unavailable. Try again.")
+        }
+    }
+
+    private static func checkReadiness(
+        _ status: OllamaService.CloudStatus,
+        prepareModel: () async -> FirstLaunchFlow.Runtime
+    ) async -> FirstLaunchFlow.Runtime {
+        switch status {
+        case .disabled: return await prepareModel()
+        case .enabled: return .cloudEnabled
+        case .unverified:
+            return .recoveryBlocked("Hearth couldn’t verify that Ollama’s cloud features are off. Check that Ollama is running and up to date, then try again.")
+        }
     }
     static func permission(_ connection: FirstLaunchConnection, request: Bool) async -> FirstLaunchOutcome {
         switch connection {
@@ -183,6 +218,9 @@ final class FirstLaunchFlow {
     }
 }
 struct FirstLaunchView: View {
+    static let cloudExplanation = "Ollama’s cloud features are on. To keep chats on this Mac, turn them off and restart Ollama when it’s idle. If someone else manages Ollama, ask them to do this."
+    static let cloudRecoveryGuide = "In the running Ollama service’s server.json (usually ~/.ollama/server.json for the account running Ollama), set disable_ollama_cloud to true. Keep the other settings unchanged. Restart Ollama only when it’s idle, then choose Try Again."
+
     @EnvironmentObject private var appState: AppState
     @State private var flow = FirstLaunchFlow()
     @State private var draft = ""
@@ -214,8 +252,20 @@ struct FirstLaunchView: View {
         Text("Your AI runs on this Mac").font(.largeTitle)
         switch flow.runtime {
         case let .preparing(message): ProgressView(message)
+        case .cloudEnabled:
+            Text(Self.cloudExplanation)
+                .fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup("Details for whoever manages Ollama") {
+                Text(Self.cloudRecoveryGuide)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Button("Try Again") { Task { await flow.prepare() } }
+        case let .recoveryBlocked(message):
+            Text(message).fixedSize(horizontal: false, vertical: true)
+            Button("Try Again") { Task { await flow.prepare() } }
         case let .failed(message, install):
-            Text(message)
+            Text(message).fixedSize(horizontal: false, vertical: true)
             if install { Link("Get Ollama for Mac", destination: URL(string: "https://ollama.com/download/mac")!) }
             Button("Try Again") { Task { await flow.prepare() } }
         case .ready:
