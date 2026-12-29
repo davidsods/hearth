@@ -47,11 +47,11 @@ def boundary(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
+    choice = {"account": ACCOUNT, "label": "L", "path": ["Parent", MAILBOX]}
+    (tmp_path / "connection-scopes.json").write_text(json.dumps({"email": choice}))
+
     def scoped(on):
         monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "1" if on else "0")
-        if on:
-            choice = {"account": ACCOUNT, "label": "L", "path": ["Parent", MAILBOX]}
-            (tmp_path / "connection-scopes.json").write_text(json.dumps({"email": choice}))
 
     return calls, reply, scoped
 
