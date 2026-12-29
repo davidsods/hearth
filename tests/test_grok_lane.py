@@ -230,12 +230,6 @@ def test_submit_stores_done_when_from_spec(lane, monkeypatch, tmp_path):
     assert jobs[0]["paths"] == ["scripts/x.py", CASE]
 
 
-def test_done_when_falls_back_to_scope_text(lane, monkeypatch, tmp_path):
-    monkeypatch.setattr(lane, "ROOT", tmp_path / "repo")
-    text = "Ticket: HEA-9\n\nDone when: Port the finder.\nRouting remains follow-up work.\n\nNo refactors. Non-test changes stay within 400 lines.\n"
-    assert lane.approved_done_when("HEA-9", text) == "Port the finder. Routing remains follow-up work."
-
-
 def test_review_scope_uses_stored_done_when_and_paths(lane):
     text = lane.review_scope_text({"ticket": "HEA-548", "paths": ["a.py", "b.yaml"],
                                    "done_when": "Routing remains follow-up work."})
@@ -255,10 +249,6 @@ def test_existing_job_picks_up_done_when_from_spec(lane, monkeypatch, tmp_path):
     assert "Approved paths: evals/features/x.yaml." in text
 
 
-def test_scope_done_when_keeps_later_paragraphs_and_ignores_empty(lane, monkeypatch, tmp_path):
+def test_missing_spec_does_not_use_scope_text(lane, monkeypatch, tmp_path):
     monkeypatch.setattr(lane, "ROOT", tmp_path / "repo")
-    text = ("Done when: First paragraph.\n\nSecond paragraph stays.\n\n"
-            "Add a NEW eval case at evals/features/x.yaml.\n")
-    assert lane.approved_done_when("HEA-404", text) == "First paragraph. Second paragraph stays."
-    empty = "Done when:\n\nAdd a NEW eval case at evals/features/x.yaml.\n"
-    assert lane.approved_done_when("HEA-404", empty) == ""
+    assert lane.approved_done_when("HEA-404", "Done when: Something else.\n") == ""
