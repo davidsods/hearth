@@ -560,7 +560,9 @@ struct MacWorkspace: View {
                         ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role == "user" ? "You" : "Hearth").font(.callout.weight(.semibold))
-                                if let hit = passage, hit.id == SearchHit.ID(chat: chat.id, offset: offset),
+                                if let localReply = chat.attachmentReplies[offset] {
+                                    Text(verbatim: localReply).textSelection(.enabled)
+                                } else if let hit = passage, hit.id == SearchHit.ID(chat: chat.id, offset: offset),
                                    hit.isCurrent(in: store.chats) {
                                     let reply = ReplyText(message, highlighting: hit.range)
                                     reply
@@ -576,7 +578,7 @@ struct MacWorkspace: View {
                             .accessibilityFocused($focusedHit, equals: SearchHit.ID(chat: chat.id, offset: offset))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .overlay(alignment: .topTrailing) {
-                                if chat.readable, message.role == "assistant" {
+                                if chat.readable, message.role == "assistant", chat.attachmentReplies[offset] == nil {
                                     let id = SearchHit.ID(chat: chat.id, offset: offset)
                                     let failed = failedCopy == id
                                     Button(failed ? "Copy failed · Retry" : "Copy reply") {
@@ -635,8 +637,34 @@ struct MacWorkspace: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 8)
             }
+            if let issue = chat.attachmentIssue {
+                Label(issue, systemImage: "info.circle")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let attachment = chat.attachment {
+                HStack {
+                    Text(verbatim: attachment.lastPathComponent)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(attachment.lastPathComponent)
+                    Button("Remove attachment", systemImage: "xmark.circle") {
+                        store.setAttachment(nil, in: chat.id)
+                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityLabel("Remove attachment")
+                    .disabled(chat.sending)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.callout)
+            }
             if chat.readable {
                 HStack {
+                    if store.attachmentsEnabled {
+                        Button("Attach", systemImage: "paperclip") { choosePDF(in: chat.id) }
+                            .disabled(chat.archived || chat.sending || chat.attachment != nil)
+                            .help("Attach one text-based PDF")
+                    }
                     TextField("Message Hearth", text: Binding(
                         get: { store.chats.first(where: { $0.id == chat.id })?.draft ?? "" },
                         set: { store.setDraft($0, in: chat.id) }
@@ -693,6 +721,19 @@ struct MacWorkspace: View {
         .frame(maxWidth: 680)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity)
+    }
+
+    private func choosePDF(in id: URL) {
+        guard let window = composerAnchor.reference.view?.window else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Attach"
+        panel.message = "Choose one text-based PDF."
+        panel.beginSheetModal(for: window) { response in
+            if response == .OK, let file = panel.url { store.setAttachment(file, in: id) }
+        }
     }
 
     private func requestArchive(_ chat: WorkspaceChats.Chat) {
