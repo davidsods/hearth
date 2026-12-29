@@ -1,0 +1,48 @@
+{
+  "items": [
+    {
+      "key": "edge\thearth-nb/src/hearth_nb/mail/drafts.py\tDraft lookup runs AppleScript directly outside the Mail read backend.",
+      "kind": "edge",
+      "path": "hearth-nb/src/hearth_nb/mail/drafts.py",
+      "line": 161,
+      "text": "Draft lookup runs AppleScript directly outside the Mail read backend.",
+      "from": "worker",
+      "item": "hea-709",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\thearth-nb/src/hearth_nb/mail/order_drafts.py\tThe order draft receipt lookup uses its own AppleScript runner.",
+      "kind": "edge",
+      "path": "hearth-nb/src/hearth_nb/mail/order_drafts.py",
+      "line": 91,
+      "text": "The order draft receipt lookup uses its own AppleScript runner.",
+      "from": "worker",
+      "item": "hea-709",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "improve\thearth-nb/src/hearth_nb/mail/orders.py\tOrder lookup drops the reason returned by the Mail reader.",
+      "kind": "improve",
+      "path": "hearth-nb/src/hearth_nb/mail/orders.py",
+      "line": 241,
+      "text": "Order lookup drops the reason returned by the Mail reader.",
+      "from": "worker",
+      "item": "hea-709",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "improve\thearth-nb/src/hearth_nb/recall.py\tRecall's source summary reduces all Mail denials to a permission label.",
+      "kind": "improve",
+      "path": "hearth-nb/src/hearth_nb/recall.py",
+      "line": 274,
+      "text": "Recall's source summary reduces all Mail denials to a permission label.",
+      "from": "worker",
+      "item": "hea-709",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
