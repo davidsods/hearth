@@ -203,11 +203,16 @@ def approved_done_when(ticket, prompt=""):
     return ""
 
 
-def review_scope_text(job):
-    """Approved done_when and paths for the review prompt. Existing jobs fall back to the spec."""
+def job_done_when(job):
     done = job.get("done_when")
     if not (isinstance(done, str) and done.strip()):
         done = approved_done_when(job["ticket"])
+    return done.strip() if isinstance(done, str) else ""
+
+
+def review_scope_text(job):
+    """Approved done_when and paths for the review prompt. Existing jobs fall back to the spec."""
+    done = job_done_when(job)
     paths = ", ".join(job.get("paths") or []) or "(none recorded)"
     done = done.strip() if isinstance(done, str) and done.strip() else "(no approved done_when recorded)"
     return (f"Approved paths: {paths}.\nApproved done_when: {done}\n"
@@ -255,9 +260,9 @@ def review_grok(args, jobs, directory, stack):
         raise Hold("the current head has already used a review round")
     if len(reviews) >= POLICY["POLICY"]["maximum_review_rounds"]:
         raise Hold("round four is exhausted; Architecture must split")
-    scope_text = review_scope_text(job)
-    if "(no approved done_when recorded)" in scope_text:
+    if not job_done_when(job):
         raise Hold("no approved done_when is recorded for this ticket; not reviewing")
+    scope_text = review_scope_text(job)
     output = directory / f"grok-review-{args.pr}-{head}.md"
     record = {"head": head, "round": len(reviews) + 1, "result": "INCOMPLETE"}
     reviews.append(record)
