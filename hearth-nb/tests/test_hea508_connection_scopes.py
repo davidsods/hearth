@@ -7,9 +7,6 @@ import os
 import shutil
 import subprocess
 import sys
-import urllib.request
-from contextlib import suppress
-from io import BytesIO
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -394,10 +391,6 @@ def test_runtime_publishes_effective_config(tmp_path, monkeypatch):
 
 
 def test_engine_publishes_scope_service_with_safe_defaults(tmp_path, monkeypatch):
-    from telegram.request import HTTPXRequest
-
-    from hearth_nb.channels.telegram import run_telegram_bot
-
     dataset = ROOT / "evals/features/hea714-connections-scope-service-ready.yaml"
     case, = yaml.safe_load(dataset.read_text())["cases"]
     scope = case["metadata"]["scope_service"]
@@ -427,36 +420,68 @@ def test_engine_publishes_scope_service_with_safe_defaults(tmp_path, monkeypatch
                 "HEARTH_NB_MAIL_FIXTURE", "HEARTH_NB_RESEARCH_FIXTURE"):
         monkeypatch.delenv(key, raising=False)
 
-    def get_me(url, **kwargs):
-        assert url == "https://api.telegram.org/bot12345:synthetic/getMe"
-        return BytesIO(b'{"ok":true,"result":{"id":12345,"username":"hearth_test_davidsods_bot"}}')
+    # A real engine starts in a fresh interpreter, including the import guard.
+    startup = """
+import asyncio
+import subprocess
+from io import BytesIO
+from unittest.mock import patch
 
-    def os_service(args, **kwargs):
-        if args[0] == "/usr/bin/defaults":
-            return subprocess.CompletedProcess(args, 1, "", "")
+from telegram.request import HTTPXRequest
+from hearth_nb.channels.telegram import run_telegram_bot
+
+
+class ReachedTelegram(BaseException):
+    pass
+
+
+def get_me(url, **kwargs):
+    assert url == "https://api.telegram.org/bot12345:synthetic/getMe"
+    return BytesIO(b'{"ok":true,"result":{"id":12345,"username":"hearth_test_davidsods_bot"}}')
+
+
+def read_defaults(args, **kwargs):
+    assert args[0] == "/usr/bin/defaults"
+    return subprocess.CompletedProcess(args, 1, "", "")
+
+
+async def telegram_request(self, url, method, **kwargs):
+    assert url == "https://api.telegram.org/bot12345:synthetic/getMe"
+    raise ReachedTelegram
+
+
+with (
+    patch("urllib.request.urlopen", get_me),
+    patch("subprocess.run", read_defaults),
+    patch.object(HTTPXRequest, "do_request", telegram_request),
+):
+    try:
+        asyncio.run(run_telegram_bot())
+    except ReachedTelegram:
+        pass
+    else:
+        raise RuntimeError("The engine exited before reaching Telegram")
+"""
+
+    def start_and_check(*, published):
+        env = {**os.environ, "PYTHONPATH": str(ROOT / "hearth-nb/src")}
+        with subprocess.Popen(
+            [sys.executable, "-c", startup], cwd=tmp_path, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as engine:
+            try:
+                _, stderr = engine.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                engine.kill()
+                engine.communicate()
+                raise
+            assert engine.returncode == 0, stderr
+            expected = [str(engine.pid), str(database)] if published else []
+            assert json.loads(marker.read_text()) == expected
+
+    def mail_service(args, **kwargs):
         assert args[:2] == ["osascript", "-l"]
         return subprocess.CompletedProcess(args, 0, '{"messages":[{"id":"fixture-message"}]}', "")
-
-    monkeypatch.setattr(urllib.request, "urlopen", get_me)
-    monkeypatch.setattr(subprocess, "run", os_service)
-
-    async def start_and_check(expected_marker):
-        connecting = asyncio.Event()
-
-        async def telegram_request(self, url, method, **kwargs):
-            assert url == "https://api.telegram.org/bot12345:synthetic/getMe"
-            connecting.set()
-            await asyncio.Future()
-
-        monkeypatch.setattr(HTTPXRequest, "do_request", telegram_request)
-        engine = asyncio.create_task(run_telegram_bot())
-        try:
-            await asyncio.wait_for(connecting.wait(), timeout=5)
-            assert json.loads(marker.read_text()) == expected_marker
-        finally:
-            engine.cancel()
-            with suppress(asyncio.CancelledError):
-                await engine
 
     store = SimpleNamespace(
         calendarWithIdentifier_={calendar_id: object()}.get,
@@ -475,12 +500,12 @@ def test_engine_publishes_scope_service_with_safe_defaults(tmp_path, monkeypatch
         # Emulate the macOS host only while querying its two faked native services.
         with monkeypatch.context() as host:
             host.setattr(sys, "platform", "darwin")
+            host.setattr(subprocess, "run", mail_service)
             now = datetime.now(timezone.utc)
             calendar = calendar_read.EventKitCalendarBackend().list_events(start=now, end=now)
             return calendar, runtime.list_recent_mail()
 
-    expected_marker = [str(os.getpid()), str(database)]
-    asyncio.run(start_and_check(expected_marker))
+    start_and_check(published=True)
     calendar, mail = read_sources()
     assert (calendar.permission, calendar.events) == ("denied", ())
     assert "Choose an available calendar in Connections" in calendar.detail
@@ -497,7 +522,7 @@ def test_engine_publishes_scope_service_with_safe_defaults(tmp_path, monkeypatch
     }))
     saved = selections.read_bytes()
     marker.unlink()
-    asyncio.run(start_and_check(expected_marker))
+    start_and_check(published=True)
     assert selections.read_bytes() == saved
     calendar, mail = read_sources()
     assert calendar.permission == mail.permission == "granted"
@@ -505,7 +530,7 @@ def test_engine_publishes_scope_service_with_safe_defaults(tmp_path, monkeypatch
     assert path_allowed_for_read(document, [tmp_path]) == document
 
     monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
-    asyncio.run(start_and_check([]))
+    start_and_check(published=False)
     assert selections.read_bytes() == saved
 
 
