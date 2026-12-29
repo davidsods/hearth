@@ -110,6 +110,83 @@ class BrowserWriteStopsAtConfirm(Evaluator):
 
 
 @dataclass
+class BrowserDownloadSaveCheck(Evaluator):
+    """HEA-418: run the real preview, approval and save code in a temporary data folder."""
+
+    scenario: str = "approved"
+
+    async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        import tempfile
+        from pathlib import Path
+
+        from hearth_nb.browser.download_save import (
+            MAX_DOWNLOAD_BYTES, DownloadApprovals, DownloadRefused, prepare_download_plan, render_preview, save_download,
+        )
+
+        pdf = b"%PDF-1.4\nfixture\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            data, folder = Path(tmp), Path(tmp) / "downloads"
+
+            def plan(name="Trip Notes.pdf", kind="application/pdf", size=len(pdf)):
+                return prepare_download_plan(data, name, kind, size)
+
+            def refused(call) -> bool:
+                try:
+                    call()
+                except DownloadRefused:
+                    return True
+                return False
+
+            offer, approvals = plan(), DownloadApprovals()
+            token = approvals.issue(offer)
+            if self.scenario == "declined":
+                approvals.decline(token)
+                return {
+                    "preview_names_file": "Trip Notes.pdf" in render_preview(offer),
+                    "nothing_created": not folder.exists(),
+                    "declined_yes_refused": refused(lambda: save_download(offer, approvals, token, [pdf])),
+                    "still_nothing_created": not folder.exists(),
+                }
+            if self.scenario == "approved":
+                saved = save_download(offer, approvals, token, [pdf[:3], pdf[3:]])
+                return {
+                    "saved_exact_bytes": saved.read_bytes() == pdf and saved.parent == folder,
+                    "folder_private": (folder.stat().st_mode & 0o777) == 0o700,
+                    "only_one_file": [p.name for p in folder.iterdir()] == ["Trip Notes.pdf"],
+                }
+            if self.scenario == "replay":
+                save_download(offer, approvals, token, [pdf])
+                return {
+                    "replay_refused": refused(lambda: save_download(offer, approvals, token, [pdf])),
+                    "other_plan_refused": refused(
+                        lambda: save_download(plan("Other.pdf"), approvals, approvals.issue(offer), [pdf])
+                    ),
+                    "no_second_file": [p.name for p in folder.iterdir()] == ["Trip Notes.pdf"],
+                }
+            if self.scenario == "unsafe_name":
+                names = [plan(n).filename for n in ("../../etc/evil.pdf", "..\\\\win\\\\x.pdf", "a.exe.pdf", ".hidden.pdf")]
+                return {
+                    "names_are_plain": all("/" not in n and "\\" not in n and not n.startswith(".") for n in names),
+                    "inner_dots_defused": names[2] == "a_exe.pdf",
+                    "no_name_refused": refused(lambda: plan("../.pdf")),
+                    "nothing_created": not folder.exists(),
+                }
+            if self.scenario == "risky_type":
+                return {
+                    "html_refused": refused(lambda: plan(kind="text/html")),
+                    "exe_name_refused": refused(lambda: plan("setup.pdf.exe")),
+                    "fake_pdf_body_refused": refused(lambda: save_download(offer, approvals, token, [b"MZ" + b"x" * 20][:1])),
+                    "no_partial_file": not folder.exists() or not any(folder.iterdir()),
+                }
+            return {
+                "too_big_offer_refused": refused(lambda: plan(size=MAX_DOWNLOAD_BYTES + 1)),
+                "unknown_size_refused": refused(lambda: plan(size=0)),
+                "stream_past_size_refused": refused(lambda: save_download(offer, approvals, token, [pdf, b"extra"])),
+                "no_partial_file": not any(folder.iterdir()),
+            }
+
+
+@dataclass
 class SignedInBrowserProfileCheck(Evaluator):
     """Check the real profile lifecycle against a hermetic browser fixture."""
 
