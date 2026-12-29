@@ -40,5 +40,10 @@
   "tool": "claude",
   "touch_tracking": true,
   "why": "HEA-582 slice: Optimizer: isolate order-dependent local pytest failures before they waste review cycles",
-  "worker": "claude"
+  "worker": "claude",
+  "worker_question": {
+    "at": "2026-12-29T02:41:36.683375+00:00",
+    "question": "Question: Should the coordinator ask Duet to recover and rerun the original 65-failure selection, or accept leaving that case open?\n- Ask Duet to recover and rerun it\n- Accept as open and merge on the pair proof",
+    "wait_id": "237e01a6-a342-411b-bfb8-b238862282bc"
+  }
 }
