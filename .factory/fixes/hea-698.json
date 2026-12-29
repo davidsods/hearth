@@ -18,9 +18,83 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [
+    {
+      "area": "HearthApp/Hearth/MacWorkspace.swift",
+      "file": "HearthApp/Hearth/MacWorkspace.swift",
+      "gain": 4,
+      "harm": 4,
+      "line": 1181,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Read saved scopes directly before applying a change.",
+      "work": 2
+    },
+    {
+      "area": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "file": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "gain": 3,
+      "harm": 4,
+      "line": 400,
+      "outcome": "follow-up",
+      "reason": "Rare case outside normal use",
+      "round": 1,
+      "security": false,
+      "title": "Test: Any other read or decode failure shows the existing save error and leaves the saved file unchanged.",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "4c2b4e5bb5ded0f2b4d6329d0d5bdc5694cbf93cd71b0e444b4e8da7f0cab8f5",
+    "changed": "cfe3c856a466a15b1716b7cb152252c095ee8bb3227f59e6466659028ed74cb0",
+    "commit": "8f11709f30b59cfaaef0e23bea502cb4128970da",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2
+    },
+    "findings": [
+      {
+        "body": "Gain 4, Work 2, Harm 4\nRaise: Not done\nCase: normal use - A user changes saved Files access while the Connect Notifications flag is off.\nThe direct read and error handling still run only when the notification feature flag is enabled. With the flag off, the shared save path applies the change to its existing copy of the scopes. A save can overwrite newer choices or replace an undecodable file without showing the save error. Read the file before applying a scope change in either flag state.",
+        "file": "HearthApp/Hearth/MacWorkspace.swift",
+        "gain": 4,
+        "harm": 4,
+        "line": 1181,
+        "priority": "P1",
+        "title": "Not done: Read saved scopes directly before applying a change.",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 4\nRaise: Test\nCase: rare - An existing scopes file is unreadable to Hearth while its parent directory still permits replacement.\nThe test writes malformed JSON, so the read succeeds and only decoding fails. It would still pass if the save path treated every file read error as missing while continuing to reject malformed JSON. Exercise a non-missing read error through the same UI and verify that the save error appears and the original bytes survive.",
+        "file": "HearthApp/Verification/ConnectionsAXChecks.swift",
+        "follow_up": "Rare case outside normal use",
+        "gain": 3,
+        "harm": 4,
+        "line": 400,
+        "priority": "P1",
+        "title": "Test: Any other read or decode failure shows the existing save error and leaves the saved file unchanged.",
+        "work": 2
+      }
+    ],
+    "id": "6fee23e4-b9a8-4ae4-9537-eb758bd8b0d6",
+    "last_finding_number": 2,
+    "review_inputs": {
+      "cited": "e60508945a1937f7c9be6ccbb4179a49bd77af02c53df04d1b061aed5c598836",
+      "product": "5d5d3626c153d8135963f23665e8b20d9bc070f1e1898054c82d5d1674700182",
+      "proof": "1429d051970ce76a948c5561f76b955aa75eba30cb4c7da80ecf39fb32d2957a",
+      "requirements": "791a11a58de2a83fb524d9b712001cbea9a0b3184354270aa6bdd205f71ab5e9",
+      "review_level": "P1",
+      "tests_workflows": "e578724fd19c4c393e7c7ebb78d2629229a7af648a6b5e211fb670960a93d532"
+    },
+    "status": "blocked"
+  },
   "reviewer": "codex",
   "round": 1,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T11:05:04.606840+00:00",
@@ -30,6 +104,10 @@
       "at": "2026-12-29T11:05:13.052009+00:00",
       "round": 1,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T11:16:19.153575+00:00",
+      "step": "review"
     }
   ],
   "stuck": {

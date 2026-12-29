@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "key": "bug\tHearthApp/Hearth/MacWorkspace.swift\tNot done: Read saved scopes directly before applying a change.\thea-698",
+      "kind": "bug",
+      "path": "HearthApp/Hearth/MacWorkspace.swift",
+      "line": 1181,
+      "text": "Not done: Read saved scopes directly before applying a change.",
+      "from": "blocking",
+      "item": "hea-698",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\tHearthApp/Verification/ConnectionsAXChecks.swift\tTest: Any other read or decode failure shows the existing save error and leaves the saved file unchanged.",
+      "kind": "edge",
+      "path": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "line": 400,
+      "text": "Test: Any other read or decode failure shows the existing save error and leaves the saved file unchanged.",
+      "from": "review",
+      "item": "hea-698",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "improve\tHearthApp/Hearth/MacWorkspace.swift\tCancel guidance now persists across reopens until the next Connect press.",
+      "kind": "improve",
+      "path": "HearthApp/Hearth/MacWorkspace.swift",
+      "line": 1054,
+      "text": "Cancel guidance now persists across reopens until the next Connect press.",
+      "from": "worker",
+      "item": "hea-698",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
