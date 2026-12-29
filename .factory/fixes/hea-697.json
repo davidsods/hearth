@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T07:19:58.007077+00:00",
+  "base": "ecc7ee5065ee23647c54e5226b80646cea930f71",
+  "branch": "fix/hea-697",
+  "done_when": "Match unchanged headings first. Pair remaining sections only when their bodies provide a unique, strong match. Report each rename with both headings and source references, and reuse the existing line diff for edits within the matched section. Unmatched or ambiguous sections still appear as additions or removals. Add a separate synthetic document pair to the local eval fixture helper and use the new case to verify a rename with unchanged text, a rename with an edited value, and genuinely added and removed sections. Register HEARTH_FILE_COMPARE as a strict opt-in with a false default, preserving the current runtime setting, and regenerate docs/flags.md with scripts/gen-flags-table.py. The new eval and the existing focused pytest suite pass. Change only: hearth-nb/src/hearth_nb/documents/compare.py, hearth-nb/src/hearth_nb/flags.py, hearth-nb-dev/src/hearth_nb_dev/eval/file_search_env.py, evals/features/hea697-compare-renamed-headings.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea697-compare-renamed-headings.yaml naming HEA-697 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T07:19:57.985658+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-697 slice: Document comparison recognizes a renamed heading"
+}
