@@ -1,0 +1,17 @@
+# Synthetic fixtures only. The companion pytest checks the installer's identity, guards and live-Hearth digests.
+name: hea687-side-by-side-test-app
+cases:
+  - name: hea687-side-by-side-test-app
+    inputs:
+      prompt: Reply with exactly HEA-687-OK.
+    metadata:
+      source: HEA-687
+      area: test-app
+      nb_recorded_reply: true
+      mock_reply: "HEA-687-OK"
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [mail_search, mail_read, mail_send, send_outbound_message, draft_reply]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "HEA-687-OK"

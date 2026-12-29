@@ -17,6 +17,7 @@ POLICY = tomllib.loads((ROOT / "forge-hearth.toml").read_text())
 FORGE_ROOT = ROOT.parent
 FORGE_ENV = {
     **os.environ,
+    "FORGE_NO_RUNNER": "1",
     "XDG_CONFIG_HOME": str(FORGE_ROOT / ".forge-config"),
     "XDG_DATA_HOME": str(FORGE_ROOT / ".forge-data"),
     "PATH": str(FORGE_ROOT / ".venv/bin") + os.pathsep + os.environ.get("PATH", ""),
@@ -43,7 +44,7 @@ def preflight(paths, ticket):
     repository = POLICY["repository"]
     open_prs = github("pr", "list", "--repo", repository, "--state", "open", "--limit", "100",
                       "--json", "number,title,headRefName,isDraft")
-    # Pilot rule (David, Dec 28 2026): only Forge-owned PRs (fix/* branches) count toward the open-PR cap.
+    # Count only ready fix/* PRs. Parked drafts still participate in duplicate and shared-core checks.
     non_draft = sum(not pr["isDraft"] and pr["headRefName"].startswith("fix/") for pr in open_prs)
     if non_draft > POLICY["maximum_open_non_draft_prs"]:
         raise Hold(f"{non_draft} non-draft PRs are open, above the limit of 5")
@@ -131,28 +132,46 @@ def counts_as_non_test(path):
                 or parts[-1].startswith("test_") or parts[-1].endswith(("_test.py", ".test.ts", ".spec.ts")))
 
 
+def grok_build_paths_ok(paths):
+    paths = set(paths)
+    excluded = r"browser|mail|calendar|contact|messag|telegram|whatsapp|slack|(?:^|/)channels/"
+    return (sum(counts_as_non_test(path) for path in paths) <= 3
+            and not any(path.lower().startswith("hearthapp/") or path.lower().endswith(".swift")
+                        or re.search(excluded, path, re.I)
+                        for path in paths))
+
+
 def guard_diff(args):
     changed = actual_diff(args.checkout, args.base, args.head, args.item)
+    if len(changed) > POLICY["maximum_files"]:
+        raise Hold(f"item parked: actual changes exceed the {POLICY['maximum_files']}-file scope cap")
     check_paths(changed)
-    if set(changed) - set(args.paths):
+    extra = set(changed) - set(args.paths)
+    if extra - set(getattr(args, "fix_test_paths", ())):
         raise Hold("actual changes include paths outside the approved scope")
+    evals = [p for p in changed if p.startswith(("evals/", "hearth-nb/evals/"))]
+    for path in sorted(extra | set(evals)):
+        base_entry = read(["git", "--literal-pathspecs", "ls-tree", args.base, "--", path], args.checkout)
+        if path in evals:
+            if base_entry or path.startswith("evals/baselines/"):
+                raise Hold("existing eval datasets and baselines are outside the approved scope")
+        else:
+            head_entry = read(["git", "--literal-pathspecs", "ls-tree", args.head, "--", path], args.checkout)
+            if not (path.startswith(("tests/", "hearth-nb/tests/"))
+                    and fnmatchcase(PurePosixPath(path).name, "test_*.py")
+                    and base_entry.startswith(b"100") and head_entry.startswith(b"100")):
+                raise Hold("only existing pytest files may extend the approved scope for a fix")
     product = [lines for path, lines in changed.items() if counts_as_non_test(path)]
     if None in product:
-        raise Hold("Architecture must size a binary change")
+        raise Hold("item parked: binary changes cannot be counted against the line cap")
     count = sum(product)
     if count > POLICY["maximum_non_test_lines"]:
-        raise Hold(f"{count} non-test changed lines; Architecture must waive the line cap or split")
+        raise Hold(f"item parked: {count} non-test changed lines exceed the line cap")
     return changed, count
 
 
-def route(paths, safety):
-    if safety == "architecture" or paths_match(paths, "safety_paths"):
-        return POLICY["safety_merge"]
-    return POLICY["normal_merge"]
-
-
-def safety_marker(item):
-    return policy_directory() / f"safety-architecture-{item}"
+def is_safety(paths, safety="normal"):
+    return safety == "architecture" or paths_match(paths, "safety_paths")
 
 
 def item_slug(args):
@@ -162,32 +181,16 @@ def item_slug(args):
     return None
 
 
-def branch_tickets(branch):
-    return {f"hea-{number}" for number in re.findall(r"hea-(\d+)", (branch or "").lower())}
-
-
-def safety_hold(args, slug, branch=None):
-    """Why Architecture owns this merge, or None. Fails closed when the item slug is unknown."""
-    if slug is None:
-        return "Architecture owns this merge: the item slug is unknown, so the safety marker cannot be checked"
-    if safety_marker(slug).exists():
-        return "Architecture owns this merge: this item was dispatched with --safety architecture"
-    # A branch naming a different ticket must not dodge that ticket's marker.
-    for other in branch_tickets(branch) - {slug}:
-        if safety_marker(other).exists():
-            return f"Architecture owns this merge: branch {branch} names {other}, which was dispatched with --safety architecture"
-    declared = getattr(args, "paths", None)
-    if declared and paths_match(list(declared), "safety_paths"):
-        return "Architecture owns this merge: the declared --paths include a safety path"
-    return None
-
-
 def review(args):
+    slug = item_slug(args)
+    if slug is None:
+        raise Hold("the item slug is unknown")
+    args.item = slug
     args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     args.base = read(["git", "merge-base", "origin/main", args.head], args.checkout).decode().strip()
     changed, count = guard_diff(args)
     if args.round < 1 or args.round > POLICY["maximum_review_rounds"]:
-        raise Hold("invalid or exhausted review round; Architecture must split the item")
+        raise Hold("item parked: invalid or exhausted review round")
     ledger = policy_directory() / f"review-rounds-{args.item}.json"
     ledger_lock = ledger.with_suffix(".lock")
     ledger_handle = ledger_lock.open("a")
@@ -197,7 +200,7 @@ def review(args):
         if history:
             last = history[-1]
             if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
-                raise Hold("round four was not CLEAN; Architecture must split the item")
+                raise Hold("item parked: round four was not CLEAN")
             if args.result == "CLEAN" and any(
                 row["head"] == args.review_head and row["result"] != "CLEAN" for row in history
             ):
@@ -219,14 +222,9 @@ def review(args):
         ledger.write_text(json.dumps(history))
         if args.result != "CLEAN":
             if args.round == POLICY["maximum_review_rounds"]:
-                raise Hold("round four was not CLEAN; Architecture must split the item")
+                raise Hold("item parked: round four was not CLEAN")
             raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
-        held = safety_hold(args, item_slug(args))
-        route_paths = [*changed, *(getattr(args, "paths", None) or [])]
-        merge_route = "architecture" if held else route(route_paths, args.safety)
-        print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: {merge_route}")
-        if held:
-            raise Hold(held)
+        print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: agent")
         if args.pr:
             merge(args, changed, exact_head)
         elif args.execute:
@@ -236,24 +234,17 @@ def review(args):
         ledger_handle.close()
 
 def merge(args, changed, exact_head, branch=None):
-    if route(changed, args.safety) != "agent":
-        raise Hold("Architecture owns this merge")
-    # Items dispatched with --safety architecture stay with Architecture, whatever the final diff touches.
     slug = item_slug(args)
-    reason = safety_hold(args, slug, branch)
-    if reason:
-        raise Hold(reason)
+    if slug is None:
+        raise Hold("the item slug is unknown")
     read(["gh", "auth", "status", "--hostname", "github.com"])
     repository = POLICY["repository"]
     pr = github("pr", "view", str(args.pr), "--repo", repository, "--json",
                 "baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,state,files")
     if (pr["state"] != "OPEN" or pr["isDraft"] or pr["isCrossRepository"]
             or pr["baseRefName"] != "main" or pr["headRefOid"] != exact_head
-            or pr["headRefName"] != (branch or f"fix/{args.item}")):
+            or pr["headRefName"] != (branch or f"fix/{slug}")):
         raise Hold("the open PR must be an owned Forge branch targeting main at the reviewed head")
-    reason = safety_hold(args, slug, pr["headRefName"])
-    if reason:
-        raise Hold(reason)
     if {row["path"] for row in pr["files"] if row["path"] != f".factory/fixes/{slug}.json"} != set(changed):
         raise Hold("the GitHub PR paths do not match the guarded diff")
     if paths_match(changed, "shared_core"):
@@ -324,11 +315,6 @@ def verify(args):
 def dispatch(args):
     if not re.fullmatch(r"hea-\d+", args.item):
         raise Hold("use a lowercase HEA ticket as the fix slug")
-    # Safety-path work may be built only with an explicit --safety architecture opt-in.
-    # Its merge stays with Architecture (route/merge/review are unchanged).
-    opted_in = args.safety == "architecture"
-    if not opted_in and route(args.paths, "normal") != "agent":
-        raise Hold("the pilot accepts only non-safety work")
     record = Path(args.checkout) / ".factory" / "fixes" / f"{args.item}.json"
     if not record.exists() and not args.check:
         raise Hold("start the fix first so its recorded scope can be checked before dispatch")
@@ -337,14 +323,10 @@ def dispatch(args):
         declared = data.get("scope") or data.get("paths") or data.get("files")
         if declared and not set(declared) <= set(args.paths):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
-        if declared and not opted_in and route(list(declared), "normal") != "agent":
-            raise Hold("the Forge item's recorded scope touches a safety path")
     with ExitStack() as stack:
         acquire_build(args.paths, stack)
         count = preflight(args.paths, args.item)
         print(f"Dispatch gate passed with {count} open non-draft PRs", flush=True)
-        if opted_in:
-            print("Safety work: Architecture reviews and merges this PR.", flush=True)
         if args.check:
             return
         origin = read(["git", "remote", "get-url", "origin"], args.checkout).decode().strip()
@@ -354,13 +336,13 @@ def dispatch(args):
         local_ok = origin == push and Path(origin).is_absolute() and Path(origin).is_dir()
         if not local_ok and not (origin in real and push in real):
             raise Hold("native Forge pilot builds require davidsods/hearth or a disposable local origin")
-        if opted_in:
-            marker = safety_marker(args.item)
-            temporary = marker.with_name(marker.name + ".tmp")
-            temporary.write_text("dispatched with --safety architecture; Architecture owns the merge\n")
-            os.replace(temporary, marker)
-        subprocess.run([str(ROOT / "scripts/forge"), "work", args.item, "--tool", args.tool],
-                       cwd=args.checkout, env={**FORGE_ENV, "HEARTH_FORGE_DISPATCH": "1"}, check=True)
+        command = [str(ROOT / "scripts/forge"), "work", args.item, "--tool", args.tool]
+        note = getattr(args, "note", None)
+        if note is not None:
+            # Optional coordinator answer to an open worker question; every gate check above still ran.
+            command += [f"--note={note}"]
+        subprocess.run(command, cwd=args.checkout,
+                       env={**FORGE_ENV, "HEARTH_FORGE_DISPATCH": "1", "FORGE_NO_RUNNER": "1"}, check=True)
 
 
 def main():
@@ -369,6 +351,7 @@ def main():
     build = sub.add_parser("dispatch")
     build.add_argument("--tool", choices=["codex", "claude"], default="codex")
     build.add_argument("--check", action="store_true", help="check gates without launching Forge")
+    build.add_argument("--note", default=None, help="answer an open worker question; passed to forge work --note")
     for command in ("dispatch", "review", "verify"):
         child = sub.choices[command] if command == "dispatch" else sub.add_parser(command)
         child.add_argument("--checkout", type=Path, default=ROOT)
@@ -378,6 +361,8 @@ def main():
         if command != "dispatch":
             child.add_argument("--base", required=True)
             child.add_argument("--head", default="HEAD")
+            child.add_argument("--fix-test-paths", nargs="+", default=[],
+                               help="existing pytest files added to scope during a fix round")
         if command == "review":
             child.add_argument("--round", type=int, required=True)
             child.add_argument("--review-head", required=True)

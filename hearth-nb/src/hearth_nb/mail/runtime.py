@@ -18,8 +18,11 @@ from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.mail.jxa import (
     LIST_RECENT_JXA,
+    LIST_RECENT_SOURCE_JXA,
     READ_MESSAGE_JXA,
     SEARCH_MAIL_JXA,
+    SEARCH_MAIL_STDIN_JXA,
+    STDIN_JXA_SCRIPTS,
     assert_jxa_scripts_readonly,
 )
 from hearth_nb.mail.sanitize import wrap_untrusted_email
@@ -389,6 +392,7 @@ class FakeMailBackend:
 
 class OsascriptMailBackend:
     _TIMEOUT = 45.0
+    _MAX_SEARCH_BYTES = 256 * 1024
 
     def _invoke(self, script: str, payload: dict[str, Any], *, tool: str) -> MailListResult:
         if sys.platform != "darwin":
@@ -403,16 +407,30 @@ class OsascriptMailBackend:
             if payload.get("mailbox") not in (None, "", path[-1], " › ".join(path)):
                 return MailListResult((), "denied", "That mailbox is outside the selection in Connections.")
             payload = {**payload, "scope": choice}
-        argv_json = json.dumps(payload, ensure_ascii=False)
+        command = ["osascript", "-l", "JavaScript", "-e", script]
+        raw_source = script == LIST_RECENT_SOURCE_JXA or (
+            script == SEARCH_MAIL_JXA and bool(payload.get("raw_source"))
+        )
+        stdin = None
+        if script in STDIN_JXA_SCRIPTS:
+            stdin = json.dumps({**payload, "scoped": scoped}, ensure_ascii=False)
+            try:
+                if len(stdin.encode("utf-8")) > self._MAX_SEARCH_BYTES:
+                    return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+            except UnicodeEncodeError:
+                return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+        else:
+            command.append(json.dumps(payload, ensure_ascii=False))
         started = time.perf_counter()
         try:
             proc = subprocess.run(
-                ["osascript", "-l", "JavaScript", "-e", script, argv_json],
+                command,
+                input=stdin,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=5 if payload.get("raw_source") and payload.get("since_hours") else self._TIMEOUT,
+                timeout=5 if raw_source and payload.get("since_hours") else self._TIMEOUT,
                 shell=False,
             )
         except subprocess.TimeoutExpired:
@@ -422,19 +440,24 @@ class OsascriptMailBackend:
                 int((time.perf_counter() - started) * 1000),
             )
             return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
-        except FileNotFoundError:
+        except OSError as exc:
+            if stdin is None and not isinstance(exc, FileNotFoundError):
+                raise
             return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
         duration_ms = int((time.perf_counter() - started) * 1000)
         try:
             parsed = json.loads((proc.stdout or "").strip() or "{}")
         except json.JSONDecodeError:
             parsed = None
-        merged_err = (proc.stderr or "") + (proc.stdout or "")
-        # A decoded raw-source response carries message content in stdout.
-        if scoped or (payload.get("raw_source") and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list)):
-            merged_err = proc.stderr or ""
-            if isinstance(parsed, dict) and parsed.get("error") == "mail_unavailable":
-                merged_err += str(parsed.get("detail", ""))
+        merged_err = proc.stderr or ""
+        if stdin is None:
+            # Legacy scripts can report errors on stdout. A decoded raw-source
+            # listing carries message content there instead.
+            if scoped or (raw_source and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list)):
+                if isinstance(parsed, dict) and parsed.get("error") == "mail_unavailable":
+                    merged_err += str(parsed.get("detail", ""))
+            else:
+                merged_err += proc.stdout or ""
         unauthorized = "-1743" in merged_err or "not authorized" in merged_err.lower()
         if proc.returncode != 0 or unauthorized:
             logger.info(
@@ -522,7 +545,7 @@ class OsascriptMailBackend:
 
     def list_recent_source(self, *, limit: int, since_hours: int) -> MailListResult:
         return self._invoke(
-            LIST_RECENT_JXA,
+            LIST_RECENT_SOURCE_JXA,
             {"limit": limit, "since_hours": since_hours, "raw_source": True},
             tool="mail_recent_source",
         )
@@ -547,7 +570,7 @@ class OsascriptMailBackend:
         limit: int,
     ) -> MailListResult:
         return self._invoke(
-            SEARCH_MAIL_JXA,
+            SEARCH_MAIL_STDIN_JXA,
             {
                 "sender": str(sender or ""),
                 "subject": str(subject or ""),

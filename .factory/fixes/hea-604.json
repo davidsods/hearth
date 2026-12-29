@@ -1,0 +1,167 @@
+{
+  "accounting_since": "2026-12-29T03:33:50.959537+00:00",
+  "base": "95fa93e8e9a89bde353393215ce455e0ef39555f",
+  "branch": "fix/hea-604",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "05f7f501-5611-4a9f-81f8-a9a35fe4fcee",
+      "rounds": 0,
+      "start": "24ede9dbdee3d6dcd3a1cb7ab08b243c0c2097da"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
+  "done_when": "Cover Notifications only, behind a default-off flag. When Connections can verify saved access, the disconnected Notifications row offers a native Connect button that works with mouse and keyboard and has the VoiceOver label \u201cConnect Notifications\u201d. Only pressing the button can start the existing macOS notification permission flow. Denial or cancellation leaves Notifications disconnected and explains the next step, including a link to Notifications in System Settings for denial. After authorization succeeds and saved access is still verified, persist the existing notification preference and show Connected immediately. A fresh app process restores Connected when the preference and permission are both present. If saved access cannot be verified, keep the existing read-only fallback and its recovery guidance. Use the rendered SwiftUI pane and synthetic permissions to verify the action, denial or cancellation, immediate success, and restart persistence. Run the new case on main containing the change, with one rerun allowed after a failure. Architecture reviews the permission change before merge. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/ConnectionsAXChecks.swift, tests/test_hea555_connections_ax.py, evals/features/hea604-connections-connect-action.yaml. Add a NEW eval case at evals/features/hea604-connections-connect-action.yaml naming HEA-604 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 1,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "file": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "gain": 4,
+      "harm": 3,
+      "line": 226,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: A fresh app process restores Connected when the preference and permission are both present.",
+      "work": 3
+    },
+    {
+      "area": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "file": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 194,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Denial provides a link to Notifications in System Settings",
+      "work": 2
+    },
+    {
+      "area": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "file": "HearthApp/Verification/ConnectionsAXChecks.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 212,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Unverified saved access keeps the read-only fallback and recovery guidance",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "52ba7f23b922df56a669da908ec6c4eea239b7ce6e9a790269d486368aaefcf9",
+    "changed": "44d2fd3f48595e354e9ffe2f9cc2dda18944002eda0714a36614f16c0ad5ceff",
+    "commit": "409085dd5bf17f1e564d90824e760eb60c6b777c",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3,
+      "4": 4
+    },
+    "findings": [
+      {
+        "body": "Gain 4, Work 3, Harm 3\nRaise: Test\nCase: normal use - quit and relaunch Hearth after connecting Notifications.\nThe restart scenario replaces the hosting view inside the same process, then changes the same in-memory permission fixture and navigates back to Connections. The test can pass even if a newly launched process fails to load the saved preference or restore Connected on first open. Launch the verification binary again with the same support directory and seed the synthetic permission before opening Connections.",
+        "file": "HearthApp/Verification/ConnectionsAXChecks.swift",
+        "gain": 4,
+        "harm": 3,
+        "line": 226,
+        "priority": "P1",
+        "title": "Test: A fresh app process restores Connected when the preference and permission are both present.",
+        "work": 3
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - deny notifications, then use the recovery link to change the macOS setting.\nThe denial assertion matches the link caption as a substring of any accessibility entry. It would pass if the caption were plain text or the link opened the wrong destination. Assert that the rendered control is an actionable link and verify the URL it opens at the system-opening boundary.",
+        "file": "HearthApp/Verification/ConnectionsAXChecks.swift",
+        "gain": 3,
+        "harm": 3,
+        "line": 194,
+        "priority": "P1",
+        "title": "Test: Denial provides a link to Notifications in System Settings",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - saved access becomes unavailable while the notification permission prompt is open.\nThe flag-on lost-access check requires the fallback heading and rules out Connected, but it would pass if the fallback still offered Connect or dropped the recovery instructions. Assert that the action is absent and that the existing recovery guidance remains visible with the flag enabled.",
+        "file": "HearthApp/Verification/ConnectionsAXChecks.swift",
+        "gain": 3,
+        "harm": 3,
+        "line": 212,
+        "priority": "P1",
+        "title": "Test: Unverified saved access keeps the read-only fallback and recovery guidance",
+        "work": 2
+      },
+      {
+        "body": "Gain 2, Work 1, Harm 2\nCheck: Run tests/test_hea555_connections_ax.py::test_hea555_connections_ax on main after it contains the change, and record the HEA-604 result. Allow one rerun after a failure.\nOwner: Forge coordinator",
+        "file": "tests/test_hea555_connections_ax.py",
+        "follow_up": "Pending after merge",
+        "gain": 2,
+        "harm": 2,
+        "line": 33,
+        "priority": "P2",
+        "title": "After merge: Run the new case on main containing the change, with one rerun allowed after a failure.",
+        "work": 1
+      }
+    ],
+    "id": "2bb19f97-e4af-4ee6-b193-80bba28ba147",
+    "last_finding_number": 4,
+    "review_inputs": {
+      "cited": "12fc2302594885800b80f73592f4a0d9044c229f545220dd23a405fbd1649acc",
+      "product": "e60fc835b4e7370170ce6206a934c3f7d60abdf4d70f85a022996ef04eb76775",
+      "proof": "0b67285d0c53eefd26161eca3ec0f67967bfc7a66aae1c524ad2b54125490a12",
+      "requirements": "eb7acf8f7d899028b214daf46f78f9ef764ab1cd1b233d0907b0a7cdc7dfd6c8",
+      "review_level": "P1",
+      "tests_workflows": "1979c9f1c8288eea53b6923174e260ef9759d9f43996bb66c344bdb61afa754f"
+    },
+    "status": "blocked"
+  },
+  "reviewer": "codex",
+  "round": 2,
+  "status": "fixing",
+  "steps": [
+    {
+      "at": "2026-12-29T03:33:50.945112+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T03:36:13.294579+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T06:45:19.654488+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T06:48:02.149944+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "87d04ce56d3ed7e7c32a5e9bc6125e9039449148",
+    "keys": {},
+    "round": null
+  },
+  "tool": "claude",
+  "touch_ids": [
+    "6993c293089684da277b317b"
+  ],
+  "touch_tracking": true,
+  "touches": 1,
+  "why": "HEA-604 slice: Mac Connections lists services as Disconnected with no way to connect them",
+  "worker": "claude"
+}

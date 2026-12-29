@@ -16,6 +16,7 @@ from hearth_nb.mail import drafts, order_drafts, runtime
 from hearth_nb.mail.draft_jxa import FIND_ORDER_RECEIPTS_JXA, SAVE_DRAFT_JXA
 from hearth_nb.mail.jxa import READ_MESSAGE_JXA, SEARCH_MAIL_JXA
 from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture
+from test_hea696_private_mail_reads import run_jxa
 
 _FLAG = "HEARTH_NB_ORDERS_RETURNS_ENABLED"
 _PROMPT = "Draft a return request for order fern-237"
@@ -424,8 +425,7 @@ def test_recipient_mismatch_leaves_no_draft(mail, monkeypatch):
     "older-body-duplicate", "older-payment-ambiguity", "coverage-cap",
 ])
 def test_order_search_cap_is_isolated_from_ordinary_mail_reads(mail, monkeypatch, layout):
-    stub = r"""
-const layout = process.argv[3];
+    stub = f"const layout = {json.dumps(layout)};\n" + r"""
 const now = new Date();
 const older = new Date('2000-01-01T12:00:00Z');
 const receipt = {
@@ -501,13 +501,13 @@ function Application() {
     mailboxes: layout === 'local' ? [leaf] : []
   };
 }
-console.log(run([process.argv[2]]));
 """
 
     def run(script, payload):
-        assert script in (FIND_ORDER_RECEIPTS_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA)
+        assert script in (FIND_ORDER_RECEIPTS_JXA, SEARCH_MAIL_JXA)
         proc = subprocess.run(
-            ["node", "-", json.dumps(payload), layout], input=script + stub, capture_output=True, text=True, timeout=10,
+            ["node", "-", json.dumps(payload)], input=script + stub + "\nconsole.log(run([process.argv[2]]));",
+            capture_output=True, text=True, timeout=10,
         )
         return json.loads(proc.stdout) if proc.returncode == 0 else {"error": "unavailable"}
 
@@ -516,7 +516,8 @@ console.log(run([process.argv[2]]));
     mail.messages += (replace(_RECEIPT, message_id="2", subject="Your order confirmation"),)
     monkeypatch.setattr(drafts, "_run_jxa", lambda script, payload: mail.save_draft(**payload))
     if layout in {"many-mailboxes", "many-mailboxes-unavailable-child"}:
-        assert run(READ_MESSAGE_JXA, {"message_id": "2"})["subject"] == "Unrelated subject"
+        read = run_jxa(READ_MESSAGE_JXA, stub + "\nconsole.log(run([]));", {"message_id": "2", "scoped": False})
+        assert read["subject"] == "Unrelated subject"
         unrelated = run(SEARCH_MAIL_JXA, {"subject": "Unrelated subject"})["messages"]
         assert [hit["message_id"] for hit in unrelated] == ["2"]
         hits = run(SEARCH_MAIL_JXA, {"subject": "FERN-237", "limit": 1})["messages"]

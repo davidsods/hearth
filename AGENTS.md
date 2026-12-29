@@ -133,8 +133,6 @@ Commit `docs/repo-map.md` when you add, remove, or rename modules under `src/`.
 
 ## House rules
 
-- Approves stories: Architecture
-- Merges pull requests: Architecture
 - Never touch: src/hearth_daemon, ~/.nanobot
 
 <!-- forge:begin -->
@@ -186,28 +184,28 @@ Plan choice cards may group questions.
 ## Hearth Forge lane
 
 Use small fix items with an explicit path list, at most five changed files, and
-at most 400 added plus removed lines outside tests and fixtures. Architecture
-alone can waive the line cap. Run the local gate in `scripts/forge-hearth.py`
+at most 400 added plus removed lines outside tests and fixtures. Park items over
+the line cap. Run the local gate in `scripts/forge-hearth.py`
 before dispatch and again against the actual diff before review.
 
 Start builds only with `python3 scripts/forge-hearth.py dispatch`. Do not run
 native `forge work` directly. The repo wrapper `scripts/forge` refuses `forge work`
 unless that dispatch script started it, so the three-build and shared-core locks
-stay held. The Forge gate may merge a routine non-safety PR after a CLEAN review and green CI
-on the exact head. Safety-path PRs still wait for Architecture.
+stay held. The Forge gate may merge a PR after a cross-family CLEAN review and
+green CI on the exact head.
 
 - Run `gh auth status --hostname github.com` before every dispatch. Stop on a
   failure or while more than five Forge-owned non-draft PRs (fix/* branches) are open. During the pilot, other pipelines' PRs do not count. At most three builds
   may run. Serialize shared-core work against Forge builds and open PRs. After the
   first shared-core PR merges, rebase the second on the new main before resuming.
-- Stop after review round four unless the exact head is CLEAN. Hand the item to
-  Architecture to split. Use no extra rounds, stronger models, dismissed
-  findings, or auto-follow-ups as a substitute for CLEAN.
-- Send/messaging, approvals, writes/undo, and privacy/egress changes wait for
-  Architecture review and merge. Classify by behavior as well as paths.
-  Normal work may use the guarded agent merge route after CLEAN and successful
-  required CI on the exact head. Keep native Forge merge in human mode because
-  1.2.71 applies its merge setting repository-wide and its review stops differ.
+- Stop after review round four unless the exact head is CLEAN. Park the item.
+  Use no extra rounds, stronger models, dismissed findings, or auto-follow-ups as
+  a substitute for CLEAN.
+- Classify safety work by behavior as well as paths. Keep safety and shared-core
+  work on the local lane. The cross-family local reviewer applies the safety
+  checklist in the dispatcher review prompt and blocks on any violation. Keep
+  native Forge merge in human mode because 1.2.71 applies its merge setting
+  repository-wide and its review stops differ.
 - Codex `gpt-6.2-sol` uses high effort for product-code build/fix rounds and
   medium effort for review and test/eval-only work. Claude Code
   `claude-sonnet-5-5` is overflow. Disable Fast mode throughout.

@@ -8,6 +8,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | Flag | Default | Owner | Default-on approval |
 |------|---------|-------|-------------------|
 | `HEARTH_EGRESS_EVAL_MODE` | off | HEA-176 |  |
+| `HEARTH_FILE_COMPARE` | off | HEA-532 |  |
 | `HEARTH_MCP_ENABLED` | off | HEA-140 |  |
 | `HEARTH_NB_APPLE_NOTES_ENABLED` | off | HEA-112 |  |
 | `HEARTH_NB_APPLE_NOTES_WRITE_ENABLED` | off | HEA-415 |  |
@@ -103,6 +104,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_ROUTINE_MANAGER_ENABLED` | off | HEA-495 |  |
 | `HEARTH_NB_ROUTINE_OFFERS_ENABLED` | off | HEA-496 |  |
 | `HEARTH_NB_SAVED_ARTICLES_ENABLED` | off | HEA-535 |  |
+| `HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED` | off | HEA-610 |  |
 | `HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED` | off | HEA-414 |  |
 | `HEARTH_NB_SCHEDULED_TASKS_ENABLED` | off | HEA-336 |  |
 | `HEARTH_NB_SEARCH_MY_FILES` | off | HEA-96 |  |

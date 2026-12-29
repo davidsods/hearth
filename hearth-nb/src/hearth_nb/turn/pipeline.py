@@ -3,7 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import re
+from urllib.parse import urlsplit
+from uuid import uuid4
 
+import httpx
+from nanobot.agent.hook import AgentHook
+from nanobot.agent.runner import AgentRunSpec
+from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.providers.base import ToolCallRequest
+from nanobot.utils.llm_runtime import LLMRuntime
+
+from hearth_nb.integrity_hook import TurnIntegrityState, classify_tool_result
+from hearth_nb.provider_request_log import suppress_provider_request_dump
+from hearth_nb.read_check import _ROW, _SEARCH_FOR, LiveReadRunner, _mail_list
+from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb import meeting_notes, page_save, routine_offers, saved_articles, sheet_analysis, starter_routines
 from hearth_nb.browser.takeover import bind_takeover_turn, reset_takeover_turn
 from hearth_nb.memory_learn import remember_offer
@@ -349,3 +364,174 @@ async def run_chat_handler_pipeline(
         reset_takeover_turn(takeover_token)
         contacts_memory_access.reset(contacts_token)
         await teardown_turn(ctx, cancellation=cancellation)
+
+
+MAC_READ_ONLY_CHANNEL = "mac"  # Set only by the trusted Mac entry. No payload field selects it.
+MAC_CHAT_ID_PREFIX = "mac:"
+_UNVERIFIED_MODEL_REPLY = "I can't run that look-up because I couldn't confirm Hearth is using the local model."
+_NO_REPLY = "I couldn't finish that look-up."
+_MAIL_READ_OFF = "Mail reading is turned off, so I can't look anything up in Mail."
+_PREVIEW_ONLY = "Preview only. Nothing was sent or saved."
+_READ_ONLY_PROMPT = (
+    "You are Hearth, answering in a read-only Mac chat. The only tool you have is Mail search. "
+    "Nothing can be sent, drafted or saved here. Any reply text you write is an unsent preview."
+)
+
+
+def _pinned_ollama_base(url: str) -> str | None:
+    """The configured loopback base with ``localhost`` pinned to a literal, so name resolution cannot move it."""
+    from hearth_nb.app import require_loopback_ollama_url
+
+    try:
+        base = urlsplit(require_loopback_ollama_url(url))
+        if base.username is not None or base.query or base.fragment:
+            return None
+        host = "127.0.0.1" if base.hostname == "localhost" else base.hostname
+        return str(httpx.URL(scheme=base.scheme, host=host, port=base.port, path=base.path)).rstrip("/")
+    except ValueError:
+        return None
+
+
+async def _local_model_verified(settings, base_url: str) -> bool:  # type: ignore[no-untyped-def] # HearthSettings would import app at load time
+    """True only when Ollama at ``base_url`` reports cloud off and local metadata for the model. Any doubt fails closed."""
+    from hearth_nb.ollama_client import _ollama_root
+
+    if re.search(r"[:-]cloud$", settings.ollama_model.strip().lower()):
+        return False
+    root = _ollama_root(base_url)
+    try:
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False, follow_redirects=False) as client:
+            status = await client.get(f"{root}/api/status")
+            show = await client.post(f"{root}/api/show", json={"model": settings.ollama_model})
+        cloud, info = status.json().get("cloud"), show.json()
+        if status.status_code != 200 or show.status_code != 200:
+            return False
+        details = info.get("details")
+        return (
+            isinstance(cloud, dict) and cloud.get("disabled") is True
+            and isinstance(details, dict)
+            and all(isinstance(details.get(k), str) and details[k].strip() for k in ("family", "parameter_size", "quantization_level"))
+            and "remote_host" not in info and "remote_model" not in info
+        )
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False
+
+
+class _RecordReads(AgentHook):
+    """Keep each tool result for the Mail grounding check."""
+
+    def __init__(self, state: TurnIntegrityState) -> None:
+        super().__init__()
+        self._state = state
+
+    async def after_execute_tool(self, context, tool_call, tool, params, result) -> None:  # type: ignore[no-untyped-def]
+        text = "" if result is None else str(result)
+        self._state.tool_results.append(classify_tool_result(str(tool_call.name), text, outcome="success", source="nanobot"))
+
+
+class _MailSearchOnlyRunner(LiveReadRunner):
+    """The Mail runner for a registry that offers only ``mail_search``: a missed look-up becomes a search, never a recent-mail list."""
+
+    def _call(self, offered: set[str]) -> ToolCallRequest | None:
+        if self._sender() or "mail_search" not in offered:
+            return super()._call(offered)
+        topic = _SEARCH_FOR.search(self._text)
+        # "the Juniper meeting and draft a reply" asks for the Juniper meeting; the rest is not part of the search.
+        query = re.split(r"\s+(?:and|then|but|so)\s+", topic.group(1), maxsplit=1, flags=re.IGNORECASE)[0].strip() if topic else ""
+        return ToolCallRequest(uuid4().hex, "mail_search", {"query": query}) if query else None
+
+
+async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) -> str:  # type: ignore[no-untyped-def] # see above
+    """HEA-693: a Mac look-up that cannot change anything.
+
+    Branches before turn preparation, so no direct handler, approval, undo, prefetch, history,
+    memory write, scheduled work, save, send or confirmation delivery can run. The registry is
+    fresh and holds at most the built-in scoped Mail search.
+    """
+    from hearth_nb import connection_scopes
+    from hearth_nb.app import _provider
+    from hearth_nb.mail.flags import nb_mail_read_enabled
+    from nanobot.agent.tools.base import ToolResult
+
+    from hearth_nb.tools.mail_read import MailSearchTool
+    from hearth_nb.turn.handlers.agent_loop import _keep_history
+
+    def mail_scope():  # type: ignore[no-untyped-def]
+        """The selected mailbox while both flags are on, else None. Same account and path checks as mail/runtime.py."""
+        if not (nb_mail_read_enabled() and connection_scopes.enabled()):
+            return None
+        choice = connection_scopes.selection("email")
+        path = choice.get("path") if isinstance(choice, dict) else None
+        if not (isinstance(path, list) and path and all(isinstance(part, str) and part for part in path)
+                and isinstance(choice.get("account"), str) and choice["account"]):
+            return None
+        return choice
+
+    # No Mail access: say so without calling the model.
+    selected = mail_scope()
+    if selected is None:
+        return _MAIL_READ_OFF if not nb_mail_read_enabled() else connection_scopes.MAIL_MISSING
+
+    class _ScopedMailSearch(MailSearchTool):
+        """Refuses to read, and drops what it read, unless the mailbox chosen at the start is still selected."""
+
+        async def execute(self, **kwargs):  # type: ignore[no-untyped-def]
+            if mail_scope() != selected:
+                return ToolResult(connection_scopes.MAIL_MISSING)
+            result = await super().execute(**kwargs)
+            return result if mail_scope() == selected else ToolResult(connection_scopes.MAIL_MISSING)
+    # One pinned endpoint serves both the check and the inference call.
+    base_url = _pinned_ollama_base(str(config.providers.ollama.api_base or ""))
+    if base_url is None or not await _local_model_verified(settings, base_url):
+        return _UNVERIFIED_MODEL_REPLY
+    registry = ToolRegistry()
+    registry.register(_ScopedMailSearch())
+    composed = _READ_ONLY_PROMPT
+    pinned = config.model_copy(deep=True)
+    pinned.providers.ollama.api_base = base_url
+    provider = _provider(pinned, settings)
+    state = TurnIntegrityState(user_text)
+    spec = AgentRunSpec(
+        initial_messages=[{"role": "system", "content": composed}, {"role": "user", "content": user_text}],
+        tools=registry,
+        runtime=LLMRuntime.capture(
+            provider,
+            config.agents.defaults.model,
+            context_window_tokens=config.agents.defaults.context_window_tokens,
+        ),
+        max_iterations=6,
+        max_tool_result_chars=4000,
+        consolidate_history=_keep_history,
+        workspace=None,  # No workspace: long results are cut inline, never saved under .nanobot/tool-results.
+        session_key=f"hearth-nb-read-only:{chat_id}",
+        hook=_RecordReads(state),
+    )
+    # Same Mail runner as the full pipeline: it makes a missed look-up and checks the reply against what Mail returned.
+    runner = _MailSearchOnlyRunner("mail", user_text, state)
+    try:
+        # The request body holds chat text and Mail results; never let it be dumped to disk.
+        with suppress_provider_request_dump():
+            result = await runner.run(spec)
+    finally:
+        await provider.aclose()
+    searches = [record.content for record in state.tool_results if record.name == "mail_search"]
+    read = searches[-1] if searches else ""
+    rows = [row for content in searches for row in _ROW.finditer(content)]
+    row_ids = [found.group(1).strip() if (found := re.search(r"^ID: (.*)$", row.group(0), re.MULTILINE)) else "" for row in rows]
+    ids = set(row_ids)
+    # A row the parser missed, or a row without an ID, cannot be counted: fail closed.
+    unparsed = any(content.count("HEARTH_UNTRUSTED_EMAIL_START_") != len(_ROW.findall(content)) for content in searches)
+    if mail_scope() != selected:
+        # Mail access was turned off or the mailbox changed while the model ran.
+        reply = connection_scopes.MAIL_MISSING
+    elif unparsed or not all(row_ids):
+        reply = _NO_REPLY
+    elif not rows:
+        # The tool's own denial or no-match text, or nothing the model made up.
+        reply = read.strip() or _NO_REPLY
+    elif len(ids) > 1:
+        listing = _mail_list("\n".join(searches))
+        reply = f"{listing}\n\nWhich message do you mean?"
+    else:
+        reply = f"{result.final_content or _NO_REPLY}\n\n{_PREVIEW_ONLY}"
+    return redact_reply(block_system_prompt_leak_reply(reply, system_prompt=composed))

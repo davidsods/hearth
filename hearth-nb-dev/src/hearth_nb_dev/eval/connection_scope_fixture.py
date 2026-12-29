@@ -21,7 +21,7 @@ async def run_connection_scope_fixture(data_dir: Path, fixture: dict) -> str:
     calls = []
 
     def mail_boundary(args, **kwargs):
-        calls.append(json.loads(args[5])["scope"])
+        calls.append(json.loads(kwargs["input"])["scope"])
         return SimpleNamespace(returncode=0, stdout='{"messages":[]}', stderr="")
 
     async def run(job):

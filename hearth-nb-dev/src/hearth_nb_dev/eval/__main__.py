@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from contextlib import nullcontext
+from pathlib import Path
 
 
 def _ensure_engine_nb(argv: list[str]) -> list[str]:
@@ -628,19 +630,35 @@ def with_effective_nb_num_ctx(settings_cls):
     return build
 
 
-def _run_daemon_eval(args: list[str]) -> None:
+def _run_daemon_eval(args: list[str], *, headline_export: Path | None = None) -> None:
     import hearth_daemon.eval.__main__ as daemon_eval
 
     original = daemon_eval.Settings
     daemon_eval.Settings = with_effective_nb_num_ctx(original)
     try:
-        daemon_eval.main(args)
+        export = nullcontext()
+        if headline_export is not None:
+            from hearth_nb_dev.eval.headline_qualification import install_headline_qualification_export
+
+            export = install_headline_qualification_export(headline_export)
+        with export:
+            daemon_eval.main(args)
     finally:
         daemon_eval.Settings = original
 
 
+def _pop_headline_export_path(argv: list[str]) -> tuple[list[str], Path | None]:
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--headline-qualification-export", type=Path)
+    parsed, remaining = parser.parse_known_args(argv)
+    return remaining, parsed.headline_qualification_export
+
+
 def main() -> None:
     raw = list(sys.argv[1:])
+    raw, headline_export = _pop_headline_export_path(raw)
     from hearth_nb_dev.eval import onboarding_fixture
 
     if os.path.basename(_dataset_path_from_argv(raw) or "") == onboarding_fixture.DATASET_NAME:
@@ -655,7 +673,7 @@ def main() -> None:
 
         raise SystemExit(run_capture(raw[1:]))
     if "--reliability-report" not in raw:
-        _run_daemon_eval(_ensure_engine_nb(raw))
+        _run_daemon_eval(_ensure_engine_nb(raw), headline_export=headline_export)
         return
 
     import hearth_daemon.eval.__main__ as daemon_eval
@@ -676,7 +694,7 @@ def main() -> None:
 
     daemon_eval.evaluate_dataset = evaluate_with_report
     try:
-        _run_daemon_eval(_ensure_engine_nb(raw))
+        _run_daemon_eval(_ensure_engine_nb(raw), headline_export=headline_export)
     finally:
         daemon_eval.evaluate_dataset = evaluate
 

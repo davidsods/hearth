@@ -45,7 +45,8 @@ final class WorkspaceChats {
     private let runtime: MacChecks.Runtime
     private var loaded = false
     private(set) var chats: [Chat] = []
-    let archiveEnabled = UserDefaults.standard.bool(forKey: "hearth.macChatArchive.enabled")
+    static let archiveFlag = "hearth.macChatArchive.enabled"
+    let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
@@ -187,6 +188,44 @@ final class WorkspaceChats {
     }
 
     func check(in id: URL) -> MacChecks.Check? { checks[key(id)] }
+
+    /// Reads the saved check for this chat from disk, not the in-memory cache.
+    func savedCheck(in id: URL) -> MacChecks.Check? {
+        MacChecks.load(in: support)?.checks.first { $0.chat == key(id) }
+    }
+
+    func requestArchive(_ id: URL, chatTitle: String, onArchived: @escaping () -> Void) -> ArchiveActiveCheckPrompt? {
+        guard archiveEnabled else { return nil }
+
+        let archive = {
+            if self.setArchived(true, in: id) { onArchived() }
+        }
+        guard let check = savedCheck(in: id) else {
+            archive()
+            return nil
+        }
+        switch check.state {
+        case .proposed, .on, .paused:
+            return ArchiveActiveCheckPrompt(
+                message: "\(chatTitle) has an Early-meeting check. Archiving moves this chat to Archived Chats and the check keeps its current state.",
+                actions: [
+                    .init(title: "Cancel", isCancel: true, perform: {}),
+                    .init(title: "Archive Chat", isCancel: false, perform: archive),
+                ])
+        }
+    }
+
+    struct ArchiveActiveCheckPrompt {
+        struct Action {
+            let title: String
+            let isCancel: Bool
+            let perform: @MainActor () -> Void
+        }
+
+        static let title = "Archive this chat?"
+        let message: String
+        let actions: [Action]
+    }
 
     func open(chat: String, update: String) {
         load()

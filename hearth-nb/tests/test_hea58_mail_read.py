@@ -41,6 +41,7 @@ from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_c
 from hearth_nb.tools.mail_read import MailListRecentTool, MailReadTool, MailSearchTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.turn_policy import user_message_requests_stub_capability
+from test_hea696_private_mail_reads import run_jxa
 
 _NB_SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -92,27 +93,19 @@ def test_jxa_scripts_have_no_write_verbs() -> None:
     assert "whose" in SEARCH_MAIL_JXA
 
 
-def test_jxa_guard_rejects_disallowed_read_status_write() -> None:
+def test_jxa_guard_rejects_disallowed_read_status_write(monkeypatch) -> None:
+    from hearth_nb.mail import jxa as jxa_mod
+
     evil = READ_MESSAGE_JXA.replace(
         "msg.readStatus = false;",
         "msg.readStatus = true;",
         1,
     )
+    monkeypatch.setattr(jxa_mod, "_JXA_SCRIPTS", tuple(
+        evil if script == READ_MESSAGE_JXA else script for script in jxa_mod._JXA_SCRIPTS
+    ))
     with pytest.raises(RuntimeError, match="readStatus"):
-        from hearth_nb.mail import jxa as jxa_mod
-
-        original = jxa_mod.READ_MESSAGE_JXA
-        try:
-            jxa_mod.READ_MESSAGE_JXA = evil
-            jxa_mod._JXA_SCRIPTS = (jxa_mod.LIST_RECENT_JXA, evil, jxa_mod.SEARCH_MAIL_JXA)
-            assert_jxa_scripts_readonly()
-        finally:
-            jxa_mod.READ_MESSAGE_JXA = original
-            jxa_mod._JXA_SCRIPTS = (
-                jxa_mod.LIST_RECENT_JXA,
-                original,
-                jxa_mod.SEARCH_MAIL_JXA,
-            )
+        assert_jxa_scripts_readonly()
 
 
 def test_reject_forbidden_mail_tools() -> None:
@@ -120,34 +113,35 @@ def test_reject_forbidden_mail_tools() -> None:
     assert reject_forbidden_mail_tool_name("send_email")
 
 
-def test_injection_safe_json_argv_not_in_script_source() -> None:
-    evil = '"); Application("Mail").delete(every message); ("'
-    payload = {"query": evil, "sender": evil, "limit": 3}
-    argv_json = json.dumps(payload, ensure_ascii=False)
-    assert evil not in LIST_RECENT_JXA
-    assert evil not in SEARCH_MAIL_JXA
-    assert json.loads(argv_json)["query"] == evil
+def test_hea692_refuses_search_over_256_kib_before_launch(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(subprocess, "run") as run:
+        run.return_value = subprocess.CompletedProcess([], 0, '{"messages": []}', "")
+        run.side_effect = AssertionError("oversized search launched osascript")
+        # The query alone exceeds 256 KiB in UTF-8 but fits by character count.
+        refused = search_mail(query="é" * (128 * 1024 + 1))
+        run.assert_not_called()
+        assert refused.permission == "unavailable"
+        assert refused.detail and not refused.messages
+
+        run.side_effect = None
+        assert search_mail(query="é").permission == "granted"
+        options = run.call_args.kwargs
+        small = options["input"]
+        overhead = len(small.encode("utf-8")) - len("é".encode("utf-8"))
+        query = "é" * ((256 * 1024 - overhead) // 2) + "x" * ((256 * 1024 - overhead) % 2)
+        assert search_mail(query=query).permission == "granted"
+        assert len(run.call_args.kwargs["input"].encode("utf-8")) == 256 * 1024
+        run.reset_mock()
+        assert search_mail(query=query + "x").permission == "unavailable"
+        run.assert_not_called()
 
 
-def test_osascript_invocation_passes_json_argv_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    from hearth_nb.mail.runtime import OsascriptMailBackend
-
-    monkeypatch.setattr("hearth_nb.mail.runtime.sys.platform", "darwin")
-    backend = OsascriptMailBackend()
-    evil = "quote\" \\ backslash"
-    with mock.patch("hearth_nb.mail.runtime.subprocess.run") as run:
-        run.return_value = mock.Mock(returncode=0, stdout='{"messages": []}', stderr="")
-        backend.search(query=evil, sender="", subject="", since_hours=0, limit=5)
-    _cmd, kwargs = run.call_args
-    cmd = _cmd[0]
-    assert cmd[0] == "osascript"
-    assert cmd[1] == "-l"
-    assert cmd[2] == "JavaScript"
-    assert cmd[3] == "-e"
-    assert cmd[4] is SEARCH_MAIL_JXA
-    assert json.loads(cmd[5])["query"] == evil
-    assert evil not in cmd[4]
-    assert kwargs.get("shell") is False
+def _run_mail_lookup(script, stub, payload):
+    if script == READ_MESSAGE_JXA:
+        return run_jxa(script, stub, {"scoped": False, **payload})
+    return run_jxa(script, stub, None, args=(json.dumps(payload),))
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node is needed for the synthetic JXA check")
@@ -169,20 +163,13 @@ function Application() {
     mailboxes: []
   };
 }
-console.log(run([process.argv[2]]));
+console.log(run(process.argv.slice(1)));
 """
 
-    def run(script, payload):
-        proc = subprocess.run(
-            ["node", "-", json.dumps(payload)], input=script + stub, capture_output=True, text=True, timeout=10,
-        )
-        assert proc.returncode == 0, proc.stderr
-        return json.loads(proc.stdout)
-
-    message = run(READ_MESSAGE_JXA, {"message_id": "2"})
+    message = _run_mail_lookup(READ_MESSAGE_JXA, stub, {"message_id": "2"})
     assert message["message_id"] == "2"
     assert message["body"] == "Unrelated body"
-    search = run(SEARCH_MAIL_JXA, {"subject": "Unrelated subject"})
+    search = _run_mail_lookup(SEARCH_MAIL_JXA, stub, {"subject": "Unrelated subject"})
     assert [message["message_id"] for message in search["messages"]] == ["2"]
 
 
@@ -194,8 +181,8 @@ console.log(run([process.argv[2]]));
 )
 @pytest.mark.parametrize("error_form", ["number", "text"])
 def test_hea471_mailbox_messages_propagates_automation_denial(script, payload, error_form) -> None:
-    stub = r"""
-const denial = process.argv[3] === 'number'
+    stub = f"const errorForm = {json.dumps(error_form)};\n" + r"""
+const denial = errorForm === 'number'
   ? Object.assign(new Error('Automation denied'), {errorNumber: -1743})
   : new Error('Automation denied (-1743)');
 function Application() {
@@ -205,20 +192,12 @@ function Application() {
   return {accounts: () => [{mailboxes: [mailbox]}], mailboxes: []};
 }
 try {
-  console.log(run([process.argv[2]]));
+  console.log(run(process.argv.slice(1)));
 } catch (error) {
   console.log(JSON.stringify({propagated: error === denial}));
 }
 """
-    proc = subprocess.run(
-        ["node", "-", json.dumps(payload), error_form],
-        input=script + stub,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout) == {"propagated": True}
+    assert _run_mail_lookup(script, stub, payload) == {"propagated": True}
 
 
 def test_routing_and_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -378,20 +357,12 @@ function Application() {
   };
 }
 try {
-  console.log(run([process.argv[2]]));
+  console.log(run(process.argv.slice(1)));
 } catch (error) {
   console.log(JSON.stringify({propagated: error === denial}));
 }
 """
-    proc = subprocess.run(
-        ["node", "-", json.dumps(payload)],
-        input=script + stub,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=True,
-    )
-    assert json.loads(proc.stdout.strip()) == {"propagated": True}
+    assert _run_mail_lookup(script, stub, payload) == {"propagated": True}
 
 
 @pytest.mark.parametrize("case_name,required,absent", [

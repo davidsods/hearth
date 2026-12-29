@@ -149,6 +149,56 @@ First launch: if Gatekeeper blocks Hearth, **Right-click → Open** in Applicati
 
 ---
 
+## Separate test copy of current main (HEA-669)
+
+Build the newest `origin/main` as **`~/Applications/Hearth Test.app`** without touching `/Applications/Hearth.app` or live LaunchAgents.
+
+1. Use a dedicated, signed-in **standard** (non-admin) macOS account named `hearthtest` (or set `HEARTH_TEST_ACCOUNT`) on an Apple silicon Mac. Do not connect mail, calendar, Telegram or any other service in it.
+2. From a checkout of this repo in that account, run:
+
+```bash
+scripts/install-current-main-test-app.sh            # qwen4:35b-a3b, needs 48 GB+
+scripts/install-current-main-test-app.sh --model NAME   # or HEARTH_TEST_MODEL=NAME
+```
+
+The script refuses other accounts before changing anything. It fetches `origin/main`, builds that exact commit in a detached worktree with the same `xcodebuild`, `package-bundled-daemon.sh` and ad hoc `codesign-hearth-app.sh` steps as `macos-build.yml`, and installs the app. The model is written as `HEARTH_OLLAMA_MODEL` in the test account's own `~/Library/Application Support/Hearth/.env`.
+
+A second run for the same commit keeps the one copy and your synthetic data, even while the test app is running. The installer checks the installed executable and signature, shows the installed `source-revision.txt`, and reports `MATCH` or `STALE` against the remote main tip. Quit the test app before replacing it with a newer revision. If you change the model while the app is running, restart it to use the new setting. The installer appends only the model assignment to the original `.env` when the setting changes.
+
+**Built-app smoke and local chat**
+
+1. In the dedicated test account, confirm the installer ends with `MATCH`. Run `open "$HOME/Applications/Hearth Test.app"` and check that the app launches and its chat opens. Skip service connections.
+2. With Ollama running locally and the selected model available, keep web research disabled and send `Reply with exactly HEA-669-OK.` in local chat. Confirm you receive `HEA-669-OK` without connecting an account.
+3. Keep the app open and run the installer again with the same model. Confirm it reports that the running app's bundle was verified and ends with `MATCH` if main has stayed at the same commit. Check that the chat still contains your test message and reply.
+
+The focused installer tests use a local Git origin and stubbed macOS tools. They check the build, packaging, and signature verification calls and the installed revision on a running-app rerun. The launch and local chat checks above require a built app and local Ollama on the dedicated Mac account.
+
+---
+
+## Test copy next to Hearth in the same account (HEA-687)
+
+Install the newest `origin/main` as **`~/Applications/Hearth Test.app`** while your normal Hearth keeps running in the same Mac account.
+
+```bash
+scripts/install-side-by-side-test-app.sh --launch            # qwen4:35b-a3b, needs 48 GB+
+scripts/install-side-by-side-test-app.sh --model NAME        # or HEARTH_TEST_MODEL=NAME
+```
+
+The installer reuses HEA-669's build, packaging and ad hoc signing steps. It enables the test launcher at compile time and signs the bundle with its own identifier and preference domain (`com.hearth.app.sidebyside-test`), test key, model setting, and entitlements for App Sandbox and the Ollama network client. It verifies the launcher marker, test key, identifier and sandbox signature before replacement and on reuse.
+The test launcher requires both identity stamps to open the local-chat window. It never starts the normal app lifecycle, updater, daemon or connections. Chat uses the existing local Ollama route, which verifies the model and that Ollama cloud is off. Synthetic history stays under `~/Library/Containers/com.hearth.app.sidebyside-test/Data/Library/Application Support/Hearth Test`. The window refuses to load history if the sandbox or data path check fails.
+When Xcode is absent (the developer directory is the Command Line Tools), the installer instead downloads the `Hearth-side-by-side-<sha>` artifact with `gh` from a successful `side-by-side-test-build.yml` run in `davidsods/hearth` whose head SHA equals the fetched `origin/main`, checks its revision, and then stamps, signs and verifies isolation locally. Dispatch that workflow on the commit first.
+Before replacement the existing test copy is moved aside and restored if the final move fails. The live-data snapshot ignores content changes only in `logs/hearth-daemon.stderr.log`, `data/launchd-snapshot-history.json` and `data/runtime-status.json`, still checks their existence and mode, and fails closed on any symlink inside live data except the Python links under `venv/bin` and `venv-nb/bin`. A mismatch lists only changed relative paths.
+The installer stages each build separately and rechecks the destination and running state before replacement. A second run with the same commit and model keeps the existing copy.
+The installer compares private digests of the live app, live data and logs, LaunchAgent files, and stable job registration fields after installation and again after launch. It resolves the live data root for each snapshot and stops if it cannot read it or the digests differ. Run while Hearth is idle to avoid log changes. The installer and test window copy, print and store no credentials.
+
+**Verify on a 48 GB+ Mac after Architecture reviews isolation**
+
+1. Run the command above. Confirm both `unchanged` lines and a final `MATCH`.
+2. In the test window, open **Debug** and confirm its source revision equals `git rev-parse origin/main`.
+3. With Ollama running and `qwen4:35b-a3b` available, send `Reply with exactly HEA-687-OK.` and confirm the reply. Use synthetic text only.
+
+---
+
 ## Logs and troubleshooting
 
 | What | Where |

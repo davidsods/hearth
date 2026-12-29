@@ -100,6 +100,7 @@ def _evaluate_kind(kind: FlagKind, name: str, *, default: bool) -> bool:
 
 
 _FLAG_SPECS: tuple[FlagSpec, ...] = (
+    FlagSpec("HEARTH_FILE_COMPARE", FlagKind.OPT_IN_STRICT, False, "HEA-532"),
     FlagSpec("HEARTH_NB_APPLE_NOTES_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-112"),
     FlagSpec("HEARTH_NB_APPLE_NOTES_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-415"),
     FlagSpec("HEARTH_NB_BACKUP_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-105"),
@@ -388,6 +389,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_ROUTINE_MANAGER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-495"),
     FlagSpec("HEARTH_NB_ROUTINES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-56"),
     FlagSpec("HEARTH_NB_SCHEDULED_TASKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-336"),
+    FlagSpec(
+        "HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-610",
+    ),
     FlagSpec("HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-414"),
     FlagSpec("HEARTH_NB_TELEGRAM_PAIRING", FlagKind.OPT_IN_STRICT, False, "HEA-511"),
     FlagSpec("HEARTH_NB_MAC_CHECKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-509"),
@@ -575,6 +582,10 @@ def nb_browser_site_links_enabled() -> bool:
 
 def nb_browser_takeover_enabled() -> bool:
     return nb_browser_signed_in_profile_enabled() and flag_env_value("HEARTH_NB_BROWSER_TAKEOVER_ENABLED")
+
+
+def nb_scheduled_browser_plain_refusal_enabled() -> bool:
+    return flag_env_value("HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED")
 
 
 def nb_semantic_preference_routing_enabled() -> bool:

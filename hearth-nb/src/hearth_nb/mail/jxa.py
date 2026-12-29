@@ -1,4 +1,4 @@
-"""Static JXA scripts for Mail.app (HEA-58). User input is JSON in argv only."""
+"""Static JXA scripts for Mail.app (HEA-58). Search terms arrive on stdin."""
 
 from __future__ import annotations
 
@@ -12,7 +12,14 @@ function selectedMailbox(Mail, {account, path}) {
 }
 """
 
-MAILBOX_TREE_JXA = r"""
+_IS_DENIED_JXA = r"""
+function isDenied(error) {
+  return error && (error.errorNumber === -1743 || String(error).includes('-1743') ||
+                   String(error).toLowerCase().includes('not authorized'));
+}
+"""
+
+MAILBOX_TREE_JXA = _IS_DENIED_JXA + r"""
 function* mailboxesInTree(root, strict) {
   // Index each collection lazily so one large folder list does not limit the search.
   var stack = [];
@@ -23,7 +30,7 @@ function* mailboxesInTree(root, strict) {
       if (!Number.isSafeInteger(count) || count < 0) throw new Error('incomplete mailbox search');
       stack.push({boxes: boxes, count: count, index: 0});
     } catch (e) {
-      if (strict || (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1))) throw e;
+      if (strict || isDenied(e)) throw e;
     }
   }
   visit(root);
@@ -45,10 +52,32 @@ function* allMailboxes(Mail, strict) {
 }
 """
 
-# Read-only Mail.app access. Arguments arrive as argv[0] JSON; never interpolate user text here.
-LIST_RECENT_JXA = SELECTED_MAILBOX_JXA + r"""
-function run(argv) {
-  var input = JSON.parse(argv[0]);
+_READ_STDIN_JXA = r"""
+function readSearchInput() {
+  ObjC.import('Foundation');
+  var bytes = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  return ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding));
+}
+"""
+
+# HEA-696: lookups read their JSON from stdin so private ids stay out of argv.
+STDIN_INPUT_JXA = _READ_STDIN_JXA + r"""
+function readStdinInput(argv) {
+  if (argv.length) throw new Error('argv input rejected');
+  return JSON.parse(readSearchInput());
+}
+function validScope(input) {
+  if (input.scoped === false) return input.scope === undefined;
+  var scope = input.scope;
+  return input.scoped === true && scope && typeof scope.account === 'string' && scope.account.length &&
+    Array.isArray(scope.path) && scope.path.length &&
+    scope.path.every(part => typeof part === 'string' && part.length);
+}
+"""
+
+# Read-only Mail.app access. Never interpolate user text into script source.
+_LIST_RECENT_BODY = _IS_DENIED_JXA + r"""
+function listRecent(input, rawSource) {
   var Mail = Application('Mail');
   var mailboxName = input.mailbox || 'INBOX';
   var limit = Math.max(1, Math.min(100, input.limit || 20));
@@ -64,22 +93,23 @@ function run(argv) {
       return JSON.stringify({ error: 'mailbox_not_found' });
     }
   } catch (e) {
-    return JSON.stringify({ error: 'mail_unavailable', detail: String(e) });
+    if (isDenied(e)) throw e;
+    return JSON.stringify({ error: 'mail_unavailable' });
   }
   var msgs = mailbox.messages();
   var out = [];
   for (var i = 0; i < msgs.length && out.length < limit; i++) {
-    if (input.raw_source && i >= 100) break;
+    if (rawSource && i >= 100) break;
     var msg = msgs[i];
     var received = msg.dateReceived();
     if (cutoff && received < cutoff) {
       continue;
     }
     var source = '';
-    if (input.raw_source) {
+    if (rawSource) {
       // Use the raw source property to avoid marking messages read.
       try { source = String(msg.source() || ''); }
-      catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) throw e; }
+      catch (e) { if (isDenied(e)) throw e; }
     }
     out.push({
       message_id: String(msg.id()),
@@ -87,16 +117,38 @@ function run(argv) {
       subject: String(msg.subject() || ''),
       date: received.toISOString(),
       read: Boolean(msg.readStatus()),
-      ...(input.raw_source ? {body: source.length <= 262144 ? source : ''} : {})
+      ...(rawSource ? {body: source.length <= 262144 ? source : ''} : {})
     });
   }
   return JSON.stringify({ messages: out, count: out.length });
 }
 """
 
-READ_MESSAGE_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
+LIST_RECENT_JXA = SELECTED_MAILBOX_JXA + STDIN_INPUT_JXA + _LIST_RECENT_BODY + r"""
 function run(argv) {
-  var input = JSON.parse(argv[0]);
+  var input;
+  try { input = readStdinInput(argv); } catch (_) {}
+  if (!input || typeof input !== 'object' || !validScope(input)) {
+    return JSON.stringify({ error: 'invalid_input' });
+  }
+  return listRecent(input, false);
+}
+"""
+
+# Raw-source reads (HEA-696 follow-up) keep their own argv entry point.
+LIST_RECENT_SOURCE_JXA = SELECTED_MAILBOX_JXA + _LIST_RECENT_BODY + r"""
+function run(argv) {
+  return listRecent(JSON.parse(argv[0]), true);
+}
+"""
+
+READ_MESSAGE_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + STDIN_INPUT_JXA + r"""
+function run(argv) {
+  var input;
+  try { input = readStdinInput(argv); } catch (_) {}
+  if (!input || typeof input !== 'object' || !validScope(input)) {
+    return JSON.stringify({ error: 'invalid_input' });
+  }
   var targetId = String(input.message_id || '');
   if (!targetId) {
     return JSON.stringify({ error: 'missing_message_id' });
@@ -105,7 +157,7 @@ function run(argv) {
   var chosen = input.scope && selectedMailbox(Mail, input.scope);
   if (input.scope && !chosen) return JSON.stringify({error: 'mailbox_not_found'});
   for (var mailbox of (input.scope ? [chosen] : allMailboxes(Mail))) {
-    try { var msgs = mailbox.messages(); } catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) { throw e; } continue; }
+    try { var msgs = mailbox.messages(); } catch (e) { if (isDenied(e)) { throw e; } continue; }
     for (var msg of msgs) {
       if (String(msg.id()) === targetId) {
         var wasRead = msg.readStatus();
@@ -132,9 +184,8 @@ function run(argv) {
 }
 """
 
-SEARCH_MAIL_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
-function run(argv) {
-  var input = JSON.parse(argv[0]);
+
+_SEARCH_BODY = r"""
   var senderNeedle = (input.sender || '').toLowerCase();
   var subjectNeedle = (input.subject || '').toLowerCase();
   var queryNeedle = (input.query || '').toLowerCase();
@@ -173,8 +224,8 @@ function run(argv) {
           msgs = mailbox.messages();
         }
       } catch (e) {
-        if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) { throw e; }
-        try { msgs = mailbox.messages(); } catch (e2) { if (e2 && (e2.errorNumber === -1743 || String(e2).indexOf('-1743') !== -1)) { throw e2; } continue; }
+        if (isDenied(e)) { throw e; }
+        try { msgs = mailbox.messages(); } catch (e2) { if (isDenied(e2)) { throw e2; } continue; }
       }
       for (var m = 0; m < msgs.length && out.length < limit; m++) {
         if (input.raw_source && cutoff && ++scanned > 100) break scan;
@@ -211,7 +262,7 @@ function run(argv) {
         if (input.raw_source) {
           // Use the raw source property. The content getter can mark a message read.
           try { source = String(msg.source() || ''); }
-          catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) throw e; }
+          catch (e) { if (isDenied(e)) throw e; }
         }
         out.push({
           message_id: id,
@@ -230,7 +281,33 @@ function run(argv) {
 }
 """
 
-_JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA)
+# Preserve the existing script for recall and draft lookup.
+SEARCH_MAIL_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
+function run(argv) {
+  var input = JSON.parse(argv[0]);""" + _SEARCH_BODY
+
+# HEA-551: only the read-only search adapter uses this entry. Parse and validate
+# before constructing Application. A damaged scope must never widen a search.
+SEARCH_MAIL_STDIN_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + _READ_STDIN_JXA + r"""
+function validSearch(input) {
+  if (!input || !['sender', 'subject', 'query'].every(k => typeof input[k] === 'string') ||
+      !Number.isSafeInteger(input.limit) || !Number.isSafeInteger(input.since_hours) ||
+      input.raw_source !== undefined) return false;
+  if (input.scoped === false) return input.scope === undefined;
+  var scope = input.scope;
+  return input.scoped === true && scope && typeof scope.account === 'string' && scope.account.length &&
+    Array.isArray(scope.path) && scope.path.length &&
+    scope.path.every(part => typeof part === 'string' && part.length);
+}
+function run(argv) {
+  var input;
+  try {
+    if (!argv.length) input = JSON.parse(readSearchInput());
+  } catch (_) {}
+  if (!validSearch(input)) return JSON.stringify({error: 'invalid_search_input'});""" + _SEARCH_BODY
+
+STDIN_JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_STDIN_JXA)
+_JXA_SCRIPTS = (LIST_RECENT_JXA, LIST_RECENT_SOURCE_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA)
 
 _WRITE_VERB = re.compile(
     r"\b(?:send|delete|move|setFlagged)\b",

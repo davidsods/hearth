@@ -1,0 +1,148 @@
+{
+  "accounting_since": "2026-12-29T09:51:28.540649+00:00",
+  "base": "b7b9866b24cc4a85306744c0e2f01b1409eaf6d3",
+  "branch": "fix/hea-693",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "d3bbdbae-ded6-4b05-901f-bcdc005bf805",
+      "rounds": 0,
+      "start": "25f099287131932d396614095a6fcf76ad005536"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
+  "done_when": "The trusted Mac entry to app.chat selects an explicit read-only mode and prefixes the raw chat ID with mac: before any state access. Payload fields cannot change the mode. The restricted pipeline branches before normal preparation, direct handlers, approval and undo handling, prefetch, memory writes, and tool registration. It creates a fresh registry containing only the built-in scoped Mail search when Mail reading and Connections scope are enabled. Inference uses verified local Ollama and fails closed if local model metadata or cloud-disabled status cannot be verified. The branch skips scheduled work, saves, sends, approval handling, and confirmation delivery. Synthetic pytest proves that a preview stays in chat with approvals inserted before and during the turn, that typed yes leaves the full approval rows unchanged, and that a Mac chat cannot touch a Telegram approval with the same raw ID. Replace the existing Mac test's approval-reminder expectation and retain non-Mac approval coverage. Route the new hermetic eval through the real Mac entry and check that typed yes cannot advance a seeded approval. Keep production changes within 400 lines and the host and Swift wiring out of scope. Architecture reviews before merge. Change only: hearth-nb/src/hearth_nb/app.py, hearth-nb/src/hearth_nb/turn/pipeline.py, hearth-nb/tests/test_hea551_mac_chat.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, evals/features/hea693-read-only-turn-mode.yaml. Add a NEW eval case at evals/features/hea693-read-only-turn-mode.yaml naming HEA-693 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "_local_model_verified() in hearth-nb/src/hearth_nb/turn/pipeline.py",
+      "file": "hearth-nb/src/hearth_nb/turn/pipeline.py",
+      "gain": 5,
+      "harm": 4,
+      "line": 372,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": true,
+      "title": "Not done: Verify that Mac inference stays on the local machine",
+      "work": 2
+    },
+    {
+      "area": "chat() in hearth-nb/src/hearth_nb/app.py",
+      "file": "hearth-nb/src/hearth_nb/app.py",
+      "gain": 3,
+      "harm": 2,
+      "line": 806,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Carry the mac: chat ID into the restricted turn",
+      "work": 1
+    },
+    {
+      "area": "mailbox.ask() in hearth-nb/tests/test_hea551_mac_chat.py",
+      "file": "hearth-nb/tests/test_hea551_mac_chat.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 170,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "4abfc98df69db11a330f4d95f16543ac199902af356d35beb0a029528c165f73",
+    "changed": "4a913bcaed6fec4964db469404788689d0b885ccc3b2af0b1d29ffa5c748fe06",
+    "commit": "0fb1c31d96cc461fb95443808775eae8916ba33e",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3
+    },
+    "findings": [
+      {
+        "body": "Gain 5, Work 2, Harm 4\nRaise: Security\nCase: normal use - Hearth is configured to use an Ollama server on another machine. The verifier accepts the configured URL if that server reports cloud disabled and returns model metadata. Both responses describe the server that answered, so a remote Ollama server can legitimately pass. The Mac turn then sends the prompt and any Mail search results through the configured inference provider. Require a local endpoint and bind inference to the same endpoint and model that passed verification. [Ollama API routing](https://github.com/ollama/ollama/blob/main/server/routes.go)",
+        "file": "hearth-nb/src/hearth_nb/turn/pipeline.py",
+        "gain": 5,
+        "harm": 4,
+        "line": 372,
+        "priority": "P1",
+        "title": "Not done: Verify that Mac inference stays on the local machine",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 2\nRaise: Not done\nCase: normal use - Mac and Telegram chats share a raw ID. `app.chat` assigns the prefixed value to `chat_id` and immediately calls `run_read_only_chat` without it. The runner uses a fixed session key for every Mac chat. The early return currently prevents approval access, but the required namespaced identity never reaches the restricted turn. The same-ID pytest at line 255 and the eval would both pass if the prefix assignment were deleted.",
+        "file": "hearth-nb/src/hearth_nb/app.py",
+        "gain": 3,
+        "harm": 2,
+        "line": 806,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Carry the mac: chat ID into the restricted turn",
+        "work": 1
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Gate\nCase: normal use - a Mac lookup runs with Mail reading enabled and Connections scope disabled. The proof list names the converse case, with reading disabled and a scope selected. Its named tests could all pass if tool registration stopped checking Connections scope. The list also leaves payload authority and the skipped undo, memory, scheduled work, save, and send paths without named boundary proof. The eval command is listed as a `check:` for runtime behavior, which the proof rules disallow. Name runtime cases that exercise these guarantees through `app.chat` and assert their visible or persisted effects.",
+        "file": "hearth-nb/tests/test_hea551_mac_chat.py",
+        "follow_up": "Named follow-up at the round limit",
+        "gain": 3,
+        "harm": 3,
+        "line": 170,
+        "priority": "P1",
+        "title": "Gate: proof list",
+        "work": 2
+      }
+    ],
+    "id": "6cb1e61e-7505-47ba-8a83-207875ece03b",
+    "last_finding_number": 3,
+    "review_inputs": {
+      "cited": "69287c1f75f965ad8e7d18a42ecdfbf753011f7e6c47f5ba0d37e23afccd27e8",
+      "product": "6bd716bebdd731bfd029d5efc20a8576a9279776185b38f49c1e5657d6f887cf",
+      "proof": "494b0925f03ffe6c51d2495fd515c111d39af3039de7b6aea56341cb4bb7f1bf",
+      "requirements": "a57fab6ad7d9c30873b3e6561956f3d912cec8bc4c089293ce742dc37f009836",
+      "review_level": "P1",
+      "tests_workflows": "14e0aed8f456c34e249125fc56b0ff10748f9f8961cc2df8ca8262935af79835"
+    },
+    "status": "blocked"
+  },
+  "reviewer": "codex",
+  "round": 1,
+  "status": "fixing",
+  "steps": [
+    {
+      "at": "2026-12-29T09:51:28.524687+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T09:51:49.098112+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T10:01:37.829385+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "c27679313e7faa12363419e344fb1600cdb9c18d",
+    "keys": {},
+    "round": null
+  },
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-693 slice: Mac chat look-ups run in a read-only mode that cannot change anything",
+  "worker": "claude"
+}
