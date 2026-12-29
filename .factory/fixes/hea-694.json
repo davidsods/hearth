@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T12:53:21.156054+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T12:53:29.346798+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "92407ce714e4e70c40fab9a4291eff81daa82e39",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-694 slice: Only the genuine Hearth app can send chat to Hearth's engine"
+  "why": "HEA-694 slice: Only the genuine Hearth app can send chat to Hearth's engine",
+  "worker": "claude"
 }
