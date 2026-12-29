@@ -26,7 +26,7 @@ from hearth_nb.browser.private_hosts import host_name_is_public
 from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
-from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
+from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled
 
 PAGE_UNAVAILABLE = "The current browser page is no longer available."
 
@@ -215,6 +215,9 @@ _OPEN_THEN_ACT = re.compile(
 _ACT_ON_ADDRESS = re.compile(rf"{_COMMAND_LEAD}{_PAGE_ACTION}[^!?\n\0]{{1,120}}\b(?:on|at|in)\b[^.!?\n\0]{{0,20}}\0")
 
 
+_TICK = re.compile(r"\btick(?= (?:the )?[\"'\w])", re.I)  # HEA-690: "tick Alder Lamp" asks for the same click.
+
+
 def requested_page_actions(text: str) -> frozenset[str]:
     """The actions the user commands on a page whose address they gave, or an empty set.
 
@@ -227,6 +230,8 @@ def requested_page_actions(text: str) -> frozenset[str]:
     body = text.replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION).lower()
     if "\0" in body or _NON_PLAIN_TEXT.search(body):
         return frozenset()
+    if nb_browser_click_by_name_enabled():
+        body = _TICK.sub("click", body)
     masked = _INTENT_ADDRESS.sub(_mask_intent_address, body)
     found = {match[1] for match in _ACT_ON_ADDRESS.finditer(masked)}
     if opened := _OPEN_THEN_ACT.search(masked):
@@ -401,7 +406,8 @@ class BrowserHostScope:
         self.stay_on_page = not self._follow_intent and stay_on_page_requested(user_turn_text)
         self._site_navigation = False
         # HEA-658: names still to click, in the user's order. "Click the … link" keeps its own rules.
-        self.named_clicks = () if self._follow_intent else named_clicks(user_turn_text)
+        self.named_clicks = () if self._follow_intent else named_clicks(_TICK.sub("click", user_turn_text))
+        self.tick_requested = bool(_TICK.search(user_turn_text)) and not re.search(r"\bclick\b", user_turn_text, re.I)
         self.click_by_name = bool(self.named_clicks)
         self._click_options: tuple[ClickOption, ...] | None = None
         self._opening_named_link = False
@@ -511,9 +517,14 @@ class BrowserHostScope:
     def nameless_click_target(self) -> str:
         """HEA-690: "label:<the user's name>" when the one match is a box or button with no ID, else ''."""
         found = self.click_matches()
-        name = self.named_clicks[0].name if self.named_clicks else ""
+        click = self.named_clicks[0] if self.named_clicks else None
+        name = click.name if click else ""
         one = found and len(found) == 1 and found[0].kind in {"box", "button"} and not found[0].target
-        return f"label:{name}" if one and 0 < len(name) <= 120 and "\n" not in name else ""
+        # Only the exact address the user gave, never another page of the same host. Next and Continue
+        # keep the form rules.
+        here = click and navigation_url(click.page) == navigation_url(self._page_url)
+        return f"label:{name}" if one and here and 0 < len(name) <= 120 and "\n" not in name and (
+            " ".join(name.casefold().split()) not in {"next", "continue"}) else ""
 
     def note_nameless_click(self, done: str) -> None:
         self.named_clicks = self.named_clicks[1:]  # One name, one click.
