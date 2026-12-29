@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T16:35:50.391126+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T16:35:58.179929+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "38282615c9987a0249709e4d0366b0f144fc6556",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-682 slice: Mac app: deliver useful discoveries from idle background work into chat"
+  "why": "HEA-682 slice: Mac app: deliver useful discoveries from idle background work into chat",
+  "worker": "codex"
 }
