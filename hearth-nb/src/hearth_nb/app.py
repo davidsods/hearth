@@ -800,10 +800,12 @@ async def chat(
     )
     from hearth_nb.turn.prepare import prepare_turn_context
 
+    if trace_channel == MAC_READ_ONLY_CHANNEL:
+        # HEA-693: the trusted Mac entry. Namespace the ID before bootstrap touches any state.
+        chat_id = MAC_CHAT_ID_PREFIX + str(chat_id)
     settings, config = bootstrap_hearth_nb(settings)
     if trace_channel == MAC_READ_ONLY_CHANNEL:
-        # HEA-693: the trusted Mac entry. Branch before any state access; Telegram approvals share raw IDs.
-        chat_id = MAC_CHAT_ID_PREFIX + str(chat_id)
+        # Telegram approvals share raw IDs.
         return await run_read_only_chat(user_text, chat_id=chat_id, settings=settings, config=config)
     if (takeover_reply := await handle_takeover_reply(
         settings, config, trace_channel, chat_id, user_id, user_text,

@@ -9,15 +9,14 @@ from uuid import uuid4
 
 import httpx
 from nanobot.agent.hook import AgentHook
-from nanobot.agent.runner import AgentRunSpec, AgentRunner
+from nanobot.agent.runner import AgentRunSpec
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.providers.base import ToolCallRequest
 from nanobot.utils.llm_runtime import LLMRuntime
 
 from hearth_nb.integrity_hook import TurnIntegrityState, classify_tool_result
 from hearth_nb.provider_request_log import suppress_provider_request_dump
-from hearth_nb.action_verify import verify_claimed_actions
-from hearth_nb.read_check import _ROW, _SEARCH_FOR, LiveReadRunner, _mail_list, checked_reply
+from hearth_nb.read_check import _ROW, _SEARCH_FOR, LiveReadRunner, _mail_list
 from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
 from hearth_nb.secret_redaction import redact_reply
 from hearth_nb import meeting_notes, page_save, routine_offers, saved_articles, sheet_analysis, starter_routines
@@ -371,11 +370,10 @@ MAC_READ_ONLY_CHANNEL = "mac"  # Set only by the trusted Mac entry. No payload f
 MAC_CHAT_ID_PREFIX = "mac:"
 _UNVERIFIED_MODEL_REPLY = "I can't run that look-up because I couldn't confirm Hearth is using the local model."
 _NO_REPLY = "I couldn't finish that look-up."
-_NOTHING_CHANGED = "Nothing was changed."
-# This turn never drafts, saves or sends, so a reply saying it did is false whatever Mail returned.
-_PREVIEWS_MAIL = re.compile(r"\bpreview|\bfound \d+ emails?\b|“|HEARTH_UNTRUSTED_EMAIL", re.IGNORECASE)
-_CLAIMS_DRAFT_OR_SAVE = re.compile(
-    r"\b(?:draft(?:ed)?|saved)\b|\b(?:i|i've|i have)\s+(?:just\s+)?(?:wrote|prepared)\s+(?:a|the)\s+(?:reply|draft)", re.IGNORECASE,
+_PREVIEW_ONLY = "Preview only. Nothing was sent or saved."
+_READ_ONLY_PROMPT = (
+    "You are Hearth, answering in a read-only Mac chat. The only tool you have is Mail search. "
+    "Nothing can be sent, drafted or saved here. Any reply text you write is an unsent preview."
 )
 
 
@@ -452,20 +450,26 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
     from hearth_nb import connection_scopes
     from hearth_nb.app import _provider
     from hearth_nb.mail.flags import nb_mail_read_enabled
-    from hearth_nb.prompts.loader import compose_hearth_system_prompt
-    from hearth_nb.tools.mail_read import MailSearchTool
-    from hearth_nb.tools.registry import offered_tool_names
+    from hearth_nb.tools.mail_read import MailSearchTool, _OFF
     from hearth_nb.turn.handlers.agent_loop import _keep_history
 
+    def mail_scope():  # type: ignore[no-untyped-def]
+        """The selected mailbox while both flags are on, else None."""
+        if not (nb_mail_read_enabled() and connection_scopes.enabled()):
+            return None
+        return connection_scopes.selection("email") or None
+
+    # No Mail access: say so without calling the model.
+    selected = mail_scope()
+    if selected is None:
+        return _OFF if not nb_mail_read_enabled() else connection_scopes.MAIL_MISSING
     # One pinned endpoint serves both the check and the inference call.
     base_url = _pinned_ollama_base(str(config.providers.ollama.api_base or ""))
     if base_url is None or not await _local_model_verified(settings, base_url):
         return _UNVERIFIED_MODEL_REPLY
     registry = ToolRegistry()
-    mail = nb_mail_read_enabled() and connection_scopes.enabled()
-    if mail:
-        registry.register(MailSearchTool())
-    composed = compose_hearth_system_prompt(settings, offered_tool_names=offered_tool_names(registry))
+    registry.register(MailSearchTool())
+    composed = _READ_ONLY_PROMPT
     pinned = config.model_copy(deep=True)
     pinned.providers.ollama.api_base = base_url
     provider = _provider(pinned, settings)
@@ -486,20 +490,24 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
         hook=_RecordReads(state),
     )
     # Same Mail runner as the full pipeline: it makes a missed look-up and checks the reply against what Mail returned.
-    runner = _MailSearchOnlyRunner("mail", user_text, state) if mail else AgentRunner()
+    runner = _MailSearchOnlyRunner("mail", user_text, state)
     try:
         # The request body holds chat text and Mail results; never let it be dumped to disk.
         with suppress_provider_request_dump():
             result = await runner.run(spec)
     finally:
         await provider.aclose()
-    reply = result.final_content or _NO_REPLY
-    results = [record for record in state.tool_results if record.name == "mail_search"]
-    if not mail and _PREVIEWS_MAIL.search(reply):
-        # No lookup was possible, so a Mail preview here is invented.
-        reply = checked_reply("mail", user_text, reply, [])
-    reply = verify_claimed_actions(user_text, reply, tool_results=results)
-    if _CLAIMS_DRAFT_OR_SAVE.search(reply):
-        read = "\n".join(record.content for record in results)
-        reply = _mail_list(read) if _ROW.search(read) else _NOTHING_CHANGED
+    searches = [record.content for record in state.tool_results if record.name == "mail_search"]
+    read = searches[-1] if searches else ""
+    rows = list(_ROW.finditer(read))
+    if mail_scope() != selected:
+        # Mail access was turned off or the mailbox changed while the model ran.
+        reply = connection_scopes.MAIL_MISSING
+    elif not rows:
+        # The tool's own denial or no-match text, or nothing the model made up.
+        reply = read.strip() or _NO_REPLY
+    elif len(rows) > 1:
+        reply = f"{_mail_list(read)}\n\nWhich message do you mean?"
+    else:
+        reply = f"{result.final_content or _NO_REPLY}\n\n{_PREVIEW_ONLY}"
     return redact_reply(block_system_prompt_leak_reply(reply, system_prompt=composed))

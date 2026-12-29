@@ -227,7 +227,7 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
         approval_id = gate.store.insert_pending(
             tool="create_event", args={"title": "Fixture planning meeting", "start": "2027-01-04T10:00:00"},
             description="Create a fixture calendar event", impact="outbound", chat_id=owner,
-            user_id=chat_id, extra={"confirm_shown": True},
+            user_id=chat_id, extra={"confirm_shown": True, "confirm_delivered_at": "2026-12-29T10:00:00+00:00"},
         )
         seeded[approval_id] = gate.store.get_by_id(approval_id)
 

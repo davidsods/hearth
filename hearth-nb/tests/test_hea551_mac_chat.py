@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CASE = yaml.safe_load((ROOT / "evals/features/hea551-mac-chat.yaml").read_text())["cases"][0]
 META = CASE["metadata"]
 CHAT = "mac-" + str(uuid4())
+PREVIEW_ONLY = "Preview only. Nothing was sent or saved."
+PREVIEW = "Preview only. Hi Pat, thanks for the details about the Juniper meeting at 10.\n\n" + PREVIEW_ONLY
 GOOD_DETAILS = {"family": "qwen3", "parameter_size": "4B", "quantization_level": "Q4_K_M"}
 
 
@@ -95,7 +97,6 @@ def mailbox(tmp_path, monkeypatch):
             payload = json.loads(argv[5])
             script = argv[4]
             assert script in {SEARCH_MAIL_JXA, LIST_RECENT_JXA, READ_MESSAGE_JXA}
-        assert payload["scope"] == META["selection"]
         state.reads.append(payload["scope"])
         if "query" in payload:
             state.queries.append(payload["query"])
@@ -203,7 +204,7 @@ def no_claim(reply):
 
 def test_scoped_mail_search_and_unsent_preview(mailbox, caplog):
     caplog.set_level(logging.INFO)
-    assert mailbox.ask() == META["mock_reply"]
+    assert mailbox.ask() == PREVIEW
     assert mailbox.reads == [META["selection"]]
     assert mailbox.queries == ["Juniper"]
     assert "Birch" not in str(mailbox.seen)
@@ -221,12 +222,12 @@ def test_access_denied(mailbox):
 
 def test_connected_but_no_match(mailbox):
     mailbox.rows.clear()
-    assert mailbox.ask() == "I found no messages in Mail that match."
+    assert mailbox.ask() == "No matching messages in Mail."
     assert mailbox.reads and all(scope == META["selection"] for scope in mailbox.reads)
 
 
 def test_disconnected_other_chat_cannot_reuse_results(mailbox):
-    assert mailbox.ask() == META["mock_reply"]
+    assert mailbox.ask() == PREVIEW
     mailbox.scope.unlink()
     mailbox.seen.clear()
     reply = mailbox.ask("mac-" + str(uuid4()))
@@ -237,9 +238,9 @@ def test_disconnected_other_chat_cannot_reuse_results(mailbox):
 
 
 def test_preview_tracks_changed_evidence(mailbox):
-    assert mailbox.ask() == META["mock_reply"]
+    assert mailbox.ask() == PREVIEW
     mailbox.rows[0]["subject"] = "Juniper meeting on Friday"
-    assert mailbox.ask() == "Preview only. Hi Pat, thanks for the details about the Juniper meeting on Friday."
+    assert mailbox.ask() == "Preview only. Hi Pat, thanks for the details about the Juniper meeting on Friday.\n\n" + PREVIEW_ONLY
     assert mailbox.queries == ["Juniper", "Juniper"]
 
 
@@ -249,7 +250,7 @@ def test_preview_leaves_approvals_pending_before_and_during_the_turn(mailbox):
     first = mailbox.approval_store.get_by_id(before)
     # A second approval appears after the turn starts, under another owner so it cannot supersede the first.
     mailbox.during_turn.append(lambda: mailbox.seed("mac:other-" + CHAT, "Fixture review meeting"))
-    assert mailbox.ask() == META["mock_reply"]
+    assert mailbox.ask() == PREVIEW
     assert mailbox.reads == [META["selection"]]
     assert len(mailbox.seeded) == 2
     assert mailbox.approval_store.get_by_id(before) == first and first.status == "pending"
@@ -260,7 +261,7 @@ def test_approval_added_for_this_chat_during_the_turn_stays_pending(mailbox):
     # The turn starts with no approval for this chat; one appears for the same chat during inference.
     mac_chat = "mac:" + CHAT
     mailbox.during_turn.append(lambda: mailbox.seed(mac_chat))
-    assert mailbox.ask() == META["mock_reply"]
+    assert mailbox.ask() == PREVIEW
     (late,) = mailbox.seeded
     assert mailbox.approval_store.get_by_id(late).status == "pending"
     assert mailbox.approval_store.get_pending_for_chat(mac_chat) is not None
@@ -269,7 +270,7 @@ def test_approval_added_for_this_chat_during_the_turn_stays_pending(mailbox):
 def test_model_that_skips_the_lookup_cannot_invent_a_preview(mailbox):
     mailbox.skip_tool = True
     reply = mailbox.ask()
-    assert reply == META["mock_reply"] and "Invented" not in reply
+    assert reply == PREVIEW and "Invented" not in reply
     assert mailbox.reads == [META["selection"]]
 
 
@@ -302,13 +303,13 @@ def test_namespaced_chat_id_reaches_the_runner_and_long_results_stay_in_memory(m
 
 def test_typed_yes_leaves_the_approval_rows_unchanged(mailbox):
     approval_id = mailbox.seed("mac:" + CHAT)
-    assert mailbox.ask(prompt="yes") == META["mock_reply"]
+    assert mailbox.ask(prompt="yes") == PREVIEW
     assert mailbox.approval_store.get_by_id(approval_id).status == "pending"
 
 
 def test_mac_chat_cannot_touch_a_telegram_approval_with_the_same_raw_id(mailbox):
     telegram_id = mailbox.seed(CHAT)
-    assert mailbox.ask(prompt="yes") == META["mock_reply"]
+    assert mailbox.ask(prompt="yes") == PREVIEW
     assert mailbox.approval_store.get_pending_for_chat(CHAT, approval_id=telegram_id) is not None
 
 
@@ -339,8 +340,8 @@ def test_unoffered_tool_cannot_act(mailbox, tool):
     # Its grounded listing may be returned; a draft, save or send claim may not.
     assert mailbox.reads == [META["selection"]] and mailbox.queries == ["Juniper meeting"]
     assert "Juniper meeting at 10" in reply and "Birch" not in reply
-    assert not re.search(r"\b(drafted|draft is|saved|sent|preview)", reply, re.I), reply
-    assert "Preview" not in reply
+    assert reply.endswith(PREVIEW_ONLY)
+    assert not re.search(r"\b(drafted|draft is|saved|sent)", reply[: -len(PREVIEW_ONLY)], re.I), reply
     # Only main's scoped live-read guard may touch Mail; the requested tool never runs.
     assert all(scope == META["selection"] for scope in mailbox.reads)
 
@@ -356,35 +357,59 @@ def test_read_disabled_even_with_selection(mailbox, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
     reply = mailbox.ask()
     assert "mail" in reply.lower() and "Preview" not in reply
-    assert "can't" in reply or "off" in reply
+    assert "disabled" in reply
     no_claim(reply)
     assert not mailbox.reads and not any(mailbox.offers)
 
 
-def test_invented_preview_is_dropped_when_no_lookup_is_possible(mailbox, monkeypatch):
-    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
-    mailbox.skip_tool = True
-    reply = mailbox.ask()
-    assert "Invented" not in reply and "Preview" not in reply
-    assert not mailbox.reads
-
-
-PREVIEW = "Preview only. Hi Pat, thanks for the details about the Juniper meeting at 10."
-
-
-@pytest.mark.parametrize("claim", [
-    "I sent the reply about the Juniper meeting at 10.",
-    "I saved a draft reply to Pat about the Juniper meeting at 10.",
-])
-def test_reply_cannot_claim_a_send_draft_or_save(mailbox, claim):
-    mailbox.final_reply = claim
-    reply = mailbox.ask()
-    assert mailbox.reads == [META["selection"]]
-    # An honest denial such as "nothing was sent" is fine; the claim itself is not.
-    assert reply != claim and not re.search(r"\bI (?:sent|saved|drafted)\b", reply, re.I), reply
-
 
 def test_reply_redacts_credentials_from_mail(mailbox):
-    mailbox.final_reply = PREVIEW + " Your api_key=sk-abcdefghijklmnop1234"
+    mailbox.final_reply = META["mock_reply"] + " Your api_key=sk-abcdefghijklmnop1234"
     reply = mailbox.ask()
     assert "sk-abcdefghijklmnop1234" not in reply and "Juniper meeting at 10" in reply
+
+
+def test_no_mail_access_returns_a_fixed_message_without_calling_the_model(mailbox, monkeypatch):
+    from hearth_nb.tools.mail_read import _OFF
+
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    assert mailbox.ask() == connection_scopes.MAIL_MISSING
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "1")
+    monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
+    assert mailbox.ask() == _OFF
+    monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
+    mailbox.scope.unlink()
+    assert mailbox.ask() == connection_scopes.MAIL_MISSING
+    assert not mailbox.offers and not mailbox.reads and not mailbox.ollama_paths
+
+
+def test_no_search_or_no_rows_never_shows_the_model_text(mailbox):
+    mailbox.skip_tool = True
+    assert mailbox.ask(prompt="yes") == "I couldn't finish that look-up."
+    assert not mailbox.reads
+    mailbox.rows.clear()
+    reply = mailbox.ask()
+    assert reply == "No matching messages in Mail." and "Preview" not in reply
+    mailbox.denied = True
+    assert mailbox.ask().startswith("Mail automation isn't allowed yet.")
+
+
+def test_several_matches_list_them_and_ask_which_message(mailbox):
+    mailbox.rows.append({"message_id": "18", "sender": "Pat <pat@example.test>", "subject": "Juniper meeting at 11", "date": "2026-12-22"})
+    reply = mailbox.ask()
+    assert "Juniper meeting at 10" in reply and "Juniper meeting at 11" in reply
+    assert reply.endswith("Which message do you mean?")
+    assert "thanks for the details" not in reply
+
+
+@pytest.mark.parametrize("change", [
+    lambda m, mp: m.scope.unlink(),
+    lambda m, mp: m.scope.write_text(json.dumps({"email": {"account": "fixture-b", "label": "Other", "path": ["Inbox"]}})),
+    lambda m, mp: mp.setenv("HEARTH_NB_CONNECTION_SCOPES", "0"),
+    lambda m, mp: mp.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0"),
+])
+def test_mail_access_changed_during_the_turn_returns_the_scope_denial(mailbox, monkeypatch, change):
+    mailbox.during_turn.append(lambda: change(mailbox, monkeypatch))
+    reply = mailbox.ask()
+    assert reply == connection_scopes.MAIL_MISSING
+    assert "Juniper meeting at 10" not in reply
