@@ -66,19 +66,25 @@ def mailbox(tmp_path, monkeypatch):
             stdin = stdin.decode("utf-8")
         if stdin is not None:
             assert len(argv) == 5
-            assert argv[4] in {SEARCH_MAIL_STDIN_JXA, SEARCH_MAIL_JXA}
+            # Stdin search must use the stdin script. Other stdin mail reads (HEA-696)
+            # must not be forced through the search script or a query field.
             payload = json.loads(stdin)
-            joined = " ".join(argv)
-            assert payload.get("query", "") not in joined
+            if "query" in payload:
+                assert argv[4] == SEARCH_MAIL_STDIN_JXA
+                assert payload["query"] not in " ".join(argv)
+            else:
+                assert argv[4] != SEARCH_MAIL_JXA
         else:
             assert len(argv) == 6 and argv[4] == SEARCH_MAIL_JXA
             payload = json.loads(argv[5])
         assert payload["scope"] == META["selection"]
         state.reads.append(payload["scope"])
-        state.queries.append(payload["query"])
+        if "query" in payload:
+            state.queries.append(payload["query"])
         if state.denied:
             return subprocess.CompletedProcess([], 1, "", "Not authorized (-1743)")
-        rows = [r for r in state.rows if payload["query"] in r["subject"]]
+        query = payload.get("query", "")
+        rows = [r for r in state.rows if query in r["subject"]]
         return subprocess.CompletedProcess([], 0, json.dumps({"messages": rows}), "")
 
     monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.OsascriptMailBackend())
