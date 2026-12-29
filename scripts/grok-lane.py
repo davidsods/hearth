@@ -193,11 +193,6 @@ def poll(job, key):
 
 def approved_done_when(ticket, prompt=""):
     """The approved done_when for a ticket: the dispatcher spec first, else the scope file text."""
-    match = re.search(
-        r"^Done when:[ \t]*(.*?)(?=\n\s*\n(?:Add a NEW eval case at |For substantial work, look for existing |No refactors\. Non-test)|\Z)",
-        prompt or "", re.S | re.M)
-    if match:
-        return " ".join(match.group(1).split())
     spec = ROOT.parent / "continuous" / "specs" / f"{ticket}.json"
     try:
         done = json.loads(spec.read_text()).get("done_when")
@@ -205,6 +200,11 @@ def approved_done_when(ticket, prompt=""):
             return done.strip()
     except (OSError, ValueError, AttributeError):
         pass
+    match = re.search(
+        r"^Done when:[ \t]*(.*?)(?=\n\s*\n(?:Add a NEW eval case at |For substantial work, look for existing |No refactors\. Non-test)|\Z)",
+        prompt or "", re.S | re.M)
+    if match:
+        return " ".join(match.group(1).split())
     return ""
 
 
