@@ -263,6 +263,24 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
     return reply
 
 
+async def _run_eval_mac_chat_frames(cases: Any) -> str:
+    """HEA-694: synthetic frames through the real decoder. No chat, no inference."""
+    from hearth_nb.mac_chat_channel import MacChatFrameError, decode_request
+
+    for case in cases:
+        payload = str(case["json"]).encode()
+        length = case.get("advertised_length", len(payload))
+        data = int(length).to_bytes(4, "big") + payload[: case.get("send_bytes", len(payload))]
+        try:
+            decode_request(data)
+            got = "accepted"
+        except MacChatFrameError as err:
+            got = err.reason
+        if got != case["expect"]:
+            return f"EVAL FAILURE: frame {case['name']} gave {got}, wanted {case['expect']}."
+    return f"Checked {len(cases)} Mac chat frames."
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -425,6 +443,8 @@ async def run_nb_full_agent_turn(
                     photo_path,
                     approval_gate=gate,
                 )
+            elif meta.get("mac_chat_frame_eval"):
+                turn_call = _run_eval_mac_chat_frames(meta["mac_chat_frame_eval"])
             elif eval_channel == "mac":
                 turn_call = _run_eval_mac_turn(nb_settings, gate, chat_id, prompt, meta)
             elif eval_channel == "telegram":
