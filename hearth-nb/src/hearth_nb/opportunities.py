@@ -13,6 +13,7 @@ import json
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -164,17 +165,43 @@ def _events(now: datetime) -> Any:
     return calendar_read.EventKitCalendarBackend().list_events(start=start, end=end, limit=500)
 
 
-def _from_calendar(settings: Any, chat: str, events: Any, now: datetime) -> list[_Idea]:
-    from hearth_nb import triggers
+def mac_idle_candidate(now: datetime, *, quiet_windows: Iterable[dict]) -> _Idea | None:
+    """Read the Mac Connections calendar for one overlap. Use local time for now and quiet windows."""
+    from hearth_nb import connection_scopes
+    from hearth_nb.quiet_hours import in_window
+
+    if not enabled() or not connection_scopes.enabled() or any(in_window(window, now) for window in quiet_windows):
+        return None
+    choice = connection_scopes.selection("calendar")
+    if not isinstance(choice, dict) or not isinstance(choice.get("id"), str) or not choice["id"]:
+        return None
+    query = calendar_read.CalendarQuery(now, now + _AHEAD, "", False)
+    result = calendar_read.list_events_for_query(query, include_google=False)
+    if result.permission != "granted":
+        return None
+    events = sorted(result.events, key=lambda event: (event.start_local, event.title, event.end_local))
+    _, soon = _calendar_rows(events, now)
+    return next((idea for idea, _, _ in _calendar_pairs(soon, now) if idea.kind == "conflict"), None)
+
+
+_CalendarRow = tuple[str, datetime, datetime, calendar_read.CalendarEvent]
+
+
+def _calendar_rows(events: Iterable[calendar_read.CalendarEvent], now: datetime) -> tuple[list[_CalendarRow], list[_CalendarRow]]:
     from hearth_nb.day_one_ideas import _label
-    from hearth_nb.meeting_prep import nb_meeting_prep_enabled
-    from hearth_nb.nudges import _at
 
     timed = [(title, e.start_local.astimezone(now.tzinfo), e.end_local.astimezone(now.tzinfo), e)
              for e in events if not e.all_day and not e.declined and (title := _label(e.title))]
     timed.sort(key=lambda row: row[1])
-    soon = [row for row in timed if now < row[1] <= now + _AHEAD and row[3].busy]
-    ideas, used = [], set()
+    return timed, [row for row in timed if now < row[1] <= now + _AHEAD and row[3].busy]
+
+
+def _calendar_pairs(
+    soon: list[_CalendarRow], now: datetime,
+) -> Iterator[tuple[_Idea, tuple[str, datetime], tuple[str, datetime]]]:
+    from hearth_nb.day_one_ideas import _label
+    from hearth_nb.nudges import _at
+
     for i, (title, start, end, event) in enumerate(soon):
         for other, other_start, _, other_event in soon[i + 1:]:
             if (title, start) == (other, other_start):
@@ -189,8 +216,20 @@ def _from_calendar(settings: Any, chat: str, events: Any, now: datetime) -> list
                 continue
             evening = (start - timedelta(days=1)).replace(hour=18, minute=0, second=0, microsecond=0)
             remind = next((slot for slot in (evening, start - timedelta(hours=1)) if slot > now + timedelta(minutes=30)), None)
-            ideas.append(_Idea(kind, f"{kind}:{title}:{start:%Y-%m-%dT%H:%M}:{other}:{other_start:%Y-%m-%dT%H:%M}".casefold(), line, start, remind=remind))
-            used |= {(title, start), (other, other_start)}
+            key = f"{kind}:{title}:{start:%Y-%m-%dT%H:%M}:{other}:{other_start:%Y-%m-%dT%H:%M}".casefold()
+            yield _Idea(kind, key, line, start, remind=remind), (title, start), (other, other_start)
+
+
+def _from_calendar(settings: Any, chat: str, events: Any, now: datetime) -> list[_Idea]:
+    from hearth_nb import triggers
+    from hearth_nb.meeting_prep import nb_meeting_prep_enabled
+    from hearth_nb.nudges import _at
+
+    timed, soon = _calendar_rows(events, now)
+    ideas, used = [], set()
+    for idea, first, second in _calendar_pairs(soon, now):
+        ideas.append(idea)
+        used.update((first, second))
     if nb_meeting_prep_enabled() and not _briefed_already(triggers, settings, chat):
         ideas += [_Idea("prep", f"prep:{title}:{start:%Y-%m-%dT%H:%M}".casefold(), f"“{title}” with {len(event.attendees)} other{'s' if len(event.attendees) > 1 else ''} is {_at(start, now)}.",
                         start, step="prep", request=f"Prep me for my {title} meeting")
