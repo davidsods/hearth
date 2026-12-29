@@ -8,12 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Mapping
 
-from hearth_daemon.eval.reliability import tools_from_run
-from hearth_daemon.eval.runner import EvalSummaryRow
-from hearth_nb_dev.eval.reliability_report import _group
-
 EVERYDAY_PATH_MARKER = "everyday"
-from pydantic_evals.reporting import EvaluationReport, ReportCase
 
 SCHEMA_ID = "hea-215-headline-qualification/1"
 QUALIFICATION_REPEAT = 5
@@ -27,7 +22,7 @@ PILOT_TIMEZONE_CASES = (
 _SETUP_METADATA_SKIP = frozenset({"description", "source", "area"})
 
 
-def _case_passed(case: ReportCase) -> bool:
+def _case_passed(case: Any) -> bool:
     if case.evaluator_failures:
         return False
     if not case.assertions:
@@ -113,18 +108,20 @@ def _suite_rel(path: Path, repo_root: Path) -> str:
         return path.name
 
 
-def _row_by_name(rows: list[EvalSummaryRow]) -> dict[str, EvalSummaryRow]:
+def _row_by_name(rows: list[Any]) -> dict[str, Any]:
     return {row.name: row for row in rows}
 
 
 def _attempt_records(
-    report: EvaluationReport,
+    report: Any,
     *,
     case_name: str,
     repeat: int,
     metadata: Mapping[str, Any] | None,
     mock: bool,
 ) -> list[dict[str, Any]]:
+    from hearth_daemon.eval.reliability import tools_from_run
+
     groups = report.case_groups() or []
     for group in groups:
         if group.name != case_name:
@@ -190,7 +187,7 @@ def _attempt_records(
     ]
 
 
-def _disposition(row: EvalSummaryRow | None, *, repeat: int) -> str:
+def _disposition(row: Any | None, *, repeat: int) -> str:
     if row is None:
         return "missing"
     if row.skipped:
@@ -206,8 +203,8 @@ def build_headline_qualification_document(
     *,
     suite_path: Path,
     repo_root: Path,
-    report: EvaluationReport,
-    rows: list[EvalSummaryRow],
+    report: Any,
+    rows: list[Any],
     repeat: int,
     seed: int,
     model: str,
@@ -217,6 +214,9 @@ def build_headline_qualification_document(
     raw_suite: Mapping[str, Any],
     case_specs: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
+    from hearth_daemon.eval.runner import EvalSummaryRow
+    from hearth_nb_dev.eval.reliability_report import _group
+
     suite_rel = _suite_rel(suite_path, repo_root)
     by_row = _row_by_name(rows)
     channel_default = "local"
@@ -300,25 +300,3 @@ def build_headline_qualification_document(
 def write_headline_qualification_export(path: Path, document: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def pop_headline_export_path(argv: list[str]) -> tuple[list[str], Path | None]:
-    """Remove ``--headline-qualification-export PATH`` from argv if present."""
-    out: list[str] = []
-    export: Path | None = None
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg == "--headline-qualification-export":
-            if i + 1 >= len(argv):
-                raise SystemExit("--headline-qualification-export requires a PATH")
-            export = Path(argv[i + 1])
-            i += 2
-            continue
-        if arg.startswith("--headline-qualification-export="):
-            export = Path(arg.split("=", 1)[1])
-            i += 1
-            continue
-        out.append(arg)
-        i += 1
-    return out, export

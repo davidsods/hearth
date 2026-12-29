@@ -37,6 +37,8 @@ def qualification(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_pop_headline_export_path_removes_flag(qualification) -> None:
+    from hearth_nb_dev.eval.__main__ import _pop_headline_export_path
+
     argv = [
         "--engine",
         "nb",
@@ -45,7 +47,7 @@ def test_pop_headline_export_path_removes_flag(qualification) -> None:
         "--dataset",
         "evals/x.yaml",
     ]
-    stripped, path = qualification.pop_headline_export_path(argv)
+    stripped, path = _pop_headline_export_path(argv)
     assert path == Path("/tmp/out.json")
     assert "--headline-qualification-export" not in stripped
 

@@ -724,11 +724,31 @@ def install_headline_qualification_export(export_path: Path) -> None:
     dm._hearth_nb_headline_export_wrap = True
 
 
+def _pop_headline_export_path(argv: list[str]) -> tuple[list[str], Path | None]:
+    """Strip HEA-215 export flag without importing the full qualification module."""
+    out: list[str] = []
+    export: Path | None = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--headline-qualification-export":
+            if i + 1 >= len(argv):
+                raise SystemExit("--headline-qualification-export requires a PATH")
+            export = Path(argv[i + 1])
+            i += 2
+            continue
+        if arg.startswith("--headline-qualification-export="):
+            export = Path(arg.split("=", 1)[1])
+            i += 1
+            continue
+        out.append(arg)
+        i += 1
+    return out, export
+
+
 def main() -> None:
     raw = list(sys.argv[1:])
-    from hearth_nb_dev.eval.headline_qualification import pop_headline_export_path
-
-    raw, headline_export = pop_headline_export_path(raw)
+    raw, headline_export = _pop_headline_export_path(raw)
     from hearth_nb_dev.eval import onboarding_fixture
 
     if os.path.basename(_dataset_path_from_argv(raw) or "") == onboarding_fixture.DATASET_NAME:
