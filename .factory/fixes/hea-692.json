@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T06:25:56.532057+00:00",
+  "base": "50fa5bff95fa1502ec41f533c3d6ea9afb0447be",
+  "branch": "fix/hea-692",
+  "done_when": "Mail search passes its UTF-8 query and mailbox selection JSON to JXA through stdin. Payloads above 256 KiB are refused before osascript starts. Synthetic tests verify that query text, subject, account ID and mailbox path are absent from argv, the subprocess environment, logs and surfaced errors, and that search results and exact mailbox scope enforcement are unchanged. Adapt the preserved branch selectively, consolidating its privacy tests into the two listed pytest files and using the new HEA-692 eval case. Architecture reviews before merge. Change only: hearth-nb/src/hearth_nb/mail/runtime.py, hearth-nb/src/hearth_nb/mail/jxa.py, hearth-nb/tests/test_hea58_mail_read.py, hearth-nb/tests/test_hea508_connection_scopes.py, evals/features/hea692-private-mail-input.yaml. Add a NEW eval case at evals/features/hea692-private-mail-input.yaml naming HEA-692 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T06:25:56.518485+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-692 slice: Mail lookups keep their search text out of the command line"
+}
