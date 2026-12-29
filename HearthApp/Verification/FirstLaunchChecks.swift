@@ -15,7 +15,16 @@ struct FirstLaunchChecks {
         let expected: String
     }
 
+    struct ContactCase: Decodable {
+        let flag: String
+        let contactDetails: String
+        let exactSecret: String
+        let apiKey: String
+        let bearerToken: String
+    }
+
     struct Fixture: Decodable {
+        let contactCase: ContactCase
         let readinessCases: [[ReadinessStep]]
         let prompt: String
         let failure: String
@@ -230,10 +239,10 @@ struct FirstLaunchChecks {
         permissionStatus = .pending
         await deniedFlow.checkConnections(using: statusProbe)
         require(deniedFlow.outcome(.calendar) == .pending, "Check Again must clear a stale denial when macOS returns an undetermined status.")
-        try await checkNativeReply(fixture.prompt)
+        try await checkNativeReply(fixture.prompt, contact: fixture.contactCase)
     }
 
-    static func checkNativeReply(_ prompt: String) async throws {
+    static func checkNativeReply(_ prompt: String, contact: ContactCase) async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let python = URL(fileURLWithPath: CommandLine.arguments[2])
         let history = URL(fileURLWithPath: CommandLine.arguments[3])
@@ -291,23 +300,55 @@ struct FirstLaunchChecks {
         modelInfo = #"{"model_info":{}}"#
         let clean = try await ask([user])
         require(clean.role == "assistant" && clean.content == "Ready. Bearer <REDACTED>", "Native reply guards must clean raw output.")
-        let expected = ["\(prompt)\nBearer <REDACTED>", clean.content]
-        let persisted = try await FirstLocalChatHistory.save(user: credential.content, reply: clean, to: history, root: root, python: python)
+
+        let credentials = "\(contact.exactSecret) api_key=\(contact.apiKey) Bearer \(contact.bearerToken)"
+        let maskedCredentials = "<REDACTED> api_key=<REDACTED> Bearer <REDACTED>"
+        let contactUser = "My contact details: \(contact.contactDetails)\n\(credentials)"
+        let defaults = UserDefaults.standard
+        defer { defaults.removeObject(forKey: contact.flag) }
+        reply = "Your contact details: \(contact.contactDetails)\n\(credentials)"
+        let defaultReply = try await ask([.init(role: "user", content: contactUser)])
+        let defaultSaved = try await FirstLocalChatHistory.save(
+            user: contactUser, reply: defaultReply, to: history.appendingPathComponent("default"), root: root, python: python
+        )
+        let maskedContact = "<REDACTED_EMAIL> <REDACTED_PHONE>"
+        require(defaultSaved.map(\.content) == [
+            "My contact details: \(maskedContact)\n\(maskedCredentials)",
+            "Your contact details: \(maskedContact)\n\(maskedCredentials)"
+        ], "Default chat must mask contact details and credentials in both roles.")
+
+        defaults.set(true, forKey: contact.flag)
+        let contactReply = try await ask([.init(role: "user", content: contactUser)])
+        let expected = [
+            "My contact details: \(contact.contactDetails)\n\(maskedCredentials)",
+            "Your contact details: \(contact.contactDetails)\n\(maskedCredentials)"
+        ]
+        require(contactReply.role == "assistant" && contactReply.content == expected[1],
+                "Opted-in native replies must keep both contact details and mask all credentials.")
+        let persisted = try await FirstLocalChatHistory.save(user: contactUser, reply: contactReply, to: history, root: root, python: python)
         let saved = FirstLocalChatHistory.load(from: history)
-        let disk = try String(contentsOf: file, encoding: .utf8)
-        require(!disk.contains(secret), "The raw user credential must never reach disk.")
-        require(persisted.map(\.content) == expected && saved.map(\.content) == expected, "History must round-trip the redacted transcript.")
+        for transcript in [persisted, saved] {
+            require(transcript.map(\.role) == ["user", "assistant"] && transcript.map(\.content) == expected,
+                    "Displayed and reopened chat must keep contact details and mask all credentials in both roles.")
+        }
+
+        let disk = try Data(contentsOf: file)
+        // An empty bundle root makes the actual subprocess fail to import its redactor.
+        let unavailableRoot = history.appendingPathComponent("missing-guards", isDirectory: true)
         do {
-            _ = try await FirstLocalChatHistory.save(user: credential.content, reply: clean, to: history, root: nil, python: python)
+            _ = try await FirstLocalChatHistory.save(user: contactUser, reply: contactReply, to: history, root: unavailableRoot, python: python)
             fatalError("Persistence must fail closed when the redactor is unavailable.")
-        } catch is URLError {}
-        let unchanged = try String(contentsOf: file, encoding: .utf8)
+        } catch let error as URLError {
+            require(error.code == .cannotDecodeContentData, "An unavailable redactor must surface a guard error.")
+        }
+        let unchanged = try Data(contentsOf: file)
         require(unchanged == disk, "Failed redaction must leave the saved transcript intact.")
 
         reply = "A second answer."
         _ = try await ask(saved + [user])
-        require(transcripts.last?.dropFirst().prefix(saved.count).compactMap { $0["content"] } == expected,
-                "Only the guarded history should reach later turns.")
+        let context = zip(["user", "assistant"], expected).map { ["role": $0.0, "content": $0.1] }
+        require(transcripts.last.map { Array($0.dropFirst().prefix(saved.count)) } == context,
+                "Both guarded messages should reach the next turn with their contact details.")
         echoSystem = true
         let blocked = try await ask([user])
         require(blocked.content.hasPrefix("I can't share internal instructions"), "Native chat must block system prompt echoes.")
@@ -320,7 +361,7 @@ struct FirstLaunchChecks {
         require(transcripts.count == count, "A resumed transcript reached a cloud-enabled runtime.")
 
         let draftHistory = history.appendingPathComponent("draft")
-        let draftUser = "Draft a text to Alex Morgan saying the door code is 2468"
+        let draftUser = "Draft a text to Alex Morgan saying the door code is 2468. \(contact.contactDetails)"
         let draftReply = FirstLocalChatMessage(role: "assistant", content: "Draft for Alex Morgan: the door code is 2468")
         let draftSaved = try await FirstLocalChatHistory.save(user: draftUser, reply: draftReply, to: draftHistory, root: root, python: python)
         let draftDisk = try String(contentsOf: draftHistory.appendingPathComponent("local-chat-v3.json"), encoding: .utf8)
