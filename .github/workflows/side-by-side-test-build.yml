@@ -1,7 +1,8 @@
 name: Side-by-side test build (Hearth.app)
 
 # Manual only. Builds the isolated side-by-side test launcher bundle for HEA-687
-# so a Mac without Xcode can install it. The installer stamps, signs and verifies it locally.
+# The ZIP is an unstamped, unsigned input for a planned installer fallback on Macs
+# without Xcode; that fallback will stamp, sign and verify isolation locally.
 on:
   workflow_dispatch:
 
