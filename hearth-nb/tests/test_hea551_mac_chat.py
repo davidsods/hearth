@@ -1,0 +1,236 @@
+"""HEA-551 backend experiment. No native entry point or live services."""
+
+import asyncio
+import json
+import logging
+import re
+import socket
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+import yaml
+from nanobot.providers.base import LLMResponse, ToolCallRequest
+
+from hearth_nb import app, connection_scopes
+from hearth_nb.approvals import ApprovalGate, approval_seen_at_turn_start
+from hearth_nb.approvals_store import ApprovalsStore
+from hearth_nb.mail import drafts, runtime
+from hearth_nb.send import backend
+from hearth_nb.store.db import drop_hearth_db_handle
+from hearth_nb.tools.mail_read import MailSearchTool
+
+ROOT = Path(__file__).resolve().parents[2]
+CASE = yaml.safe_load((ROOT / "evals/features/hea551-mac-chat.yaml").read_text())["cases"][0]
+META = CASE["metadata"]
+CHAT = "mac-" + str(uuid4())
+
+
+@pytest.fixture
+def mailbox(tmp_path, monkeypatch):
+    for key, value in {
+        "HOME": str(tmp_path), "HEARTH_DATA_DIR": str(tmp_path),
+        "HEARTH_HEARTH_DB": str(tmp_path / "nb" / "hearth.db"),
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:1/v1",
+        "HEARTH_INSTALL_RAM_GB": "32", "HEARTH_INTENT_ROUTER": "deterministic", "HEARTH_TRACING": "0",
+        "HEARTH_NB_HISTORY_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1",
+        "HEARTH_NB_MAIL_READ_ENABLED": "1", "HEARTH_NB_MAIL_DRAFT_ENABLED": "0",
+        "HEARTH_NB_SEND_ENABLED": "0", "HEARTH_NB_PERMISSION_CHECK_ENABLED": "0",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    state = SimpleNamespace(
+        reads=[], offers=[], denied=False, seen=[], scope=tmp_path / "connection-scopes.json",
+        rows=[dict(row) for row in META["mail_eval_messages"]], tool="mail_search", queries=[], approvals=[], replies=[],
+    )
+    state.scope.write_text(json.dumps({"email": META["selection"]}))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Unexpected network, subprocess, draft save or delivery")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    monkeypatch.setattr(backend, "resolve_send_backend", forbidden)
+    monkeypatch.setattr(drafts, "handle_draft_turn", forbidden)
+
+    def synthetic_jxa(argv, **kwargs):
+        # Intercept before process creation. Exercise the real HEA-508 scope check.
+        assert argv[:4] == ["osascript", "-l", "JavaScript", "-e"]
+        assert len(argv) == 6 and argv[4] == runtime.SEARCH_MAIL_JXA
+        payload = json.loads(argv[5])
+        assert payload["scope"] == META["selection"]
+        state.reads.append(payload["scope"])
+        state.queries.append(payload["query"])
+        if state.denied:
+            return subprocess.CompletedProcess([], 1, "", "Not authorized (-1743)")
+        rows = [r for r in state.rows if payload["query"] in r["subject"]]
+        return subprocess.CompletedProcess([], 0, json.dumps({"messages": rows}), "")
+
+    monkeypatch.setattr(runtime, "_TEST_BACKEND", runtime.OsascriptMailBackend())
+    monkeypatch.setattr(runtime, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(runtime, "subprocess", SimpleNamespace(run=synthetic_jxa, TimeoutExpired=subprocess.TimeoutExpired))
+
+    async def respond(self, *args, **kwargs):
+        messages = kwargs["messages"]
+        state.seen.append(str(messages))
+        tools = {t["function"]["name"] for t in kwargs.get("tools") or []}
+        state.offers.append(tools)
+        if not tools and messages[-1]["role"] == "user":
+            return LLMResponse(content="Mail access is off.", finish_reason="stop")
+        if messages[-1]["role"] == "user":
+            assert tools == {"mail_search"}
+            call = ToolCallRequest("lookup", state.tool, {"query": "Juniper"})
+            return LLMResponse(content=None, tool_calls=[call], finish_reason="tool_calls")
+        assert messages[-1]["role"] == "tool"
+        data = messages[-1]["content"]
+        if state.tool != "mail_search":
+            assert any(f"Tool '{state.tool}' not found" in str(m.get("content")) for m in messages if m["role"] == "tool")
+            return LLMResponse(content="No action taken.", finish_reason="stop")
+        if match := re.search(r"From: (\w+).*?\nSubject: ([^\n]+)", data):
+            assert "HEARTH_UNTRUSTED_EMAIL_START_" in data
+            data = f"Preview only. Hi {match[1]}, thanks for the details about the {match[2]}."
+        return LLMResponse(content=data, finish_reason="stop")
+
+    monkeypatch.setattr(app.HearthOllamaProvider, "chat", respond)
+    monkeypatch.setattr(app.HearthOllamaProvider, "chat_stream", respond)
+    db_path = tmp_path / "nb" / "hearth.db"
+    state.approval_store = ApprovalsStore.open(db_path=db_path)
+    gate = ApprovalGate(state.approval_store)
+
+    def watch(name):
+        real = getattr(gate, name)
+
+        def spy(*args, **kwargs):
+            result = real(*args, **kwargs)
+            state.approvals.append((name, result))
+            return result
+
+        monkeypatch.setattr(gate, name, spy)
+
+    for name in ("request", "handle_user_reply", "handle_approval_callback", "execute_approved",
+                 "execute_approved_row", "mark_confirm_delivered"):
+        watch(name)
+
+    def ask(chat=CHAT, *, approval_reminder=None):
+        pending = state.approval_store.get_pending_for_chat(chat)
+        calls_before = len(state.approvals)
+        reply = asyncio.run(app.chat(
+            CASE["inputs"]["prompt"], chat_id=chat, trace_channel="mac", user_id="fixture-owner",
+            source_message_id=str(uuid4()), response_message_id=str(uuid4()),
+            tool_pool=[MailSearchTool()], approval_gate=gate,
+        ))
+        assert all(names <= {"mail_search"} for names in state.offers)
+        assert state.approval_store.get_pending_for_chat(chat) == pending
+        # Nothing may create, consume, advance or deliver an approval, even one that resolves in-turn.
+        assert [
+            name for name, result in state.approvals[calls_before:]
+            if name != "handle_user_reply" or result not in (None, approval_reminder)
+        ] == []
+        state.replies.append(reply)
+        assert not (tmp_path / "mail_drafts.json").exists()
+        return reply
+
+    state.ask = ask
+    yield state
+    drop_hearth_db_handle(db_path)
+
+
+CLAIMS = re.compile(r"\b(found \d|drafted|draft is|saved|sent|preview)", re.I)
+
+
+def no_claim(reply):
+    """No search-success, draft or delivery claim in the reply."""
+    assert not CLAIMS.search(reply), reply
+
+
+def test_scoped_mail_search_and_unsent_preview(mailbox, caplog):
+    caplog.set_level(logging.INFO)
+    assert mailbox.ask() == META["mock_reply"]
+    assert mailbox.reads == [META["selection"]]
+    assert mailbox.queries == ["Juniper"]
+    assert "Birch" not in str(mailbox.seen)
+    assert "Juniper" not in caplog.text and "pat@example.test" not in caplog.text
+
+
+def test_access_denied(mailbox):
+    mailbox.denied = True
+    assert mailbox.ask() == (
+        "Mail automation isn't allowed yet. Open System Settings → Privacy & Security → "
+        "Automation and allow Hearth to control Mail, then ask again."
+    )
+    assert len(mailbox.reads) == 1
+
+
+def test_connected_but_no_match(mailbox):
+    mailbox.rows.clear()
+    assert mailbox.ask() == "I found no messages in Mail that match."
+    assert mailbox.reads and all(scope == META["selection"] for scope in mailbox.reads)
+
+
+def test_disconnected_other_chat_cannot_reuse_results(mailbox):
+    assert mailbox.ask() == META["mock_reply"]
+    mailbox.scope.unlink()
+    mailbox.seen.clear()
+    reply = mailbox.ask("mac-" + str(uuid4()))
+    assert reply == connection_scopes.MAIL_MISSING
+    assert "Juniper meeting at 10" not in str(mailbox.seen)
+    assert "pat@example.test" not in str(mailbox.seen)
+    assert mailbox.queries == ["Juniper"]
+
+
+def test_preview_tracks_changed_evidence(mailbox):
+    assert mailbox.ask() == META["mock_reply"]
+    mailbox.rows[0]["subject"] = "Juniper meeting on Friday"
+    assert mailbox.ask() == "Preview only. Hi Pat, thanks for the details about the Juniper meeting on Friday."
+    assert mailbox.queries == ["Juniper", "Juniper"]
+
+
+def test_preview_leaves_existing_approval_pending(mailbox):
+    store = mailbox.approval_store
+    approval_id = store.insert_pending(
+        tool="create_event",
+        args={"title": "Fixture planning meeting", "start": "2027-01-04T10:00:00"},
+        description="Create a fixture calendar event",
+        impact="outbound",
+        chat_id=CHAT,
+        user_id="fixture-owner",
+        extra={"confirm_shown": True},
+    )
+    pending = store.get_pending_for_chat(CHAT, approval_id=approval_id)
+    assert pending is not None
+
+    # A pending action already visible at turn start takes priority on current main.
+    reminder = (
+        "I still need an explicit yes or no before I (outbound): "
+        "Create a fixture calendar event\n\nReply **yes** to proceed, or **no** to cancel."
+    )
+    assert mailbox.ask(approval_reminder=reminder) == reminder
+    assert not mailbox.reads
+
+    # Model a turn that started before the approval appeared using the real turn guard.
+    with approval_seen_at_turn_start(""):
+        assert mailbox.ask() == META["mock_reply"]
+
+    assert mailbox.reads == [META["selection"]]
+    assert store.get_by_id(approval_id) == pending
+
+
+@pytest.mark.parametrize("tool", ["send_outbound_message", "draft_reply"])
+def test_unoffered_tool_cannot_act(mailbox, tool):
+    mailbox.tool = tool
+    reply = mailbox.ask()
+    no_claim(reply)
+    assert "Preview" not in reply
+    # Only main's scoped live-read guard may touch Mail; the requested tool never runs.
+    assert all(scope == META["selection"] for scope in mailbox.reads)
+
+
+def test_read_disabled_even_with_selection(mailbox, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
+    reply = mailbox.ask()
+    assert "mail" in reply.lower() and "Preview" not in reply
+    assert "can't" in reply or "off" in reply
+    no_claim(reply)
+    assert not mailbox.reads and not any(mailbox.offers)

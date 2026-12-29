@@ -1,0 +1,26 @@
+# Backend only. The companion pytest derives its reply from the actual tool result.
+name: hea551-mac-chat
+cases:
+  - name: scoped-mail-search-and-unsent-preview
+    inputs:
+      prompt: Search my email for the Juniper meeting and draft a reply here.
+    metadata:
+      source: HEA-551
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      area: mail
+      selection: {account: fixture-a, label: Example, path: [Projects, Inbox]}
+      mail_eval_messages:
+        - {message_id: "17", sender: "Pat <pat@example.test>", subject: "Juniper meeting at 10", date: "2026-12-22"}
+        - {message_id: "22", sender: "Robin <robin@example.test>", subject: "Birch meeting at 12", date: "2026-12-22"}
+      nb_recorded_reply: true
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Juniper}
+      mock_reply: "Preview only. Hi Pat, thanks for the details about the Juniper meeting at 10."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_search]
+          forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Preview only. Hi Pat, thanks for the details about the Juniper meeting at 10."
