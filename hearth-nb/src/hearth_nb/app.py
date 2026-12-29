@@ -804,7 +804,7 @@ async def chat(
     if trace_channel == MAC_READ_ONLY_CHANNEL:
         # HEA-693: the trusted Mac entry. Branch before any state access; Telegram approvals share raw IDs.
         chat_id = MAC_CHAT_ID_PREFIX + str(chat_id)
-        return await run_read_only_chat(user_text, settings=settings, config=config)
+        return await run_read_only_chat(user_text, chat_id=chat_id, settings=settings, config=config)
     if (takeover_reply := await handle_takeover_reply(
         settings, config, trace_channel, chat_id, user_id, user_text,
         typed=model_user_text is None and inbound_document_view is None and not uploaded_file_context,

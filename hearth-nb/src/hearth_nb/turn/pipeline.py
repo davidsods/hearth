@@ -375,17 +375,20 @@ async def _local_model_verified(settings) -> bool:  # type: ignore[no-untyped-de
             status = await client.get(f"{root}/api/status")
             show = await client.post(f"{root}/api/show", json={"model": settings.ollama_model})
         cloud, info = status.json().get("cloud"), show.json()
+        if status.status_code != 200 or show.status_code != 200:
+            return False
+        details = info.get("details")
         return (
-            status.status_code == 200 and show.status_code == 200
-            and isinstance(cloud, dict) and cloud.get("disabled") is True
-            and isinstance(info.get("details"), dict) and bool(info["details"])
-            and not info.get("remote_host") and not info.get("remote_model")
+            isinstance(cloud, dict) and cloud.get("disabled") is True
+            and isinstance(details, dict)
+            and all(isinstance(details.get(k), str) and details[k].strip() for k in ("family", "parameter_size", "quantization_level"))
+            and "remote_host" not in info and "remote_model" not in info
         )
     except (httpx.HTTPError, ValueError, AttributeError):
         return False
 
 
-async def run_read_only_chat(user_text: str, *, settings, config) -> str:  # type: ignore[no-untyped-def] # see above
+async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) -> str:  # type: ignore[no-untyped-def] # see above
     """HEA-693: a Mac look-up that cannot change anything.
 
     Branches before turn preparation, so no direct handler, approval, undo, prefetch, history,
@@ -418,8 +421,8 @@ async def run_read_only_chat(user_text: str, *, settings, config) -> str:  # typ
         max_iterations=6,
         max_tool_result_chars=4000,
         consolidate_history=_keep_history,
-        workspace=config.workspace_path,
-        session_key="hearth-nb-mac-read-only",
+        workspace=None,  # No workspace: long results are cut inline, never saved under .nanobot/tool-results.
+        session_key=f"hearth-nb-read-only:{chat_id}",
     )
     try:
         result = await AgentRunner().run(spec)

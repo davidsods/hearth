@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CASE = yaml.safe_load((ROOT / "evals/features/hea551-mac-chat.yaml").read_text())["cases"][0]
 META = CASE["metadata"]
 CHAT = "mac-" + str(uuid4())
+GOOD_DETAILS = {"family": "qwen3", "parameter_size": "4B", "quantization_level": "Q4_K_M"}
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def mailbox(tmp_path, monkeypatch):
         reads=[], offers=[], denied=False, seen=[], scope=tmp_path / "connection-scopes.json",
         rows=[dict(row) for row in META["mail_eval_messages"]], tool="mail_search", queries=[], approvals=[], replies=[],
         during_turn=[], ollama_paths=[], ollama_down=False, cloud={"disabled": True},
-        show={"details": {"family": "qwen3"}}, seeded={},
+        show={"details": dict(GOOD_DETAILS)}, seeded={}, runs=[],
     )
     state.scope.write_text(json.dumps({"email": META["selection"]}))
 
@@ -238,12 +239,35 @@ def test_preview_tracks_changed_evidence(mailbox):
 def test_preview_leaves_approvals_pending_before_and_during_the_turn(mailbox):
     mac_chat = "mac:" + CHAT
     before = mailbox.seed(mac_chat)
-    # A second approval appears after the turn has started, as a concurrent chat could cause.
-    mailbox.during_turn.append(lambda: mailbox.seed(mac_chat, "Fixture review meeting"))
+    first = mailbox.approval_store.get_by_id(before)
+    # A second approval appears after the turn starts, under another owner so it cannot supersede the first.
+    mailbox.during_turn.append(lambda: mailbox.seed("mac:other-" + CHAT, "Fixture review meeting"))
     assert mailbox.ask() == META["mock_reply"]
     assert mailbox.reads == [META["selection"]]
-    assert len(mailbox.seeded) == 2 and before in mailbox.seeded
+    assert len(mailbox.seeded) == 2
+    assert mailbox.approval_store.get_by_id(before) == first and first.status == "pending"
     assert mailbox.approval_store.get_pending_for_chat(mac_chat) is not None
+
+
+def test_namespaced_chat_id_reaches_the_runner_and_long_results_stay_in_memory(mailbox, monkeypatch, tmp_path):
+    from nanobot.agent.runner import AgentRunner
+
+    real = AgentRunner.run
+
+    async def spy(self, spec):
+        mailbox.runs.append(spec)
+        return await real(self, spec)
+
+    monkeypatch.setattr(AgentRunner, "run", spy)
+    mailbox.rows[:] = [
+        {"message_id": str(n), "sender": "Pat <pat@example.test>", "subject": "Juniper " + "long " * 40, "date": "2026-12-22"}
+        for n in range(60)
+    ]
+    mailbox.ask()
+    (spec,) = mailbox.runs
+    assert spec.session_key.endswith("mac:" + CHAT) and spec.workspace is None
+    assert sum(len(r["subject"]) for r in mailbox.rows) > spec.max_tool_result_chars
+    assert not list(tmp_path.rglob("tool-results"))
 
 
 def test_typed_yes_leaves_the_approval_rows_unchanged(mailbox):
@@ -262,7 +286,12 @@ def test_mac_chat_cannot_touch_a_telegram_approval_with_the_same_raw_id(mailbox)
     lambda s: setattr(s, "ollama_down", True),
     lambda s: setattr(s, "cloud", {"disabled": False}),
     lambda s: setattr(s, "cloud", None),
-    lambda s: setattr(s, "show", {"details": {"family": "qwen3"}, "remote_host": "https://ollama.com"}),
+    lambda s: setattr(s, "show", {"details": GOOD_DETAILS, "remote_host": "https://ollama.com"}),
+    lambda s: setattr(s, "show", {"details": GOOD_DETAILS, "remote_host": ""}),
+    lambda s: setattr(s, "show", {"details": GOOD_DETAILS, "remote_model": 0}),
+    lambda s: setattr(s, "show", {"details": {"unexpected": "x"}}),
+    lambda s: setattr(s, "show", {"details": {"family": "qwen3"}}),
+    lambda s: setattr(s, "show", {"details": {**GOOD_DETAILS, "family": ""}}),
     lambda s: setattr(s, "show", {}),
 ])
 def test_unverified_local_model_fails_closed(mailbox, break_it):

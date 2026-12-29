@@ -233,7 +233,7 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
 
     async def local_ollama(self: Any, request: Any, **kwargs: Any) -> Any:
         # Hermetic runs have no Ollama: fake only its status and model metadata edge. Live runs verify for real.
-        body = {"cloud": {"disabled": True}} if request.url.path == "/api/status" else {"details": {"family": "fixture"}}
+        body = {"cloud": {"disabled": True}} if request.url.path == "/api/status" else {"details": {"family": "fixture", "parameter_size": "4B", "quantization_level": "Q4_K_M"}}
         return httpx.Response(200, json=body, request=request)
 
     with mock.patch.object(httpx.AsyncClient, "send", local_ollama) if meta.get("nb_recorded_reply") else nullcontext():
