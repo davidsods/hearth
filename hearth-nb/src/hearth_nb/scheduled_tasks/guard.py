@@ -38,6 +38,9 @@ HOLDABLE_WRITE_TOOLS: frozenset[str] = frozenset({
 
 _ACTIVE: ContextVar[bool] = ContextVar("hearth_nb_scheduled_run_active", default=False)
 _BUTTON_REPLY = re.compile(r"^\s*(?:yes|no)\s*:", re.IGNORECASE)
+_SCHEDULED_CLICK_FILL_REFUSAL = (
+    "I can't click or fill in pages while you're away. Ask me in chat when you're back."
+)
 
 
 @contextmanager
@@ -53,6 +56,18 @@ def scheduled_run_active() -> bool:
     return _ACTIVE.get()
 
 
+def _scheduled_browser_click_fill_refusal(request_text: str) -> str | None:
+    """Plain refusal for saved page click/fill commands (HEA-610)."""
+    from hearth_nb.flags import nb_scheduled_browser_plain_refusal_enabled
+    from hearth_nb.tool_prepare import web_research_tool_allowlist
+
+    if not nb_scheduled_browser_plain_refusal_enabled():
+        return None
+    if web_research_tool_allowlist(request_text) & {"browser_click", "browser_fill"}:
+        return _SCHEDULED_CLICK_FILL_REFUSAL
+    return None
+
+
 def preflight_refusal(request_text: str) -> str | None:
     """Reasons a saved request must not run unattended, else None."""
     from hearth_nb.tools.apple_notes import apple_notes_request
@@ -60,6 +75,8 @@ def preflight_refusal(request_text: str) -> str | None:
     from hearth_nb.undo_turn import user_message_requests_undo
 
     text = request_text or ""
+    if (browser_refusal := _scheduled_browser_click_fill_refusal(text)) is not None:
+        return browser_refusal
     if YES_PATTERNS.match(text) or NO_PATTERNS.match(text) or _BUTTON_REPLY.match(text):
         return "That saved request reads like an approval reply, so I did not run it."
     if user_message_requests_undo(text):
