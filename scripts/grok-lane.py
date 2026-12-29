@@ -205,14 +205,7 @@ def approved_done_when(ticket, prompt=""):
         prompt or "", re.S | re.M)
     if match:
         return " ".join(match.group(1).split())
-    if prompt:
-        return ""
-    scope = ROOT.parent / "grok-scopes" / f"{ticket}.md"
-    try:
-        text = scope.read_text()
-    except OSError:
-        return ""
-    return approved_done_when(ticket, text) if text.strip() else ""
+    return ""
 
 
 def review_scope_text(job):
