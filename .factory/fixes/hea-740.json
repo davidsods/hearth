@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T23:54:06.634189+00:00",
   "base": "1e08e6e22fc639935dd722082004424caffcea9e",
   "branch": "fix/hea-740",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c439-e599-7ba3-a831-2a609e1691a5",
+    "head": null,
+    "start": "11e3829cfdba18f3af624bd9f373882990634e6a"
+  },
   "done_when": "With the existing file features enabled, the file-read turn and file-search tool use only valid folders saved in Connections, even when HEARTH_NB_CONNECTION_SCOPES is off. With no connected folder, both tell the user to connect a folder in Connections before any source file is opened or any folder is searched. Synthetic fixtures prove that reads and searches work inside a connected folder, outside paths and symlink escapes are refused, and disconnecting blocks the next request without a restart. HEARTH_FILE_SEARCH_ROOTS alone grants no access. The fixtures verify that neither operation creates, changes, or moves files in the source folders. Keep flag defaults and other local-file features outside this slice. Complete Forge's cross-family local safety review and CI before merge. Change only: hearth-nb/src/hearth_nb/connection_scopes.py, hearth-nb/src/hearth_nb/file_read_turn.py, hearth-nb/src/hearth_nb/tools/file_search.py, hearth-nb/tests/test_connect_before_read_files.py, evals/features/hea740-connect-before-read-files.yaml. Add a NEW eval case at evals/features/hea740-connect-before-read-files.yaml naming HEA-740 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
