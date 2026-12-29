@@ -126,17 +126,22 @@ class _Page:
 class _Context:
     def __init__(self) -> None:
         self.pages: list[_Page] = []
+        self.page_handler = None
 
     async def new_page(self) -> _Page:
         page = _Page(self)
         self.pages.append(page)
+        if self.page_handler is not None:
+            await self.page_handler(page)
         return page
 
     async def route(self, *_: Any) -> None: ...
 
     async def route_web_socket(self, *_: Any) -> None: ...
 
-    def on(self, *_: Any) -> None: ...
+    def on(self, event: str, handler: Any) -> None:
+        assert event == "page"
+        self.page_handler = handler
 
     async def close(self) -> None:
         for page in self.pages:
@@ -254,7 +259,7 @@ def test_signed_in_profile_refuses_new_tab_before_any_navigation(tabs_on) -> Non
     asyncio.run(run())
 
 
-def test_background_tab_requests_are_blocked_by_the_route_policy(
+def test_popup_and_background_requests_are_blocked_during_tab_creation(
     tabs_on, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     captured: list[Any] = []
@@ -271,15 +276,103 @@ def test_background_tab_requests_are_blocked_by_the_route_policy(
         async def abort(self, reason: str) -> None:
             aborted.append(reason)
 
+    def request_from(page):
+        return types.SimpleNamespace(
+            url="https://shop.example/x.png", frame=types.SimpleNamespace(page=page),
+        )
+
     async def run() -> None:
         begin_browser_turn(PROMPT)
         set_browser_session(backend)
         tool = BrowserOpenTool()
-        for url in list(LAPTOPS)[:2]:
-            await tool.execute(url, new_tab=True)
-        first = contexts[0].pages[0]
-        request = types.SimpleNamespace(url="https://shop.example/x.png", frame=types.SimpleNamespace(page=first))
-        await captured[0](_Route(), request)
-        assert aborted == ["blockedbyclient"] and first is not backend._page
+        first_url, second_url, _ = LAPTOPS
+        assert "in tab 1 of 3" in await tool.execute(first_url, new_tab=True)
+        context = contexts[0]
+        first = context.pages[0]
+        popup = _Page(context)
+        new_page = context.new_page
+
+        async def new_page_with_popup() -> _Page:
+            context.pages.append(popup)
+            await context.page_handler(popup)
+            assert backend._page is first
+            await captured[0](_Route(), request_from(first))
+            await captured[0](_Route(), request_from(popup))
+            return await new_page()
+
+        monkeypatch.setattr(context, "new_page", new_page_with_popup)
+        assert "in tab 2 of 3" in await tool.execute(second_url, new_tab=True)
+        assert popup.closed and not first.closed
+        assert backend._page is context.pages[-1] and not backend._page.closed
+        await captured[0](_Route(), request_from(first))
+        assert aborted == ["blockedbyclient"] * 3
+
+    asyncio.run(run())
+
+
+def test_reader_result_does_not_take_a_chromium_tab(
+    tabs_on, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    contexts = _fake_playwright(monkeypatch, tmp_path, _Context())
+    backend = PlaywrightBrowserBackend()
+    reader_url = "https://shop.example/overview"
+
+    async def fetch(url, **_):
+        return url, "<html><body><p>Laptop overview.</p></body></html>"
+
+    monkeypatch.setattr(backend_mod, "reads_plainly_first", lambda _: True)
+    monkeypatch.setattr(backend_mod, "fetch_without_browser", fetch)
+    monkeypatch.setattr(backend_mod, "reader_text_is_enough", lambda *_: True)
+
+    async def run() -> None:
+        begin_browser_turn(PROMPT + f" Read {reader_url} first.")
+        set_browser_session(backend)
+        tool = BrowserOpenTool()
+        assert "overview" in await tool.execute(reader_url)
+        assert backend.page.url == reader_url and not contexts and backend.tab_count == 0
+        for index, url in enumerate(LAPTOPS, 1):
+            assert f"in tab {index} of 3" in await tool.execute(url, new_tab=True)
+        assert [page.url for page in contexts[0].pages if not page.closed] == list(LAPTOPS)
+        assert "at most 3 tabs" in await tool.execute(FOURTH, new_tab=True)
+
+    asyncio.run(run())
+
+
+def test_closed_primary_tab_is_replaced_without_counting_dead_handles(
+    tabs_on, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    contexts = _fake_playwright(monkeypatch, tmp_path, _Context())
+    backend = PlaywrightBrowserBackend()
+    monkeypatch.setattr(backend_mod, "reads_plainly_first", lambda _: False)
+    monkeypatch.setitem(LAPTOPS, FOURTH, ("Delta 16 | West Store", "Delta 16 laptop, $999."))
+    first, second, third, _ = LAPTOPS
+
+    async def run() -> None:
+        begin_browser_turn(PROMPT)
+        set_browser_session(backend)
+        tool = BrowserOpenTool()
+        assert "Aero 14" in await tool.execute(first)
+        assert "in tab 2 of 3" in await tool.execute(second, new_tab=True)
+
+        async def close_during_navigation(page, url, **_):
+            await page.close()
+            raise RuntimeError("Target closed")
+
+        context = contexts[0]
+        new_page = context.new_page
+
+        async def new_page_that_closes():
+            page = await new_page()
+            monkeypatch.setattr(context, "new_page", new_page)
+            monkeypatch.setattr(page, "goto", types.MethodType(close_during_navigation, page))
+            return page
+
+        monkeypatch.setattr(context, "new_page", new_page_that_closes)
+        assert "in tab 3 of 3" in await tool.execute(third, new_tab=True)
+        assert [page.url for page in context.pages if not page.closed] == [first, second, third]
+        await backend._page.close()
+        assert backend.tab_count == 2
+        assert "in tab 3 of 3" in await tool.execute(FOURTH, new_tab=True)
+        assert [page.url for page in context.pages if not page.closed] == [first, second, FOURTH]
 
     asyncio.run(run())

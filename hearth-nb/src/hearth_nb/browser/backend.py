@@ -591,7 +591,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._pending_redirects: dict[Any, str] = {}
         self._route_policy_installed = False
         self._popup_handler_installed = False
-        self._primary_adopt_next_page = False
+        self._pending_page_events: list[Any] | None = None
         self._tab_pages: list[Any] = []
         self._profile_dir: Path | None = None
         self.signed_in_profile = signed_in
@@ -756,21 +756,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     @property
     def tab_count(self) -> int:  # type: ignore[override]  # reason: derived from the pages this backend opened
-        if self._tab_pages:
-            return len(self._tab_pages)
-        return 1 if self.page is not None and not self._primary_page_closed() else 0
-
-    async def _start_tab(self) -> None:
-        """HEA-422: give the next page its own tab. A blank first page is reused; others stay open."""
-        if self._primary_page_closed():
-            pass
-        elif not self._tab_pages and self.page is None:
-            self._tab_pages.append(self._page)
-            return
-        elif not self._tab_pages:
-            self._tab_pages.append(self._page)  # The ordinary page counts toward the cap.
-        await self._new_primary_page()
-        self._tab_pages.append(self._page)
+        return sum(not self._page_closed(page) for page in self._tab_pages)
 
     def _tool_name(self) -> str:
         return self._active_tool
@@ -793,6 +779,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return
 
         async def _route(route: Any, request: Any) -> None:
+            if self._pending_page_events is not None:
+                return await route.abort("blockedbyclient")
             if len(self._tab_pages) > 1:
                 # HEA-422: a retained tab must not borrow the active page's host permissions.
                 try:
@@ -835,28 +823,35 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return
 
         async def _on_page(page: Any) -> None:
-            if self._primary_adopt_next_page:
-                self._page = page
-                self._wire_page_handlers(page)
+            if self._pending_page_events is not None:
+                # The event can arrive before new_page returns the trusted handle.
+                self._pending_page_events.append(page)
                 return
-            await close_unexpected_page(page, primary_page=self._page)
-            if page is not self._page:
-                return
-            self._wire_page_handlers(page)
+            if page not in self._tab_pages:
+                await close_unexpected_page(page, primary_page=self._page)
 
         self._context.on("page", _on_page)
         self._popup_handler_installed = True
 
-    async def _new_primary_page(self) -> Any:
+    async def _new_primary_page(self, *, track_tab: bool = False) -> Any:
         assert self._context is not None
-        self._primary_adopt_next_page = True
+        pending: list[Any] = []
+        self._pending_page_events = pending
+        track_tab = track_tab or self._page in self._tab_pages
         try:
             page = await self._context.new_page()
-        finally:
-            self._primary_adopt_next_page = False
-        if self._page is not page:
             self._page = page
             self._wire_page_handlers(page)
+            self._tab_pages = [tab for tab in self._tab_pages if not self._page_closed(tab)]
+            if track_tab:
+                self._tab_pages.append(page)
+        finally:
+            try:
+                for opened in pending:
+                    if opened not in self._tab_pages:
+                        await close_unexpected_page(opened, primary_page=self._page)
+            finally:
+                self._pending_page_events = None
         if self.takeover:
             # Toggle the override on the same CDP session that set it.
             self._page_cdp = await self._context.new_cdp_session(page)
@@ -865,9 +860,13 @@ class PlaywrightBrowserBackend(BrowserBackend):
         return page
 
     def _primary_page_closed(self) -> bool:
-        if self._page is None:
+        return self._page_closed(self._page)
+
+    @staticmethod
+    def _page_closed(page: Any) -> bool:
+        if page is None:
             return True
-        is_closed = getattr(self._page, "is_closed", None)
+        is_closed = getattr(page, "is_closed", None)
         if callable(is_closed):
             try:
                 return bool(is_closed())
@@ -939,7 +938,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                     success = isinstance(state, BrowserPageState)
                     return state
             self._reader_page = False
-            boot = await self._ensure_primary_page()
+            boot = await (self._ensure() if new_tab else self._ensure_primary_page())
             if boot == _NO_BROWSER:
                 if new_tab:
                     return "TOOL_ERROR: Separate tabs need the Hearth browser, which is not installed."
@@ -949,7 +948,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if boot:
                 return boot
             if new_tab:
-                await self._start_tab()
+                if self._primary_page_closed() or self._page in self._tab_pages:
+                    await self._new_primary_page(track_tab=True)
+                else:
+                    self._tab_pages.append(self._page)  # Reuse the blank startup page.
             current = url
             for hop in range(MAX_REDIRECT_HOPS + 1):
                 if hop == 0 and current == handback_url == self._page.url:
@@ -1033,6 +1035,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self.page = BrowserPageState(
                 url=final_url, html=html, text=text, links=links, title=title, full_text=full_text[:MAX_FULL_TEXT_CHARS],
             )
+            if self._page not in self._tab_pages:
+                self._tab_pages.append(self._page)
             success = True
             return self.page
         except Exception as exc:  # noqa: BLE001
@@ -1388,7 +1392,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._tab_pages = []
             self._route_policy_installed = False
             self._popup_handler_installed = False
-            self._primary_adopt_next_page = False
+            self._pending_page_events = None
             self.manual_control = False
             self._page_cdp = None
             self._manual_form_post = None
