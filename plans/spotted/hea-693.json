@@ -1,0 +1,48 @@
+{
+  "items": [
+    {
+      "key": "bug\thearth-nb/src/hearth_nb/app.py\tNot done: Carry the mac: chat ID into the restricted turn\thea-693",
+      "kind": "bug",
+      "path": "hearth-nb/src/hearth_nb/app.py",
+      "line": 806,
+      "text": "Not done: Carry the mac: chat ID into the restricted turn",
+      "from": "blocking",
+      "item": "hea-693",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/src/hearth_nb/turn/pipeline.py\tNot done: Verify that Mac inference stays on the local machine\thea-693",
+      "kind": "bug",
+      "path": "hearth-nb/src/hearth_nb/turn/pipeline.py",
+      "line": 372,
+      "text": "Not done: Verify that Mac inference stays on the local machine",
+      "from": "blocking",
+      "item": "hea-693",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\thearth-nb/tests/test_hea551_mac_chat.py\tGate: proof list",
+      "kind": "edge",
+      "path": "hearth-nb/tests/test_hea551_mac_chat.py",
+      "line": 170,
+      "text": "Gate: proof list",
+      "from": "review",
+      "item": "hea-693",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "improve\thearth-nb/src/hearth_nb/turn/pipeline.py\t--mock with --engine nb skips every nb case as unsupported, so the CI mock gate cannot run nb recorded-reply cases.",
+      "kind": "improve",
+      "path": "hearth-nb/src/hearth_nb/turn/pipeline.py",
+      "line": 1,
+      "text": "--mock with --engine nb skips every nb case as unsupported, so the CI mock gate cannot run nb recorded-reply cases.",
+      "from": "worker",
+      "item": "hea-693",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
