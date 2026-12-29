@@ -18,9 +18,58 @@
   "fix_kind_explicit": false,
   "human_touches": 1,
   "kind": "fix",
+  "known": [
+    {
+      "area": "evals/features/hea509-declined-meetings.yaml",
+      "file": "evals/features/hea509-declined-meetings.yaml",
+      "gain": 3,
+      "harm": 3,
+      "line": 21,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Verify repeated ticks produce exactly one update in the hermetic eval",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "91ec8464c5bc54a87add6e371648a253176c800bd47d04f1ea4bd75b39f39018",
+    "changed": "8de17e2b7acc71a9b1df2f173a3140e5795246db39fe6ec86dd7c4399199363a",
+    "commit": "90266d922438a0e7a5fd589fce33fd32abe9b75c",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - the background service ticks again after sending the 8:30 AM heads-up.\nThe eval checks for the Standup update after a single tick and ends there. A regression that sends the same heads-up on the next tick would still pass this eval. Pytest covers the repeat, and the Done-when line requires the hermetic eval to verify it too. Add a second tick that evening with the same calendar and assert that the originating chat still contains exactly one Standup update.",
+        "file": "evals/features/hea509-declined-meetings.yaml",
+        "gain": 3,
+        "harm": 3,
+        "line": 21,
+        "priority": "P1",
+        "title": "Test: Verify repeated ticks produce exactly one update in the hermetic eval",
+        "work": 1
+      }
+    ],
+    "id": "835a3dde-8651-4968-936b-08d707ebea6c",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "0a45261557f359df52a06ce06cfe06c51a6257633c5a42516cdaaea05ad29733",
+      "product": "575a47eb847d50d6684664187ffdfbe2448a11d35389f29cfeb88016176160bb",
+      "proof": "2e7592c620f19c04d6790404fb2e237add465e0c41f30ad9d7ea380710cf1094",
+      "requirements": "fdfbc0a49e795854c115f7bbf565297550ac4477a8ccc9d5d5353d3929cf8d76",
+      "review_level": "P1",
+      "tests_workflows": "0e45f7e6e87fbec78689c745cac70dcba46eb693f36d68523575e86375d04de3"
+    },
+    "status": "blocked"
+  },
   "reviewer": "codex",
   "round": 2,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T02:57:47.419043+00:00",
@@ -35,6 +84,10 @@
       "at": "2026-12-29T13:14:16.007277+00:00",
       "round": 2,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T13:14:56.399503+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
