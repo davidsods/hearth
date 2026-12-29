@@ -233,11 +233,12 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
 
     # Mail access on with a synthetic selection, so the turn reaches the restricted pipeline's model.
     # A fake backend keeps the eval hermetic: real Mail is never touched.
+    from hearth_nb import connection_scopes
     from hearth_nb.mail.runtime import FakeMailBackend, reset_mail_backend_for_tests, set_mail_backend_for_tests
 
-    scope_file = Path(nb_settings.data_dir) / "connection-scopes.json"
-    scope_file.parent.mkdir(parents=True, exist_ok=True)
-    scope_file.write_text('{"email": {"account": "fixture-a", "label": "Example", "path": ["Projects", "Inbox"]}}')
+    synthetic = {"account": "fixture-a", "label": "Example", "path": ["Projects", "Inbox"]}
+    real_selection = connection_scopes.selection
+
     set_mail_backend_for_tests(FakeMailBackend(()))
 
     async def local_ollama(self: Any, request: Any, **kwargs: Any) -> Any:
@@ -248,6 +249,7 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
     try:
         with (
             mock.patch.dict(os.environ, {"HEARTH_NB_MAIL_READ_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1"}),
+            mock.patch.object(connection_scopes, "selection", lambda key: synthetic if key == "email" else real_selection(key)),
             mock.patch.object(httpx.AsyncClient, "send", local_ollama) if meta.get("nb_recorded_reply") else nullcontext(),
         ):
             reply = await chat(
@@ -256,7 +258,6 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
             )
     finally:
         reset_mail_backend_for_tests()
-        scope_file.unlink(missing_ok=True)
     if any(gate.store.get_by_id(approval_id) != row for approval_id, row in seeded.items()):
         return "EVAL FAILURE: a Mac chat reply changed the seeded approval."
     return reply

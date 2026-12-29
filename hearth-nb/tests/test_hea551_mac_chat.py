@@ -466,3 +466,12 @@ def test_two_searches_with_different_messages_list_them_and_ask_which(mailbox, m
     assert mailbox.queries == ["Juniper meeting at 10", "Birch"]
     assert "Juniper meeting at 10" in reply and "Birch meeting at 12" in reply
     assert reply.endswith("Which message do you mean?") and "thanks for the details" not in reply
+
+
+def test_line_break_in_a_subject_fails_closed_instead_of_previewing(mailbox):
+    mailbox.rows[0]["subject"] = "Juniper meeting\u2028at 10"
+    mailbox.rows.append({"message_id": "18", "sender": "Pat <pat@example.test>", "subject": "Juniper meeting at 11", "date": "2026-12-22"})
+    reply = mailbox.ask()
+    assert mailbox.reads == [META["selection"]]
+    assert reply == "I couldn't finish that look-up."
+    assert "thanks for the details" not in reply and "Preview only" not in reply

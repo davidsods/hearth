@@ -517,10 +517,15 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
     searches = [record.content for record in state.tool_results if record.name == "mail_search"]
     read = searches[-1] if searches else ""
     rows = [row for content in searches for row in _ROW.finditer(content)]
-    ids = {found.group(1).strip() for row in rows if (found := re.search(r"^ID: (.*)$", row.group(0), re.MULTILINE))}
+    row_ids = [found.group(1).strip() if (found := re.search(r"^ID: (.*)$", row.group(0), re.MULTILINE)) else "" for row in rows]
+    ids = set(row_ids)
+    # A row the parser missed, or a row without an ID, cannot be counted: fail closed.
+    unparsed = any(content.count("HEARTH_UNTRUSTED_EMAIL_START_") != len(_ROW.findall(content)) for content in searches)
     if mail_scope() != selected:
         # Mail access was turned off or the mailbox changed while the model ran.
         reply = connection_scopes.MAIL_MISSING
+    elif unparsed or not all(row_ids):
+        reply = _NO_REPLY
     elif not rows:
         # The tool's own denial or no-match text, or nothing the model made up.
         reply = read.strip() or _NO_REPLY
