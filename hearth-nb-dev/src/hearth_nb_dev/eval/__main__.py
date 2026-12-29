@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 
@@ -629,19 +630,27 @@ def with_effective_nb_num_ctx(settings_cls):
     return build
 
 
-def _run_daemon_eval(args: list[str]) -> None:
+def _run_daemon_eval(args: list[str], *, headline_export: Path | None = None) -> None:
     import hearth_daemon.eval.__main__ as daemon_eval
 
     original = daemon_eval.Settings
     daemon_eval.Settings = with_effective_nb_num_ctx(original)
     try:
-        daemon_eval.main(args)
+        with (
+            install_headline_qualification_export(headline_export)
+            if headline_export is not None
+            else nullcontext()
+        ):
+            daemon_eval.main(args)
     finally:
         daemon_eval.Settings = original
 
 
-def install_headline_qualification_export(export_path: Path) -> None:
+@contextmanager
+def install_headline_qualification_export(export_path: Path):
     """Write HEA-215 JSON evidence after a qualifying eval run (does not affect gate)."""
+    import asyncio
+
     import yaml
 
     import hearth_daemon.eval.__main__ as dm
@@ -656,33 +665,39 @@ def install_headline_qualification_export(export_path: Path) -> None:
 
     async def async_with_export(args) -> int:
         evaluate = dm.evaluate_dataset
+        make_settings = dm.Settings
+        settings = None
 
-        async def evaluate_with_export(dataset, config, *, repeat=1, case_filter=None, **kwargs):
-            result = await evaluate(
-                dataset, config, repeat=repeat, case_filter=case_filter, **kwargs
-            )
+        def capture_settings(*args, **kwargs):
+            nonlocal settings
+            settings = make_settings(*args, **kwargs)
+            return settings
+
+        def write_evidence(report, rows, selected, repeat, run_settings, *, missing_only=False):
             if repeat != QUALIFICATION_REPEAT:
                 print(
                     f"HEADLINE_QUALIFICATION_EXPORT: repeat={repeat} "
                     f"(expected {QUALIFICATION_REPEAT} for qualification evidence)",
                     file=sys.stderr,
                 )
+                return
             try:
                 suite_path = dm._resolve_dataset(args)
                 raw_suite = yaml.safe_load(suite_path.read_text(encoding="utf-8"))
                 specs = {
                     case["name"]: case for case in raw_suite.get("cases", []) if case.get("name")
                 }
-                selected = case_filter or {case.name for case in dataset.cases if case.name}
+                if missing_only and selected <= specs.keys():
+                    return
                 document = build_headline_qualification_document(
                     suite_path=suite_path,
                     repo_root=repo_root,
-                    report=result[0],
-                    rows=result[1],
+                    report=report,
+                    rows=rows,
                     repeat=repeat,
                     seed=args.seed,
-                    model=config.settings.ollama_model,
-                    ollama_num_ctx=config.settings.ollama_num_ctx,
+                    model=run_settings.ollama_model,
+                    ollama_num_ctx=run_settings.ollama_num_ctx,
                     mock=args.mock,
                     case_names=sorted(selected),
                     raw_suite=raw_suite,
@@ -694,21 +709,47 @@ def install_headline_qualification_export(export_path: Path) -> None:
                         "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED"
                     ),
                     "HEARTH_WEB_RESEARCH_ENABLED": os.getenv("HEARTH_WEB_RESEARCH_ENABLED"),
+                    "HEARTH_EVAL_HERMETIC_ONLY": os.getenv("HEARTH_EVAL_HERMETIC_ONLY"),
                 }
                 write_headline_qualification_export(export_path, document)
             except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                 print(f"HEADLINE_QUALIFICATION_EXPORT: {exc}", file=sys.stderr)
             else:
                 print(f"HEADLINE_QUALIFICATION_EXPORT: wrote {export_path}", flush=True)
+
+        async def evaluate_with_export(dataset, config, *, repeat=1, case_filter=None, **kwargs):
+            selected = case_filter or {case.name for case in dataset.cases if case.name}
+            try:
+                result = await evaluate(
+                    dataset, config, repeat=repeat, case_filter=case_filter, **kwargs
+                )
+            except asyncio.TimeoutError:
+                write_evidence(None, [], selected, repeat, config.settings)
+                raise
+            write_evidence(result[0], result[1], selected, repeat, config.settings)
             return result
 
         dm.evaluate_dataset = evaluate_with_export
+        dm.Settings = capture_settings
         try:
-            return await run_main(args)
+            status = await run_main(args)
+            if status == 2 and settings is not None and args.cases:
+                # The shared CLI rejects unknown names before calling evaluate_dataset.
+                repeat = args.repeat
+                if repeat is None:
+                    suite = dm._resolve_dataset(args)
+                    repeat = QUALIFICATION_REPEAT if args.v2 or args.gate or suite.name == "v2.yaml" else 1
+                write_evidence(None, [], set(args.cases), repeat, settings, missing_only=True)
+            return status
         finally:
             dm.evaluate_dataset = evaluate
+            dm.Settings = make_settings
 
     dm._async_main = async_with_export
+    try:
+        yield
+    finally:
+        dm._async_main = run_main
 
 
 def _pop_headline_export_path(argv: list[str]) -> tuple[list[str], Path | None]:
@@ -732,14 +773,12 @@ def main() -> None:
     _maybe_enable_research_eval(raw)
     install_nb_eval_runtime()
     _maybe_enable_everyday_eval(raw)
-    if headline_export is not None:
-        install_headline_qualification_export(headline_export)
     if raw and raw[0] == "capture":
         from hearth_nb_dev.eval.capture import run_capture
 
         raise SystemExit(run_capture(raw[1:]))
     if "--reliability-report" not in raw:
-        _run_daemon_eval(_ensure_engine_nb(raw))
+        _run_daemon_eval(_ensure_engine_nb(raw), headline_export=headline_export)
         return
 
     import hearth_daemon.eval.__main__ as daemon_eval
@@ -760,7 +799,7 @@ def main() -> None:
 
     daemon_eval.evaluate_dataset = evaluate_with_report
     try:
-        _run_daemon_eval(_ensure_engine_nb(raw))
+        _run_daemon_eval(_ensure_engine_nb(raw), headline_export=headline_export)
     finally:
         daemon_eval.evaluate_dataset = evaluate
 

@@ -101,14 +101,14 @@ def _attempt_records(
     from hearth_daemon.eval.reliability import tools_from_run
     from hearth_daemon.eval.runner import _case_passed, _trace_id_of
 
-    runs = {run.name: run for run in report.cases}
-    failures = {failure.name: failure for failure in report.failures}
+    runs = {run.name: run for run in report.cases} if report is not None else {}
+    failures = {failure.name: failure for failure in report.failures} if report is not None else {}
     attempts = []
     for index in range(1, repeat + 1):
         name = f"{case_name} [{index}/{repeat}]" if repeat > 1 else case_name
         attempt = {
             "index": index,
-            "outcome": "not_run" if disposition in {"scored", "incomplete"} else disposition,
+            "outcome": "unobserved" if disposition in {"scored", "incomplete"} else disposition,
             "passed": None,
             "trace_id": "",
             "tools": [],
@@ -137,9 +137,9 @@ def _attempt_records(
     return attempts
 
 
-def _disposition(row: Any | None, *, repeat: int) -> str:
+def _disposition(row: Any | None, *, exists: bool, repeat: int) -> str:
     if row is None:
-        return "missing"
+        return "incomplete" if exists else "missing"
     if row.skipped:
         return "skipped"
     if row.unsupported:
@@ -177,7 +177,13 @@ def build_headline_qualification_document(
         inputs = spec.get("inputs") if isinstance(spec.get("inputs"), dict) else {}
         channel = str(meta.get("channel") or "local")
         row = by_row.get(name)
-        disposition = _disposition(row, repeat=repeat)
+        disposition = _disposition(row, exists=name in case_specs, repeat=repeat)
+        attempts = _attempt_records(
+            report, case_name=name, repeat=repeat, disposition=disposition, mock=mock
+        )
+        run_count = sum(attempt["passed"] is not None for attempt in attempts)
+        if disposition == "scored" and run_count < repeat:
+            disposition = "incomplete"
         sti = stimulus_digest(channel=channel, metadata=meta, inputs=inputs)
         out_d = outcome_digest(
             suite_evaluators=suite_evaluators,
@@ -200,12 +206,13 @@ def build_headline_qualification_document(
                 "stimulus_digest": sti,
                 "outcome_digest": out_d,
                 "fixture_settings": fixture_settings(meta),
-                "pass_count": row.pass_count if row else 0,
-                "run_count": row.run_count if row else 0,
-                "attempts": _attempt_records(
-                    report, case_name=name, repeat=repeat, disposition=disposition, mock=mock
+                "input_fixture_settings": {key: value for key, value in inputs.items() if key != "prompt"},
+                "pass_count": sum(attempt["passed"] is True for attempt in attempts),
+                "run_count": run_count,
+                "attempts": attempts,
+                "last_reason": row.last_reason if row else (
+                    "case not present in suite" if disposition == "missing" else "no attempt results"
                 ),
-                "last_reason": row.last_reason if row else "case not present in eval results",
             }
         )
     return {

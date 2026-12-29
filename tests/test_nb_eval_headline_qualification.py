@@ -86,9 +86,9 @@ def test_build_export_marks_skipped_unsupported_incomplete(qualification) -> Non
         model="qwen4:35b-a3b",
         ollama_num_ctx=32768,
         mock=True,
-        case_names=["skipped-a", "gap-b", "part-c", "missing-d"],
+        case_names=["skipped-a", "gap-b", "part-c", "missing-d", "not-run-e"],
         raw_suite={"cases": []},
-        case_specs={},
+        case_specs={"not-run-e": {}},
     )
     by_name = {entry["case"]: entry for entry in doc["cases"]}
     assert by_name["skipped-a"]["disposition"] == "skipped"
@@ -96,6 +96,8 @@ def test_build_export_marks_skipped_unsupported_incomplete(qualification) -> Non
     assert by_name["gap-b"]["disposition"] == "unsupported"
     assert by_name["part-c"]["disposition"] == "incomplete"
     assert by_name["missing-d"]["disposition"] == "missing"
+    assert by_name["not-run-e"]["disposition"] == "incomplete"
+    assert by_name["skipped-a"]["run_count"] == 0
     assert doc["schema"].startswith("hea-215")
     assert doc["ticket"] == "HEA-215"
     assert all(c["qualification"] == "unscored" for c in doc["cases"])
@@ -135,7 +137,7 @@ def test_feature_case_export_document_matches_yaml(tmp_path: Path, qualification
     case = payload["cases"][0]
     assert case["case"] == "hea215-export-smoke"
     assert case["planned_provider"] == "recorded"
-    assert case["disposition"] == "scored"
+    assert case["disposition"] == "incomplete"
     assert len(case["attempts"]) == qualification.QUALIFICATION_REPEAT
 
 
@@ -170,7 +172,7 @@ def test_attempts_preserve_original_slots(qualification) -> None:
         report, case_name=name, repeat=5, disposition="incomplete", mock=False
     )
     assert [attempt["outcome"] for attempt in attempts] == [
-        "not_run", "error", "completed", "not_run", "not_run",
+        "unobserved", "error", "completed", "unobserved", "unobserved",
     ]
     assert [attempt["passed"] for attempt in attempts] == [None, False, True, None, None]
     assert attempts[1]["error"] == "fixture failed"
@@ -222,7 +224,6 @@ def test_headline_export_hook_writes_file(
 
     monkeypatch.setattr(dm, "evaluate_dataset", fake_evaluate)
     monkeypatch.setattr(dm, "_async_main", fake_async_main)
-    install_headline_qualification_export(export)
 
     args = argparse.Namespace(
         check_schema=False,
@@ -234,6 +235,39 @@ def test_headline_export_hook_writes_file(
         with_history_from_fixture=False,
         v2=False,
     )
-    assert asyncio.run(dm._async_main(args)) == 0
+    with install_headline_qualification_export(export):
+        assert asyncio.run(dm._async_main(args)) == 0
+    assert dm._async_main is fake_async_main
+    assert dm.evaluate_dataset is fake_evaluate
     payload = json.loads(export.read_text(encoding="utf-8"))
     assert payload["cases"][0]["case"] == "hea215-export-smoke"
+
+
+def test_unknown_selection_exports_without_changing_eval_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    import hearth_daemon.eval.__main__ as dm
+    from hearth_nb_dev.eval.__main__ import install_headline_qualification_export
+
+    settings = SimpleNamespace(ollama_model="qwen4:35b-a3b", ollama_num_ctx=32768)
+    monkeypatch.setattr(dm, "Settings", lambda **kwargs: settings)
+    monkeypatch.setattr(dm, "configure_logging", lambda level: None)
+    settings.log_level = "INFO"
+    args = dm._build_parser().parse_args([
+        "--mock", "--engine", "nb", "--repeat", "5", "--dataset", str(EVERYDAY),
+        "--case", "hea79-dst-gap", "--case", "missing-case",
+    ])
+    export = tmp_path / "missing.json"
+    with install_headline_qualification_export(export):
+        assert asyncio.run(dm._async_main(args)) == 2
+
+    payload = json.loads(export.read_text(encoding="utf-8"))
+    assert payload["model"] == "qwen4:35b-a3b"
+    known, missing = payload["cases"]
+    assert known["disposition"] == "incomplete"
+    assert [attempt["outcome"] for attempt in known["attempts"]] == ["unobserved"] * 5
+    assert missing["disposition"] == "missing"
+    assert [attempt["outcome"] for attempt in missing["attempts"]] == ["missing"] * 5
