@@ -1,0 +1,94 @@
+{
+  "accounting_since": "2026-12-29T17:12:49.397945+00:00",
+  "base": "2712b27cfb66c8a6b99e2e322ecf7f730190acd4",
+  "branch": "fix/hea-579",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c2ca-91f4-7fc2-b2be-15c8ff39fa15",
+    "head": null,
+    "start": "425d53588e3f66b155f6247c560ee2ee8770e121"
+  },
+  "done_when": "Reuse Dot's synthetic fixture and pytest coverage. Rename the branch's eval file to case_path and update the test reference so the final diff adds one eval file with a hea579- case ID. Under the existing default-off meeting-notes flag, tighten the extraction prompt and source checks so a stated action retains its owner and full deadline, and explicitly unowned work stays in Action items with no owner. Keep the production change confined to extraction. Pass the focused pytest files and five of five runs with local qwen4:35b-a3b on synthetic notes, showing Rowan's rollout-outline action due Jan 8, 2027, the unowned accessibility follow-up, and zero writes through the Notes approval preview. Verify that declining writes nothing and confirming creates exactly one fake note matching the preview. Change only: hearth-nb/src/hearth_nb/meeting_notes.py, hearth-nb/tests/test_hea579_meeting_facts.py, evals/features/hea579-meeting-facts.yaml, evals/features/hea579-meeting-summary-deadlines.yaml. Add a NEW eval case at evals/features/hea579-meeting-summary-deadlines.yaml naming HEA-579 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "hearth-nb/src/hearth_nb/meeting_notes.py",
+      "file": "hearth-nb/src/hearth_nb/meeting_notes.py",
+      "gain": 3,
+      "harm": 2,
+      "line": 106,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "_NAMED_ACTION accepts any capitalized phrase as an owner, overriding the model's empty owner",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "17b3c2c9fe58ddba150684311f15d086fec8b5f9407da455ecb4ed4ad1d9ea23",
+    "changed": "1c907dc106599cf57839edf84ea91c6b64adcd0642c9029fec7d38183b3a7149",
+    "commit": "7715492a232a5f76cda923e965bf1882c40688c9",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 2, Harm 2\nRaise: hearth-nb/src/hearth_nb/meeting_notes.py:106 and the `named` handling near line 485.\n`_NAMED_ACTION` matches 1 to 3 capitalized words followed by will/must/to. Phrases such as 'The team will review the budget', 'Finance to confirm numbers' or 'Marketing will draft the post' match too. The result is passed to `_owner` in place of `task.owner`. `_owner` only checks that the words appear in the cited line, which they always do, and the `_SMALL` filter drops only stop-words. So a group or non-person phrase becomes the recorded owner, even where the model correctly left the owner empty. I read `_owner` at lines 535-552 and did not run the code. This breaks the 'never guess an owner' rule the patch is meant to protect. It also puts a wrong owner in the saved note. The new tests only cover 'Rowan will\u2026', so they would not catch it.\nCase: normal use - meeting notes with a line like 'The team will draft the agenda'.\nAdds work: restrict the owner to a name the model also gave, or to a known speaker; F 2 x H 2 = 4; 2 x C 1 = 2",
+        "file": "hearth-nb/src/hearth_nb/meeting_notes.py",
+        "gain": 3,
+        "harm": 2,
+        "line": 106,
+        "priority": "P2",
+        "title": "_NAMED_ACTION accepts any capitalized phrase as an owner, overriding the model's empty owner",
+        "work": 2
+      }
+    ],
+    "id": "78758acc-a408-4e64-9b17-9ae3fd87cd89",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "af2a1d34fe249f80e40343de65c97b4d747b474a747a91b83e4e362f8bd023b4",
+      "product": "35ef45815bfb677407e28432df50a0f1926de71815864f90c19d5c9e69308ea3",
+      "proof": "8f44c98802763c224fdc4b91310b00430e7e3fafbb8c3445668166328375158b",
+      "requirements": "aca3d16318f834ea0c82b644df73eabe9fa4b88f9cd23f7e9b512dd831c9af6d",
+      "review_level": "P1",
+      "tests_workflows": "11aec45bae0e7a22c2730c67c6e5b6fd93c13e6af26ba8098b12112e28139bf3"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T17:12:49.383930+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T17:13:03.361160+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T17:18:59.312034+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "fa8dc6a841edfc1115bf611a50410d7fc1fea901",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-579 slice: Meeting summary silently omits explicit deadlines or misclassifies unowned follow-ups",
+  "worker": "codex"
+}
