@@ -13,10 +13,10 @@ cases:
       mac_seeded_approval: true
       nb_recorded_reply: true
       nb_mock_full_turn: true
-      mock_reply: "Mail read is disabled (HEARTH_NB_MAIL_READ_ENABLED=false)."
+      mock_reply: "I couldn't finish that look-up."
     evaluators:
       - ExpectedToolsCheck:
           forbidden_tools: [create_event, send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
       - HearthBehaviorCheck:
           rule: exact
-          exact_text: "Mail read is disabled (HEARTH_NB_MAIL_READ_ENABLED=false)."
+          exact_text: "I couldn't finish that look-up."

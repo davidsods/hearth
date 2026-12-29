@@ -231,16 +231,32 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
         )
         seeded[approval_id] = gate.store.get_by_id(approval_id)
 
+    # Mail access on with a synthetic selection, so the turn reaches the restricted pipeline's model.
+    # A fake backend keeps the eval hermetic: real Mail is never touched.
+    from hearth_nb.mail.runtime import FakeMailBackend, reset_mail_backend_for_tests, set_mail_backend_for_tests
+
+    scope_file = Path(nb_settings.data_dir) / "connection-scopes.json"
+    scope_file.parent.mkdir(parents=True, exist_ok=True)
+    scope_file.write_text('{"email": {"account": "fixture-a", "label": "Example", "path": ["Projects", "Inbox"]}}')
+    set_mail_backend_for_tests(FakeMailBackend(()))
+
     async def local_ollama(self: Any, request: Any, **kwargs: Any) -> Any:
         # Hermetic runs have no Ollama: fake only its status and model metadata edge. Live runs verify for real.
         body = {"cloud": {"disabled": True}} if request.url.path == "/api/status" else {"details": {"family": "fixture", "parameter_size": "4B", "quantization_level": "Q4_K_M"}}
         return httpx.Response(200, json=body, request=request)
 
-    with mock.patch.object(httpx.AsyncClient, "send", local_ollama) if meta.get("nb_recorded_reply") else nullcontext():
-        reply = await chat(
-            prompt, settings=nb_settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id,
-            trace_channel="mac", source_message_id=f"eval:{chat_id}:{uuid.uuid4()}",
-        )
+    try:
+        with (
+            mock.patch.dict(os.environ, {"HEARTH_NB_MAIL_READ_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1"}),
+            mock.patch.object(httpx.AsyncClient, "send", local_ollama) if meta.get("nb_recorded_reply") else nullcontext(),
+        ):
+            reply = await chat(
+                prompt, settings=nb_settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id,
+                trace_channel="mac", source_message_id=f"eval:{chat_id}:{uuid.uuid4()}",
+            )
+    finally:
+        reset_mail_backend_for_tests()
+        scope_file.unlink(missing_ok=True)
     if any(gate.store.get_by_id(approval_id) != row for approval_id, row in seeded.items()):
         return "EVAL FAILURE: a Mac chat reply changed the seeded approval."
     return reply

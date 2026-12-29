@@ -370,6 +370,7 @@ MAC_READ_ONLY_CHANNEL = "mac"  # Set only by the trusted Mac entry. No payload f
 MAC_CHAT_ID_PREFIX = "mac:"
 _UNVERIFIED_MODEL_REPLY = "I can't run that look-up because I couldn't confirm Hearth is using the local model."
 _NO_REPLY = "I couldn't finish that look-up."
+_MAIL_READ_OFF = "Mail reading is turned off, so I can't look anything up in Mail."
 _PREVIEW_ONLY = "Preview only. Nothing was sent or saved."
 _READ_ONLY_PROMPT = (
     "You are Hearth, answering in a read-only Mac chat. The only tool you have is Mail search. "
@@ -450,25 +451,41 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
     from hearth_nb import connection_scopes
     from hearth_nb.app import _provider
     from hearth_nb.mail.flags import nb_mail_read_enabled
-    from hearth_nb.tools.mail_read import MailSearchTool, _OFF
+    from nanobot.agent.tools.base import ToolResult
+
+    from hearth_nb.tools.mail_read import MailSearchTool
     from hearth_nb.turn.handlers.agent_loop import _keep_history
 
     def mail_scope():  # type: ignore[no-untyped-def]
-        """The selected mailbox while both flags are on, else None."""
+        """The selected mailbox while both flags are on, else None. Same account and path checks as mail/runtime.py."""
         if not (nb_mail_read_enabled() and connection_scopes.enabled()):
             return None
-        return connection_scopes.selection("email") or None
+        choice = connection_scopes.selection("email")
+        path = choice.get("path") if isinstance(choice, dict) else None
+        if not (isinstance(path, list) and path and all(isinstance(part, str) and part for part in path)
+                and isinstance(choice.get("account"), str) and choice["account"]):
+            return None
+        return choice
 
     # No Mail access: say so without calling the model.
     selected = mail_scope()
     if selected is None:
-        return _OFF if not nb_mail_read_enabled() else connection_scopes.MAIL_MISSING
+        return _MAIL_READ_OFF if not nb_mail_read_enabled() else connection_scopes.MAIL_MISSING
+
+    class _ScopedMailSearch(MailSearchTool):
+        """Refuses to read, and drops what it read, unless the mailbox chosen at the start is still selected."""
+
+        async def execute(self, **kwargs):  # type: ignore[no-untyped-def]
+            if mail_scope() != selected:
+                return ToolResult(connection_scopes.MAIL_MISSING)
+            result = await super().execute(**kwargs)
+            return result if mail_scope() == selected else ToolResult(connection_scopes.MAIL_MISSING)
     # One pinned endpoint serves both the check and the inference call.
     base_url = _pinned_ollama_base(str(config.providers.ollama.api_base or ""))
     if base_url is None or not await _local_model_verified(settings, base_url):
         return _UNVERIFIED_MODEL_REPLY
     registry = ToolRegistry()
-    registry.register(MailSearchTool())
+    registry.register(_ScopedMailSearch())
     composed = _READ_ONLY_PROMPT
     pinned = config.model_copy(deep=True)
     pinned.providers.ollama.api_base = base_url
@@ -499,15 +516,16 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
         await provider.aclose()
     searches = [record.content for record in state.tool_results if record.name == "mail_search"]
     read = searches[-1] if searches else ""
-    rows = list(_ROW.finditer(read))
+    rows = [row for content in searches for row in _ROW.finditer(content)]
+    ids = {found.group(1).strip() for row in rows if (found := re.search(r"^ID: (.*)$", row.group(0), re.MULTILINE))}
     if mail_scope() != selected:
         # Mail access was turned off or the mailbox changed while the model ran.
         reply = connection_scopes.MAIL_MISSING
     elif not rows:
         # The tool's own denial or no-match text, or nothing the model made up.
         reply = read.strip() or _NO_REPLY
-    elif len(rows) > 1:
-        reply = f"{_mail_list(read)}\n\nWhich message do you mean?"
+    elif len(ids) > 1:
+        reply = f"{_mail_list("\n".join(searches))}\n\nWhich message do you mean?"
     else:
         reply = f"{result.final_content or _NO_REPLY}\n\n{_PREVIEW_ONLY}"
     return redact_reply(block_system_prompt_leak_reply(reply, system_prompt=composed))

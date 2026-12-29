@@ -49,7 +49,7 @@ def mailbox(tmp_path, monkeypatch):
     state = SimpleNamespace(
         reads=[], offers=[], denied=False, seen=[], scope=tmp_path / "connection-scopes.json",
         rows=[dict(row) for row in META["mail_eval_messages"]], tool="mail_search", queries=[], approvals=[], replies=[],
-        during_turn=[], ollama_paths=[], ollama_down=False, cloud={"disabled": True},
+        during_turn=[], after_rows=[], ollama_paths=[], ollama_down=False, cloud={"disabled": True},
         show={"details": dict(GOOD_DETAILS)}, seeded={}, runs=[], skip_tool=False, hosts=[],
         skip_reply="Preview only. Hi Invented, thanks for the details about the made-up offer.", final_reply=None,
     )
@@ -119,6 +119,8 @@ def mailbox(tmp_path, monkeypatch):
         messages = kwargs["messages"]
         while state.during_turn:
             state.during_turn.pop()()
+        while state.after_rows and messages[-1]["role"] == "tool":
+            state.after_rows.pop()()
         state.seen.append(str(messages))
         tools = {t["function"]["name"] for t in kwargs.get("tools") or []}
         state.offers.append(tools)
@@ -357,7 +359,7 @@ def test_read_disabled_even_with_selection(mailbox, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
     reply = mailbox.ask()
     assert "mail" in reply.lower() and "Preview" not in reply
-    assert "disabled" in reply
+    assert "turned off" in reply and "HEARTH_" not in reply
     no_claim(reply)
     assert not mailbox.reads and not any(mailbox.offers)
 
@@ -370,13 +372,11 @@ def test_reply_redacts_credentials_from_mail(mailbox):
 
 
 def test_no_mail_access_returns_a_fixed_message_without_calling_the_model(mailbox, monkeypatch):
-    from hearth_nb.tools.mail_read import _OFF
-
     monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     assert mailbox.ask() == connection_scopes.MAIL_MISSING
     monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "1")
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
-    assert mailbox.ask() == _OFF
+    assert mailbox.ask() == "Mail reading is turned off, so I can't look anything up in Mail."
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
     mailbox.scope.unlink()
     assert mailbox.ask() == connection_scopes.MAIL_MISSING
@@ -409,7 +409,60 @@ def test_several_matches_list_them_and_ask_which_message(mailbox):
     lambda m, mp: mp.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0"),
 ])
 def test_mail_access_changed_during_the_turn_returns_the_scope_denial(mailbox, monkeypatch, change):
-    mailbox.during_turn.append(lambda: change(mailbox, monkeypatch))
+    # Change access only after the search has returned its rows to the model.
+    mailbox.after_rows.append(lambda: change(mailbox, monkeypatch))
     reply = mailbox.ask()
+    assert mailbox.reads == [META["selection"]]
     assert reply == connection_scopes.MAIL_MISSING
     assert "Juniper meeting at 10" not in reply
+
+
+def test_malformed_selection_never_reaches_the_model(mailbox):
+    mailbox.scope.write_text(json.dumps({"email": {"label": "Inbox"}}))
+    assert mailbox.ask() == connection_scopes.MAIL_MISSING
+    assert not mailbox.offers and not mailbox.reads and not mailbox.ollama_paths
+
+
+def test_scopes_turned_off_before_the_search_reads_nothing(mailbox, monkeypatch):
+    mailbox.during_turn.append(lambda: monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0"))
+    reply = mailbox.ask()
+    assert reply == connection_scopes.MAIL_MISSING
+    assert not mailbox.reads
+
+
+def test_scopes_turned_off_while_the_forced_lookup_reads_drops_the_rows(mailbox, monkeypatch):
+    from hearth_nb.mail import runtime
+
+    mailbox.skip_tool = True
+    real = runtime.subprocess.run
+
+    def run_then_turn_off(*args, **kwargs):
+        result = real(*args, **kwargs)
+        monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+        return result
+
+    monkeypatch.setattr(runtime, "subprocess", SimpleNamespace(run=run_then_turn_off, TimeoutExpired=subprocess.TimeoutExpired))
+    reply = mailbox.ask()
+    assert mailbox.reads == [META["selection"]]
+    assert reply == connection_scopes.MAIL_MISSING and "Juniper" not in reply
+
+
+def test_two_searches_with_different_messages_list_them_and_ask_which(mailbox, monkeypatch):
+    from hearth_nb import app
+
+    queries = iter(["Juniper meeting at 10", "Birch"])
+
+    async def respond(self, *args, **kwargs):
+        messages = kwargs["messages"]
+        if messages[-1]["role"] == "user":
+            return LLMResponse(content=None, tool_calls=[ToolCallRequest("a", "mail_search", {"query": next(queries)})], finish_reason="tool_calls")
+        if sum(m["role"] == "tool" for m in messages) == 1:
+            return LLMResponse(content=None, tool_calls=[ToolCallRequest("b", "mail_search", {"query": next(queries)})], finish_reason="tool_calls")
+        return LLMResponse(content="Preview only. Hi Robin, thanks for the details about the Birch meeting at 12.", finish_reason="stop")
+
+    monkeypatch.setattr(app.HearthOllamaProvider, "chat", respond)
+    monkeypatch.setattr(app.HearthOllamaProvider, "chat_stream", respond)
+    reply = mailbox.ask()
+    assert mailbox.queries == ["Juniper meeting at 10", "Birch"]
+    assert "Juniper meeting at 10" in reply and "Birch meeting at 12" in reply
+    assert reply.endswith("Which message do you mean?") and "thanks for the details" not in reply
