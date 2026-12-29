@@ -69,12 +69,20 @@ def read_request(
     """
 
     def take(n: int) -> bytes:
-        if remaining is None:
-            return read(n)
-        left = remaining()
-        if left <= 0:
-            raise MacChatFrameError("deadline_exceeded")
-        return read(n, left)
+        # read() may return fewer bytes than asked; accumulate until n or EOF (empty read).
+        buf = bytearray()
+        while len(buf) < n:
+            if remaining is None:
+                chunk = read(n - len(buf))
+            else:
+                left = remaining()
+                if left <= 0:
+                    raise MacChatFrameError("deadline_exceeded")
+                chunk = read(n - len(buf), left)
+            if not chunk:
+                break
+            buf += chunk[: n - len(buf)]
+        return bytes(buf)
 
     header = take(LENGTH_PREFIX_BYTES)
     if len(header) != LENGTH_PREFIX_BYTES:

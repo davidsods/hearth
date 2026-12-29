@@ -12,6 +12,7 @@ from hearth_nb.mac_chat_channel import (
     MacChatFrameError,
     MacChatTurn,
     decode_request,
+    read_request,
 )
 
 CHAT = "mac-123e4567-e89b-42d3-a456-426614174000"
@@ -214,4 +215,42 @@ def test_deadline_is_monotonic_and_ends_the_turn():
     clock.now += 0.2
     with pytest.raises(MacChatFrameError) as caught:
         turn.accept_response(request.request_id)
+    assert caught.value.reason == "deadline_exceeded"
+
+
+def trickle(data: bytes, step: int):
+    """A reader that returns at most ``step`` bytes per call."""
+    pos = 0
+
+    def read(n: int, *_timeout: float) -> bytes:
+        nonlocal pos
+        chunk = data[pos : pos + min(n, step)]
+        pos += len(chunk)
+        return chunk
+
+    return read
+
+
+@pytest.mark.parametrize("step", [1, 2, 3, 7])
+def test_fragmented_header_and_payload_still_decode(step: int):
+    assert read_request(trickle(frame(), step)).request_id == REQ
+
+
+def test_fragmented_frame_truncated_at_eof_is_refused():
+    with pytest.raises(MacChatFrameError) as caught:
+        read_request(trickle(frame()[:-3], 2))
+    assert caught.value.reason == "truncated"
+
+
+def test_deadline_is_rechecked_between_fragments():
+    clock = FakeClock()
+    turn = MacChatTurn(5, clock=clock)
+    inner = trickle(frame(), 2)
+
+    def read(n: int, timeout: float) -> bytes:
+        clock.now += 3
+        return inner(n)
+
+    with pytest.raises(MacChatFrameError) as caught:
+        turn.accept_request(read)
     assert caught.value.reason == "deadline_exceeded"

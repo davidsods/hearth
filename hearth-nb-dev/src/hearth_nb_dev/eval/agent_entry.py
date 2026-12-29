@@ -354,6 +354,14 @@ async def run_nb_full_agent_turn(
         else nb_document_eval_env(runtime.config.work_dir)
     )
     try:
+        if meta.get("mac_chat_frame_eval"):
+            # Return before settings, trace store or any other state is opened.
+            frame_reply = await asyncio.wait_for(
+                _run_eval_mac_chat_frames(meta["mac_chat_frame_eval"]), timeout=case_timeout_sec
+            )
+            return HearthEvalOutput(
+                reply=frame_reply, tools_invoked=[], trace_id="", pending_approval=False
+            )
         with (
             block_non_loopback_connects(),
             enable_eval_file_search(runtime),
@@ -453,8 +461,6 @@ async def run_nb_full_agent_turn(
                     photo_path,
                     approval_gate=gate,
                 )
-            elif meta.get("mac_chat_frame_eval"):
-                turn_call = _run_eval_mac_chat_frames(meta["mac_chat_frame_eval"])
             elif eval_channel == "mac":
                 turn_call = _run_eval_mac_turn(nb_settings, gate, chat_id, prompt, meta)
             elif eval_channel == "telegram":
