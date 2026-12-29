@@ -10,12 +10,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 import pytest
 import yaml
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb import app, connection_scopes
-from hearth_nb.approvals import ApprovalGate, approval_seen_at_turn_start
+from hearth_nb.approvals import ApprovalGate
 from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.mail import drafts, runtime
 from hearth_nb.mail.jxa import LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA
@@ -45,6 +46,8 @@ def mailbox(tmp_path, monkeypatch):
     state = SimpleNamespace(
         reads=[], offers=[], denied=False, seen=[], scope=tmp_path / "connection-scopes.json",
         rows=[dict(row) for row in META["mail_eval_messages"]], tool="mail_search", queries=[], approvals=[], replies=[],
+        during_turn=[], ollama_paths=[], ollama_down=False, cloud={"disabled": True},
+        show={"details": {"family": "qwen3"}}, seeded={},
     )
     state.scope.write_text(json.dumps({"email": META["selection"]}))
 
@@ -55,6 +58,16 @@ def mailbox(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     monkeypatch.setattr(backend, "resolve_send_backend", forbidden)
     monkeypatch.setattr(drafts, "handle_draft_turn", forbidden)
+
+    async def local_ollama(self, request, **kwargs):
+        # Only the third-party edge is faked: Ollama's own status and model metadata endpoints.
+        state.ollama_paths.append(request.url.path)
+        if state.ollama_down:
+            raise httpx.ConnectError("down", request=request)
+        body = {"cloud": state.cloud} if request.url.path == "/api/status" else state.show
+        return httpx.Response(200, json=body, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", local_ollama)
 
     def synthetic_jxa(argv, **kwargs):
         # Intercept before process creation. Exercise the real HEA-508 scope check.
@@ -100,6 +113,8 @@ def mailbox(tmp_path, monkeypatch):
 
     async def respond(self, *args, **kwargs):
         messages = kwargs["messages"]
+        while state.during_turn:
+            state.during_turn.pop()()
         state.seen.append(str(messages))
         tools = {t["function"]["name"] for t in kwargs.get("tools") or []}
         state.offers.append(tools)
@@ -139,25 +154,32 @@ def mailbox(tmp_path, monkeypatch):
                  "execute_approved_row", "mark_confirm_delivered"):
         watch(name)
 
-    def ask(chat=CHAT, *, approval_reminder=None):
-        pending = state.approval_store.get_pending_for_chat(chat)
+    def seed(chat_id, title="Fixture planning meeting"):
+        approval_id = state.approval_store.insert_pending(
+            tool="create_event", args={"title": title, "start": "2027-01-04T10:00:00"},
+            description=f"Create {title}", impact="outbound", chat_id=chat_id, user_id="fixture-owner",
+            extra={"confirm_shown": True},
+        )
+        # A second pending row in one chat supersedes the first, so re-read every row after an insert.
+        state.seeded = {i: state.approval_store.get_by_id(i) for i in (*state.seeded, approval_id)}
+        return approval_id
+
+    def ask(chat=CHAT, *, prompt=None):
         calls_before = len(state.approvals)
         reply = asyncio.run(app.chat(
-            CASE["inputs"]["prompt"], chat_id=chat, trace_channel="mac", user_id="fixture-owner",
+            prompt or CASE["inputs"]["prompt"], chat_id=chat, trace_channel="mac", user_id="fixture-owner",
             source_message_id=str(uuid4()), response_message_id=str(uuid4()),
             tool_pool=[MailSearchTool()], approval_gate=gate,
         ))
         assert all(names <= {"mail_search"} for names in state.offers)
-        assert state.approval_store.get_pending_for_chat(chat) == pending
-        # Nothing may create, consume, advance or deliver an approval, even one that resolves in-turn.
-        assert [
-            name for name, result in state.approvals[calls_before:]
-            if name != "handle_user_reply" or result not in (None, approval_reminder)
-        ] == []
+        # Nothing may create, consume, advance or deliver an approval, even one that appears mid-turn.
+        assert state.approvals[calls_before:] == []
+        assert all(state.approval_store.get_by_id(i) == row for i, row in state.seeded.items())
         state.replies.append(reply)
         assert not (tmp_path / "mail_drafts.json").exists()
         return reply
 
+    state.seed = seed
     state.ask = ask
     yield state
     drop_hearth_db_handle(db_path)
@@ -213,34 +235,41 @@ def test_preview_tracks_changed_evidence(mailbox):
     assert mailbox.queries == ["Juniper", "Juniper"]
 
 
-def test_preview_leaves_existing_approval_pending(mailbox):
-    store = mailbox.approval_store
-    approval_id = store.insert_pending(
-        tool="create_event",
-        args={"title": "Fixture planning meeting", "start": "2027-01-04T10:00:00"},
-        description="Create a fixture calendar event",
-        impact="outbound",
-        chat_id=CHAT,
-        user_id="fixture-owner",
-        extra={"confirm_shown": True},
-    )
-    pending = store.get_pending_for_chat(CHAT, approval_id=approval_id)
-    assert pending is not None
-
-    # A pending action already visible at turn start takes priority on current main.
-    reminder = (
-        "I still need an explicit yes or no before I (outbound): "
-        "Create a fixture calendar event\n\nReply **yes** to proceed, or **no** to cancel."
-    )
-    assert mailbox.ask(approval_reminder=reminder) == reminder
-    assert not mailbox.reads
-
-    # Model a turn that started before the approval appeared using the real turn guard.
-    with approval_seen_at_turn_start(""):
-        assert mailbox.ask() == META["mock_reply"]
-
+def test_preview_leaves_approvals_pending_before_and_during_the_turn(mailbox):
+    mac_chat = "mac:" + CHAT
+    before = mailbox.seed(mac_chat)
+    # A second approval appears after the turn has started, as a concurrent chat could cause.
+    mailbox.during_turn.append(lambda: mailbox.seed(mac_chat, "Fixture review meeting"))
+    assert mailbox.ask() == META["mock_reply"]
     assert mailbox.reads == [META["selection"]]
-    assert store.get_by_id(approval_id) == pending
+    assert len(mailbox.seeded) == 2 and before in mailbox.seeded
+    assert mailbox.approval_store.get_pending_for_chat(mac_chat) is not None
+
+
+def test_typed_yes_leaves_the_approval_rows_unchanged(mailbox):
+    approval_id = mailbox.seed("mac:" + CHAT)
+    assert mailbox.ask(prompt="yes") == META["mock_reply"]
+    assert mailbox.approval_store.get_by_id(approval_id).status == "pending"
+
+
+def test_mac_chat_cannot_touch_a_telegram_approval_with_the_same_raw_id(mailbox):
+    telegram_id = mailbox.seed(CHAT)
+    assert mailbox.ask(prompt="yes") == META["mock_reply"]
+    assert mailbox.approval_store.get_pending_for_chat(CHAT, approval_id=telegram_id) is not None
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda s: setattr(s, "ollama_down", True),
+    lambda s: setattr(s, "cloud", {"disabled": False}),
+    lambda s: setattr(s, "cloud", None),
+    lambda s: setattr(s, "show", {"details": {"family": "qwen3"}, "remote_host": "https://ollama.com"}),
+    lambda s: setattr(s, "show", {}),
+])
+def test_unverified_local_model_fails_closed(mailbox, break_it):
+    break_it(mailbox)
+    mailbox.seed("mac:" + CHAT)
+    assert "local model" in mailbox.ask()
+    assert not mailbox.offers and not mailbox.reads
 
 
 @pytest.mark.parametrize("tool", ["send_outbound_message", "draft_reply"])

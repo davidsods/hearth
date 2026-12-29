@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
+
+import httpx
+from nanobot.agent.runner import AgentRunSpec, AgentRunner
+from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.utils.llm_runtime import LLMRuntime
 
 from hearth_nb import meeting_notes, page_save, routine_offers, saved_articles, sheet_analysis, starter_routines
 from hearth_nb.browser.takeover import bind_takeover_turn, reset_takeover_turn
@@ -349,3 +355,80 @@ async def run_chat_handler_pipeline(
         reset_takeover_turn(takeover_token)
         contacts_memory_access.reset(contacts_token)
         await teardown_turn(ctx, cancellation=cancellation)
+
+
+MAC_READ_ONLY_CHANNEL = "mac"  # Set only by the trusted Mac entry. No payload field selects it.
+MAC_CHAT_ID_PREFIX = "mac:"
+_UNVERIFIED_MODEL_REPLY = "I can't run that look-up because I couldn't confirm Hearth is using the local model."
+_NO_REPLY = "I couldn't finish that look-up."
+
+
+async def _local_model_verified(settings) -> bool:  # type: ignore[no-untyped-def] # HearthSettings would import app at load time
+    """True only when Ollama reports cloud off and local metadata for the model. Any doubt fails closed."""
+    from hearth_nb.ollama_client import _ollama_root
+
+    if re.search(r"[:-]cloud$", settings.ollama_model.strip().lower()):
+        return False
+    root = _ollama_root(settings.ollama_base_url)
+    try:
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+            status = await client.get(f"{root}/api/status")
+            show = await client.post(f"{root}/api/show", json={"model": settings.ollama_model})
+        cloud, info = status.json().get("cloud"), show.json()
+        return (
+            status.status_code == 200 and show.status_code == 200
+            and isinstance(cloud, dict) and cloud.get("disabled") is True
+            and isinstance(info.get("details"), dict) and bool(info["details"])
+            and not info.get("remote_host") and not info.get("remote_model")
+        )
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False
+
+
+async def run_read_only_chat(user_text: str, *, settings, config) -> str:  # type: ignore[no-untyped-def] # see above
+    """HEA-693: a Mac look-up that cannot change anything.
+
+    Branches before turn preparation, so no direct handler, approval, undo, prefetch, history,
+    memory write, scheduled work, save, send or confirmation delivery can run. The registry is
+    fresh and holds at most the built-in scoped Mail search.
+    """
+    from hearth_nb import connection_scopes
+    from hearth_nb.app import _provider
+    from hearth_nb.mail.flags import nb_mail_read_enabled
+    from hearth_nb.prompts.loader import compose_hearth_system_prompt
+    from hearth_nb.tools.mail_read import MailSearchTool
+    from hearth_nb.tools.registry import offered_tool_names
+    from hearth_nb.turn.handlers.agent_loop import _keep_history
+
+    if not await _local_model_verified(settings):
+        return _UNVERIFIED_MODEL_REPLY
+    registry = ToolRegistry()
+    if nb_mail_read_enabled() and connection_scopes.enabled():
+        registry.register(MailSearchTool())
+    composed = compose_hearth_system_prompt(settings, offered_tool_names=offered_tool_names(registry))
+    provider = _provider(config, settings)
+    spec = AgentRunSpec(
+        initial_messages=[{"role": "system", "content": composed}, {"role": "user", "content": user_text}],
+        tools=registry,
+        runtime=LLMRuntime.capture(
+            provider,
+            config.agents.defaults.model,
+            context_window_tokens=config.agents.defaults.context_window_tokens,
+        ),
+        max_iterations=6,
+        max_tool_result_chars=4000,
+        consolidate_history=_keep_history,
+        workspace=config.workspace_path,
+        session_key="hearth-nb-mac-read-only",
+    )
+    try:
+        result = await AgentRunner().run(spec)
+    finally:
+        await provider.aclose()
+    reads = [str(m.get("content")) for m in result.messages if m.get("role") == "tool"]
+    if reads and result.final_content:
+        # Same grounding as the full pipeline: a reply that doesn't fit what Mail returned is replaced by what it returned.
+        from hearth_nb.read_check import checked_reply
+
+        return checked_reply("mail", user_text, result.final_content, reads)
+    return result.final_content or _NO_REPLY

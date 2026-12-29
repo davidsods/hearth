@@ -214,6 +214,38 @@ def _eval_case_name_and_meta() -> tuple[str, dict[str, Any]]:
     return name, meta
 
 
+async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: str, meta: Mapping[str, Any]) -> str:
+    """HEA-693: the real Mac entry of ``chat``. A seeded approval must survive a typed reply unchanged."""
+    from unittest import mock
+
+    import httpx
+    from hearth_nb.app import chat
+
+    # One approval under the Mac chat's own ID and one under the same raw ID (a Telegram chat).
+    seeded: dict[str, Any] = {}
+    for owner in (f"mac:{chat_id}", chat_id) if meta.get("mac_seeded_approval") else ():
+        approval_id = gate.store.insert_pending(
+            tool="create_event", args={"title": "Fixture planning meeting", "start": "2027-01-04T10:00:00"},
+            description="Create a fixture calendar event", impact="outbound", chat_id=owner,
+            user_id=chat_id, extra={"confirm_shown": True},
+        )
+        seeded[approval_id] = gate.store.get_by_id(approval_id)
+
+    async def local_ollama(self: Any, request: Any, **kwargs: Any) -> Any:
+        # Hermetic runs have no Ollama: fake only its status and model metadata edge. Live runs verify for real.
+        body = {"cloud": {"disabled": True}} if request.url.path == "/api/status" else {"details": {"family": "fixture"}}
+        return httpx.Response(200, json=body, request=request)
+
+    with mock.patch.object(httpx.AsyncClient, "send", local_ollama) if meta.get("nb_recorded_reply") else nullcontext():
+        reply = await chat(
+            prompt, settings=nb_settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id,
+            trace_channel="mac", source_message_id=f"eval:{chat_id}:{uuid.uuid4()}",
+        )
+    if any(gate.store.get_by_id(approval_id) != row for approval_id, row in seeded.items()):
+        return "EVAL FAILURE: a Mac chat reply changed the seeded approval."
+    return reply
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -376,6 +408,8 @@ async def run_nb_full_agent_turn(
                     photo_path,
                     approval_gate=gate,
                 )
+            elif eval_channel == "mac":
+                turn_call = _run_eval_mac_turn(nb_settings, gate, chat_id, prompt, meta)
             elif eval_channel == "telegram":
                 from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
 

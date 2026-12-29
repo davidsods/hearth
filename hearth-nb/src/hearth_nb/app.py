@@ -795,10 +795,16 @@ async def chat(
     Caller-supplied Telegram IDs are ignored.
     """
     from hearth_nb.browser.takeover import handle_takeover_reply
-    from hearth_nb.turn.pipeline import run_chat_handler_pipeline
+    from hearth_nb.turn.pipeline import (
+        MAC_CHAT_ID_PREFIX, MAC_READ_ONLY_CHANNEL, run_chat_handler_pipeline, run_read_only_chat,
+    )
     from hearth_nb.turn.prepare import prepare_turn_context
 
     settings, config = bootstrap_hearth_nb(settings)
+    if trace_channel == MAC_READ_ONLY_CHANNEL:
+        # HEA-693: the trusted Mac entry. Branch before any state access; Telegram approvals share raw IDs.
+        chat_id = MAC_CHAT_ID_PREFIX + str(chat_id)
+        return await run_read_only_chat(user_text, settings=settings, config=config)
     if (takeover_reply := await handle_takeover_reply(
         settings, config, trace_channel, chat_id, user_id, user_text,
         typed=model_user_text is None and inbound_document_view is None and not uploaded_file_context,

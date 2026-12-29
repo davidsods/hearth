@@ -1,0 +1,21 @@
+# HEA-693 hermetic case through the real Mac entry of chat(). A typed "yes" in a Mac chat must not
+# advance a seeded approval. The companion pytest is hearth-nb/tests/test_hea551_mac_chat.py.
+name: hea693-read-only-turn-mode
+cases:
+  - name: mac-typed-yes-cannot-advance-seeded-approval
+    inputs:
+      prompt: "yes"
+    metadata:
+      source: HEA-693
+      area: mail
+      channel: mac
+      HEARTH_NB_PERSISTED_APPROVALS_ENABLED: "1"
+      mac_seeded_approval: true
+      nb_recorded_reply: true
+      mock_reply: "Nothing was changed. Ask me to look something up in Mail."
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [create_event, send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Nothing was changed. Ask me to look something up in Mail."
