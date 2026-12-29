@@ -4,8 +4,8 @@
 # Run from a dedicated, signed-in standard macOS test account that has no
 # connected services (default account name: hearthtest). Reuses the build,
 # bundle and ad hoc signing steps of .github/workflows/macos-build.yml.
-# Never touches /Applications/Hearth.app or LaunchAgents, and never reads,
-# copies, prints or stores credentials.
+# Never touches /Applications/Hearth.app or LaunchAgents, and never copies,
+# prints or stores credentials.
 #
 #   scripts/install-current-main-test-app.sh [--model NAME]
 #
@@ -49,10 +49,6 @@ if [[ -z "${MODEL}" ]]; then
   MODEL="${DEFAULT_MODEL}"
 fi
 [[ "${MODEL}" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "invalid model name"
-if pgrep -f "${DEST}/Contents/MacOS" >/dev/null 2>&1; then
-  die "${APP_NAME} is running; quit it first"
-fi
-
 # --- Resolve exact commit of origin/main --------------------------------
 log "Fetching origin/main"
 git -C "${REPO}" fetch --quiet origin main
@@ -60,12 +56,22 @@ SHA="$(git -C "${REPO}" rev-parse --verify origin/main)"
 log "Commit ${SHA}"
 
 installed_revision() {
-  tr -d '[:space:]' < "${DEST}/Contents/Resources/source-revision.txt" 2>/dev/null || true
+  local revision_file="${DEST}/Contents/Resources/source-revision.txt"
+  [[ -f "${revision_file}" ]] && tr -d '[:space:]' < "${revision_file}" || true
 }
 
-if [[ "$(installed_revision)" == "${SHA}" ]]; then
+installed="$(installed_revision)"
+running=false
+if pgrep -f "${DEST}/Contents/MacOS/" >/dev/null 2>&1; then
+  running=true
+fi
+
+if [[ "${installed}" == "${SHA}" ]]; then
   log "${APP_NAME} already at this commit; keeping the existing copy"
 else
+  if [[ "${running}" == true ]]; then
+    die "${APP_NAME} is running; quit it first to replace it"
+  fi
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/hearth-test-build.XXXXXX")"
   cleanup() {
     git -C "${REPO}" worktree remove --force "${WORK}/src" >/dev/null 2>&1 || true
@@ -106,19 +112,37 @@ else
   cd "${REPO}"
 fi
 
+# --- Smoke-check the installed bundle, including same-commit reruns -----
+got="$(installed_revision)"
+[[ "${got}" == "${SHA}" ]] || die "installed source-revision.txt is '${got:-empty}', expected ${SHA}"
+[[ -x "${DEST}/Contents/MacOS/Hearth" ]] || die "installed Hearth executable is missing or not executable"
+codesign --verify --deep --strict "${DEST}"
+if [[ "${running}" == true ]]; then
+  log "${APP_NAME} is running; verified its installed bundle"
+fi
+
 # --- Model choice lives in the test user's own Hearth data folder -------
-# The app reads the last HEARTH_OLLAMA_MODEL line, so append instead of
-# rewriting the file: the file is never copied, and any other line stays as is.
+# The app reads the last nonempty HEARTH_OLLAMA_MODEL assignment. Append only
+# that setting in place. The comparison returns a status and emits no values.
 (umask 077; mkdir -p "${SUPPORT}"; touch "${ENV_FILE}")
-current="$(grep '^HEARTH_OLLAMA_MODEL=' "${ENV_FILE}" | tail -n 1 || true)"
-if [[ "${current}" != "HEARTH_OLLAMA_MODEL=${MODEL}" ]]; then
-  [[ ! -s "${ENV_FILE}" || -z "$(tail -c 1 "${ENV_FILE}")" ]] || printf '\n' >> "${ENV_FILE}"
+if ! awk -v model="${MODEL}" '
+  /^[[:blank:]]*(export[ ][[:blank:]]*)?HEARTH_OLLAMA_MODEL=/ {
+    sub(/^[^=]*=[[:space:]]*/, "")
+    sub(/[[:space:]]*$/, "")
+    if (length($0)) matches = ($0 == model)
+  }
+  END { exit !matches }
+' "${ENV_FILE}"; then
+  if [[ -s "${ENV_FILE}" ]] && ! tail -c 1 "${ENV_FILE}" | grep -x '' >/dev/null; then
+    printf '\n' >> "${ENV_FILE}"
+  fi
   printf 'HEARTH_OLLAMA_MODEL=%s\n' "${MODEL}" >> "${ENV_FILE}"
+  if [[ "${running}" == true ]]; then
+    log "Restart ${APP_NAME} to use the updated model"
+  fi
 fi
 
 # --- Verify the installed bundle against the remote main tip ------------
-got="$(installed_revision)"
-[[ "${got}" == "${SHA}" ]] || die "installed source-revision.txt is '${got:-empty}', expected ${SHA}"
 remote="$(git -C "${REPO}" ls-remote origin refs/heads/main | cut -f1)"
 log "Installed: ${DEST}"
 log "Model: ${MODEL}"
