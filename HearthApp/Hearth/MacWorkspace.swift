@@ -966,6 +966,10 @@ struct ReplyText: NSViewRepresentable {
 @MainActor private final class ConnectNotificationsFlight: ObservableObject {
     static let shared = ConnectNotificationsFlight()
     @Published var active = false
+    // Kept here, not in the pane, so a pane reopened during the request still shows the retry guidance.
+    @Published var outcome: FirstLaunchOutcome?
+    // A save error from a Connect that finished after its pane closed, so the reopened pane can explain it.
+    @Published var saveError: String?
 }
 
 private struct WorkspaceConnections: View {
@@ -982,7 +986,7 @@ private struct WorkspaceConnections: View {
     @State private var clearingIndex = false
     @State private var indexClearStatus: String?
     @ObservedObject private var connectFlight = ConnectNotificationsFlight.shared
-    @State private var connectOutcome: FirstLaunchOutcome?
+    private var connectOutcome: FirstLaunchOutcome? { connectFlight.outcome }
 
     private var enforced: Bool { scopeDatabase != nil }
 
@@ -1085,12 +1089,12 @@ private struct WorkspaceConnections: View {
         if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) { notificationsRow }
         else {
             Toggle("Mac notifications", isOn: Binding(get: { scopes.notifications }, set: { enabled in
-                save { $0.notifications = enabled }; if enabled { Task { await refresh(.notifications) } }
+                if save({ $0.notifications = enabled }) && enabled { Task { await refresh(.notifications) } }
             }))
             if outcomes[.notifications] == .denied { Link("Notifications Access Denied", destination: FirstLaunchConnection.notifications.settingsURL) }
         }
         Text("Updates stay in chat. macOS controls notification delivery and previews.")
-        if let error { Text(error).foregroundStyle(.red) }
+        if let error = error ?? connectFlight.saveError { Text(error).foregroundStyle(.red) }
         Divider()
         Text("Local Index").font(.headline).accessibilityAddTraits(.isHeader)
         Text("Hearth uses this index for local file search. Disconnecting stops future reads and keeps the index.")
@@ -1136,7 +1140,8 @@ private struct WorkspaceConnections: View {
         // while the request or the second saved-access check is still running.
         guard enforced, !connectFlight.active, let database = scopeDatabase else { return }
         connectFlight.active = true
-        connectOutcome = nil
+        connectFlight.outcome = nil
+        connectFlight.saveError = nil
         Task {
             defer { connectFlight.active = false }
             // The last poll may be stale: only ask macOS while saved access is still verified.
@@ -1146,7 +1151,9 @@ private struct WorkspaceConnections: View {
             // Stay in flight until this second check finishes, so a second press cannot overlap it.
             guard await DaemonManager.shared.connectionScopeDatabase() == database else { return }
             outcomes[.notifications] = outcome
-            if outcome == .connected { save { $0.notifications = true } } else { connectOutcome = outcome }
+            if outcome == .connected {
+                if !save({ $0.notifications = true }) { connectFlight.saveError = "Hearth couldn’t save the connection change." }
+            } else { connectFlight.outcome = outcome }
         }
     }
 
@@ -1174,26 +1181,22 @@ private struct WorkspaceConnections: View {
             if permission != .connected { Link("Open System Settings", destination: source.settingsURL) }
         }
     }
-    private func save(_ change: (inout ConnectionScopes) -> Void) {
-        var next = scopes
-        if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) {
-            // Another Connections pane may have saved while this one was open, for example during a permission prompt.
-            // Apply the change to what is on disk now. If that cannot be read, do not write this view's older copy.
-            let url = ConnectionScopes.file(in: support)
-            if FileManager.default.fileExists(atPath: url.path) {
-                guard let data = try? Data(contentsOf: url),
-                      let stored = try? JSONDecoder().decode(ConnectionScopes.self, from: data) else {
-                    error = "Hearth couldn’t save the connection change."
-                    return
-                }
-                next = stored
-            } else {
-                next = ConnectionScopes()
-            }
+    @discardableResult
+    private func save(_ change: (inout ConnectionScopes) -> Void) -> Bool {
+        // Another Connections pane may have saved while this one was open, so apply the change to what is on disk now,
+        // whatever the flag says. Only a missing file means no saved choices yet. Any other read or decode failure leaves the file alone.
+        var next: ConnectionScopes
+        do {
+            next = try JSONDecoder().decode(ConnectionScopes.self, from: Data(contentsOf: ConnectionScopes.file(in: support)))
+        } catch let failure as CocoaError where failure.code == .fileReadNoSuchFile || failure.code == .fileNoSuchFile {
+            next = ConnectionScopes()
+        } catch {
+            self.error = "Hearth couldn’t save the connection change."
+            return false
         }
         change(&next)
-        do { try next.save(in: support); scopes = next; error = nil }
-        catch { self.error = "Hearth couldn’t save the connection change." }
+        do { try next.save(in: support); scopes = next; error = nil; connectFlight.saveError = nil; return true }
+        catch { self.error = "Hearth couldn’t save the connection change."; return false }
     }
     private func refresh(_ request: FirstLaunchConnection? = nil) async {
         for connection in FirstLaunchConnection.allCases where connection != .files && enforced {
