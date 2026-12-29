@@ -708,43 +708,70 @@ def test_review_holds_when_marker_exists_and_diff_is_normal(tmp_path, monkeypatc
     assert not any(c[:3] == ["gh", "pr", "merge"] for c in calls)
 
 
-def _launch_dispatch(tmp_path, monkeypatch, note):
+
+def _launch_dispatch(tmp_path, monkeypatch, note, check=False, hold=None):
     gate = _gate()
     monkeypatch.setattr(gate, "acquire_build", lambda paths, stack: None)
-    monkeypatch.setattr(gate, "preflight", lambda paths, item: 0)
+
+    def preflight(paths, item):
+        if hold:
+            raise gate.Hold(hold)
+        return 0
+
+    monkeypatch.setattr(gate, "preflight", preflight)
     monkeypatch.setattr(gate, "safety_marker", lambda item: tmp_path / "marker")
     _write_record(tmp_path, [NORMAL_FILE])
     calls = []
-
-    def fake_run(command, **kwargs):
-        calls.append((command, kwargs.get("env", {})))
-
-    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    monkeypatch.setattr(gate.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs.get("env", {}))))
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: b"https://github.com/davidsods/hearth.git")
     args = type("Args", (), {
-        "item": "hea-605", "paths": [NORMAL_FILE], "safety": "normal", "check": False,
+        "item": "hea-605", "paths": [NORMAL_FILE], "safety": "normal", "check": check,
         "checkout": tmp_path, "tool": "codex", "note": note,
     })()
-    monkeypatch.setattr(gate, "read", lambda command, cwd=None: b"https://github.com/davidsods/hearth.git")
     gate.dispatch(args)
     return calls
 
 
 def test_dispatch_passes_optional_note_to_forge_work(tmp_path, monkeypatch):
-    calls = _launch_dispatch(tmp_path, monkeypatch, "Do not touch evals/baselines.")
-    command, env = calls[-1]
-    assert command[-2:] == ["--note", "Do not touch evals/baselines."]
+    command, env = _launch_dispatch(tmp_path, monkeypatch, "Do not touch evals/baselines.")[-1]
+    assert command[1:] == ["work", "hea-605", "--tool", "codex", "--note=Do not touch evals/baselines."]
     assert env["HEARTH_FORGE_DISPATCH"] == "1"
     assert env["FORGE_NO_RUNNER"] == "1"
 
 
+def test_dispatch_passes_note_that_looks_like_a_flag_as_one_argument(tmp_path, monkeypatch):
+    command, _ = _launch_dispatch(tmp_path, monkeypatch, "--tool claude")[-1]
+    assert command[-1] == "--note=--tool claude"
+    assert command.count("--tool") == 1
+
+
 def test_dispatch_without_note_keeps_existing_command(tmp_path, monkeypatch):
-    calls = _launch_dispatch(tmp_path, monkeypatch, None)
-    command, env = calls[-1]
-    assert "--note" not in command
-    assert command[-3:] == ["work", "hea-605", "--tool"] or command[-4:-1] == ["work", "hea-605", "--tool"]
+    command, env = _launch_dispatch(tmp_path, monkeypatch, None)[-1]
+    assert command[1:] == ["work", "hea-605", "--tool", "codex"]
     assert env["FORGE_NO_RUNNER"] == "1"
 
 
-def test_repo_forge_wrapper_sets_no_runner():
-    text = (ROOT / "scripts" / "forge").read_text()
-    assert 'os.environ["FORGE_NO_RUNNER"] = "1"' in text
+def test_dispatch_note_does_not_bypass_a_gate_hold(tmp_path, monkeypatch):
+    import pytest
+    with pytest.raises(Exception, match="shared-core slot"):
+        _launch_dispatch(tmp_path, monkeypatch, "answer", hold="another Forge build holds the shared-core slot")
+
+
+def test_dispatch_check_with_note_launches_nothing(tmp_path, monkeypatch):
+    assert _launch_dispatch(tmp_path, monkeypatch, "answer", check=True) == []
+
+
+def test_repo_forge_wrapper_passes_no_runner_to_real_forge(tmp_path):
+    fake_root = tmp_path / "repo"
+    (fake_root / "scripts").mkdir(parents=True)
+    wrapper = fake_root / "scripts" / "forge"
+    wrapper.write_text((ROOT / "scripts" / "forge").read_text())
+    real = tmp_path / ".venv" / "bin" / "forge"
+    real.parent.mkdir(parents=True)
+    real.write_text("#!/bin/sh\necho no_runner=AAA\n".replace("AAA", "$" + "{FORGE_NO_RUNNER:-unset}"))
+    real.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "FORGE_NO_RUNNER"}
+    result = subprocess.run([sys.executable, str(wrapper), "next"], cwd=fake_root, env=env,
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert "no_runner=1" in result.stdout

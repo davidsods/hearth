@@ -364,7 +364,7 @@ def dispatch(args):
         note = getattr(args, "note", None)
         if note is not None:
             # Optional coordinator answer to an open worker question; every gate check above still ran.
-            command += ["--note", note]
+            command += [f"--note={note}"]
         subprocess.run(command, cwd=args.checkout,
                        env={**FORGE_ENV, "HEARTH_FORGE_DISPATCH": "1", "FORGE_NO_RUNNER": "1"}, check=True)
 
