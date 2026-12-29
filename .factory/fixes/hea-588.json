@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T17:20:29.102360+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T17:20:37.500429+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "ccd99669382e00f45d8f268c8703a8a44f434b1d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-588 slice: Mac composer native Undo can leave a stale stored draft"
+  "why": "HEA-588 slice: Mac composer native Undo can leave a stale stored draft",
+  "worker": "codex"
 }
