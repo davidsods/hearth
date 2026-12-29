@@ -32,6 +32,26 @@ struct FirstLaunchChecks {
         let outcomes: [String]
     }
 
+    static func checkLogAndTraceRedaction(_ contactDetails: String, expected: String, root: URL, python: URL) throws {
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = python
+        process.arguments = ["-IB", "-c", """
+        import sys
+        sys.path.insert(0, sys.argv[1])
+        from hearth_nb.secret_redaction import redact_secrets
+        sys.stdout.write(redact_secrets(sys.stdin.read()))
+        """, root.path]
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        try input.fileHandleForWriting.write(contentsOf: Data(contactDetails.utf8))
+        try input.fileHandleForWriting.close()
+        let redacted = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        require(process.terminationStatus == 0 && String(decoding: redacted, as: UTF8.self) == expected,
+                "The shared log and trace redactor must mask email and phone with chat contact details enabled.")
+    }
+
     @MainActor
     static func checkReadiness(_ fixture: Fixture, defaults: UserDefaults) async {
         require(FirstLaunchView.cloudExplanation.contains("cloud features are on"),
@@ -318,6 +338,7 @@ struct FirstLaunchChecks {
         ], "Default chat must mask contact details and credentials in both roles.")
 
         defaults.set(true, forKey: contact.flag)
+        try checkLogAndTraceRedaction(contact.contactDetails, expected: maskedContact, root: root, python: python)
         let contactReply = try await ask([.init(role: "user", content: contactUser)])
         let expected = [
             "My contact details: \(contact.contactDetails)\n\(maskedCredentials)",
@@ -333,16 +354,21 @@ struct FirstLaunchChecks {
         }
 
         let disk = try Data(contentsOf: file)
-        // An empty bundle root makes the actual subprocess fail to import its redactor.
-        let unavailableRoot = history.appendingPathComponent("missing-guards", isDirectory: true)
-        do {
-            _ = try await FirstLocalChatHistory.save(user: contactUser, reply: contactReply, to: history, root: unavailableRoot, python: python)
-            fatalError("Persistence must fail closed when the redactor is unavailable.")
-        } catch let error as URLError {
-            require(error.code == .cannotDecodeContentData, "An unavailable redactor must surface a guard error.")
+        for credential in [contact.exactSecret, contact.apiKey, contact.bearerToken] {
+            require(disk.range(of: Data(credential.utf8)) == nil, "Raw chat credentials must never reach disk.")
         }
-        let unchanged = try Data(contentsOf: file)
-        require(unchanged == disk, "Failed redaction must leave the saved transcript intact.")
+        // A missing root fails immediately. A nonexistent bundle fails in the guard subprocess.
+        let unavailableRoot = history.appendingPathComponent("missing-guards", isDirectory: true)
+        for failedRoot in [nil, unavailableRoot] {
+            do {
+                _ = try await FirstLocalChatHistory.save(user: contactUser, reply: contactReply, to: history, root: failedRoot, python: python)
+                fatalError("Persistence must fail closed when the redactor is unavailable.")
+            } catch let error as URLError {
+                require(error.code == .cannotDecodeContentData, "An unavailable redactor must surface a guard error.")
+            }
+            let unchanged = try Data(contentsOf: file)
+            require(unchanged == disk, "Failed redaction must leave the saved transcript intact.")
+        }
 
         reply = "A second answer."
         _ = try await ask(saved + [user])
