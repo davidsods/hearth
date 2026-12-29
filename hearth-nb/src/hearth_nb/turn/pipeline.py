@@ -16,7 +16,10 @@ from nanobot.utils.llm_runtime import LLMRuntime
 
 from hearth_nb.integrity_hook import TurnIntegrityState, classify_tool_result
 from hearth_nb.provider_request_log import suppress_provider_request_dump
-from hearth_nb.read_check import _SEARCH_FOR, LiveReadRunner
+from hearth_nb.action_verify import verify_claimed_actions
+from hearth_nb.read_check import _ROW, _SEARCH_FOR, LiveReadRunner, _mail_list, checked_reply
+from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
+from hearth_nb.secret_redaction import redact_reply
 from hearth_nb import meeting_notes, page_save, routine_offers, saved_articles, sheet_analysis, starter_routines
 from hearth_nb.browser.takeover import bind_takeover_turn, reset_takeover_turn
 from hearth_nb.memory_learn import remember_offer
@@ -368,6 +371,12 @@ MAC_READ_ONLY_CHANNEL = "mac"  # Set only by the trusted Mac entry. No payload f
 MAC_CHAT_ID_PREFIX = "mac:"
 _UNVERIFIED_MODEL_REPLY = "I can't run that look-up because I couldn't confirm Hearth is using the local model."
 _NO_REPLY = "I couldn't finish that look-up."
+_NOTHING_CHANGED = "Nothing was changed."
+# This turn never drafts, saves or sends, so a reply saying it did is false whatever Mail returned.
+_PREVIEWS_MAIL = re.compile(r"\bpreview|\bfound \d+ emails?\b|“|HEARTH_UNTRUSTED_EMAIL", re.IGNORECASE)
+_CLAIMS_DRAFT_OR_SAVE = re.compile(
+    r"\b(?:draft(?:ed)?|saved)\b|\b(?:i|i've|i have)\s+(?:just\s+)?(?:wrote|prepared)\s+(?:a|the)\s+(?:reply|draft)", re.IGNORECASE,
+)
 
 
 def _pinned_ollama_base(url: str) -> str | None:
@@ -484,4 +493,13 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
             result = await runner.run(spec)
     finally:
         await provider.aclose()
-    return result.final_content or _NO_REPLY
+    reply = result.final_content or _NO_REPLY
+    results = [record for record in state.tool_results if record.name == "mail_search"]
+    if not mail and _PREVIEWS_MAIL.search(reply):
+        # No lookup was possible, so a Mail preview here is invented.
+        reply = checked_reply("mail", user_text, reply, [])
+    reply = verify_claimed_actions(user_text, reply, tool_results=results)
+    if _CLAIMS_DRAFT_OR_SAVE.search(reply):
+        read = "\n".join(record.content for record in results)
+        reply = _mail_list(read) if _ROW.search(read) else _NOTHING_CHANGED
+    return redact_reply(block_system_prompt_leak_reply(reply, system_prompt=composed))

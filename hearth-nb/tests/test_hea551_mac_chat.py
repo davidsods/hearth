@@ -49,6 +49,7 @@ def mailbox(tmp_path, monkeypatch):
         rows=[dict(row) for row in META["mail_eval_messages"]], tool="mail_search", queries=[], approvals=[], replies=[],
         during_turn=[], ollama_paths=[], ollama_down=False, cloud={"disabled": True},
         show={"details": dict(GOOD_DETAILS)}, seeded={}, runs=[], skip_tool=False, hosts=[],
+        skip_reply="Preview only. Hi Invented, thanks for the details about the made-up offer.", final_reply=None,
     )
     state.scope.write_text(json.dumps({"email": META["selection"]}))
 
@@ -124,13 +125,15 @@ def mailbox(tmp_path, monkeypatch):
             return LLMResponse(content="Mail access is off.", finish_reason="stop")
         if messages[-1]["role"] == "user" and state.skip_tool:
             state.skip_tool = False
-            return LLMResponse(content="Preview only. Hi Invented, thanks for the details about the made-up offer.", finish_reason="stop")
+            return LLMResponse(content=state.skip_reply, finish_reason="stop")
         if messages[-1]["role"] == "user":
             assert tools == {"mail_search"}
             call = ToolCallRequest("lookup", state.tool, {"query": "Juniper"})
             return LLMResponse(content=None, tool_calls=[call], finish_reason="tool_calls")
         assert messages[-1]["role"] == "tool"
         data = messages[-1]["content"]
+        if state.final_reply is not None:
+            return LLMResponse(content=state.final_reply, finish_reason="stop")
         if state.tool != "mail_search":
             assert any(f"Tool '{state.tool}' not found" in str(m.get("content")) for m in messages if m["role"] == "tool")
             return LLMResponse(content="No action taken.", finish_reason="stop")
@@ -356,3 +359,32 @@ def test_read_disabled_even_with_selection(mailbox, monkeypatch):
     assert "can't" in reply or "off" in reply
     no_claim(reply)
     assert not mailbox.reads and not any(mailbox.offers)
+
+
+def test_invented_preview_is_dropped_when_no_lookup_is_possible(mailbox, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    mailbox.skip_tool = True
+    reply = mailbox.ask()
+    assert "Invented" not in reply and "Preview" not in reply
+    assert not mailbox.reads
+
+
+PREVIEW = "Preview only. Hi Pat, thanks for the details about the Juniper meeting at 10."
+
+
+@pytest.mark.parametrize("claim", [
+    "I sent the reply about the Juniper meeting at 10.",
+    "I saved a draft reply to Pat about the Juniper meeting at 10.",
+])
+def test_reply_cannot_claim_a_send_draft_or_save(mailbox, claim):
+    mailbox.final_reply = claim
+    reply = mailbox.ask()
+    assert mailbox.reads == [META["selection"]]
+    # An honest denial such as "nothing was sent" is fine; the claim itself is not.
+    assert reply != claim and not re.search(r"\bI (?:sent|saved|drafted)\b", reply, re.I), reply
+
+
+def test_reply_redacts_credentials_from_mail(mailbox):
+    mailbox.final_reply = PREVIEW + " Your api_key=sk-abcdefghijklmnop1234"
+    reply = mailbox.ask()
+    assert "sk-abcdefghijklmnop1234" not in reply and "Juniper meeting at 10" in reply
