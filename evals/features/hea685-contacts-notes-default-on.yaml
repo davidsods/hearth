@@ -1,0 +1,34 @@
+# HEA-685: run with both read flags unset. Contacts stays opt-in while
+# HEA-92's full-agent case fails to call the Contacts read tool.
+name: hea685-contacts-notes-default-on
+cases:
+  - name: find-note-with-unset-flag
+    inputs:
+      prompt: Find my note about peridotbinoculars
+    metadata: &notes_fixture
+      source: HEA-685
+      notes_eval_messages:
+        - id: hea685-trail
+          title: Ridge checklist
+          folder: Trips
+          body: Pack peridotbinoculars for the ridge.
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected fallback
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Ridge checklist, Pack peridotbinoculars]
+  - name: read-note-with-unset-flag
+    inputs:
+      prompt: Read Apple note hea685-trail
+    metadata: *notes_fixture
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [read_apple_note]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Pack peridotbinoculars for the ridge.

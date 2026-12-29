@@ -10,7 +10,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_EGRESS_EVAL_MODE` | off | HEA-176 |  |
 | `HEARTH_FILE_COMPARE` | off | HEA-532 |  |
 | `HEARTH_MCP_ENABLED` | off | HEA-140 |  |
-| `HEARTH_NB_APPLE_NOTES_ENABLED` | off | HEA-112 |  |
+| `HEARTH_NB_APPLE_NOTES_ENABLED` | on | HEA-112 | HEA-685 |
 | `HEARTH_NB_APPLE_NOTES_WRITE_ENABLED` | off | HEA-415 |  |
 | `HEARTH_NB_APPLE_REMINDERS_ENABLED` | off | HEA-256 |  |
 | `HEARTH_NB_BACKUP_ENABLED` | off | HEA-105 |  |

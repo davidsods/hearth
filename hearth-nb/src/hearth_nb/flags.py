@@ -101,7 +101,10 @@ def _evaluate_kind(kind: FlagKind, name: str, *, default: bool) -> bool:
 
 _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_FILE_COMPARE", FlagKind.OPT_IN_STRICT, False, "HEA-532"),
-    FlagSpec("HEARTH_NB_APPLE_NOTES_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-112"),
+    FlagSpec(
+        "HEARTH_NB_APPLE_NOTES_ENABLED", FlagKind.OPT_OUT_UNSET, True, "HEA-112",
+        default_on_approval="HEA-685",
+    ),
     FlagSpec("HEARTH_NB_APPLE_NOTES_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-415"),
     FlagSpec("HEARTH_NB_BACKUP_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-105"),
     FlagSpec("HEARTH_NB_BILLS_LEDGER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-542"),
