@@ -230,3 +230,54 @@ def test_committed_toml_enables_lane_with_two_concurrent_and_uncapped():
     assert config["maximum_concurrent"] == 2
     assert config["uncapped"] is True
     assert config["reserve_tokens_per_run"] > 0
+
+
+def _git_repo(tmp_path):
+    import subprocess
+    repo = tmp_path / "gitrepo"
+    (repo / "evals").mkdir(parents=True)
+    (repo / "evals" / "old.yaml").write_text("x: 1\n")
+
+    def run(*a):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                              cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    run("init", "-q")
+    run("add", ".")
+    run("commit", "-q", "-m", "init")
+    return repo, run("rev-parse", "HEAD")
+
+
+def test_exists_at_path_present(lane, monkeypatch, tmp_path):
+    repo, sha = _git_repo(tmp_path)
+    monkeypatch.setattr(lane, "ROOT", repo)
+    assert lane.exists_at(sha, "evals/old.yaml") is True
+
+
+def test_exists_at_path_absent_is_new(lane, monkeypatch, tmp_path):
+    repo, sha = _git_repo(tmp_path)
+    monkeypatch.setattr(lane, "ROOT", repo)
+    assert lane.exists_at(sha, "evals/new.yaml") is False
+
+
+def test_exists_at_missing_commit_holds(lane, monkeypatch, tmp_path):
+    repo, _ = _git_repo(tmp_path)
+    monkeypatch.setattr(lane, "ROOT", repo)
+    with pytest.raises(lane.Hold, match="cannot inspect main locally"):
+        lane.exists_at("b" * 40, "evals/new.yaml")
+
+
+def test_git_does_not_receive_grok_key(lane, monkeypatch, tmp_path):
+    repo, sha = _git_repo(tmp_path)
+    monkeypatch.setattr(lane, "ROOT", repo)
+    monkeypatch.setenv("GROK_BUILD_API_KEY", "secret-value")
+    monkeypatch.setenv("HEARTH_TEST_KEEP", "kept")
+    envs = []
+    real = lane.subprocess.run
+
+    def spy(cmd, **kw):
+        envs.append(kw.get("env"))
+        return real(cmd, **kw)
+    monkeypatch.setattr(lane.subprocess, "run", spy)
+    lane.exists_at(sha, "evals/old.yaml")
+    assert envs and all(e is not None and "GROK_BUILD_API_KEY" not in e for e in envs)
+    assert all(e.get("HEARTH_TEST_KEEP") == "kept" and "PATH" in e for e in envs)

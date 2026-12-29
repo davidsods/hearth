@@ -115,12 +115,29 @@ def is_case_path(rel):
     return len(parts) == 2 and parts[0] == "evals" and parts[1].endswith((".yaml", ".yml"))
 
 
+def git(*args, timeout=120):
+    """Run git in ROOT without the Grok key in its environment."""
+    env = {name: value for name, value in os.environ.items() if name != "GROK_BUILD_API_KEY"}
+    return subprocess.run(["git", *args], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout,
+                          check=False)
+
+
 def exists_at(sha, rel):
-    """True only when git finds the path at that commit; a missing object means absent."""
-    result = subprocess.run(["git", "cat-file", "-e", f"{sha}:{rel}"], cwd=ROOT,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, check=False)
-    return result.returncode == 0
+    """True when the path is in the commit's tree, False when it is absent; Hold if main cannot be inspected."""
+    unavailable = Hold("cannot inspect main locally to confirm the eval case path is new")
+    commit = f"{sha}^{{commit}}"
+    try:
+        if git("cat-file", "-e", commit).returncode != 0:
+            git("fetch", "--no-tags", "origin", sha)
+            if git("cat-file", "-e", commit).returncode != 0:
+                raise unavailable
+        result = git("ls-tree", "--name-only", sha, "--", rel)
+    except (OSError, subprocess.SubprocessError):
+        raise unavailable from None
+    if result.returncode != 0:
+        raise unavailable
+    return bool(result.stdout.strip())
 
 
 def submit(args, key, directory, jobs, stack):
