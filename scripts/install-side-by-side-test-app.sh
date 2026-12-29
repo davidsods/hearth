@@ -58,7 +58,7 @@ require_stopped() {
   esac
 }
 
-manifest() { python3 - "$1" "$2" <<'PY'
+manifest() { python3 - "$1" "$2" 2>/dev/null <<'PY'
 import hashlib, os, stat, sys
 from pathlib import Path
 kind, arg = sys.argv[1], Path(sys.argv[2])
@@ -181,6 +181,10 @@ else
   cd "${WORK}/src"
 
   DEVDIR="$(xcode-select -p 2>/dev/null || true)"
+  if [[ "${DEVDIR}" == */CommandLineTools* && -x /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild ]]; then
+    DEVDIR=/Applications/Xcode.app/Contents/Developer
+    export DEVELOPER_DIR="${DEVDIR}"
+  fi
   if [[ -n "${DEVDIR}" && "${DEVDIR}" != */CommandLineTools* ]]; then
   log "Building the isolated Release bundle (ad hoc)"
   xcodebuild \
@@ -251,8 +255,8 @@ ENT
     PREVIOUS="$(mktemp -d "${DEST_DIR}/.hearth-test-previous.XXXXXX")"
     mv "${DEST}" "${PREVIOUS}/${APP_NAME}"
   fi
-  if ! mv "${STAGE}/${APP_NAME}" "${DEST}"; then
-    if [[ -n "${PREVIOUS}" ]] && ! mv "${PREVIOUS}/${APP_NAME}" "${DEST}"; then
+  if [[ -e "${DEST}" || -L "${DEST}" ]] || ! mv "${STAGE}/${APP_NAME}" "${DEST}"; then
+    if [[ -n "${PREVIOUS}" ]] && { [[ -e "${DEST}" || -L "${DEST}" ]] || ! mv "${PREVIOUS}/${APP_NAME}" "${DEST}"; }; then
       die "could not move the new ${APP_NAME} into place; the previous copy is kept at ${PREVIOUS}"
     fi
     rmdir "${PREVIOUS}" 2>/dev/null || true
