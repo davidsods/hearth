@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T14:22:04.960775+00:00",
   "base": "57742f6405f7b794e16852c25246122fcc84f441",
   "branch": "fix/hea-672",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c22e-2355-7b12-b896-f6f0adbc64d8",
+    "head": null,
+    "start": "f7d5bba1f9b3615835bb6bbb91606154c61a5d47"
+  },
   "done_when": "Behind a default-off Mac app flag, Connections shows \u201cNot installed\u201d and an Install button labeled with the approximate download size for the pinned Chromium bundle on the current Mac. Use the compressed download size as the basis for the estimate. Reuse chromium_installed() in a background, network-denied check that works without the daemon. Only an explicit Install or Retry click runs the existing browser install command, using Hearth\u2019s bundled Python or development environment and the same browser cache as the status check. Keep one install in flight across pane reopen, show an error and Retry on failure, and show Installed after a fresh local check confirms success. Synthetic checks and eval case hea672-mac-browser-install-button cover opening and using the workspace offline with Chromium absent, zero download attempts before a click, failure and retry, and verified success. Keep non-test changes within 400 lines. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/DaemonManager.swift, HearthApp/Verification/WorkspaceChecks.swift, tests/test_hea627_mac_debug_browser_status.py, evals/features/hea672-mac-browser-install-button.yaml. Add a NEW eval case at evals/features/hea672-mac-browser-install-button.yaml naming HEA-672 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
