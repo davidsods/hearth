@@ -114,6 +114,10 @@ def _decode_payload(payload: bytes) -> MacChatRequest:
     text = body["text"]
     if not isinstance(text, str) or not text.strip():
         raise MacChatFrameError("empty_text")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # unpaired surrogate from a \ud800 escape
+        raise MacChatFrameError("malformed_json") from None
     if len(text) > MAX_TEXT_CHARS:
         raise MacChatFrameError("text_too_long")
     return MacChatRequest(chat_id=chat_id, request_id=request_id, text=text)
@@ -137,8 +141,10 @@ class MacChatTurn:
             raise MacChatFrameError("second_request")
         self._seen = True
         self._check_deadline()
-        self._pending = read_request(read)
-        return self._pending
+        request = read_request(read)
+        self._check_deadline()  # the clock may have advanced during the read
+        self._pending = request
+        return request
 
     def accept_response(self, request_id: str) -> None:
         self._check_deadline()
@@ -146,3 +152,4 @@ class MacChatTurn:
             raise MacChatFrameError("no_pending_request")
         if request_id != self._pending.request_id:
             raise MacChatFrameError("response_mismatch")
+        self._pending = None  # the turn is complete; no further responses

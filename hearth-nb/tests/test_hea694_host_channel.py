@@ -58,6 +58,7 @@ def test_valid_frame_decodes_to_the_request():
         (frame(text=""), "empty_text"),
         (frame(text="   "), "empty_text"),
         (frame(text=5), "empty_text"),
+        (frame(text="a\ud800b"), "malformed_json"),
         (frame(text="x" * (MAX_TEXT_CHARS + 1)), "text_too_long"),
         (frame(extra="x"), "fields"),
         (frame(text=...), "fields"),
@@ -141,6 +142,34 @@ def test_refused_request_still_uses_up_the_turn():
     with pytest.raises(MacChatFrameError) as caught:
         turn.accept_request(reader(frame()))
     assert caught.value.reason == "second_request"
+
+
+def test_request_completed_after_the_deadline_is_refused():
+    clock = FakeClock()
+    turn = MacChatTurn(5, clock=clock)
+    inner = reader(frame())
+
+    def slow(n: int) -> bytes:
+        data = inner(n)
+        if n > 4:
+            clock.now += 6
+        return data
+
+    with pytest.raises(MacChatFrameError) as caught:
+        turn.accept_request(slow)
+    assert caught.value.reason == "deadline_exceeded"
+    with pytest.raises(MacChatFrameError) as after:
+        turn.accept_response(REQ)
+    assert after.value.reason == "deadline_exceeded"
+
+
+def test_completed_turn_refuses_a_second_response():
+    turn = MacChatTurn(5)
+    request = turn.accept_request(reader(frame()))
+    turn.accept_response(request.request_id)
+    with pytest.raises(MacChatFrameError) as caught:
+        turn.accept_response(request.request_id)
+    assert caught.value.reason == "no_pending_request"
 
 
 def test_deadline_is_monotonic_and_ends_the_turn():
