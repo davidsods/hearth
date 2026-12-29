@@ -26,6 +26,7 @@ def _digest(value):
 @contextmanager
 def observe_headline_attempts():
     """Keep graded attempts even if the suite never assembles its final report."""
+    import httpx
     from pydantic_evals import dataset
     from pydantic_evals.reporting import EvaluationReport, ReportCaseFailure
 
@@ -44,6 +45,7 @@ def observe_headline_attempts():
     stream = HearthOllamaProvider._ChatStreamAccumulator
     add_chunk = stream.add
     record_tool = TracingHook.record_deterministic_tool
+    post = httpx.AsyncClient.post
 
     def record(provider):
         if (providers := active.get()) is not None:
@@ -75,25 +77,33 @@ def observe_headline_attempts():
         if issubclass(accumulator._parser, HearthOllamaProvider):
             record_completion(chunk)
 
+    async def observe_native_chat(client, url, **kwargs):
+        response = await post(client, url, **kwargs)
+        if active.get() is not None and response.is_success and response.url.path == "/api/chat":
+            try:
+                created_at = response.json().get("created_at")
+            except (AttributeError, ValueError):
+                created_at = None
+            # The eval fixture uses an epoch timestamp for native chat replies.
+            record("recorded_native_chat" if created_at == "1970-01-01T00:00:00Z" else "ollama_native_chat")
+        return response
+
     def observe_tool(*args, **kwargs):
         record_tool(*args, **kwargs)
         record("deterministic")
 
-    async def observe_case(*args, **kwargs):
+    async def observe_case(task, case, report_case_name, *args, **kwargs):
         providers = set()
+        provenance[report_case_name] = providers
         token = active.set(providers)
         try:
-            result = await run_case(*args, **kwargs)
+            result = await run_case(task, case, report_case_name, *args, **kwargs)
         finally:
             active.reset(token)
         if isinstance(result, ReportCaseFailure):
             report.failures.append(result)
         else:
             report.cases.append(result)
-        for provider in ("recorded", "ollama", "deterministic"):
-            if provider in providers:
-                provenance[result.name] = provider
-                break
         return result
 
     with (
@@ -102,6 +112,7 @@ def observe_headline_attempts():
         patch.object(nb_mock_replay, "_nb_finalize_mock_reply", observe_mock),
         patch.object(HearthOllamaProvider, "_parse", observe_response),
         patch.object(stream, "add", observe_chunk),
+        patch.object(httpx.AsyncClient, "post", observe_native_chat),
         patch.object(TracingHook, "record_deterministic_tool", observe_tool),
     ):
         yield report, provenance
@@ -123,13 +134,13 @@ def _attempt_records(report, provenance, case_name, disposition):
             "trace_id": "",
             "tools": [],
         }
-        provider = provenance.get(name)
+        sources = set(provenance.get(name, ()))
         if run := runs.get(name):
             tools = tools_from_run(run)
-            if provider is None and (observed := run.attributes.get("provider")):
-                provider = str(observed)
-            if provider is None and "everyday" in tools:
-                provider = "deterministic"
+            if observed := run.attributes.get("provider"):
+                sources.add(str(observed))
+            if "everyday" in tools:
+                sources.add("deterministic")
             attempt.update(
                 outcome="completed",
                 passed=_case_passed(run),
@@ -138,11 +149,15 @@ def _attempt_records(report, provenance, case_name, disposition):
             )
         elif failure := failures.get(name):
             attempt.update(outcome="error", passed=False, error=failure.error_message)
-        attempt["observed_provider"] = provider or "unknown"
-        attempt["evidence_kind"] = {
-            "recorded": "recorded_replay",
-            "deterministic": "deterministic",
-        }.get(provider, "inference" if provenance.get(name) == "ollama" else "unknown")
+        attempt["observed_sources"] = sorted(sources)
+        attempt["observed_provider"] = (
+            next(iter(sources)) if len(sources) == 1 else "mixed" if sources else "unknown"
+        )
+        attempt["evidence_kind"] = (
+            "inference" if sources & {"ollama", "ollama_native_chat"}
+            else "recorded_replay" if sources & {"recorded", "recorded_native_chat"}
+            else "deterministic" if "deterministic" in sources else "unknown"
+        )
         attempts.append(attempt)
     return attempts
 
@@ -240,6 +255,7 @@ def build_headline_qualification_document(
             "HEARTH_WEB_RESEARCH_ENABLED": os.getenv("HEARTH_WEB_RESEARCH_ENABLED"),
             "HEARTH_EVAL_HERMETIC_ONLY": os.getenv("HEARTH_EVAL_HERMETIC_ONLY"),
             "HEARTH_NB_EVERYDAY_ENABLED": os.getenv("HEARTH_NB_EVERYDAY_ENABLED"),
+            "HEARTH_INTENT_ROUTER": os.getenv("HEARTH_INTENT_ROUTER"),
         },
         "cases": cases,
     }
@@ -307,6 +323,11 @@ def install_headline_qualification_export(export_path: Path):
             return status
         try:
             suite_path = dm._resolve_dataset(args)
+            baseline = dm.resolve_baseline_arg(args.baseline, suite_path)
+            if args.gate and baseline == dm.BASELINE_PATH:
+                baseline = dm.resolve_baseline_path(suite_path, None)
+            if export_path.resolve() == baseline.resolve():
+                raise ValueError(f"export destination resolves to the eval baseline: {baseline}")
             if evidence is None:
                 # The CLI rejects unknown names before entering the runner.
                 repeat = args.repeat

@@ -193,7 +193,7 @@ def test_ollama_completion_provenance(qualification, monkeypatch, streamed, comp
 
     from hearth_nb.app import HearthOllamaProvider
 
-    async def run_case():
+    async def run_case(task, case, report_case_name):
         provider = HearthOllamaProvider(
             api_key="fixture", api_base="http://127.0.0.1:11434/v1",
             model="qwen4:35b-a3b", keep_alive="0", num_ctx=32768,
@@ -222,16 +222,59 @@ def test_ollama_completion_provenance(qualification, monkeypatch, streamed, comp
             chat = provider.chat_stream if streamed else provider.chat
             response = await chat([{"role": "user", "content": "Test prompt"}])
         assert response.content == "Fixture answer"
-        return SimpleNamespace(name="case [1/5]")
+        return SimpleNamespace(name=report_case_name)
 
     monkeypatch.setattr(dataset, "_run_task_and_evaluators", run_case)
     with qualification.observe_headline_attempts() as (_, provenance):
-        asyncio.run(dataset._run_task_and_evaluators())
+        asyncio.run(dataset._run_task_and_evaluators(None, None, "case [1/5]"))
     attempt = qualification._attempt_records(None, provenance, "case", "incomplete")[0]
     expected = ("recorded", "recorded_replay") if completion_id == "chatcmpl-hermetic" else (
         "ollama", "inference"
     )
     assert (attempt["observed_provider"], attempt["evidence_kind"]) == expected
+
+
+@pytest.mark.parametrize(("timestamp", "source", "kind"), [
+    ("2026-12-29T00:00:00Z", "ollama_native_chat", "inference"),
+    ("1970-01-01T00:00:00Z", "recorded_native_chat", "recorded_replay"),
+])
+def test_native_router_and_deterministic_handler_provenance(
+    qualification, monkeypatch, timestamp, source, kind
+):
+    import asyncio
+
+    import httpx
+    from pydantic_evals import dataset
+
+    from hearth_nb.intent_router_ollama import classify_turn_intent_ollama
+    from hearth_nb.tracing_hook import TracingHook
+
+    def respond(request):
+        assert request.url.path == "/api/chat"
+        return httpx.Response(200, json={
+            "created_at": timestamp,
+            "message": {"content": "{}"},
+        })
+
+    async def run_case(task, case, report_case_name):
+        settings = SimpleNamespace(
+            ollama_base_url="http://127.0.0.1:11434/v1",
+            ollama_model="qwen4:35b-a3b",
+            ollama_num_ctx=32768,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await classify_turn_intent_ollama("Convert noon Pacific to London time", settings, client=client)
+        hook = TracingHook(None, model_name=settings.ollama_model, num_ctx=32768, registry=None)
+        hook.record_deterministic_tool("everyday")
+        return SimpleNamespace(name=report_case_name)
+
+    monkeypatch.setattr(dataset, "_run_task_and_evaluators", run_case)
+    with qualification.observe_headline_attempts() as (_, provenance):
+        asyncio.run(dataset._run_task_and_evaluators(None, None, "case [1/5]"))
+    attempt = qualification._attempt_records(None, provenance, "case", "incomplete")[0]
+    assert attempt["observed_sources"] == ["deterministic", source]
+    assert attempt["observed_provider"] == "mixed"
+    assert attempt["evidence_kind"] == kind
 
 
 def test_export_refuses_existing_file(tmp_path: Path, qualification) -> None:
@@ -242,9 +285,11 @@ def test_export_refuses_existing_file(tmp_path: Path, qualification) -> None:
     assert json.loads(out.read_text(encoding="utf-8")) == {"original": True}
 
 
-@pytest.mark.parametrize("baseline_kind", [None, "explicit", "gate_default", "nb"])
+@pytest.mark.parametrize("baseline_kind", [
+    None, "explicit", "gate_default", "nb", "absent_explicit", "absent_gate", "absent_nb",
+])
 def test_headline_export_hook_writes_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification, baseline_kind
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification, baseline_kind, capsys,
 ) -> None:
     import argparse
     import asyncio
@@ -301,6 +346,16 @@ def test_headline_export_hook_writes_file(
         else:
             baseline_arg = Path("nb")
             monkeypatch.setattr(dm, "resolve_baseline_arg", lambda value, dataset: baseline)
+    elif baseline_kind and baseline_kind.startswith("absent_"):
+        if baseline_kind == "absent_explicit":
+            alias = tmp_path / "baseline-dir"
+            alias.symlink_to(tmp_path, target_is_directory=True)
+            baseline_arg = alias / export.name
+        elif baseline_kind == "absent_gate":
+            monkeypatch.setattr(dm, "resolve_baseline_path", lambda dataset, override: export)
+        else:
+            baseline_arg = Path("nb")
+            monkeypatch.setattr(dm, "resolve_baseline_arg", lambda value, dataset: export)
     args = argparse.Namespace(
         check_schema=False,
         seed=42,
@@ -310,13 +365,17 @@ def test_headline_export_hook_writes_file(
         dataset=dataset_path,
         with_history_from_fixture=False,
         v2=False,
-        gate=baseline_kind is not None,
+        gate=baseline_kind in {"gate_default", "absent_gate"},
         baseline=baseline_arg,
     )
     with install_headline_qualification_export(export):
         assert asyncio.run(dm._async_main(args)) == 0
     assert dm._async_main is fake_async_main
     assert dm.evaluate_dataset is fake_evaluate
+    if baseline_kind and baseline_kind.startswith("absent_"):
+        assert not export.exists()
+        assert "export destination resolves to the eval baseline" in capsys.readouterr().err
+        return
     payload = json.loads(export.read_text(encoding="utf-8"))
     if baseline_kind is None:
         assert payload["cases"][0]["case"] == "hea215-export-smoke"
@@ -332,6 +391,7 @@ def test_suite_timeout_keeps_graded_attempts(
 
     import hearth_daemon.eval.__main__ as dm
     from hearth_daemon.eval import runner
+    from hearth_nb.tracing_hook import TracingHook
     from hearth_nb_dev.eval.headline_qualification import install_headline_qualification_export
 
     attempt_count = 0
@@ -342,6 +402,8 @@ def test_suite_timeout_keeps_graded_attempts(
         if attempt_count == 2:
             raise ValueError("synthetic attempt error")
         if attempt_count == 3:
+            hook = TracingHook(None, model_name="fixture", num_ctx=32768, registry=None)
+            hook.record_deterministic_tool("everyday")
             # Cancel at the suite boundary without depending on wall-clock timing.
             suite_task.cancel()
             await asyncio.Future()
@@ -393,6 +455,7 @@ def test_suite_timeout_keeps_graded_attempts(
     ]
     assert case["attempts"][0]["passed"] is True
     assert case["attempts"][1]["error"] == "ValueError: synthetic attempt error"
+    assert case["attempts"][2]["observed_sources"] == ["deterministic"]
 
 
 @pytest.mark.parametrize(("mode_args", "disposition", "reason"), [
