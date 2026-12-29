@@ -90,7 +90,7 @@ for base, dirs, files in os.walk(root, onerror=lambda e: (_ for _ in ()).throw(e
         if kind == "agents" and not name.startswith("com.hearth"):
             continue
         if stat.S_ISLNK(st.st_mode):
-            venv_python = rel.split("/")[0] in ("venv", "venv-nb") and name.startswith("python")
+            venv_python = rel in {f"{v}/bin/{name}" for v in ("venv", "venv-nb")} and name.startswith("python") and not os.path.isdir(p)
             if kind == "data" and not venv_python:
                 print(f"symlink {rel}", file=sys.stderr); sys.exit(1)
             what = "-> " + os.readlink(p).replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
@@ -180,7 +180,8 @@ else
   git -C "${REPO}" worktree add --detach --quiet "${WORK}/src" "${SHA}"
   cd "${WORK}/src"
 
-  if [[ "$(xcode-select -p 2>/dev/null)" == *Xcode*.app/Contents/Developer* ]]; then
+  DEVDIR="$(xcode-select -p 2>/dev/null || true)"
+  if [[ -n "${DEVDIR}" && "${DEVDIR}" != */CommandLineTools* ]]; then
   log "Building the isolated Release bundle (ad hoc)"
   xcodebuild \
     -project HearthApp/Hearth.xcodeproj \
@@ -196,7 +197,9 @@ else
     SWIFT_ACTIVE_COMPILATION_CONDITIONS=HEARTH_SIDE_BY_SIDE_TEST \
     build >"${WORK}/xcodebuild.log" 2>&1 || { tail -n 40 "${WORK}/xcodebuild.log" >&2; die "xcodebuild failed"; }
   APP="${WORK}/DerivedData/Build/Products/Release/Hearth.app"
+  FROM_ARTIFACT=false
   else
+    FROM_ARTIFACT=true
     log "Xcode is absent; downloading the side-by-side artifact for ${SHA}"
     command -v gh >/dev/null || die "gh is required to download the side-by-side artifact"
     run_id="$(gh run list --repo davidsods/hearth --workflow side-by-side-test-build.yml --commit "${SHA}" --status success --limit 20 \
@@ -214,7 +217,7 @@ else
 
   # The built commit must already carry the isolated launcher; otherwise its executable would start production Hearth.
   grep -aq "${MARKER}" "${APP}/Contents/MacOS/Hearth" || die "origin/main ${SHA} builds the normal Hearth entry point, not the isolated test launcher; nothing installed"
-  bash scripts/package-bundled-daemon.sh "${APP}"
+  [[ "${FROM_ARTIFACT}" == true ]] || bash scripts/package-bundled-daemon.sh "${APP}"
   PLIST="${APP}/Contents/Info.plist"
   "${PLISTBUDDY}" -c "Set :CFBundleIdentifier ${BUNDLE_ID}" -c "Set :CFBundleName Hearth Test" "${PLIST}"
   "${PLISTBUDDY}" -c "Add :HearthSideBySideTest bool true" -c "Add :HearthTestModel string ${MODEL}" "${PLIST}"
@@ -245,11 +248,14 @@ ENT
   require_stopped
   PREVIOUS=""
   if [[ -e "${DEST}" ]]; then
-    PREVIOUS="${DEST_DIR}/.hearth-test-previous.$$"
-    mv "${DEST}" "${PREVIOUS}"
+    PREVIOUS="$(mktemp -d "${DEST_DIR}/.hearth-test-previous.XXXXXX")"
+    mv "${DEST}" "${PREVIOUS}/${APP_NAME}"
   fi
   if ! mv "${STAGE}/${APP_NAME}" "${DEST}"; then
-    [[ -z "${PREVIOUS}" ]] || mv "${PREVIOUS}" "${DEST}"
+    if [[ -n "${PREVIOUS}" ]] && ! mv "${PREVIOUS}/${APP_NAME}" "${DEST}"; then
+      die "could not move the new ${APP_NAME} into place; the previous copy is kept at ${PREVIOUS}"
+    fi
+    rmdir "${PREVIOUS}" 2>/dev/null || true
     die "could not move the new ${APP_NAME} into place; previous copy restored"
   fi
   [[ -z "${PREVIOUS}" ]] || rm -rf "${PREVIOUS}"

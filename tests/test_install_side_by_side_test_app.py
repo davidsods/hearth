@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import subprocess
 from pathlib import Path
 
@@ -574,10 +575,10 @@ case "D2" in
   list) sha="D{ARTIFACT_HEAD:-}"; [ -n "Dsha" ] || sha="$(git -C "ORIGIN" rev-parse main)"
         if [ "Dsha" = "$(git -C "ORIGIN" rev-parse main)" ]; then echo 4242; fi ;;
   download) dest=""; prev=""; for a; do [ "Dprev" = --dir ] && dest="Da"; prev="Da"; done
-        mkdir -p "Ddest"; (cd "ARTSRC" && /usr/bin/ditto -c -k --sequesterRsrc --keepParent Hearth.app "Ddest/Hearth-side-by-side.zip") ;;
+        mkdir -p "Ddest"; (cd "ARTSRC" && "$PYBIN" -m zipfile -c "Ddest/Hearth-side-by-side.zip" Hearth.app) ;;
 esac
 """.replace("DOLLARS", "$" + "*").replace("D{", "$" + "{").replace("D2", "$" + "2").replace("Dsha", "$" + "sha").replace("ORIGIN", "$" + "ORIGIN").replace("CALLS", "$" + "CALLS").replace("Dprev", "$" + "prev").replace("Da", "$" + "a").replace("Ddest", "$" + "dest").replace("ARTSRC", "$" + "ARTSRC"))
-    rig.tool("ditto", '[ "$1" = -x ] && { mkdir -p "$4"; /usr/bin/ditto -x -k "$3" "$4"; exit; }; cp -R "$1" "$2"')
+    rig.tool("ditto", '[ "$1" = -x ] && { mkdir -p "$4"; "$PYBIN" -m zipfile -e "$3" "$4"; chmod +x "$4/Hearth.app/Contents/MacOS/Hearth"; exit; }; cp -R "$1" "$2"')
     return rig
 
 
@@ -585,7 +586,7 @@ def test_without_xcode_the_installer_uses_the_matching_successful_artifact(tmp_p
     rig = _artifact_rig(tmp_path)
     tip = rig.git("rev-parse", "main", cwd=rig.origin)
     (rig.artifact_contents / "Resources" / "source-revision.txt").write_text(tip + "\n")
-    result = rig.run("--launch", ORIGIN=str(rig.origin), ARTSRC=str(rig.artifact_contents.parent.parent))
+    result = rig.run("--launch", ORIGIN=str(rig.origin), ARTSRC=str(rig.artifact_contents.parent.parent), PYBIN=sys.executable)
     assert result.returncode == 0, result.stderr
     assert "xcodebuild" not in rig.calls()
     gh = [c for c in rig.calls() if c.startswith("gh ")]
@@ -617,4 +618,15 @@ exec /bin/mv "$@"
     result = rig.run()
     assert result.returncode != 0 and "previous copy restored" in result.stderr
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text() == before
-    assert not list(rig.app.parent.glob(".hearth-test-previous.*"))
+    assert all(not any(b.iterdir()) for b in rig.app.parent.glob(".hearth-test-previous.*"))
+
+
+def test_python_named_directory_symlink_outside_venv_bin_fails_closed(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    target = tmp_path / "elsewhere-lib"
+    target.mkdir()
+    (rig.support / "venv" / "lib").mkdir(parents=True)
+    (rig.support / "venv" / "lib" / "python3.13").symlink_to(target, target_is_directory=True)
+    result = rig.run()
+    assert result.returncode != 0 and "cannot read the live Hearth data" in result.stderr
+    assert not rig.app.exists()
