@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-29T14:22:04.960775+00:00",
+  "base": "57742f6405f7b794e16852c25246122fcc84f441",
+  "branch": "fix/hea-672",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c22e-2355-7b12-b896-f6f0adbc64d8",
+    "head": null,
+    "start": "f7d5bba1f9b3615835bb6bbb91606154c61a5d47"
+  },
+  "done_when": "Behind a default-off Mac app flag, Connections shows \u201cNot installed\u201d and an Install button labeled with the approximate download size for the pinned Chromium bundle on the current Mac. Use the compressed download size as the basis for the estimate. Reuse chromium_installed() in a background, network-denied check that works without the daemon. Only an explicit Install or Retry click runs the existing browser install command, using Hearth\u2019s bundled Python or development environment and the same browser cache as the status check. Keep one install in flight across pane reopen, show an error and Retry on failure, and show Installed after a fresh local check confirms success. Synthetic checks and eval case hea672-mac-browser-install-button cover opening and using the workspace offline with Chromium absent, zero download attempts before a click, failure and retry, and verified success. Keep non-test changes within 400 lines. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/DaemonManager.swift, HearthApp/Verification/WorkspaceChecks.swift, tests/test_hea627_mac_debug_browser_status.py, evals/features/hea672-mac-browser-install-button.yaml. Add a NEW eval case at evals/features/hea672-mac-browser-install-button.yaml naming HEA-672 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "9841086b15d37b3bb16cc51d826a2005be5ec9b9d8b69297cb11980afd5d7fa8",
+    "changed": "16fff0ca9d7cc6855e99152ea74d33d63047fe40273d3934416bce2baf756bd3",
+    "commit": "bcd41d80a4e65fff7fd3b13a0f97b349b95397e7",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "904691a3-99a9-423e-808a-4b1c5a9990f8",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "5fea26fb435b5b9b9122e15ab9dae00742c69625b49b3cc61483b9fd3bff27ea",
+      "proof": "bdd6324db1ceb1be8674a3fe6da55f175bde2e6f347a4047875314c610ccdf55",
+      "requirements": "d860b6f6e191b8cbf6cec93706fae779cb81357f432cce7dcf342f0a5066be56",
+      "review_level": "P1",
+      "tests_workflows": "03e9ec0394ba8454a207d133f46a4f860066d2a95c3c1d5ab72720ca08c115cf"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T14:22:04.946230+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T14:22:12.071665+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T14:32:28.111846+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "82b94c721b33d79d20ba366b8c027f10fcf5c771",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-672 slice: Mac app: install Hearth's browser from the app when it's missing",
+  "worker": "codex"
+}
