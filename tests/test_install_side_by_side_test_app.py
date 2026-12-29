@@ -591,7 +591,7 @@ def test_without_xcode_the_installer_uses_the_matching_successful_artifact(tmp_p
     assert result.returncode == 0, result.stderr
     assert "xcodebuild" not in rig.calls()
     gh = [c for c in rig.calls() if c.startswith("gh ")]
-    assert any("--repo davidsods/hearth" in c and "--commit " + tip in c and "side-by-side-test-build.yml" in c for c in gh)
+    assert any("--repo github.com/davidsods/hearth" in c and "--commit " + tip in c and "side-by-side-test-build.yml" in c for c in gh)
     assert any("download 4242" in c and "Hearth-side-by-side-" + tip in c for c in gh)
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
     plist = (rig.app / "Contents/Info.plist").read_text()

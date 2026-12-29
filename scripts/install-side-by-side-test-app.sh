@@ -206,12 +206,12 @@ else
     FROM_ARTIFACT=true
     log "Xcode is absent; downloading the side-by-side artifact for ${SHA}"
     command -v gh >/dev/null || die "gh is required to download the side-by-side artifact"
-    run_id="$(gh run list --repo davidsods/hearth --workflow side-by-side-test-build.yml --commit "${SHA}" --status success --limit 20 \
+    run_id="$(gh run list --repo github.com/davidsods/hearth --workflow side-by-side-test-build.yml --commit "${SHA}" --status success --limit 20 \
       --json databaseId,headSha,conclusion --jq "[.[] | select(.headSha == \"${SHA}\" and .conclusion == \"success\")][0].databaseId // empty")" \
       || die "could not list side-by-side build runs"
     [[ "${run_id}" =~ ^[0-9]+$ ]] || die "no successful side-by-side-test-build run in davidsods/hearth for ${SHA}"
     mkdir -p "${WORK}/artifact"
-    gh run download "${run_id}" --repo davidsods/hearth --name "Hearth-side-by-side-${SHA}" --dir "${WORK}/artifact" \
+    gh run download "${run_id}" --repo github.com/davidsods/hearth --name "Hearth-side-by-side-${SHA}" --dir "${WORK}/artifact" \
       || die "could not download Hearth-side-by-side-${SHA} from run ${run_id}"
     ditto -x -k "${WORK}/artifact/Hearth-side-by-side.zip" "${WORK}/artifact/unpacked" || die "could not unpack the side-by-side artifact"
     APP="${WORK}/artifact/unpacked/Hearth.app"
