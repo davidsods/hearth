@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T13:10:18.641437+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T13:10:26.294553+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "6dbfc7d0a4d9320e9c7a870f4fad7d1c08fd5284",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-671 slice: Mac chat keeps the email addresses and phone numbers the user writes"
+  "why": "HEA-671 slice: Mac chat keeps the email addresses and phone numbers the user writes",
+  "worker": "codex"
 }
