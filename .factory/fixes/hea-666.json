@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T02:36:44.124685+00:00",
   "base": "6a757ba04ff1abcfc54b9deef855a4c6da3d0b10",
   "branch": "fix/hea-666",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bfa8-f836-7c62-945a-d73c9b5c6e31",
+    "head": null,
+    "start": "2e943f8b285a64d042bef367e471ce490c8759b9"
+  },
   "done_when": "The export test passes with a fixed timestamp containing .411123 and checks the ZIP for card-specific digits in both spaced and compact forms. An end-to-end negative control bypasses card masking, confirms that the generated ZIP contains the raw card, and verifies that the same leak assertion rejects it. The new feature eval covers card redaction with synthetic data. Change only: hearth-nb/tests/test_hea543_data_export.py, evals/features/hea666-export-timestamp.yaml. Add a NEW eval case at evals/features/hea666-export-timestamp.yaml naming HEA-666 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
