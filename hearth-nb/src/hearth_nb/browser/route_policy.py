@@ -1,24 +1,28 @@
 """Playwright network policy for read-only browser slice 1 (HEA-227).
 
-Subresources (images, CSS, scripts, fonts) load only when the target host is
+Static subresources load only when the target host is
 user-named or serves the active main-frame document, and their redirects stay
 on the original request origin. Main-frame redirects are returned to the
-backend for authorization before it starts the next request.
+backend for authorization before it starts the next request. Opt-in data
+requests get a bounded anonymous window on the primary document's origin.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+from weakref import WeakKeyDictionary
 
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import LINK_PRIVATE
 from hearth_nb.browser.handoff import SIGN_IN_FRAME, is_sign_in_path, navigation_barrier
-from hearth_nb.browser.private_hosts import host_reach
+from hearth_nb.browser.private_hosts import host_name_is_public, host_reach
 from hearth_nb.browser.scope import (
     MAX_REDIRECT_HOPS,
     READ_ONLY_NAVIGATION_REFUSAL,
@@ -27,6 +31,7 @@ from hearth_nb.browser.scope import (
 )
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.flags import flag_env_value
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +40,23 @@ _BLOCKED_RESOURCE_TYPES = frozenset({"websocket", "eventsource", "media", "other
 
 # Allowed only when the request host is in scope.
 _ALLOWED_HOST_SCOPED_TYPES = frozenset({"document", "stylesheet", "image", "font", "script"})
+
+
+_DATA_TYPES = frozenset({"fetch", "xhr"})
+_DATA_EGRESS_FLAG = "HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED"
+_MAX_DATA_HOPS = 12
+_DATA_WINDOW_SECONDS = 2.0
+
+
+@dataclass
+class _DataWindow:
+    document: str
+    deadline: float
+    remaining: int = _MAX_DATA_HOPS
+
+
+# Only a successfully routed primary document can start a window.
+_data_windows: WeakKeyDictionary[BrowserHostScope, _DataWindow] = WeakKeyDictionary()
 
 
 def _redirect_target(url: str, location: str) -> str:
@@ -80,6 +102,7 @@ def should_abort_request(
     request: Any,
     *,
     scope: BrowserHostScope | None,
+    allow_data: bool = False,
 ) -> str | None:
     """Return a short reason if the request must not proceed, else None."""
     method = str(getattr(request, "method", "GET") or "GET").upper()
@@ -89,6 +112,8 @@ def should_abort_request(
     rtype = resource_type_label(request)
     if rtype in _BLOCKED_RESOURCE_TYPES:
         return f"blocked_type:{rtype}"
+    if allow_data and rtype in _DATA_TYPES:
+        return None
     if rtype not in _ALLOWED_HOST_SCOPED_TYPES:
         return f"unknown_type:{rtype or '?'}"
 
@@ -106,7 +131,12 @@ async def dispatch_browser_route(
     signed_in_profile: bool = False,
     block_scripts: bool = False,
 ) -> None:
-    deny = should_abort_request(request, scope=scope)
+    allow_data = (
+        scope is not None and not signed_in_profile and not block_scripts and scope.reading
+        and flag_env_value(_DATA_EGRESS_FLAG)
+    )
+    data_request = allow_data and resource_type_label(request) in _DATA_TYPES
+    deny = should_abort_request(request, scope=scope, allow_data=allow_data)
     if deny == "non_get":
         with suppress(Exception):  # Playwright may not have a frame for an early navigation.
             if scope and scope.actions_enabled and request.frame is primary_frame is not navigation_frame:
@@ -133,11 +163,12 @@ async def dispatch_browser_route(
         return
 
     try:
-        frame = request.frame if request.is_navigation_request() else None
+        navigation = request.is_navigation_request()
+        frame = request.frame if navigation or data_request else None
     except Exception:  # Playwright may not have a frame for an early navigation.
         await route.abort("blockedbyclient")
         return
-    main_frame = frame is not None and frame.parent_frame is None
+    main_frame = navigation and frame is not None and frame.parent_frame is None
 
     async def abort_blocked_navigation(url: str) -> None:
         try:
@@ -159,12 +190,36 @@ async def dispatch_browser_route(
             # HEA-607: "aborted" keeps a loaded page on screen, but it would hang one that is still loading.
             await route.abort("blockedbyclient" if frame is navigation_frame else "aborted")
             return
+        _data_windows.pop(scope, None)
     elif not scope.may_request_host(host):
         await abort_blocked_navigation(current)
         return
 
     original_origin = urlsplit(current)[:2]
     fetch_options: dict[str, Any] = {"max_redirects": 0}
+    window = None
+    clock = asyncio.get_running_loop().time
+    if data_request:
+        window = _data_windows.get(scope)
+        accept = request.headers.get("accept", "*/*")
+        if (
+            window is None or primary_frame is None or frame is not primary_frame
+            or original_origin != urlsplit(window.document)[:2]
+            or "text/event-stream" in accept.lower() or request.post_data_buffer is not None
+        ):
+            return await route.abort("blockedbyclient")
+        # An explicit empty Cookie header prevents Playwright's API transport
+        # from applying the browser context's cookie jar, even on redirects.
+        fetch_options.update(url=current, headers={"accept": accept, "cookie": ""})
+
+    def data_window_active() -> bool:
+        return (
+            window is not None and not scope.handoff and scope_active()
+            and _data_windows.get(scope) is window
+            and clock() < window.deadline
+            and navigation_url(primary_frame.url) == window.document
+        )
+
     try:
         for hop in range(MAX_REDIRECT_HOPS + 1):
             if scope.handoff or not scope_active():
@@ -174,20 +229,42 @@ async def dispatch_browser_route(
                     if main_frame:
                         scope.stop(current, step, origin_only=True)
                     return await abort_blocked_navigation(current)
-            if not scope.user_named_host(host) and (reach := await host_reach(host)) != "public":
+            if window is not None:
+                if not data_window_active() or window.remaining <= 0:
+                    return await route.abort("blockedbyclient")
+                window.remaining -= 1  # Reserve the hop before yielding to other routes.
+                async with asyncio.timeout_at(window.deadline):
+                    reach = await host_reach(host)
+                if reach != "public" or not data_window_active():
+                    return await route.abort("blockedbyclient")
+                fetch_options["timeout"] = max(1, int((window.deadline - clock()) * 1000))
+            elif not scope.user_named_host(host) and (reach := await host_reach(host)) != "public":
                 if main_frame and reach == "private":
                     scope.open_failure = LINK_PRIVATE
                 return await route.abort("blockedbyclient")
             if scope.handoff or not scope_active():  # The lookup may have outlived this page.
                 return await route.abort("blockedbyclient")
             log_browser_request_host(tool, host)
-            response = await route.fetch(**fetch_options)
+            async with asyncio.timeout_at(window.deadline if window is not None else None):
+                response = await route.fetch(**fetch_options)
             try:
+                if window is not None and (
+                    not data_window_active()
+                    or response.headers.get("content-type", "").lower().startswith("text/event-stream")
+                ):
+                    return await route.abort("blockedbyclient")
                 if not 300 <= response.status < 400:
                     # Playwright's APIResponse.headers uses lowercase names.
                     response_headers = response.headers
                     csp_name = "content-security-policy"
-                    csp = "connect-src 'none'; worker-src 'none'"
+                    connect = "'none'"
+                    if (
+                        allow_data and main_frame and frame is primary_frame
+                        and 200 <= response.status < 300 and host_name_is_public(host)
+                    ):
+                        connect = "'self'"
+                        _data_windows[scope] = _DataWindow(current, clock() + _DATA_WINDOW_SECONDS)
+                    csp = f"connect-src {connect}; worker-src 'none'"
                     if block_scripts:
                         csp += "; script-src 'none'"
                     if csp_name in response_headers:
@@ -219,7 +296,7 @@ async def dispatch_browser_route(
             finally:
                 with suppress(Exception):  # The context may close before disposal.
                     await response.dispose()
-            if hop == 0:
+            if hop == 0 and window is None:
                 # Recompute the destination's cookies and Host in the request context.
                 origin_headers = {"host", "cookie", "authorization", "proxy-authorization"}
                 headers = {"accept": "*/*"}
