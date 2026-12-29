@@ -23,7 +23,7 @@ function* mailboxesInTree(root, strict) {
       if (!Number.isSafeInteger(count) || count < 0) throw new Error('incomplete mailbox search');
       stack.push({boxes: boxes, count: count, index: 0});
     } catch (e) {
-      if (strict || (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1))) throw e;
+      if (strict || (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1))) throw e;
     }
   }
   visit(root);
@@ -103,7 +103,7 @@ function listRecent(input, rawSource) {
     if (rawSource) {
       // Use the raw source property to avoid marking messages read.
       try { source = String(msg.source() || ''); }
-      catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) throw e; }
+      catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1)) throw e; }
     }
     out.push({
       message_id: String(msg.id()),
@@ -187,7 +187,7 @@ function run(argv) {
   var chosen = input.scope && selectedMailbox(Mail, input.scope);
   if (input.scope && !chosen) return JSON.stringify({error: 'mailbox_not_found'});
   for (var mailbox of (input.scope ? [chosen] : allMailboxes(Mail))) {
-    try { var msgs = mailbox.messages(); } catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) { throw e; } continue; }
+    try { var msgs = mailbox.messages(); } catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1)) { throw e; } continue; }
     for (var msg of msgs) {
       if (String(msg.id()) === targetId) {
         var wasRead = msg.readStatus();
@@ -254,8 +254,8 @@ _SEARCH_BODY = r"""
           msgs = mailbox.messages();
         }
       } catch (e) {
-        if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) { throw e; }
-        try { msgs = mailbox.messages(); } catch (e2) { if (e2 && (e2.errorNumber === -1743 || String(e2).indexOf('-1743') !== -1)) { throw e2; } continue; }
+        if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1)) { throw e; }
+        try { msgs = mailbox.messages(); } catch (e2) { if (e2 && (e2.errorNumber === -1743 || String(e2).indexOf('-1743') !== -1 || String(e2).toLowerCase().indexOf('not authorized') !== -1)) { throw e2; } continue; }
       }
       for (var m = 0; m < msgs.length && out.length < limit; m++) {
         if (input.raw_source && cutoff && ++scanned > 100) break scan;
@@ -292,7 +292,7 @@ _SEARCH_BODY = r"""
         if (input.raw_source) {
           // Use the raw source property. The content getter can mark a message read.
           try { source = String(msg.source() || ''); }
-          catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1)) throw e; }
+          catch (e) { if (e && (e.errorNumber === -1743 || String(e).indexOf('-1743') !== -1 || String(e).toLowerCase().indexOf('not authorized') !== -1)) throw e; }
         }
         out.push({
           message_id: id,

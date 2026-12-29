@@ -177,13 +177,13 @@ console.log(run(['{"scoped": false, "message_id": "1", "mailbox": "m"}']));
     assert run_jxa(script, stub, request) == {"error": "invalid_input"}
 
 
-@pytest.mark.parametrize("form", ["number", "text"])
+@pytest.mark.parametrize("form", ["number", "text", "not_authorized"])
 @pytest.mark.parametrize("location", ["list_lookup", "read_listing", "read_messages"])
 def test_stdin_lookup_propagates_automation_denial(form, location):
     stub = f'const form = "{form}", location = "{location}";' + """
 const denial = form === 'number'
   ? Object.assign(new Error('Automation denied'), {errorNumber: -1743})
-  : new Error('Not authorized (-1743)');
+  : new Error(form === 'not_authorized' ? 'Not authorized to send Apple events to Mail.' : 'Not authorized (-1743)');
 function fail() { throw denial; }
 function Application() {
   const account = location === 'read_listing'
