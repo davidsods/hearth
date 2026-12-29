@@ -212,6 +212,9 @@ struct ConnectionsAXChecks {
                 window.makeKeyAndOrderFront(nil)
                 precondition(Self.find("Connect Notifications", in: view) != nil, "No Connect button for keyboard")
                 _ = window.makeFirstResponder(nil)
+                try await settle()
+                let focusedBefore = Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool
+                precondition(focusedBefore != true, "Connect Notifications was focused before any Tab")
                 var tabs = 0
                 while tabs < 12 {
                     let nodeNow = Self.find("Connect Notifications", in: view)
@@ -219,7 +222,7 @@ struct ConnectionsAXChecks {
                     key("\t", code: 48)
                     tabs += 1
                 }
-                precondition(Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true, "Tab never reached Connect Notifications in " + String(tabs) + " presses")
+                precondition(tabs > 0 && Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true, "Tab never reached Connect Notifications in " + String(tabs) + " presses")
                 try await settle()
                 key(" ", code: 49)
                 try await settle()
@@ -287,7 +290,7 @@ struct ConnectionsAXChecks {
 
             // Saved access lost between polls: the still-visible button must not ask macOS.
             try writeMarker("41")
-            _ = Self.press("Connect Notifications", in: view)
+            precondition(Self.press("Connect Notifications", in: view), "Stale Connect button was not rendered")
             try await settle()
             precondition(requests.count == 2 && !saved(), "Stale Connect asked macOS after access was lost")
             try writeMarker("42")

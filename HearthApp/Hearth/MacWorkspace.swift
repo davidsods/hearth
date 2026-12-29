@@ -948,6 +948,12 @@ struct ReplyText: NSViewRepresentable {
     }
 }
 
+// True from a Connect press until its permission request and both saved-access checks finish.
+@MainActor private final class ConnectNotificationsFlight: ObservableObject {
+    static let shared = ConnectNotificationsFlight()
+    @Published var active = false
+}
+
 private struct WorkspaceConnections: View {
     let support: URL
     let status: FirstLaunchFlow.Permission
@@ -961,7 +967,7 @@ private struct WorkspaceConnections: View {
     @State private var confirmingIndexClear = false
     @State private var clearingIndex = false
     @State private var indexClearStatus: String?
-    @State private var connecting = false
+    @ObservedObject private var connectFlight = ConnectNotificationsFlight.shared
     @State private var connectOutcome: FirstLaunchOutcome?
 
     private var enforced: Bool { scopeDatabase != nil }
@@ -1091,7 +1097,7 @@ private struct WorkspaceConnections: View {
         } else {
             Button("Connect") { connectNotifications() }
                 .accessibilityLabel("Connect Notifications")
-                .disabled(connecting)
+                .disabled(connectFlight.active)
             // Revoked in macOS while Hearth still has the saved preference: keep a way to clear it.
             if scopes.notifications { Button("Turn Off Notifications") { save { $0.notifications = false } } }
             // The passive check keeps the denial known after the pane is reopened.
@@ -1106,17 +1112,19 @@ private struct WorkspaceConnections: View {
     }
 
     private func connectNotifications() {
-        guard enforced, !connecting, let database = scopeDatabase else { return }
-        connecting = true
+        // The in-flight flag lives outside the view, so leaving and reopening Connections cannot reset it
+        // while the request or the second saved-access check is still running.
+        guard enforced, !connectFlight.active, let database = scopeDatabase else { return }
+        connectFlight.active = true
         connectOutcome = nil
         Task {
+            defer { connectFlight.active = false }
             // The last poll may be stale: only ask macOS while saved access is still verified.
-            guard await DaemonManager.shared.connectionScopeDatabase() == database else { connecting = false; return }
+            guard await DaemonManager.shared.connectionScopeDatabase() == database else { return }
             let outcome = await status(.notifications, true)
             // Keep the preference off if saved access was lost while macOS asked.
-            // Stay "connecting" until this second check finishes, so a second press cannot overlap it.
-            guard await DaemonManager.shared.connectionScopeDatabase() == database else { connecting = false; return }
-            connecting = false
+            // Stay in flight until this second check finishes, so a second press cannot overlap it.
+            guard await DaemonManager.shared.connectionScopeDatabase() == database else { return }
             outcomes[.notifications] = outcome
             if outcome == .connected { save { $0.notifications = true } } else { connectOutcome = outcome }
         }
