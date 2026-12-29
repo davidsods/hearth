@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from pathlib import Path
 
 
 def _ensure_engine_nb(argv: list[str]) -> list[str]:
@@ -639,8 +640,95 @@ def _run_daemon_eval(args: list[str]) -> None:
         daemon_eval.Settings = original
 
 
+def install_headline_qualification_export(export_path: Path) -> None:
+    """Write HEA-215 JSON evidence after a qualifying eval run (does not affect gate)."""
+    import yaml
+
+    import hearth_daemon.eval.__main__ as dm
+    from hearth_nb_dev.eval.headline_qualification import (
+        QUALIFICATION_REPEAT,
+        build_headline_qualification_document,
+        write_headline_qualification_export,
+    )
+
+    if getattr(dm, "_hearth_nb_headline_export_wrap", False):
+        return
+    repo_root = Path(__file__).resolve().parents[4]
+    state: dict[str, object] = {}
+    orig_evaluate = dm.evaluate_dataset
+    orig_async = dm._async_main
+
+    async def evaluate_with_capture(*args, **kwargs):
+        result = await orig_evaluate(*args, **kwargs)
+        state["eval"] = (args, kwargs, result)
+        return result
+
+    async def async_with_export(args: object) -> int:
+        state.clear()
+        rc = await orig_async(args)
+        if getattr(args, "check_schema", False):
+            return rc
+        bundle = state.get("eval")
+        if bundle is None:
+            print(
+                "HEADLINE_QUALIFICATION_EXPORT: no eval results captured",
+                file=sys.stderr,
+            )
+            return rc
+        eval_args, eval_kwargs, result = bundle  # type: ignore[misc]
+        report, rows, *_ = result
+        dataset = eval_args[0]
+        config = eval_args[1]
+        repeat = int(eval_kwargs.get("repeat") or getattr(args, "repeat", 1) or 1)
+        if repeat != QUALIFICATION_REPEAT:
+            print(
+                f"HEADLINE_QUALIFICATION_EXPORT: repeat={repeat} "
+                f"(expected {QUALIFICATION_REPEAT} for qualification evidence)",
+                file=sys.stderr,
+            )
+        ds_path = dm._resolve_dataset(args)  # type: ignore[arg-type]
+        raw_suite = yaml.safe_load(ds_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_suite, dict):
+            raw_suite = {}
+        case_filter = eval_kwargs.get("case_filter")
+        if case_filter:
+            case_names = sorted(case_filter)
+        else:
+            case_names = sorted(c.name for c in dataset.cases if c.name)
+        specs = {
+            str(entry.get("name")): entry
+            for entry in raw_suite.get("cases", [])
+            if isinstance(entry, dict) and entry.get("name")
+        }
+        settings = config.settings
+        document = build_headline_qualification_document(
+            suite_path=ds_path,
+            repo_root=repo_root,
+            report=report,
+            rows=rows,
+            repeat=repeat,
+            seed=int(getattr(args, "seed", 42)),
+            model=str(getattr(settings, "ollama_model", "")),
+            ollama_num_ctx=getattr(settings, "ollama_num_ctx", None),
+            mock=bool(getattr(args, "mock", False)),
+            case_names=case_names,
+            raw_suite=raw_suite,
+            case_specs=specs,
+        )
+        write_headline_qualification_export(export_path, document)
+        print(f"HEADLINE_QUALIFICATION_EXPORT: wrote {export_path}", flush=True)
+        return rc
+
+    dm.evaluate_dataset = evaluate_with_capture  # type: ignore[assignment]
+    dm._async_main = async_with_export  # type: ignore[assignment]
+    dm._hearth_nb_headline_export_wrap = True
+
+
 def main() -> None:
     raw = list(sys.argv[1:])
+    from hearth_nb_dev.eval.headline_qualification import pop_headline_export_path
+
+    raw, headline_export = pop_headline_export_path(raw)
     from hearth_nb_dev.eval import onboarding_fixture
 
     if os.path.basename(_dataset_path_from_argv(raw) or "") == onboarding_fixture.DATASET_NAME:
@@ -650,6 +738,8 @@ def main() -> None:
     _maybe_enable_research_eval(raw)
     install_nb_eval_runtime()
     _maybe_enable_everyday_eval(raw)
+    if headline_export is not None:
+        install_headline_qualification_export(headline_export)
     if raw and raw[0] == "capture":
         from hearth_nb_dev.eval.capture import run_capture
 
