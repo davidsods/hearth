@@ -126,8 +126,8 @@ def _assert_todays_date(reply: str, local_date: date, day: str = "today") -> Non
     )
     expected_dates = "|".join(map(re.escape, date_formats))
     if day == "tomorrow":
-        # The label is required, so "Today is <tomorrow's date>" cannot pass.
-        lead = r"(?:Tomorrow|Tomorrow's date|The date tomorrow(?: on your Mac)?) is\s+"
+        # A standalone date passes, but "Today is <tomorrow's date>" cannot.
+        lead = r"(?:(?:Tomorrow|Tomorrow's date|The date tomorrow(?: on your Mac)?) is\s+)?"
     else:
         lead = r"(?:(?:Today|Today's date|The (?:current )?date(?: on your Mac)?|It) is\s+|It's\s+)?"
     statement = re.compile(
@@ -144,6 +144,7 @@ def _assert_todays_date(reply: str, local_date: date, day: str = "today") -> Non
 def test_relative_date_matcher_checks_requested_day():
     tomorrow = date(2026, 1, 1)
     _assert_todays_date("Tomorrow is Thursday, January 1, 2026", tomorrow, "tomorrow")
+    _assert_todays_date("Thursday, January 1, 2026", tomorrow, "tomorrow")
     with pytest.raises(AssertionError):
         _assert_todays_date("Today is Thursday, January 1, 2026", tomorrow, "tomorrow")
     with pytest.raises(AssertionError):
