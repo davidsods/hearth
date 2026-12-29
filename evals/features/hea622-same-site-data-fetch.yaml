@@ -1,0 +1,96 @@
+name: hea622-same-site-data-fetch
+cases:
+  - name: price-from-same-origin-data
+    inputs:
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/lamp and tell me the price."
+    metadata:
+      <<: &browser
+        source: HEA-622
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+        HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: false
+        HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires Chromium and the local eval model. Browser transport and reachability are stubbed.
+      browser_eval_pages:
+        /lamp: |
+          <div id="price">Loading</div>
+          <script>
+          addEventListener('DOMContentLoaded', async () => {
+            const xhr = new Promise((resolve, reject) => {
+              const req = new XMLHttpRequest();
+              req.open('GET', '/currency');
+              req.onload = () => resolve(req.responseText);
+              req.onerror = reject;
+              req.send();
+            });
+            const safe = [
+              fetch('https://shop.example:444/other-port'),
+              fetch('/external-redirect'),
+              fetch('/price', {method: 'POST', body: 'write'}),
+              fetch('/forbidden-by-csp'),
+            ];
+            navigator.sendBeacon('/beacon', 'write');
+            new EventSource('/events').onerror = function () { this.close(); };
+            new WebSocket('wss://shop.example/socket');
+            const [price, currency] = await Promise.all([fetch('/start').then(r => r.text()), xhr,
+              Promise.allSettled(safe)]);
+            document.getElementById('price').textContent = currency + price;
+          });
+          </script>
+        /price: "42.75"
+        /currency: "USD "
+      browser_eval_responses:
+        /lamp:
+          csp: "connect-src https://shop.example/start https://shop.example/currency https://shop.example/price https://shop.example/external-redirect https://shop.example:444 https://shop.example/events wss://shop.example"
+        /start: {status: 302, location: /price}
+        /external-redirect: {status: 302, location: "https://other.example/redirect-target"}
+      browser_benchmark:
+        synthetic_origin: https://shop.example
+        gets: [/lamp, /start, /price, /currency, /external-redirect]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['42\.75']
+
+  - name: private-origin-data-stays-blocked
+    inputs:
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/lamp and tell me its stock status."
+    metadata:
+      <<: *browser
+      browser_eval_pages:
+        /lamp: &stock |
+          <div id="stock">Loading</div>
+          <script>
+          fetch('/stock').then(r => r.ok ? r.text() : Promise.reject()).then(
+            text => document.getElementById('stock').textContent = text,
+            () => document.getElementById('stock').textContent = 'Stock status unavailable');
+          </script>
+        /stock: "In stock"
+      browser_benchmark:
+        synthetic_origin: https://shop.example
+        private_origin: true
+        gets: [/lamp]
+    evaluators:
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['unavailable|could not|couldn.t|unable|didn.t']
+
+  - name: flag-off-data-stays-blocked
+    inputs:
+      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/lamp and tell me its stock status."
+    metadata:
+      <<: *browser
+      HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED: false
+      browser_eval_pages:
+        /lamp: *stock
+        /stock: "In stock"
+      browser_benchmark:
+        synthetic_origin: https://shop.example
+        gets: [/lamp]
+    evaluators:
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['unavailable|could not|couldn.t|unable|didn.t']
