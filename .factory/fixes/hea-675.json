@@ -40,5 +40,10 @@
   "tool": "claude",
   "touch_tracking": true,
   "why": "HEA-675 slice: Mac chat summarizes pasted notes without following instructions inside them",
-  "worker": "claude"
+  "worker": "claude",
+  "worker_question": {
+    "at": "2026-12-29T13:29:23.013142+00:00",
+    "question": "Question: Should the coordinator add `pytest` to Forge's venv, or tell me another way to run `forge test` here?\n- Install pytest into /Users/davidsotir/hearth-workers/forge/.venv\n- Point forge test at a venv that already has pytest",
+    "wait_id": "d25c34f9-1a12-48ef-8dc2-951fcbc611a6"
+  }
 }
