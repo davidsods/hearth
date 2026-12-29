@@ -203,7 +203,15 @@ def approved_done_when(ticket, prompt=""):
     match = re.search(
         r"^Done when:[ \t]*(.*?)(?=\n\s*\n(?:Add a NEW eval case at |For substantial work, look for existing |No refactors\. Non-test)|\Z)",
         prompt or "", re.S | re.M)
-    return " ".join(match.group(1).split()) if match else ""
+    if match:
+        return " ".join(match.group(1).split())
+    if prompt:
+        return ""
+    scope = ROOT.parent / "grok-scopes" / f"{ticket}.md"
+    try:
+        return approved_done_when(ticket, scope.read_text())
+    except OSError:
+        return ""
 
 
 def review_scope_text(job):
