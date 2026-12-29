@@ -58,8 +58,7 @@ def test_identical(docs):
     assert "No material differences" in turn("Compare a.txt vs b.md").reply
 
 
-@pytest.mark.asyncio
-async def test_document_quotes_are_untrusted_on_the_next_turn(docs, monkeypatch):
+def test_document_quotes_are_untrusted_on_the_next_turn(docs, monkeypatch):
     from nanobot.agent.runner import AgentRunResult, AgentRunner
 
     from hearth_nb.app import chat
@@ -79,9 +78,12 @@ async def test_document_quotes_are_untrusted_on_the_next_turn(docs, monkeypatch)
 
     monkeypatch.setattr(AgentRunner, "run", capture_messages)
     chat_args = dict(settings=load_settings(), chat_id="compare-history", turn_route=TurnRoute(tool_profile="none"))
-    assert quoted in await chat("Compare a.txt and b.txt", **chat_args)
-    assert not seen
-    await chat("Can you explain the change in simpler words?", **chat_args)
+    async def exercise():
+        assert quoted in await chat("Compare a.txt and b.txt", **chat_args)
+        assert not seen
+        await chat("Can you explain the change in simpler words?", **chat_args)
+
+    asyncio.run(exercise())
 
     matches = [message for message in seen if quoted in message["content"]]
     assert len(matches) == 1
@@ -96,8 +98,7 @@ def test_no_text(docs):
     assert "no extractable text" in turn("Compare scan.pdf and b.txt").reply
 
 
-@pytest.mark.asyncio
-async def test_slow_extraction_returns_timeout(docs, monkeypatch):
+def test_slow_extraction_returns_timeout(docs, monkeypatch):
     from hearth_nb.documents import compare
     from hearth_nb.documents.limits import TIMEOUT_REPLY
 
@@ -114,17 +115,21 @@ async def test_slow_extraction_returns_timeout(docs, monkeypatch):
 
     monkeypatch.setattr(compare, "extract_local_document", slow_extract)
     monkeypatch.setenv("HEARTH_DOCUMENT_EXTRACT_TIMEOUT_SEC", "0.25")
-    try:
-        result = await asyncio.wait_for(
-            file_read_turn.try_file_read_turn(
-                "Compare a.txt and b.txt", settings=load_settings(), chat_id="fixture",
-            ),
-            timeout=2,
-        )
-        assert started.is_set()
-        assert result.reply == TIMEOUT_REPLY
-    finally:
-        release.set()
+
+    async def exercise():
+        try:
+            result = await asyncio.wait_for(
+                file_read_turn.try_file_read_turn(
+                    "Compare a.txt and b.txt", settings=load_settings(), chat_id="fixture",
+                ),
+                timeout=2,
+            )
+            assert started.is_set()
+            assert result.reply == TIMEOUT_REPLY
+        finally:
+            release.set()
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("escape", ["absolute", "symlink", "parent"])
