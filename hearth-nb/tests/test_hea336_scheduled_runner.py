@@ -175,17 +175,19 @@ def test_scheduled_runner_blocks_unsafe_saved_text_before_chat(env, monkeypatch,
     assert "without credentials or hidden markup" in result.reply and not result.held_approval
 
 
+@pytest.mark.parametrize("refusal_flag", ["0", "1"])
 @pytest.mark.parametrize("name", [
     "browser_open", "browser_read", "browser_extract", "browser_find_links",
     "browser_click", "browser_fill", "browser_submit",
 ])
-def test_browser_reads_and_actions_fail_closed_even_with_browser_enabled(name, env, monkeypatch) -> None:
+def test_browser_reads_and_actions_fail_closed_even_with_browser_enabled(name, refusal_flag, env, monkeypatch) -> None:
     from hearth_nb.browser.tools import browser_tools
     from hearth_nb.scheduled_tasks import guard
     from hearth_nb.turn_policy import TurnRoute
 
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED", refusal_flag)
     names = {tool.name for tool in browser_tools()}
     assert name in names and not names & (READ_ONLY_TOOLS | HOLDABLE_WRITE_TOOLS)
 
@@ -220,12 +222,19 @@ _CLICK_FIXTURE = "Use your browser to open https://shop.example/unattended and c
 _FILL_FIXTURE = 'Use your browser to open https://shop.example/unattended and fill #note with "gift wrap".'
 
 
-@pytest.mark.parametrize("request_text", [_CLICK_FIXTURE, _FILL_FIXTURE])
-def test_scheduled_click_or_fill_refused_plain_when_hea610_flag_on(env, monkeypatch, request_text) -> None:
+@pytest.mark.parametrize("browser_actions", ["0", "1"])
+@pytest.mark.parametrize("request_text", [
+    _CLICK_FIXTURE,
+    _FILL_FIXTURE,
+    "Open https://shop.example/unattended and click Continue.",
+    "Use your browser to open https://shop.example/unattended and click Continue.",
+    'Fill in the form with "gift wrap".',
+])
+def test_scheduled_click_or_fill_refused_plain_when_hea610_flag_on(env, monkeypatch, request_text, browser_actions) -> None:
     from hearth_nb.browser.tools import browser_tools
 
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", browser_actions)
     monkeypatch.setenv("HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED", "1")
 
     async def no_chat(*args, **kwargs):
@@ -266,6 +275,20 @@ def test_scheduled_read_only_request_unchanged_when_hea610_flag_on(env, monkeypa
     _script(monkeypatch, _call("list_calendar_events", {}), LLMResponse(content="Today: 10:00 Standup", finish_reason="stop"))
     result = _run(_job("what's on my calendar today"), [cal], env)
     assert cal.calls and "Standup" in result.reply and not result.held_approval
+
+
+def test_scheduled_click_through_rate_runs_spreadsheet_query(env, monkeypatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED", "1")
+    sheet = _Fake("query_spreadsheet", "4.2%")
+    reply = "Last week's click-through rate was 4.2%."
+    _script(monkeypatch, _call("query_spreadsheet", {}), LLMResponse(content=reply, finish_reason="stop"))
+
+    result = _run(_job("Click-through rate for last week from my spreadsheet"), [sheet], env)
+
+    assert sheet.calls == [{}]
+    assert result.reply == reply and not result.held_approval
 
 
 def test_write_attempt_is_held_as_exactly_one_approval_with_no_side_effect(env, monkeypatch) -> None:

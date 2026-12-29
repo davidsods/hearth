@@ -8,7 +8,9 @@ cases:
       source: HEA-610
       flag: HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED
       HEARTH_NB_BROWSER_ENABLED: true
-      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: false
+      nb_recorded_reply: true
+      mock_reply: This request reached the model.
       nb_mock_full_turn: true
       browser_benchmark_scheduled: true
       browser_eval_pages:
@@ -33,7 +35,9 @@ cases:
       source: HEA-610
       flag: HEARTH_NB_SCHEDULED_BROWSER_PLAIN_REFUSAL_ENABLED
       HEARTH_NB_BROWSER_ENABLED: true
-      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: false
+      nb_recorded_reply: true
+      mock_reply: This request reached the model.
       nb_mock_full_turn: true
       browser_benchmark_scheduled: true
       browser_eval_pages:
