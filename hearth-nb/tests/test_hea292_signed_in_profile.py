@@ -227,6 +227,71 @@ def test_site_inventory_does_not_change_profile(hearth_data, monkeypatch, state)
     assert _profile_snapshot(hearth_data) == before
 
 
+def test_site_inventory_refuses_chromium_lock_without_hearth_owner(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    singleton = path / "SingletonLock"
+    singleton.symlink_to("synthetic-host-1234")
+    with mock_patch.object(profile.sqlite3, "connect") as connect:
+        assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
+        connect.assert_not_called()
+    assert singleton.is_symlink()
+    singleton.unlink()
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
+
+
+def test_site_inventory_refuses_interrupted_launch_before_chromium_lock(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    subprocess.run([sys.executable, "-c", """
+import os
+import sys
+sys.path.insert(0, sys.argv[1])
+from hearth_nb.browser.profile import lock_signed_in_profile
+with lock_signed_in_profile():
+    os._exit(0)
+""", str(Path(profile.__file__).resolve().parents[2])], check=True)
+    assert not (path / "SingletonLock").is_symlink()
+    with profile.lock_signed_in_profile():
+        pass  # Closing a later session does not prove that the first one exited.
+    with mock_patch.object(profile.sqlite3, "connect") as connect:
+        assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
+        connect.assert_not_called()
+
+
+@pytest.mark.parametrize("substitution", ["view", "virtual column", "stored generated column"])
+def test_site_inventory_refuses_derived_cookie_metadata(hearth_data, monkeypatch, substitution):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        store = write_cookie_store(path, {"site.example": ("secret.example", 60)})
+    with closing(sqlite3.connect(store)) as db, db:
+        db.execute("ALTER TABLE cookies RENAME TO stored_cookies")
+        if substitution == "view":
+            db.execute("CREATE VIEW cookies AS SELECT value AS host_key, expires_utc FROM stored_cookies")
+        else:
+            storage = "STORED" if substitution == "stored generated column" else "VIRTUAL"
+            db.execute("CREATE TABLE cookies (value TEXT, expires_utc INTEGER, "
+                       f"host_key TEXT GENERATED ALWAYS AS (value) {storage})")
+            db.execute("INSERT INTO cookies (value, expires_utc) SELECT value, expires_utc FROM stored_cookies")
+    assert profile.list_signed_in_sites() == profile.SiteInventory("unavailable")
+
+
+def test_site_inventory_skips_noninteger_expirations(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        store = write_cookie_store(path, {"valid.example": (SITE_COOKIE_VALUES[0], 60)})
+    with closing(sqlite3.connect(store)) as db, db:
+        db.executemany("INSERT INTO cookies (host_key, expires_utc) VALUES (?, ?)", (
+            ("text.example", "unreadable"),
+            ("blob.example", b"unreadable"),
+            ("real.example", 1e20),
+            ("null.example", None),
+        ))
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("valid.example",))
+
+
 def test_site_inventory_handles_wal_without_rewriting_profile(hearth_data, monkeypatch):
     monkeypatch.setenv(SIGNED_IN_FLAG, "1")
     with profile.lock_signed_in_profile() as path:

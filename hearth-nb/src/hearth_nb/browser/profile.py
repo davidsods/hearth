@@ -24,6 +24,7 @@ from hearth_nb.settings import SIGNED_IN_PROFILE_NAME, get_settings
 _PROFILE_PREFIX = "hearth-browser-"
 _PROFILE_LOCKS: dict[Path, int] = {}
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_LAUNCH_MARKER = ".hearth-launch-in-progress"
 
 
 def signed_in_profile_path() -> Path:
@@ -36,7 +37,16 @@ def lock_signed_in_profile() -> Iterator[Path]:
     with _signed_in_profile_lock(create=True) as (path, fd):
         os.fchmod(fd, 0o700)
         _set_profile_preferences(path, fd)
+        try:
+            os.mkdir(_LAUNCH_MARKER, 0o700, dir_fd=fd)
+        except FileExistsError:
+            # A later session cannot certify that an interrupted launch ended.
+            yield path
+            return
+        # Leave the marker behind if the launcher dies or unwinds before a
+        # normal close, including before Chromium creates its singleton lock.
         yield path
+        os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
 
 
 @contextmanager
@@ -201,6 +211,27 @@ def _cookie_store_path(path: Path, profile_fd: int) -> Path | None:
     return None
 
 
+def _require_idle_browser(profile_fd: int) -> None:
+    # Chromium's lock can be a dangling symlink. Its presence is enough to
+    # defer; inventory never resolves it or attempts to clear stale locks.
+    for marker in ("SingletonLock", "SingletonSocket", _LAUNCH_MARKER):
+        try:
+            os.stat(marker, dir_fd=profile_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        raise BlockingIOError("Chromium profile ownership is uncertain")
+
+
+def _require_cookie_columns(db: sqlite3.Connection) -> None:
+    table = db.execute("PRAGMA main.table_list('cookies')").fetchone()
+    if table is None or table[:3] != ("main", "cookies", "table") or table[4] != 0:
+        raise sqlite3.DatabaseError("Unsupported Chromium cookie table")
+    columns = {name: (declared_type.upper(), hidden) for _, name, declared_type, _, _, _, hidden in
+               db.execute("PRAGMA main.table_xinfo('cookies')") if name in {"host_key", "expires_utc"}}
+    if columns != {"host_key": ("TEXT", 0), "expires_utc": ("INTEGER", 0)}:
+        raise sqlite3.DatabaseError("Unsupported Chromium cookie metadata")
+
+
 def _normalize_domain(host_key: object) -> str | None:
     if not isinstance(host_key, str):
         return None
@@ -217,13 +248,20 @@ def list_signed_in_sites() -> SiteInventory:
         return SiteInventory("disabled")
     try:
         with _signed_in_profile_lock(create=False) as (path, profile_fd):
+            _require_idle_browser(profile_fd)
             store = _cookie_store_path(path, profile_fd)
             if store is None:
                 return SiteInventory("ok")
             now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
             uri = f"{store.as_uri()}?mode=ro&immutable=1"
             with closing(sqlite3.connect(uri, uri=True)) as db:
-                rows = db.execute("SELECT host_key FROM cookies WHERE expires_utc > ?", (now,)).fetchall()
+                db.execute("PRAGMA trusted_schema=OFF")
+                _require_cookie_columns(db)
+                rows = db.execute(
+                    "SELECT host_key FROM main.cookies NOT INDEXED "
+                    "WHERE typeof(expires_utc) = 'integer' AND expires_utc > ?",
+                    (now,),
+                ).fetchall()
     except FileNotFoundError:
         return SiteInventory("ok")
     except BlockingIOError:
