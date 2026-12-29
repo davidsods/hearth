@@ -20,6 +20,7 @@ struct MacWorkspace: View {
     static let flag = "hearth.macWorkspace.enabled"
     static let windowID = "mac-workspace"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: flag) }
+    static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
 
     private enum Destination: Hashable { case chat(URL), connections, debug }
 
@@ -960,6 +961,8 @@ private struct WorkspaceConnections: View {
     @State private var confirmingIndexClear = false
     @State private var clearingIndex = false
     @State private var indexClearStatus: String?
+    @State private var connecting = false
+    @State private var connectOutcome: FirstLaunchOutcome?
 
     private var enforced: Bool { scopeDatabase != nil }
 
@@ -1053,10 +1056,13 @@ private struct WorkspaceConnections: View {
         ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
         Button("Change Folders") { choosingFolders = true }
         if !scopes.folders.isEmpty { Button("Disconnect Files") { save { $0.folders = [] } } }
-        Toggle("Mac notifications", isOn: Binding(get: { scopes.notifications }, set: { enabled in
-            save { $0.notifications = enabled }; if enabled { Task { await refresh(.notifications) } }
-        }))
-        if outcomes[.notifications] == .denied { Link("Notifications Access Denied", destination: FirstLaunchConnection.notifications.settingsURL) }
+        if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) { notificationsRow }
+        else {
+            Toggle("Mac notifications", isOn: Binding(get: { scopes.notifications }, set: { enabled in
+                save { $0.notifications = enabled }; if enabled { Task { await refresh(.notifications) } }
+            }))
+            if outcomes[.notifications] == .denied { Link("Notifications Access Denied", destination: FirstLaunchConnection.notifications.settingsURL) }
+        }
         Text("Updates stay in chat. macOS controls notification delivery and previews.")
         if let error { Text(error).foregroundStyle(.red) }
         Divider()
@@ -1069,6 +1075,44 @@ private struct WorkspaceConnections: View {
         .disabled(clearingIndex)
         if let indexClearStatus { Text(indexClearStatus) }
         if TelegramConnection.enabled(in: support) { TelegramConnection(store: .init(support: support)) }
+    }
+
+    // Pressing Connect is the only path that asks macOS for notification permission.
+    @ViewBuilder private var notificationsRow: some View {
+        let connected = scopes.notifications && outcomes[.notifications] == .connected
+        let value = connected ? "Connected" : "Disconnected"
+        LabeledContent("Notifications", value: value)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Notifications")
+            .accessibilityValue(value)
+            .accessibilityAddTraits(.isStaticText)
+        if connected {
+            Button("Disconnect Notifications") { save { $0.notifications = false } }
+        } else {
+            Button("Connect") { connectNotifications() }
+                .accessibilityLabel("Connect Notifications")
+                .disabled(connecting)
+            if connectOutcome == .denied {
+                Text("macOS blocked notifications for Hearth. Allow Hearth in Notifications in System Settings, then come back and press Connect.")
+                Link("Open Notifications in System Settings", destination: FirstLaunchConnection.notifications.settingsURL)
+            } else if connectOutcome != nil {
+                Text("Notifications weren’t turned on. Press Connect to try again.")
+            }
+        }
+    }
+
+    private func connectNotifications() {
+        guard enforced, !connecting, let database = scopeDatabase else { return }
+        connecting = true
+        connectOutcome = nil
+        Task {
+            let outcome = await status(.notifications, true)
+            connecting = false
+            // Keep the preference off if saved access was lost while macOS asked.
+            guard await DaemonManager.shared.connectionScopeDatabase() == database else { return }
+            outcomes[.notifications] = outcome
+            if outcome == .connected { save { $0.notifications = true } } else { connectOutcome = outcome }
+        }
     }
 
     private func clearIndex(confirmedDatabase: String) {

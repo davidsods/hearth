@@ -5,7 +5,7 @@ import SwiftUI
 struct ConnectionsAXChecks {
     struct Fixture: Decodable {
         let title, reply: String
-        let mixed, fallback: [String]?
+        let mixed, fallback, connect: [String]?
     }
 
     struct NoService: LaunchctlRunning {
@@ -38,12 +38,32 @@ struct ConnectionsAXChecks {
                 let value = attribute("AXValue") as? String ?? ""
                 texts.append(label + "=" + value)
             }
+            if role == "AXButton" || role == "AXLink" {
+                let actions = { () -> CFArray? in
+                    var names: CFArray?
+                    AXUIElementCopyActionNames(element, &names)
+                    return names
+                }() as? [String] ?? []
+                texts.append("\(role!):" + (label.isEmpty ? attribute("AXTitle") as? String ?? "" : label) +
+                             (actions.contains("AXPress") ? "" : " (no press)"))
+            }
             for child in attribute("AXChildren") as? [AXUIElement] ?? [] {
                 visit(child)
             }
         }
         visit(AXUIElementCreateApplication(getpid()))
         return texts
+    }
+
+    // Press a native button by its VoiceOver label through AppKit's accessibility action, as VoiceOver and keyboard users do.
+    // SwiftUI's nodes only implement the informal accessibility methods, so read them by name.
+    static func press(_ label: String, in node: NSObject) -> Bool {
+        if node.value(forKey: "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue,
+           node.value(forKey: "accessibilityLabel") as? String == label {
+            _ = node.perform(NSSelectorFromString("accessibilityPerformPress"))
+            return true
+        }
+        return (node.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).contains { press(label, in: $0) }
     }
 
     static func verify() async throws {
@@ -59,14 +79,28 @@ struct ConnectionsAXChecks {
         var simulated: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
         var pauseEmail = false
         var resumeEmail: CheckedContinuation<Void, Never>?
-        let view = NSHostingView(rootView: MacWorkspace(store: store) { service, request in
-            precondition(!request, "Inspecting Connections must never request access")
-            reads.append(service)
-            if service == .email && pauseEmail {
-                await withCheckedContinuation { resumeEmail = $0 }
-            }
-            return simulated[service] ?? .pending
-        })
+        var requests: [FirstLaunchConnection] = []
+        var granting: FirstLaunchOutcome?
+        var pauseRequest = false
+        var resumeRequest: CheckedContinuation<Void, Never>?
+        func makeView() -> NSHostingView<MacWorkspace> {
+            NSHostingView(rootView: MacWorkspace(store: store) { service, request in
+                if request {
+                    // Only the Connect button may ask macOS; the answer persists like a real grant.
+                    precondition(granting != nil && service == .notifications, "Inspecting Connections must never request access")
+                    requests.append(service)
+                    if pauseRequest { await withCheckedContinuation { resumeRequest = $0 } }
+                    simulated[service] = granting
+                    return granting!
+                }
+                reads.append(service)
+                if service == .email && pauseEmail {
+                    await withCheckedContinuation { resumeEmail = $0 }
+                }
+                return simulated[service] ?? .pending
+            })
+        }
+        var view = makeView()
         let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 480),
                              styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         window.ignoresMouseEvents = true
@@ -93,11 +127,114 @@ struct ConnectionsAXChecks {
         }
         func navigate(connections: Bool) async throws {
             // The release fixture has New Chat, one seeded chat, and Connections in the rail.
-            let rail = buttons(view).filter { $0.convert($0.bounds, to: nil).maxX < 206 }
+            // The sidebar header also has a narrow icon button; the rail rows are the wide ones.
+            let rail = buttons(view).filter { let frame = $0.convert($0.bounds, to: nil); return frame.maxX < 206 && frame.width > 100 }
             precondition(rail.count == 3)
             reads.removeAll()
             rail[connections ? 2 : 1].performClick(nil)
             try await settle()
+        }
+        if let connect = fixture.connect {
+            // connect: Disconnected and Connected row values, denial and cancellation guidance.
+            precondition(connect.count == 4, "Missing expected Connect rows")
+            let (off, on, denial, cancelled) = (connect[0], connect[1], connect[2], connect[3])
+            simulated = [.calendar: .denied, .email: .denied, .notifications: .pending]
+            let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
+            precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
+            try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+            let defaults = UserDefaults(suiteName: "hea604-\(UUID())")!
+            defaults.register(defaults: [HearthNbCutoverStore.userDefaultsKey: true,
+                                         HearthEngineStore.userDefaultsKey: "nb"])
+            DaemonManager.preferences = defaults
+            let fake = FakeLaunchctlRunner()
+            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = 42"
+            DaemonManager.launchctlRunner = fake
+            func writeMarker(_ pid: String) throws {
+                try JSONEncoder().encode([pid, data.appendingPathComponent("fictional.sqlite").path])
+                    .write(to: data.appendingPathComponent("connection-scopes-runtime.json"), options: .atomic)
+            }
+            func texts() async -> [String] { await Task.detached { inspect() }.value }
+            func expect(_ what: String, _ wanted: [String] = [], absent: [String] = []) async throws {
+                var seen: [String] = []
+                for _ in 0..<12 {
+                    try await settle()
+                    seen = await texts()
+                    if wanted.allSatisfy({ w in seen.contains { $0.contains(w) } }) &&
+                        absent.allSatisfy({ a in !seen.contains { $0.contains(a) } }) { print("AX ok", what); return }
+                }
+                preconditionFailure("\(what): wanted \(wanted) without \(absent), saw \(seen)")
+            }
+            func saved() -> Bool { ConnectionScopes.load(in: support).notifications }
+            let connectButton = "AXButton:Connect Notifications"
+            let settingsLink = "Open Notifications in System Settings"
+            func press() async throws {
+                precondition(Self.press("Connect Notifications", in: view), "Connect press failed")
+                try await settle()
+            }
+
+            // The flag lives in this binary's defaults domain; never leave it set.
+            UserDefaults.standard.removeObject(forKey: MacWorkspace.connectNotificationsFlag)
+            defer { UserDefaults.standard.removeObject(forKey: MacWorkspace.connectNotificationsFlag) }
+            // Default off: the old toggle stays, no Connect button, nothing is requested.
+            try writeMarker("42")
+            try await navigate(connections: true)
+            try await expect("flag off", ["=Files"], absent: [connectButton, "Notifications="])
+            precondition(requests.isEmpty)
+
+            // On: a verified pane offers a native, labelled button. Opening it requests nothing.
+            UserDefaults.standard.set(true, forKey: MacWorkspace.connectNotificationsFlag)
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect("flag on", ["Notifications=" + off, connectButton], absent: ["(no press)"])
+            precondition(requests.isEmpty && !saved())
+
+            // Denial: stays disconnected, explains, links to System Settings, saves nothing.
+            granting = .denied
+            try await press()
+            try await expect("denied", ["Notifications=" + off, denial, settingsLink], absent: [cancelled])
+            precondition(requests == [.notifications] && !saved())
+
+            // Cancellation: stays disconnected with retry guidance and no Settings link.
+            simulated[.notifications] = .pending
+            granting = .failed
+            try await press()
+            try await expect("cancelled", ["Notifications=" + off, cancelled], absent: [denial, settingsLink])
+            precondition(requests.count == 2 && !saved())
+
+            // Saved access lost while macOS asks: permission is granted but nothing is saved.
+            granting = .connected
+            pauseRequest = true
+            try await press()
+            precondition(resumeRequest != nil)
+            try writeMarker("41")
+            pauseRequest = false
+            resumeRequest?.resume()
+            try await expect("lost access", ["Access controls unavailable"], absent: ["Notifications=" + on])
+            precondition(!saved())
+
+            // Access verified again with permission already granted: pressing saves and shows Connected now.
+            try writeMarker("42")
+            try await expect("recovered", ["Notifications=" + off, connectButton])
+            try await press()
+            try await expect("connected", ["Notifications=" + on], absent: [connectButton])
+            precondition(saved())
+
+            // Fresh view of the same support folder restores Connected only with both preference and permission.
+            window.contentView = nil
+            simulated[.notifications] = .pending
+            requests.removeAll()
+            view = makeView()
+            window.contentView = view
+            try await settle()
+            try await navigate(connections: true)
+            try await expect("restart without permission", ["Notifications=" + off, connectButton], absent: ["Notifications=" + on])
+            try await navigate(connections: false)
+            simulated[.notifications] = .connected
+            try await navigate(connections: true)
+            try await expect("restart", ["Notifications=" + on], absent: [connectButton])
+            precondition(requests.isEmpty)
+            print("HEA-604 flag, denial, cancellation, lost access, success and restart checks passed")
+            return
         }
         if let fallback = fixture.fallback {
             simulated = [.calendar: .denied, .email: .connected, .files: .failed]

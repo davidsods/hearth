@@ -1,0 +1,23 @@
+# ConnectionsAXChecks drives the rendered pane with synthetic permissions. The recorded reply seeds the chat.
+# connect: Disconnected value, Connected value, denial guidance, cancellation guidance.
+name: hea604-connections-connect-action
+cases:
+  - name: hea604-notifications-connect-action
+    inputs:
+      prompt: "Synthetic chat for Notifications Connect"
+    metadata:
+      source: HEA-604
+      flag: hearth.macWorkspace.connectNotifications.enabled
+      connect:
+        - "Disconnected"
+        - "Connected"
+        - "macOS blocked notifications for Hearth."
+        - "Notifications weren’t turned on."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."
