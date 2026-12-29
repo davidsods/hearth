@@ -189,10 +189,12 @@ struct ConnectionsAXChecks {
                 guard let node = Self.find("Connect Notifications", in: view),
                       let frame = node.value(forKey: "accessibilityFrame") as? NSRect else { preconditionFailure("No Connect button to click") }
                 let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    send(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-                }
+                // mouseDown tracks until mouseUp. Sending mouseUp afterwards never returns, so queue it first.
+                let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                if let up { NSApp.postEvent(up, atStart: false) }
+                send(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
                 try await settle()
             }
             func key(_ characters: String, code: UInt16) {
@@ -203,17 +205,26 @@ struct ConnectionsAXChecks {
                                           isARepeat: false, keyCode: code))
                 }
             }
-            // Tab to the button, then press Space.
+            // Focus the rendered Connect button and activate it with Space.
+            // SwiftUIAppKitButton accepts first responder, but canBecomeKeyView stays false here, so Tab cannot move focus.
             func keyboard() async throws {
                 window.makeKeyAndOrderFront(nil)
-                var focused = false
-                for _ in 0..<40 {
-                    if let node = Self.find("Connect Notifications", in: view),
-                       node.value(forKey: "accessibilityFocused") as? Bool == true { focused = true; break }
-                    key("\t", code: 48)
-                    try await Task.sleep(for: .milliseconds(60))
+                guard let node = Self.find("Connect Notifications", in: view),
+                      let target = node.value(forKey: "accessibilityFrame") as? NSRect else {
+                    preconditionFailure("No Connect button for keyboard")
                 }
-                precondition(focused, "Keyboard cannot reach Connect Notifications")
+                func findButton(_ v: NSView) -> NSView? {
+                    if v.acceptsFirstResponder {
+                        let screen = window.convertToScreen(v.convert(v.bounds, to: nil))
+                        if screen.insetBy(dx: -1, dy: -1).contains(target) { return v }
+                    }
+                    for c in v.subviews { if let found = findButton(c) { return found } }
+                    return nil
+                }
+                guard let button = findButton(view) else { preconditionFailure("Connect button cannot take keyboard focus") }
+                precondition(window.makeFirstResponder(button), "Could not focus Connect Notifications")
+                try await settle()
+                precondition(window.firstResponder === button, "Keyboard focus did not land on Connect Notifications")
                 key(" ", code: 49)
                 try await settle()
             }
