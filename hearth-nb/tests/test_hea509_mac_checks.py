@@ -304,3 +304,4 @@ def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
     mac.meetings(mac.event("Declined", "2030-01-08T08:00", declined=True), ("Second", second))
     assert mac.tick("2030-01-07T19:01") == updates
     assert mac.tick("2030-01-07T19:31") == updates  # repeated ticks never add a second update
+    assert [u["chat"] for u in mac.shown()["updates"]] == ["a"] * len(updates)

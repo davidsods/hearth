@@ -19,5 +19,6 @@ cases:
             meetings: {Declined: "2030-01-09T08:00", Standup: "2030-01-09T08:30"}
             state: ["on"]
             updates: ["Heads up: your first meeting tomorrow, “Standup”, starts at 8:30 AM."]
+            update_chat: synthetic-chat
     evaluators:
       - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}
