@@ -149,6 +149,24 @@ First launch: if Gatekeeper blocks Hearth, **Right-click → Open** in Applicati
 
 ---
 
+## Separate test copy of current main (HEA-669)
+
+Build the newest `origin/main` as **`~/Applications/Hearth Test.app`** without touching `/Applications/Hearth.app` or live LaunchAgents.
+
+1. Use a dedicated, signed-in **standard** (non-admin) macOS account named `hearthtest` (or set `HEARTH_TEST_ACCOUNT`) on an Apple silicon Mac. Do not connect mail, calendar, Telegram or any other service in it.
+2. From a checkout of this repo in that account, run:
+
+```bash
+scripts/install-current-main-test-app.sh            # qwen4:35b-a3b, needs 48 GB+
+scripts/install-current-main-test-app.sh --model NAME   # or HEARTH_TEST_MODEL=NAME
+```
+
+The script refuses other accounts before changing anything. It fetches `origin/main`, builds that exact commit in a detached worktree with the same `xcodebuild`, `package-bundled-daemon.sh` and ad hoc `codesign-hearth-app.sh` steps as `macos-build.yml`, and installs the app. The model is written as `HEARTH_OLLAMA_MODEL` in the test account's own `~/Library/Application Support/Hearth/.env`.
+
+A second run for the same commit keeps the one copy and your synthetic data. The last lines show the installed `source-revision.txt` and say `MATCH` or `STALE` against the remote main tip. Then open the app and use the account-free local chat. It never copies, prints or stores credentials.
+
+---
+
 ## Logs and troubleshooting
 
 | What | Where |
