@@ -290,8 +290,8 @@ def _look(check: Check, now: datetime) -> tuple[str, str, str]:
         calendar_read.CalendarQuery(start, end, "tomorrow", False), require_complete=True, include_google=False)
     if result.permission != "granted":
         return "", f"I couldn't check your calendar: {redact_reply(result.detail or 'Calendar is unavailable.')} I'll keep trying.", result.permission
-    # An all-day event, free time or something already running at midnight is not a first meeting.
-    meetings = [e for e in result.events if not e.all_day and e.busy and e.start_local >= start]
+    # An all-day event, free time, a declined invitation or something already running at midnight is not a first meeting.
+    meetings = [e for e in result.events if not e.all_day and e.busy and not e.declined and e.start_local >= start]
     first = min(meetings, key=lambda e: e.start_local, default=None)
     if first is None or first.start_local >= _slot(day, check.before, now.tzinfo):
         return "", "", "read"

@@ -289,3 +289,11 @@ def test_command_answers_in_json(mac, monkeypatch):
     result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input=json.dumps({"chat": "a", "action": "pause"}),
                             capture_output=True, text=True, timeout=60)
     assert "no check in this chat" in json.loads(result.stdout.splitlines()[-1])["reply"], result.stderr
+
+
+@pytest.mark.parametrize("second, updates", [("2030-01-08T09:30", []), ("2030-01-08T08:30", ["Heads up: your first meeting tomorrow, “Second”, starts at 8:30 AM."])])
+def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
+    mac.turn_on()
+    mac.meetings(mac.event("Declined", "2030-01-08T08:00", declined=True), ("Second", second))
+    assert mac.tick("2030-01-07T19:01") == updates
+    assert mac.tick("2030-01-07T19:31") == updates  # repeated ticks never add a second update
