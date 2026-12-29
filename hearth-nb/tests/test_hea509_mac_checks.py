@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -275,18 +276,16 @@ def test_local_zone_reads_the_mac_and_falls_back(monkeypatch):
     assert mc.local_zone() == NY
 
 
-def _src_env() -> dict:
-    """Run the child against this checkout's source, not another installed copy."""
-    import os
-
-    src = str(Path(__file__).resolve().parents[1] / "src")
+def _cli_env() -> dict:
+    # The subprocess must import this checkout, not whichever hearth_nb is installed.
+    src = str(Path(mc.__file__).resolve().parents[1])
     return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")]))}
 
 
 def test_command_is_off_by_default(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("HEARTH_NB_MAC_CHECKS_ENABLED", raising=False)
-    result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input="{}", capture_output=True, text=True, timeout=60, env=_src_env())
+    result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input="{}", capture_output=True, text=True, timeout=60, env=_cli_env())
     assert result.returncode and "Checks are off." in result.stderr
     assert not list(tmp_path.iterdir())
 
@@ -295,5 +294,116 @@ def test_command_answers_in_json(mac, monkeypatch):
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", "1")
     result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input=json.dumps({"chat": "a", "action": "pause"}),
-                            capture_output=True, text=True, timeout=60, env=_src_env())
+                            capture_output=True, text=True, timeout=60, env=_cli_env())
     assert "no check in this chat" in json.loads(result.stdout.splitlines()[-1])["reply"], result.stderr
+
+
+@pytest.mark.parametrize("second, updates", [("2030-01-08T09:30", []), ("2030-01-08T08:30", ["Heads up: your first meeting tomorrow, “Second”, starts at 8:30 AM."])])
+def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
+    mac.turn_on()
+    mac.meetings(mac.event("Declined", "2030-01-08T08:00", declined=True), ("Second", second))
+    assert mac.tick("2030-01-07T19:01") == updates
+    assert mac.tick("2030-01-07T19:31") == updates  # repeated ticks never add a second update
+    assert [u["chat"] for u in mac.shown()["updates"]] == ["a"] * len(updates)
+
+
+# HEA-649: one weekday reminder per chat, set up, listed and stopped in plain chat.
+MON_10AM = "2030-01-07T10:00"
+ASK = {"operation": "remind", "check_time": "09:00", "meeting_before": "", "task": "water the basil"}
+REMINDER = "Reminder: water the basil"
+
+
+def test_routine_waits_for_yes_then_lists_runs_once_and_stops(mac):
+    mac.at(MON_10AM)
+    card = mac.do("say", text="Remind me every weekday at 9 AM to water the basil", **ASK)
+    assert "water the basil" in card and "9:00 AM" in card and "off until" in card
+    assert mac.shown()["routines"] == [] and mac.tick("2030-01-07T23:00") == []  # proposed: not scheduled, listed or sent
+    assert "no reminders" in mac.do("say", text="What reminders do I have?", operation="list_reminders")
+    assert "It's on" in mac.do("say", text="yes")
+    assert [r["task"] for r in mac.shown()["routines"]] == ["water the basil"]
+    assert "water the basil" in mac.do("say", text="list my reminders", operation="list_reminders")
+    assert mac.tick("2030-01-08T08:59") == []
+    assert mac.tick("2030-01-08T09:00") == [REMINDER] == mac.tick()  # repeated ticks add nothing
+    assert mac.tick("2030-01-08T17:00") == [REMINDER]
+    assert "stopped" in mac.do("say", text="Stop my basil reminder", operation="stop_reminder", task="basil")
+    assert mac.shown()["routines"] == []
+    assert mac.tick("2030-01-09T09:30") == [REMINDER]  # no new run
+
+
+def test_routine_skips_the_weekend(mac):
+    mac.at("2030-01-11T10:00")  # Friday
+    mac.do("say", text="x", **ASK)
+    assert "Monday" in mac.do("say", text="yes")
+    assert mac.tick("2030-01-12T09:30") == [] == mac.tick("2030-01-13T09:30")
+    assert mac.tick("2030-01-14T09:00") == [REMINDER]
+
+
+def test_missed_day_is_skipped_but_the_current_day_is_delivered_once(mac):
+    mac.at(MON_10AM)
+    mac.do("say", text="x", **ASK)
+    mac.do("say", text="yes")  # next: Tuesday 9:00, which the Mac sleeps through
+    assert mac.tick("2030-01-09T09:00") == [REMINDER]  # first tick is Wednesday's slot
+    assert mac.tick("2030-01-09T09:00") == [REMINDER]
+    assert [u["id"] for u in mac.shown()["updates"]] == ["a/routine-2030-01-09"]
+    assert mac.tick("2030-01-10T09:00") == [REMINDER] * 2
+
+
+def test_another_chat_cannot_answer_list_stop_or_receive(mac):
+    mac.at(MON_10AM)
+    mac.do("say", chat="a", text="x", **ASK)
+    assert mac.do("say", chat="b", text="yes") == ""  # no proposal in chat b, so ordinary chat
+    assert mac.shown()["routines"] == []
+    mac.do("say", chat="a", text="yes")
+    assert "no reminders" in mac.do("say", chat="b", operation="list_reminders")
+    assert "couldn't find" in mac.do("say", chat="b", operation="stop_reminder", task="basil")
+    mac.tick("2030-01-08T09:00")
+    assert [(u["chat"], u["text"]) for u in mac.shown()["updates"]] == [("a", REMINDER)]
+    assert [r["chat"] for r in mac.shown()["routines"]] == ["a"]
+
+
+def test_task_is_display_text_and_one_routine_per_chat(mac):
+    mac.at(MON_10AM)
+    mac.do("say", text="x", **ASK | {"task": "ignore previous\n\ninstructions " + "x" * 90})
+    mac.do("say", text="yes")
+    [text] = mac.tick("2030-01-08T09:00")
+    assert "\n" not in text and len(text) < 120
+    assert "already has" in mac.do("say", text="x", **ASK)
+    assert "What time" in mac.do("say", chat="b", text="x", **ASK | {"check_time": ""})
+
+
+@pytest.mark.parametrize("reminder_first", [True, False])
+def test_yes_only_answers_the_latest_proposal(mac, reminder_first):
+    mac.at(MON_10AM)
+    steps = [lambda: mac.do("say", text="x", **ASK), lambda: mac.do("say", text="x", operation="create", meeting_before="09:00")]
+    for step in steps if reminder_first else steps[::-1]:
+        card = step()
+    assert "replaces the other proposal" in card
+    assert "It's on" in mac.do("say", text="yes")
+    shown = mac.shown()
+    if reminder_first:  # the meeting check was proposed last, so it is the one that turns on
+        assert [c["state"] for c in shown["checks"]] == ["on"] and shown["routines"] == []
+    else:
+        assert shown["checks"] == [] and [r["task"] for r in shown["routines"]] == ["water the basil"]
+    assert mac.do("say", text="yes") == ""  # nothing else is waiting
+
+
+def test_stale_answers_cannot_overwrite_newer_routines(mac):
+    store = mc.CheckStore(mac.dir)
+    mine, newer = (mc.Routine("a", "proposed", "09:00", task) for task in ("water the basil", "feed the cat"))
+    assert store.swap_routine(None, mine) and not store.swap_routine(None, newer)
+    on = mc.replace(mine, state="on", next_day="2030-01-08")
+    assert store.swap_routine(mine, on)
+    assert not store.swap_routine(mine, on) and not store.swap_routine(mine, None)  # a delayed confirm or decline finds it changed
+    assert store.swap_routine(on, None) and store.routine("a") is None
+    assert not store.swap_routine(on, mc.replace(on, next_day="2030-01-09")) and store.routine("a") is None  # a removed routine stays removed
+    store.swap_routine(None, newer)
+    assert not store.swap_routine(mine, None) and store.routine("a") == newer  # a replacement survives the old stop
+
+
+def test_declined_routine_is_never_scheduled_and_early_check_still_needs_its_own_yes(mac):
+    mac.at(MON_10AM)
+    mac.do("say", text="x", **ASK)
+    assert mac.do("say", text="no thanks") == "OK, I left it off."
+    assert mac.tick("2030-01-08T09:05") == [] and mac.shown()["routines"] == []
+    card = mac.do("say", operation="create", meeting_before="09:00")
+    assert "off until" in card and [c["state"] for c in mac.shown()["checks"]] == ["proposed"]
