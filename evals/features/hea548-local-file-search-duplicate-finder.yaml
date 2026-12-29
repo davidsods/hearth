@@ -1,0 +1,56 @@
+# HEA-548 finder expectations live in component_cases and run in
+# hearth-nb/tests/test_hea548_file_finder.py in CI.
+# The hermetic conversation case is required by the PR eval harness.
+# Natural-language routing stays follow-up work, so this case does not require a routing reply.
+name: hea548-local-file-search-duplicate-finder
+cases:
+  - name: hea548-read-only-finder-smoke
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-548
+      flag: HEARTH_NB_FILE_SEARCH_ENABLED
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      component_files:
+        - [A.txt, "Orbit plan", 100]
+        - [sub/B.TXT, "Orbit plan", 200]
+        - [C.md, "Orbit plan", 150]
+        - [other.txt, "Rival plan", 175]
+        - [old.txt, "Orbit past", 99]
+        - [small.txt, "Orbit", 150]
+        - [red.bin, "abc", 300]
+        - [sub/blue.bin, "abc", 350]
+      component_cases:
+        - name: combined
+          filters: {extension: txt, over_bytes: 5, since_ns: 100000000000, before_ns: 200000000000, contains: ORBIT}
+          matches: [[A.txt, 10]]
+        - name: mixed-case-extension
+          filters: {extension: .TXT, contains: orbit, over_bytes: 5, duplicates: true}
+          matches: [[A.txt, 10], [old.txt, 10], [sub/B.TXT, 10]]
+          groups: [[A.txt, sub/B.TXT]]
+          bytes: 10
+        - name: same-size-is-not-equal
+          filters: {duplicates: true}
+          matches:
+            - [A.txt, 10]
+            - [C.md, 10]
+            - [old.txt, 10]
+            - [other.txt, 10]
+            - [red.bin, 3]
+            - [small.txt, 5]
+            - [sub/B.TXT, 10]
+            - [sub/blue.bin, 3]
+          groups: [[A.txt, C.md, sub/B.TXT], [red.bin, sub/blue.bin]]
+          bytes: 23
+        - name: strict-threshold
+          filters: {over_bytes: 10}
+          matches: []
+        - name: end-exclusive
+          filters: {since_ns: 200000000000, before_ns: 300000000000}
+          matches: [[sub/B.TXT, 10]]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["How can I help"]
+          forbid_substrings: ["Error:"]
