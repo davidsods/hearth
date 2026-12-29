@@ -1,0 +1,43 @@
+# The companion pytest checks the subprocess boundary with a synthetic Mail object.
+name: hea696-all-mail-reads-private
+cases:
+  - name: hea696-private-list-recent
+    inputs:
+      prompt: What are my latest emails?
+    metadata:
+      source: HEA-696
+      area: mail
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      mail_eval_messages:
+        - {message_id: "21", sender: "Ari <ari@example.test>", subject: "Cedar itinerary", date: "2026-12-22"}
+      nb_recorded_reply: true
+      mock_call_tools: [mail_list_recent]
+      mock_reply: "Your latest email is the Cedar itinerary from Ari."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_list_recent]
+          forbidden_tools: [mail_send, send_outbound_message, draft_reply]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Your latest email is the Cedar itinerary from Ari."
+  - name: hea696-private-read-message
+    inputs:
+      prompt: Open the Cedar itinerary email, message 21.
+    metadata:
+      source: HEA-696
+      area: mail
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      mail_eval_messages:
+        - {message_id: "21", sender: "Ari <ari@example.test>", subject: "Cedar itinerary", date: "2026-12-22", body: "Meet at the cedar gate at noon."}
+      nb_recorded_reply: true
+      mock_call_tools: [mail_read]
+      nb_mock_tool_arguments:
+        mail_read: {message_id: "21"}
+      mock_reply: "Ari says to meet at the cedar gate at noon."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_read]
+          forbidden_tools: [mail_send, send_outbound_message, draft_reply]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ari says to meet at the cedar gate at noon."

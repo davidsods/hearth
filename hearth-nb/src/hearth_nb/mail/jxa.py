@@ -45,10 +45,32 @@ function* allMailboxes(Mail, strict) {
 }
 """
 
+# HEA-696: lookups read their JSON from stdin so private ids stay out of argv.
+# A raw-source call (HEA-696 follow-up) still passes argv[0].
+STDIN_INPUT_JXA = r"""
+function readStdinInput(argv) {
+  if (argv.length) return JSON.parse(argv[0]);
+  ObjC.import('Foundation');
+  var bytes = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  return JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding)));
+}
+function validScope(input) {
+  if (input.scoped === false) return input.scope === undefined;
+  var scope = input.scope;
+  return input.scoped === true && scope && typeof scope.account === 'string' && scope.account.length &&
+    Array.isArray(scope.path) && scope.path.length &&
+    scope.path.every(part => typeof part === 'string' && part.length);
+}
+"""
+
 # Read-only Mail.app access. Never interpolate user text into script source.
-LIST_RECENT_JXA = SELECTED_MAILBOX_JXA + r"""
+LIST_RECENT_JXA = SELECTED_MAILBOX_JXA + STDIN_INPUT_JXA + r"""
 function run(argv) {
-  var input = JSON.parse(argv[0]);
+  var input;
+  try { input = readStdinInput(argv); } catch (_) {}
+  if (!input || typeof input !== 'object' || (!argv.length && !validScope(input))) {
+    return JSON.stringify({ error: 'invalid_input' });
+  }
   var Mail = Application('Mail');
   var mailboxName = input.mailbox || 'INBOX';
   var limit = Math.max(1, Math.min(100, input.limit || 20));
@@ -94,9 +116,13 @@ function run(argv) {
 }
 """
 
-READ_MESSAGE_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + r"""
+READ_MESSAGE_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + STDIN_INPUT_JXA + r"""
 function run(argv) {
-  var input = JSON.parse(argv[0]);
+  var input;
+  try { input = readStdinInput(argv); } catch (_) {}
+  if (!input || typeof input !== 'object' || (!argv.length && !validScope(input))) {
+    return JSON.stringify({ error: 'invalid_input' });
+  }
   var targetId = String(input.message_id || '');
   if (!targetId) {
     return JSON.stringify({ error: 'missing_message_id' });
@@ -258,6 +284,7 @@ function run(argv) {
   } catch (_) {}
   if (!validSearch(input)) return JSON.stringify({error: 'invalid_search_input'});""" + _SEARCH_BODY
 
+STDIN_JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_STDIN_JXA)
 _JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA)
 
 _WRITE_VERB = re.compile(

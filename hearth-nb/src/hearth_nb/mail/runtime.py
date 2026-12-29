@@ -20,6 +20,7 @@ from hearth_nb.mail.jxa import (
     LIST_RECENT_JXA,
     READ_MESSAGE_JXA,
     SEARCH_MAIL_STDIN_JXA,
+    STDIN_JXA_SCRIPTS,
     assert_jxa_scripts_readonly,
 )
 from hearth_nb.mail.sanitize import wrap_untrusted_email
@@ -406,7 +407,7 @@ class OsascriptMailBackend:
             payload = {**payload, "scope": choice}
         command = ["osascript", "-l", "JavaScript", "-e", script]
         stdin = None
-        if tool == "mail_search":
+        if script in STDIN_JXA_SCRIPTS and not payload.get("raw_source"):
             stdin = json.dumps({**payload, "scoped": scoped}, ensure_ascii=False)
             try:
                 if len(stdin.encode("utf-8")) > self._MAX_SEARCH_BYTES:
