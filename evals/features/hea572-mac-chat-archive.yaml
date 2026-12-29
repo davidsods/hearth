@@ -1,0 +1,17 @@
+# The native workspace test uses this recorded exchange to verify archive and restore.
+name: hea572-mac-chat-archive
+cases:
+  - name: hea572-archive-and-restore-finished-chat
+    inputs:
+      prompt: Community garden plan
+    metadata:
+      source: HEA-572
+      flag: hearth.macChatArchive.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Plant the basil beside the tomatoes.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Plant the basil beside the tomatoes.

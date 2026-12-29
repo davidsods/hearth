@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-28T17:21:32.611872+00:00",
+  "base": "1186681d2e40f952fa2aec5731cc4ab5419e8eba",
+  "branch": "fix/hea-572",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bdac-2be5-77a1-9c5f-700db4c6ed5f",
+    "head": null,
+    "start": "425f82cfa83d3455862471a20bcf0c6e13e35291"
+  },
+  "done_when": "Add a reversible way to put a finished Mac chat away from the active list and recover it later with the same history. Do not delete chats or change scheduled checks. Keep the slice to WorkspaceChats.swift, MacWorkspace.swift and tests/test_hea506_mac_workspace.py.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "99e6e83bf74618a9ecceee762bddc456bcd0160dfda2eb4adac39f1db0d551c4",
+    "changed": "fb5ce7d6b1959e6d154d4ed7ce9d44656559ea4ff71be7fb7fff18aebaac33c3",
+    "commit": "54b99fde127b381e7a341601fdd6ec2355fb88c6",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "543507f3-44a5-41ce-bc2f-2ff3987952da",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "f812b2465870504e079686024871bf03f71bbd556d7fbe8583eb5419a44b1222",
+      "proof": "bfacbb04816d38dc3ea53254ca491f754f64e4031dd4fa1073c171599c8bb7ad",
+      "requirements": "25e474e572db6c4bec267b839416312e34bf002a1b3b7b2f2707f405a0a522a7",
+      "review_level": "P1",
+      "tests_workflows": "d7fab3c61c75829dd3e4761aa46b146a699e4f1067be5b18fba39e847a6d73e3"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-28T17:21:32.584829+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-28T17:21:45.017764+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-28T17:33:48.598507+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "4c3b1b9425672237e3acc39a002d1097f5de373a",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-572 slice: Enhancement \u00b7 Let users remove a finished conversation from the active Mac chat list safely",
+  "worker": "codex"
+}

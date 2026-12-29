@@ -22,6 +22,19 @@ requires_swift = pytest.mark.skipif(
 )
 
 
+def build_workspace(driver, binary, modules):
+    project_file = PROJECT / "project.pbxproj"
+    source_phases = project_file.read_text().split("/* Begin PBXSourcesBuildPhase section */")[1]
+    source_names = set(source_phases.split("/* End PBXSourcesBuildPhase section */")[0].split())
+    subprocess.run([
+        "swiftc", "-swift-version", "5", "-D", "DEBUG", "-whole-module-optimization",
+        "-module-cache-path", str(modules), "-o", str(binary),
+        str(driver),
+        *(str(path) for path in sorted((APP / "Hearth").glob("*.swift"))
+          if path.name in source_names and path.name != "HearthApp.swift"),
+    ], check=True, timeout=180)
+
+
 @pytest.fixture(scope="module")
 def workspace_host(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("workspace-host")
@@ -34,16 +47,8 @@ def workspace_host(tmp_path_factory):
         "CFBundleName": "Hearth Workspace Fixture",
         "CFBundlePackageType": "APPL",
     }))
+    build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules")
     project_file = PROJECT / "project.pbxproj"
-    source_phases = project_file.read_text().split("/* Begin PBXSourcesBuildPhase section */")[1]
-    source_names = set(source_phases.split("/* End PBXSourcesBuildPhase section */")[0].split())
-    subprocess.run([
-        "swiftc", "-swift-version", "5", "-D", "DEBUG", "-whole-module-optimization",
-        "-module-cache-path", str(tmp_path / "modules"), "-o", str(binary),
-        str(APP / "Verification/WorkspaceChecks.swift"),
-        *(str(path) for path in sorted((APP / "Hearth").glob("*.swift"))
-          if path.name in source_names and path.name != "HearthApp.swift"),
-    ], check=True, timeout=180)
     guards = tmp_path / "chat-guards"
     guard_phase = json.loads(subprocess.check_output(
         ["plutil", "-extract", "objects.E10000000000000000000083", "json", "-o", "-", str(project_file)],
@@ -223,3 +228,72 @@ def test_workspace_ui_relaunch(workspace_host, workspace_fixture, tmp_path):
         "-destination", "platform=macOS", "-derivedDataPath", str(tmp_path / "build"),
         "-only-testing:HearthWorkspaceUITests", "-parallel-testing-enabled", "NO",
     ], env=env, check=True, timeout=300)
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea572_archived_chat_restores_history_after_relaunch(tmp_path):
+    dataset = ROOT / "evals/features/hea572-mac-chat-archive.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    prompt = case["inputs"]["prompt"]
+    reply = case["metadata"]["mock_reply"]
+    driver = tmp_path / "ArchiveJourney.swift"
+    driver.write_text("""
+import Foundation
+
+@main struct ArchiveJourney {
+    @MainActor static func main() throws {
+        let operation = CommandLine.arguments[1]
+        let support = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+        let prompt = CommandLine.arguments[3]
+        let reply = CommandLine.arguments[4]
+        let store = WorkspaceChats(support: support, runtime: .init(enabled: { false }))
+        store.load()
+        let original = try Data(contentsOf: FirstLocalChatHistory.file(in: support))
+
+        switch operation {
+        case "archive":
+            precondition(store.activeChats.map(\\.title) == [prompt])
+            store.setDraft("Still writing", in: support)
+            precondition(!store.setArchived(true, in: support))
+            precondition(store.error == "Finish or clear the draft before archiving this chat.")
+            precondition(store.activeChats.first?.draft == "Still writing" && store.archivedChats.isEmpty)
+            store.setDraft("", in: support)
+            precondition(store.setArchived(true, in: support))
+            precondition(store.activeChats.isEmpty && store.archivedChats.first?.id == support)
+        case "restore":
+            precondition(store.activeChats.isEmpty, "Archived chat returned after relaunch")
+            precondition(store.archivedChats.first?.messages.last?.content == reply)
+            store.open(chat: "first", update: "check-update")
+            precondition(store.target?.chat == support, "Check notification lost its chat")
+            precondition(store.setArchived(false, in: support))
+            precondition(store.activeChats.first?.messages.last?.content == reply)
+            precondition(store.archivedChats.isEmpty)
+        case "reopen", "flag-off":
+            precondition(store.activeChats.first?.messages.last?.content == reply)
+            precondition(store.archivedChats.isEmpty)
+        default:
+            fatalError("Unexpected operation")
+        }
+
+        let saved = try Data(contentsOf: FirstLocalChatHistory.file(in: support))
+        precondition(saved == original, "Archiving or restoring rewrote the history")
+    }
+}
+""")
+    binary = tmp_path / "ArchiveJourney"
+    build_workspace(driver, binary, tmp_path / "modules")
+    support = tmp_path / "profile"
+    support.mkdir()
+    history = support / "local-chat-v3.json"
+    original = json.dumps([
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": reply},
+    ]).encode()
+    history.write_bytes(original)
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path))
+    for operation in ("archive", "flag-off", "restore", "reopen"):
+        flags = [] if operation == "flag-off" else ["-hearth.macChatArchive.enabled", "YES"]
+        subprocess.run([str(binary), operation, str(support), prompt, reply, *flags],
+                       check=True, timeout=10, env=env)
+    assert history.read_bytes() == original

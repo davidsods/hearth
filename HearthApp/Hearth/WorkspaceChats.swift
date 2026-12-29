@@ -17,6 +17,7 @@ final class WorkspaceChats {
         var error: String?
         var sendIssue: SendIssue?
         var readable = true
+        var archived = false
 
         var title: String {
             if let content = messages.first(where: { $0.role == "user" })?.content {
@@ -26,6 +27,13 @@ final class WorkspaceChats {
         }
 
         var canSend: Bool { readable && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        var archiveIssue: String? {
+            if sending { return "Wait for this chat to finish before archiving it." }
+            if !draft.isEmpty { return "Finish or clear the draft before archiving this chat." }
+            if !readable || messages.isEmpty { return "Only chats with readable history can be archived." }
+            return nil
+        }
     }
 
     struct Target: Equatable { let chat: URL; let update: String }
@@ -37,11 +45,15 @@ final class WorkspaceChats {
     private let runtime: MacChecks.Runtime
     private var loaded = false
     private(set) var chats: [Chat] = []
+    let archiveEnabled = UserDefaults.standard.bool(forKey: "hearth.macChatArchive.enabled")
+    var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
+    var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
     private var creationError: String?
+    private var archiveError: String?
     var error: String? {
-        if let creationError, let listError { return "\(creationError)\n\(listError)" }
-        return creationError ?? listError
+        let errors = [archiveError, creationError, listError].compactMap { $0 }
+        return errors.isEmpty ? nil : errors.joined(separator: "\n")
     }
     private(set) var checks: [String: MacChecks.Check] = [:]
     private(set) var checksRunning = true
@@ -103,6 +115,30 @@ final class WorkspaceChats {
     func setDraft(_ draft: String, in id: URL) {
         guard let index = chats.firstIndex(where: { $0.id == id }) else { return }
         chats[index].draft = draft
+    }
+
+    func setArchived(_ archived: Bool, in id: URL) -> Bool {
+        guard archiveEnabled, let index = chats.firstIndex(where: { $0.id == id }) else { return false }
+        archiveError = nil
+        if chats[index].archived == archived { return true }
+        if archived, let issue = chats[index].archiveIssue {
+            archiveError = issue
+            return false
+        }
+        do {
+            let marker = archiveMarker(in: id)
+            if archived {
+                try Data().write(to: marker, options: .atomic)
+            } else {
+                try FileManager.default.removeItem(at: marker)
+            }
+            chats[index].archived = archived
+            return true
+        } catch {
+            archiveError = archived ? "Hearth couldn’t archive this chat. Try again."
+                                    : "Hearth couldn’t restore this chat. Try again."
+            return false
+        }
     }
 
     func send(in id: URL) async {
@@ -195,9 +231,13 @@ final class WorkspaceChats {
 
     private func key(_ id: URL) -> String { id == support ? "first" : id.lastPathComponent }
 
+    // Keep the history path and chat key stable for background checks and their notifications.
+    private func archiveMarker(in id: URL) -> URL { id.appendingPathComponent("workspace-archived") }
+
     private func read(_ id: URL) -> Chat {
-        do { return Chat(id: id, messages: try FirstLocalChatHistory.read(from: id)) }
-        catch { return Chat(id: id, error: "Hearth couldn’t read this chat.", readable: false) }
+        let archived = FileManager.default.fileExists(atPath: archiveMarker(in: id).path)
+        do { return Chat(id: id, messages: try FirstLocalChatHistory.read(from: id), archived: archived) }
+        catch { return Chat(id: id, error: "Hearth couldn’t read this chat.", readable: false, archived: archived) }
     }
 
     nonisolated static func localReply(_ messages: [FirstLocalChatMessage]) async throws -> FirstLocalChatMessage {
