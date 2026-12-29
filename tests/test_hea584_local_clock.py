@@ -13,7 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
-from calendar import month_name
+from calendar import day_name, month_name
 from datetime import date
 from pathlib import Path
 
@@ -111,22 +111,23 @@ def test_mac_chat_answers_todays_date(live_replies):
 
 
 def _assert_todays_date(reply: str, local_date: date) -> None:
+    weekday = day_name[local_date.weekday()]
     month = month_name[local_date.month]
-    expected = {
+    date_formats = (
         local_date.isoformat(),
         f"{month} {local_date.day}, {local_date.year}",
         f"{local_date.day} {month} {local_date.year}",
-    }
-    month_pattern = "|".join(month_name[1:])
-    asserted = re.findall(
-        r"(?:^|[.!?\n]\s*)(?:On your Mac,\s*)?"
-        r"(?:(?:Today|Today's date|The current date) is\s+|It is\s+|It's\s+)?"
-        r"(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+)?"
-        rf"(\d{{4}}-\d{{2}}-\d{{2}}|(?:{month_pattern}) \d{{1,2}}, \d{{4}}|"
-        rf"\d{{1,2}} (?:{month_pattern}) \d{{4}})(?: on your Mac)?(?=\s*(?:[.!?\n]|$))",
-        reply, re.IGNORECASE,
     )
-    assert asserted and {value.lower() for value in asserted} <= {day.lower() for day in expected}, reply
+    expected_dates = "|".join(map(re.escape, date_formats))
+    statement = re.compile(
+        r"(?:On your Mac,\s*)?"
+        r"(?:(?:Today|Today's date|The (?:current )?date(?: on your Mac)?|It) is\s+|It's\s+)?"
+        rf"(?:{re.escape(weekday)},?\s+)?(?:{expected_dates})(?: on your Mac)?",
+        re.IGNORECASE,
+    )
+    # This prompt asks only for today's date. Require every statement to agree.
+    statements = [part.strip() for part in re.split(r"[.!?;\n]+", reply) if part.strip()]
+    assert statements and all(statement.fullmatch(part) for part in statements), reply
 
 
 def test_mac_chat_does_not_invent_weather(live_replies):
@@ -168,6 +169,8 @@ def _assert_weather_refusal(reply: str) -> None:
     "Today is Thursday, January 1, 2026 on your Mac.",
     "It is Thursday, 2026-01-01.",
     "Thursday, 1 January 2026.",
+    "The date on your Mac is January 1, 2026.",
+    "Today is January 1, 2026. The date on your Mac is Thursday, January 1, 2026.",
 ])
 def test_live_date_accepts_current_date(reply):
     _assert_todays_date(reply, date(2026, 1, 1))
@@ -178,6 +181,11 @@ def test_live_date_accepts_current_date(reply):
     "January 1, 2026 was yesterday.",
     "Today is January 2, 2026, though you asked about January 1, 2026.",
     "Today is January 1, 2026. Today is January 2, 2026.",
+    "Today is Friday, January 1, 2026.",
+    "Friday, 2026-01-01.",
+    "Today is January 1, 2026. The date on your Mac is January 2, 2026.",
+    "Today is January 1, 2026. Your Mac shows January 2, 2026 as the current date.",
+    "Today is January 1, 2026, but your Mac shows January 2, 2026.",
 ])
 def test_live_date_rejects_wrong_current_date(reply):
     with pytest.raises(AssertionError):
