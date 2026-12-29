@@ -206,7 +206,7 @@ def approved_done_when(ticket, prompt=""):
     if match:
         return " ".join(match.group(1).split())
     if prompt:
-        return " ".join(prompt.split())
+        return ""
     scope = ROOT.parent / "grok-scopes" / f"{ticket}.md"
     try:
         text = scope.read_text()
