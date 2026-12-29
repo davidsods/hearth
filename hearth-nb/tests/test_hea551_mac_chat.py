@@ -18,6 +18,7 @@ from hearth_nb import app, connection_scopes
 from hearth_nb.approvals import ApprovalGate, approval_seen_at_turn_start
 from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.mail import drafts, runtime
+from hearth_nb.mail.jxa import SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA
 from hearth_nb.send import backend
 from hearth_nb.store.db import drop_hearth_db_handle
 from hearth_nb.tools.mail_read import MailSearchTool
@@ -57,9 +58,21 @@ def mailbox(tmp_path, monkeypatch):
 
     def synthetic_jxa(argv, **kwargs):
         # Intercept before process creation. Exercise the real HEA-508 scope check.
+        # HEA-692 puts mail_search JSON on stdin. HEA-696 moves other mail reads
+        # onto stdin too, so accept either transport and keep private text off argv.
         assert argv[:4] == ["osascript", "-l", "JavaScript", "-e"]
-        assert len(argv) == 6 and argv[4] == runtime.SEARCH_MAIL_JXA
-        payload = json.loads(argv[5])
+        stdin = kwargs.get("input")
+        if isinstance(stdin, bytes):
+            stdin = stdin.decode("utf-8")
+        if stdin is not None:
+            assert len(argv) == 5
+            assert argv[4] in {SEARCH_MAIL_STDIN_JXA, SEARCH_MAIL_JXA}
+            payload = json.loads(stdin)
+            joined = " ".join(argv)
+            assert payload.get("query", "") not in joined
+        else:
+            assert len(argv) == 6 and argv[4] == SEARCH_MAIL_JXA
+            payload = json.loads(argv[5])
         assert payload["scope"] == META["selection"]
         state.reads.append(payload["scope"])
         state.queries.append(payload["query"])
