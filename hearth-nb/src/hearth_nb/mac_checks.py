@@ -205,6 +205,11 @@ async def _read(settings: Any, text: str, check: Check | None) -> _Request | Non
 
 async def handle(settings: Any, payload: dict) -> dict:
     """One action from the app. An empty reply means the message is ordinary chat."""
+    if payload.get("action") == "day_one_ideas":
+        from hearth_nb.day_one_ideas import mac_ideas
+
+        ideas = await mac_ideas(datetime.fromtimestamp(clock(), local_zone()))
+        return {"ideas": [idea.model_dump() for idea in ideas]}
     store, chat, now = CheckStore(settings.data_dir), str(payload["chat"]), datetime.fromtimestamp(clock(), local_zone())
     action, check = str(payload["action"]), store.get(chat)
     if action == "say":

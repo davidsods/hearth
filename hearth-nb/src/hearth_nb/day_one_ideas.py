@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, StrictInt
 
-from hearth_nb import calendar_read, research_ollama
+from hearth_nb import calendar_read, connection_scopes, research_ollama
 from hearth_nb.capabilities_help import user_message_requests_capabilities_help
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import flag_env_value
@@ -79,6 +79,70 @@ def _calendar(now: datetime):
     if backend := calendar_read._TEST_BACKEND:
         return backend.list_events(start=now, end=end)
     return calendar_read.EventKitCalendarBackend().list_events(start=now, end=end, limit=LIMIT)
+
+
+class MacIdea(BaseModel):
+    text: str
+    draft: str
+
+
+async def mac_ideas(now: datetime) -> list[MacIdea]:
+    """Build composer drafts from selected Mac sources using metadata only."""
+    if not enabled() or not connection_scopes.enabled():
+        return []
+    calendar = connection_scopes.selection("calendar")
+    email = connection_scopes.selection("email")
+    calendar_id = calendar.get("id") if isinstance(calendar, dict) else None
+    account = email.get("account") if isinstance(email, dict) else None
+    path = email.get("path") if isinstance(email, dict) else None
+    has_mail = (isinstance(account, str) and account and isinstance(path, list)
+                and path and all(isinstance(part, str) and part for part in path))
+    events, inbox = await asyncio.gather(
+        _read(_calendar, now) if isinstance(calendar_id, str) and calendar_id else asyncio.sleep(0),
+        _read(lambda: mail.list_recent_mail(limit=LIMIT, mailbox=" › ".join(path), since_hours=14 * 24))
+        if has_mail else asyncio.sleep(0),
+    )
+    ideas = []
+    extras = []
+    if events is not None and events.permission == "granted":
+        days = set()
+        for event in events.events[:LIMIT]:
+            start = event.start_local.astimezone(now.tzinfo)
+            if start <= now or event.declined or start.date() in days or not (title := _label(event.title)):
+                continue
+            days.add(start.date())
+            day = f"{start:%B} {start.day}, {start.year}"
+            ideas.append(MacIdea(text=f"See your schedule around “{title}”",
+                                 draft=f"What's on my calendar on {day}?"))
+            if len(days) == 1:
+                extras.extend((
+                    MacIdea(text=f"Prepare for “{title}”",
+                            draft=f"Help me make a preparation checklist for “{title}” on {day}."),
+                    MacIdea(text=f"Find time before “{title}”",
+                            draft=f"When am I free before “{title}” on {day}?"),
+                ))
+            if len(days) == 3:
+                break
+    if inbox is not None and inbox.permission == "granted":
+        subjects = set()
+        for row in inbox.messages:
+            subject = _label(scrub_forged_email_markers(row.subject))
+            if not subject or subject.casefold() in subjects:
+                continue
+            subjects.add(subject.casefold())
+            ideas.append(MacIdea(text=f"Review the email “{subject}”",
+                                 draft=f"Summarize the email with subject “{subject}”."))
+            if len(subjects) == 1:
+                extras.extend((
+                    MacIdea(text=f"Draft a reply to “{subject}”",
+                            draft=f"Help me draft a reply to the email with subject “{subject}”."),
+                    MacIdea(text=f"Find follow-ups in “{subject}”",
+                            draft=f"What follow-ups are requested in the email with subject “{subject}”?"),
+                ))
+            if len(subjects) == 2:
+                break
+    # Supplement sparse results only with actions for a source that supplied a grounded idea.
+    return ideas + extras[:max(0, 3 - len(ideas))]
 
 
 def _mail_snapshot():
