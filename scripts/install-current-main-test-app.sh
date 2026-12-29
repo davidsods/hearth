@@ -107,11 +107,14 @@ else
 fi
 
 # --- Model choice lives in the test user's own Hearth data folder -------
-mkdir -p "${SUPPORT}"
-touch "${ENV_FILE}"
-tmp_env="$(mktemp "${ENV_FILE}.XXXXXX")"
-{ grep -v '^HEARTH_OLLAMA_MODEL=' "${ENV_FILE}" || true; printf 'HEARTH_OLLAMA_MODEL=%s\n' "${MODEL}"; } > "${tmp_env}"
-mv "${tmp_env}" "${ENV_FILE}"
+# The app reads the last HEARTH_OLLAMA_MODEL line, so append instead of
+# rewriting the file: the file is never copied, and any other line stays as is.
+(umask 077; mkdir -p "${SUPPORT}"; touch "${ENV_FILE}")
+current="$(grep '^HEARTH_OLLAMA_MODEL=' "${ENV_FILE}" | tail -n 1 || true)"
+if [[ "${current}" != "HEARTH_OLLAMA_MODEL=${MODEL}" ]]; then
+  [[ ! -s "${ENV_FILE}" || -z "$(tail -c 1 "${ENV_FILE}")" ]] || printf '\n' >> "${ENV_FILE}"
+  printf 'HEARTH_OLLAMA_MODEL=%s\n' "${MODEL}" >> "${ENV_FILE}"
+fi
 
 # --- Verify the installed bundle against the remote main tip ------------
 got="$(installed_revision)"

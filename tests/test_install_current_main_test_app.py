@@ -81,6 +81,8 @@ class Rig:
 
 def test_other_account_is_refused_before_any_change(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
+    rig.commit("main moved")  # a fetch from the wrong account would pick this up
+    before = rig.git("rev-parse", "origin/main", cwd=rig.checkout)
     result = rig.run(FAKE_USER="someone")
     assert result.returncode != 0 and "dedicated test account" in result.stderr
     admin = rig.run(FAKE_GROUPS="staff admin")
@@ -88,18 +90,25 @@ def test_other_account_is_refused_before_any_change(tmp_path: Path) -> None:
     assert not (rig.home / "Applications").exists()
     assert not (rig.home / "Library").exists()
     assert rig.calls() == []
+    assert rig.git("rev-parse", "origin/main", cwd=rig.checkout) == before
+    assert not (rig.checkout / ".git" / "FETCH_HEAD").exists()
 
 
 def test_install_reports_match_and_rerun_keeps_one_copy_and_data(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     tip = rig.commit("second")
+    env_file = rig.home / "Library/Application Support/Hearth/.env"
+    env_file.parent.mkdir(parents=True)
+    secret = "TOKEN=synthetic-secret-value"
+    env_file.write_text(secret)  # no trailing newline, as a hand-edited file may be
+    inode = env_file.stat().st_ino
     first = rig.run()
     assert first.returncode == 0, first.stderr
+    assert env_file.stat().st_ino == inode  # edited in place, never copied and renamed
     app = rig.home / "Applications" / "Hearth Test.app"
     assert (app / "Contents/Resources/source-revision.txt").read_text().strip() == tip
     assert "MATCH: installed revision is the remote main tip" in first.stdout
-    env_file = rig.home / "Library/Application Support/Hearth/.env"
-    assert "HEARTH_OLLAMA_MODEL=qwen4:35b-a3b\n" in env_file.read_text()
+    assert env_file.read_text() == f"{secret}\nHEARTH_OLLAMA_MODEL=qwen4:35b-a3b\n"
 
     synthetic = env_file.parent / "synthetic-chat.txt"
     synthetic.write_text("hello")
@@ -113,7 +122,14 @@ def test_install_reports_match_and_rerun_keeps_one_copy_and_data(tmp_path: Path)
     chosen = rig.run("--model", "nanbeige/Nanbeige4.3-3B:q6_k")
     assert chosen.returncode == 0, chosen.stderr
     lines = env_file.read_text().splitlines()
-    assert lines.count("HEARTH_OLLAMA_MODEL=nanbeige/Nanbeige4.3-3B:q6_k") == 1
+    assert lines[-1] == "HEARTH_OLLAMA_MODEL=nanbeige/Nanbeige4.3-3B:q6_k"
+    assert lines.count(secret) == 1
+    again = rig.run("--model", "nanbeige/Nanbeige4.3-3B:q6_k")
+    assert again.returncode == 0, again.stderr
+    assert env_file.read_text().splitlines() == lines
+    holders = [f for f in tmp_path.rglob("*") if f.is_file() and ".git" not in f.parts
+               and secret.encode() in f.read_bytes()]
+    assert holders == [env_file]
     assert not any(c.startswith("launchctl") for c in rig.calls())
     assert not (rig.home / "Applications" / "Hearth Test.app.new").exists()
 
