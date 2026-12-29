@@ -18,9 +18,83 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [
+    {
+      "area": "MacChatTurn.accept_request() in hearth-nb/src/hearth_nb/mac_chat_channel.py",
+      "file": "hearth-nb/src/hearth_nb/mac_chat_channel.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 140,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Use a monotonic deadline for the turn.",
+      "work": 2
+    },
+    {
+      "area": "test_deadline_is_monotonic_and_ends_the_turn() in hearth-nb/tests/test_hea694_host_channel.py",
+      "file": "hearth-nb/tests/test_hea694_host_channel.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 149,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Use a monotonic deadline for the turn.",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "ad9c33f97b287e9609ff624ea8a8bd169adeef0076eccdc030107d1d2ddb117a",
+    "changed": "6f582bcb27c426f3703a3f4ed9d532f0c1bb7c7bf5a6d162907569f9198d30e5",
+    "commit": "04c2400cc4b4d5434d4f7e799e3f57f736c3a95b",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2
+    },
+    "findings": [
+      {
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Not done\nCase: normal use - The frame header arrives before the deadline, but the payload arrives after it.\n`accept_request` checks the clock before `read_request` and then stores and returns the decoded request without checking again. A slow read can therefore succeed after the turn expires. The read callback also receives no deadline, so a stalled read can keep the turn blocked. Apply the same deadline to the frame reads and reject a request that completes after expiry before setting it as pending.",
+        "file": "hearth-nb/src/hearth_nb/mac_chat_channel.py",
+        "gain": 4,
+        "harm": 3,
+        "line": 140,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Use a monotonic deadline for the turn.",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - A request reaches the decoder after the turn expires, or expires while the frame is being read.\nThe named deadline test advances the clock only after `accept_request` returns. It would still pass if request handling ignored the deadline entirely. Exercise both an already-expired turn and a frame that completes after the deadline, and assert that neither request becomes pending.",
+        "file": "hearth-nb/tests/test_hea694_host_channel.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 149,
+        "priority": "P1",
+        "title": "Test: Use a monotonic deadline for the turn.",
+        "work": 1
+      }
+    ],
+    "id": "5b195240-0a00-4954-a5ac-ffb177bb1636",
+    "last_finding_number": 2,
+    "review_inputs": {
+      "cited": "74162dcfc7755498bdd5545c0829a78088611215abff7de26c86c4234e4e3b3a",
+      "product": "7f91bf5d6e468e77b1106ef2253294f69130e0401672024687112a128fc81985",
+      "proof": "a2d336dd5e37c11321c2b727d14abb4cdc742716c0e10c86ba40d5629afa88e2",
+      "requirements": "282b25c8bd2bb04d0c0d8a6bd22ee65facaa6822d95d99734af1f4e1e981f161",
+      "review_level": "P1",
+      "tests_workflows": "2113daf7900a661165873c9282d8dd5e3b5d32a68ab3372197b20d39fd40b992"
+    },
+    "status": "blocked"
+  },
   "reviewer": "codex",
   "round": 1,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T12:53:21.156054+00:00",
@@ -30,6 +104,10 @@
       "at": "2026-12-29T12:53:29.346798+00:00",
       "round": 1,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T12:59:08.174810+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
