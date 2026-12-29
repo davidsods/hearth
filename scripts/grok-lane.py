@@ -100,11 +100,27 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
             "workOnCurrentBranch": False, "autoCreatePR": True, "skipReviewerRequest": True}
 
 
+CASE_PREFIXES = ("evals/features/", "evals/roundtrip/", "hearth-nb/evals/")
+
+
+def is_case_path(rel):
+    """Mirror scripts/ci-check-feature-ticket-case.py is_allowed_case_path."""
+    rel = str(rel).replace("\\", "/")
+    if rel.startswith("evals/baselines/"):
+        return False
+    if rel.startswith(CASE_PREFIXES):
+        return rel.endswith((".yaml", ".yml"))
+    parts = rel.split("/")
+    return len(parts) == 2 and parts[0] == "evals" and parts[1].endswith((".yaml", ".yml"))
+
+
 def submit(args, key, directory, jobs, stack):
     paths = args.paths
     POLICY["check_paths"](paths)
     if not TICKET.fullmatch(args.ticket) or POLICY["route"](paths, args.safety) != "agent":
         raise Hold("the cloud lane requires an approved HEA ticket and a non-safety change")
+    if not any(is_case_path(path) for path in paths):
+        raise Hold("the cloud scope must include a new eval case path for the feature-ticket case gate")
     if any(job["active"] and job["ticket"] == args.ticket for job in jobs):
         raise Hold("this ticket already has an active or uncertain cloud reservation")
     if type(CONFIG["maximum_concurrent"]) is not int or not 1 <= CONFIG["maximum_concurrent"] <= 3:
@@ -112,7 +128,7 @@ def submit(args, key, directory, jobs, stack):
     running = sum(job["active"] for job in jobs)
     if running >= CONFIG["maximum_concurrent"]:
         raise Hold("the Grok concurrency cap is reached")
-    budget = CONFIG["weekly_tokens"]
+    budget = CONFIG.get("weekly_tokens")
     reserve = CONFIG["reserve_tokens_per_run"]
     if type(reserve) is not int or reserve <= 0:
         raise Hold("the reserve tokens per run must be a positive integer")

@@ -50,7 +50,7 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": SHA}})
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
     monkeypatch.setitem(policy, "paths_match", lambda paths, kind: False)
-    args = argparse.Namespace(ticket="HEA-123", paths=["scripts/x.py"], prompt=scope, safety="normal")
+    args = argparse.Namespace(ticket="HEA-123", paths=["scripts/x.py", "evals/features/hea123-case.yaml"], prompt=scope, safety="normal")
     return args, sent
 
 
@@ -85,6 +85,47 @@ def test_uncapped_flag_skips_weekly_ceiling(lane, monkeypatch, tmp_path):
     _submit(lane, args, tmp_path, jobs)
     assert sent and sent[0][1]["model"]["params"] == [{"id": "fast", "value": "false"}]
     assert jobs[0]["status"] == "SUBMITTED"
+
+
+def test_uncapped_without_weekly_tokens_key(lane, monkeypatch, tmp_path):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    del lane.CONFIG["weekly_tokens"]
+    _submit(lane, args, tmp_path, [])
+    assert len(sent) == 1
+
+
+def test_capped_without_weekly_tokens_key_holds(lane, monkeypatch, tmp_path):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=False)
+    del lane.CONFIG["weekly_tokens"]
+    with pytest.raises(lane.Hold, match="weekly token budget"):
+        _submit(lane, args, tmp_path, [])
+    assert not sent
+
+
+@pytest.mark.parametrize("paths", [
+    ["scripts/x.py"],
+    ["scripts/x.py", "evals/baselines/hea123.json"],
+    ["evals/baselines/hea123.yaml"],
+    ["evals/features/hea123.json"],
+    ["evals/sub/dir/x.yaml"],
+])
+def test_submit_holds_without_case_path(lane, monkeypatch, tmp_path, paths):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    args.paths = paths
+    with pytest.raises(lane.Hold, match="eval case path"):
+        _submit(lane, args, tmp_path, [])
+    assert not sent
+
+
+@pytest.mark.parametrize("case", [
+    "evals/features/hea123-case.yml", "evals/roundtrip/x.yaml",
+    "hearth-nb/evals/x.yaml", "evals/hea123-x.yaml",
+])
+def test_submit_proceeds_with_case_path(lane, monkeypatch, tmp_path, case):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    args.paths = ["scripts/x.py", case]
+    _submit(lane, args, tmp_path, [])
+    assert len(sent) == 1
 
 
 def test_weekly_tokens_minus_one_means_uncapped(lane, monkeypatch, tmp_path):
