@@ -462,7 +462,7 @@ def test_backend_refuses_when_mail_read_is_off_at_entry(mailbox, monkeypatch):
         result = runtime.OsascriptMailBackend()._invoke(SEARCH_MAIL_STDIN_JXA, {"query": "Juniper"}, tool="mail_search")
     finally:
         runtime.checked_mail_scope.reset(token)
-    assert result.status == "denied"
+    assert result.permission == "denied"
     assert mailbox.reads == []
 
 
