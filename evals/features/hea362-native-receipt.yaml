@@ -17,5 +17,7 @@ cases:
       area: photos
       flag: HEARTH_NB_PHOTOS_ENABLED
       photo_path: evals/fixtures/photos/receipt.png
+      ci_skip_hermetic: true
+      expected_skip_reason: Requires real local Qwen vision. The focused photo tests cover the route with synthetic service responses.
     evaluators:
       - HearthBehaviorCheck: {rule: exact, exact_text: "Coffee Shop, $42.50"}
