@@ -66,6 +66,15 @@ struct ConnectionsAXChecks {
         return (node.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).contains { press(label, role: role, in: $0) }
     }
 
+    static func find(_ label: String, role: NSAccessibility.Role = .button, in node: NSObject) -> NSObject? {
+        if node.value(forKey: "accessibilityRole") as? String == role.rawValue,
+           node.value(forKey: "accessibilityLabel") as? String == label { return node }
+        for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
+            if let found = find(label, role: role, in: child) { return found }
+        }
+        return nil
+    }
+
     static func verify() async throws {
         DaemonManager.launchctlRunner = NoService()
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
@@ -174,6 +183,40 @@ struct ConnectionsAXChecks {
                 precondition(Self.press("Connect Notifications", in: view), "Connect press failed")
                 try await settle()
             }
+            // Real input through the window's event path, not the accessibility action.
+            func send(_ event: NSEvent?) { if let event { window.sendEvent(event) } }
+            func click() async throws {
+                guard let node = Self.find("Connect Notifications", in: view),
+                      let frame = node.value(forKey: "accessibilityFrame") as? NSRect else { preconditionFailure("No Connect button to click") }
+                let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    send(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                }
+                try await settle()
+            }
+            func key(_ characters: String, code: UInt16) {
+                for down in [true, false] {
+                    send(NSEvent.keyEvent(with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: [],
+                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                          context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                          isARepeat: false, keyCode: code))
+                }
+            }
+            // Tab to the button, then press Space.
+            func keyboard() async throws {
+                window.makeKeyAndOrderFront(nil)
+                var focused = false
+                for _ in 0..<40 {
+                    if let node = Self.find("Connect Notifications", in: view),
+                       node.value(forKey: "accessibilityFocused") as? Bool == true { focused = true; break }
+                    key("\t", code: 48)
+                    try await Task.sleep(for: .milliseconds(60))
+                }
+                precondition(focused, "Keyboard cannot reach Connect Notifications")
+                key(" ", code: 49)
+                try await settle()
+            }
 
             // The flag lives in this binary's defaults domain; never leave it set.
             UserDefaults.standard.removeObject(forKey: MacWorkspace.connectNotificationsFlag)
@@ -215,7 +258,7 @@ struct ConnectionsAXChecks {
 
             // Denial: stays disconnected, explains, links to System Settings, saves nothing.
             granting = .denied
-            try await press()
+            try await click()
             try await expect("denied", ["Notifications=" + off, denial, "AXLink:" + settingsLink], absent: [cancelled, "(no press)"])
             precondition(requests == [.notifications] && !saved() && opened.isEmpty)
             // Activating the rendered link opens exactly the Notifications pane.
@@ -226,9 +269,17 @@ struct ConnectionsAXChecks {
             // Cancellation: stays disconnected with retry guidance and no Settings link.
             simulated[.notifications] = .pending
             granting = .failed
-            try await press()
+            try await keyboard()
             try await expect("cancelled", ["Notifications=" + off, cancelled], absent: [denial, settingsLink])
             precondition(requests.count == 2 && !saved())
+
+            // Saved access lost between polls: the still-visible button must not ask macOS.
+            try writeMarker("41")
+            _ = Self.press("Connect Notifications", in: view)
+            try await settle()
+            precondition(requests.count == 2 && !saved(), "Stale Connect asked macOS after access was lost")
+            try writeMarker("42")
+            try await expect("restored", ["Notifications=" + off, connectButton], absent: ["Access controls unavailable"])
 
             // Saved access lost while macOS asks: permission is granted but nothing is saved.
             granting = .connected

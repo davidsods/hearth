@@ -1108,6 +1108,8 @@ private struct WorkspaceConnections: View {
         connecting = true
         connectOutcome = nil
         Task {
+            // The last poll may be stale: only ask macOS while saved access is still verified.
+            guard await DaemonManager.shared.connectionScopeDatabase() == database else { connecting = false; return }
             let outcome = await status(.notifications, true)
             connecting = false
             // Keep the preference off if saved access was lost while macOS asked.
