@@ -103,7 +103,7 @@ _SAID_TIME = re.compile(r"\bat\s+(\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?|noon|mid
 
 
 _TAKES_ON = re.compile(r"I(?:['’]ll|\s+will|\s+need\s+to|\s+have\s+to|\s+must|['’]m\s+going\s+to)\s", re.I)
-_NAMED_ACTION = re.compile(r"^(?P<owner>[A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*){0,2})\s+(?:will|must|to)\s+(?P<work>.+)")
+_ACTION_CLAUSE = re.compile(r"^[A-Z][\w.'’-]*(?:\s+[A-Z][\w.'’-]*){0,2}\s+(?:will|must|to)\s+(?P<work>.+)")
 _UNOWNED_ACTION = re.compile(
     r"^(?:(?:someone|somebody)\s+(?:should|must|needs?\s+to)\s+|(?:action(?: item)?|follow[- ]up|task):\s*)"
     r"(?P<work>[^;?]+?)[.;]\s*(?:no owner\b|(?:owner\s*:\s*)?unassigned\b)", re.I)
@@ -358,7 +358,7 @@ async def _ask_model(settings: Any, lines: list[str], start: int, end: int) -> _
             "action_items: work still to do, one entry per task, even when it explicitly has no owner or deadline. Leave out completed or rejected work, tentative suggestions, and status announcements. "
             "text: the work itself, without the person's name or the date. "
             "owner: the name of the person who will do it, only when the lines say who. When a speaker takes it on ('I'll do it'), use the speaker's name. "
-            "When the writer of the notes means themselves, use 'me'. Otherwise an empty string. Never guess an owner. "
+            "When the writer of the notes means themselves, use 'me'. Use an empty string for work with no named person, including passive wording such as 'Budget to be reviewed'. Never guess an owner. "
             "due: copy the full stated deadline, including any year and time, for example 'May 5, 2028 at noon'. A commitment to do work on a date gives that action's date. Leave empty if none is stated. "
             "open_questions: unresolved questions. Put required follow-up work in action_items even if who will do it is unresolved. "
             "lines: the numbers of the lines each entry comes from, including the line that gives the owner or the date. "
@@ -479,17 +479,15 @@ def _check(lines: list[str], found: list[_Found]) -> Meeting:
                 cited_lines = [lines[n] for n in at]
                 source = "\n".join(cited_lines)
                 unowned = _UNOWNED_ACTION.match(own)
-                named = _NAMED_ACTION.match(own)
-                if named and _share(text, set(_words(named["work"]))) < 0.6:
-                    named = None
-                owner = _owner(named["owner"] if named else task.owner, cited_lines, [speakers[n] for n in at], transcript)
+                owner = _owner(task.owner, cited_lines, [speakers[n] for n in at], transcript)
                 if unowned:
                     text, owner = unowned["work"], ""
                 if not owner and _TAKES_ON.match(own):  # the line says it plainly, and the model left it out
                     owner = speakers[best] if transcript and speakers[best] else "You"
                 due = _due(task.due, source)
                 stated = {match["day"] for match in _STATED_DUE.finditer(own)}
-                if named and (on_date := _ACTION_ON.search(named["work"])):
+                clause = _ACTION_CLAUSE.match(own)
+                if clause and _share(text, set(_words(clause["work"]))) >= 0.6 and (on_date := _ACTION_ON.search(clause["work"])):
                     stated.add(on_date["day"])
                 if owner:  # "Sure, I'll do that tomorrow."
                     stated |= {match["day"] for n in at if n + 1 in task.lines and speakers[n] in (owner, "") and (match := _TAKEN_ON_FOR.search(lines[n]))}

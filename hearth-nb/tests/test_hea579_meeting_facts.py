@@ -12,10 +12,28 @@ from hearth_nb import meeting_notes as notes
 from hearth_nb.mail import runtime
 from hearth_nb.mail.fixture import fixture_backend_has_no_send_surface
 from hearth_nb.tools import apple_notes
-from test_hea534_meeting_notes import _CHAT, _confirm, _say, _written, local  # noqa: F401
+from test_hea534_meeting_notes import _CHAT, _check, _confirm, _found, _say, _task, _written, local  # noqa: F401
 
 _PATH = Path(__file__).resolve().parents[2] / "evals/features/hea579-meeting-summary-deadlines.yaml"
 _SCRIPT = yaml.safe_load(_PATH.read_text())["cases"][0]["metadata"]["meeting_notes"]
+
+
+@pytest.mark.parametrize("line,work,due", [
+    ("Accessibility to be checked before launch", "Check accessibility before launch", ""),
+    ("Budget to be reviewed by Friday", "Review budget", "Friday"),
+    ("Pilot Budget must be reviewed by Jan 8, 2027", "Review pilot budget", "Jan 8, 2027"),
+])
+def test_capitalized_work_stays_unowned(line, work, due):
+    meeting = _check(line, _found(actions=[_task(work, "", "", 1)]))
+    action, = meeting.actions
+    assert action.owner == ""
+    assert action.due == due
+
+
+def test_action_subject_does_not_override_grounded_owner():
+    line = "Budget must be reviewed by Rowan by Jan 8, 2027 at noon"
+    meeting = _check(line, _found(actions=[_task("Review budget", "Rowan", "Jan 8", 1)]))
+    assert meeting.actions == (notes.Action("Review budget", "Rowan", "Jan 8, 2027 at noon"),)
 
 
 def _check_pilot(meeting):

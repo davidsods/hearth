@@ -15,7 +15,7 @@ cases:
           - summary: The pilot will ship to 12 volunteers.
             decisions: [{text: "Ship the pilot to 12 volunteers, not 20", lines: [2]}]
             action_items:
-              - {text: Send the rollout outline, owner: "", due: "Jan 8", lines: [3]}
+              - {text: Send the rollout outline, owner: Rowan, due: "Jan 8", lines: [3]}
             open_questions: [{text: "Who should check accessibility before launch?", lines: [4]}]
         turns:
           - say: |
