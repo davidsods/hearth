@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import os
-import subprocess
 import tomllib
 from contextlib import ExitStack
 from pathlib import Path
@@ -26,35 +24,14 @@ def lane():
     return module
 
 
-def _make_repo(root, files):
-    env = {k: v for k, v in os.environ.items()
-           if (not k.startswith("GIT_") or k in ("GIT_EXEC_PATH",)) and k != "GROK_BUILD_API_KEY"}
-    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
-               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
-
-    def run(*cmd):
-        return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
-                               *cmd], cwd=root, env=env, check=True, capture_output=True, text=True)
-    run("init", "-q")
-    for rel, text in files.items():
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(text)
-    run("add", ".")
-    run("commit", "-q", "-m", "base")
-    return run("rev-parse", "HEAD").stdout.strip()
-
-
-def _setup(lane, monkeypatch, tmp_path, files=None, **config):
+def _setup(lane, monkeypatch, tmp_path, **config):
     """Patch config, policy and network so submit() runs with no side effects."""
     base = {"enabled": True, "maximum_concurrent": 2, "uncapped": False,
             "weekly_tokens": 0, "reserve_tokens_per_run": 100000}
     base.update(config)
     monkeypatch.setattr(lane, "CONFIG", base)
-    fake_root = tmp_path / "repo"
-    fake_root.mkdir()
-    sha = _make_repo(fake_root, {"scripts/x.py": "x\n", **(files or {})})
-    monkeypatch.setattr(lane, "ROOT", fake_root)
+    # submit() only accepts scope files under ROOT.parent / "grok-scopes".
+    monkeypatch.setattr(lane, "ROOT", tmp_path / "repo")
     scopes = tmp_path / "grok-scopes"
     scopes.mkdir()
     scope = scopes / "scope.md"
@@ -70,35 +47,17 @@ def _setup(lane, monkeypatch, tmp_path, files=None, **config):
     monkeypatch.setitem(policy, "check_paths", lambda paths: None)
     monkeypatch.setitem(policy, "route", lambda paths, safety: "agent")
     monkeypatch.setitem(policy, "preflight", lambda paths, ticket: None)
-    monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": sha}})
+    monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": SHA}})
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
     monkeypatch.setitem(policy, "paths_match", lambda paths, kind: False)
     args = argparse.Namespace(ticket="HEA-123", paths=["scripts/x.py", CASE], prompt=scope,
-                          safety="normal", case_exempt=False)
+                          safety="normal")
     return args, sent
 
 
 def _submit(lane, args, tmp_path, jobs):
     with ExitStack() as stack:
         lane.submit(args, "test-key", tmp_path, jobs, stack)
-
-
-def test_exempt_payload_tells_agent_not_to_create_eval_case(lane):
-    paths = ["scripts/x.py", CASE]
-    text = lane.payload("HEA-123", "scope", paths, SHA, "bc-x", case_exempt=True)["prompt"]["text"]
-    assert "exempt from the feature-ticket case gate; do not create an eval case file" in text
-    assert "If the allowed paths listed above include a new eval case path" not in text
-    assert "create the new hermetic (mock) eval case file" not in text
-    assert "Write the case in the format" not in text
-
-
-def test_submit_threads_case_exempt_into_payload(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    args.paths, args.case_exempt = ["scripts/x.py", CASE], True
-    _submit(lane, args, tmp_path, [])
-    text = sent[0][1]["prompt"]["text"]
-    assert "do not create an eval case file" in text
-    assert "If the allowed paths listed above include" not in text
 
 
 def test_payload_pins_composer_without_fast(lane):
@@ -109,27 +68,29 @@ def test_payload_pins_composer_without_fast(lane):
 def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     text = lane.payload("HEA-123", "scope", ["a.py"], SHA, "bc-x")["prompt"]["text"]
     assert "non-safety" in text
-    assert "new hermetic (mock) eval case file there" in text
+    assert "NEW hermetic (mock) eval case for HEA-123" in text
     assert "evals/features/" in text and "evals/roundtrip/" in text and "hearth-nb/evals/" in text
-    assert "directly under evals/" in text
+    assert "never evals/baselines/" in text
     assert "ci-check-feature-ticket-case.py" in text
-    assert "HEA-123" in text
     assert "Include HEA-123 in the PR title" in text
-    assert "CI detects the ticket from the PR title" in text
-    assert "If the allowed paths listed above include a new eval case path" in text
-    assert ("If the allowed paths include no eval case path, this PR is exempt from the "
-            "feature-ticket case gate; do not create an eval case file.") in text
-    assert "unless the PR is exempt" not in text
-    assert "Never create files outside the allowed paths" in text
-    assert "approved scope includes" not in text
     assert "Never edit an existing eval dataset" in text
     assert "cases[].inputs" in text and "nb_mock_full_turn" in text
-    assert '"message"-only case does not satisfy the gate' in text
-    assert "MIT, Apache-2.0 or BSD" in text
+    assert "direct dependency must be MIT, Apache-2.0 or BSD" in text
+    for lic in ("PSF/Python-2.0", "HPND/MIT-CMU", "ISC", "Zlib", "0BSD", "Unlicense"):
+        assert lic in text
     assert "GPL, LGPL, AGPL, MPL" in text
     assert "Prefer adding no dependencies" in text
     assert "open-source options" in text and "name the one chosen" in text
     assert "name the package and its version" in text and "beat the alternatives" in text
+
+
+def test_submit_without_case_path_is_not_gated(lane, monkeypatch, tmp_path):
+    """The eval-case requirement lives in the prompt only; submit has no case-path gate."""
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    args.paths = ["scripts/x.py"]
+    _submit(lane, args, tmp_path, [])
+    assert len(sent) == 1
+    assert "NEW hermetic (mock) eval case" in sent[0][1]["prompt"]["text"]
 
 
 def test_uncapped_flag_skips_weekly_ceiling(lane, monkeypatch, tmp_path):
@@ -153,71 +114,6 @@ def test_capped_without_weekly_tokens_key_holds(lane, monkeypatch, tmp_path):
     with pytest.raises(lane.Hold, match="weekly token budget"):
         _submit(lane, args, tmp_path, [])
     assert not sent
-
-
-def test_submit_holds_without_case_path_or_exemption(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    args.paths = ["scripts/x.py"]
-    jobs = []
-    with pytest.raises(lane.Hold, match="new eval case path, or pass --case-exempt"):
-        _submit(lane, args, tmp_path, jobs)
-    assert not sent and not jobs
-
-
-def test_submit_proceeds_with_case_exempt(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    args.paths, args.case_exempt = ["scripts/x.py"], True
-    _submit(lane, args, tmp_path, [])
-    assert len(sent) == 1
-
-
-def test_submit_proceeds_with_new_case_path(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    _submit(lane, args, tmp_path, [])
-    assert len(sent) == 1
-
-
-def test_submit_holds_when_case_path_exists_at_main(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, files={CASE: "cases: []\n"}, uncapped=True)
-    jobs = []
-    with pytest.raises(lane.Hold, match="new eval case path"):
-        _submit(lane, args, tmp_path, jobs)
-    assert not sent and not jobs
-
-
-def test_submit_holds_when_case_ancestor_is_a_file_at_main(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, files={"evals/features": "file\n"}, uncapped=True)
-    with pytest.raises(lane.Hold, match="new eval case path"):
-        _submit(lane, args, tmp_path, [])
-    assert not sent
-
-
-def test_submit_holds_when_main_commit_cannot_be_inspected(lane, monkeypatch, tmp_path):
-    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
-    monkeypatch.setitem(lane.POLICY, "github", lambda *a: {"commit": {"sha": SHA}})
-    real_git = lane.git
-    fetches = []
-
-    def stub_fetch(*cmd):
-        if cmd and cmd[0] == "fetch":
-            fetches.append(cmd)  # never contact a remote from the test
-            return subprocess.CompletedProcess(cmd, 1, "", "")
-        return real_git(*cmd)
-
-    monkeypatch.setattr(lane, "git", stub_fetch)
-    with pytest.raises(lane.Hold, match="cannot inspect the main commit"):
-        _submit(lane, args, tmp_path, [])
-    assert not sent
-    assert fetches and "--no-write-fetch-head" in fetches[0]
-
-
-@pytest.mark.parametrize("path,ok", [
-    ("evals/features/a.yaml", True), ("evals/roundtrip/a.yml", True),
-    ("hearth-nb/evals/a.yaml", True), ("evals/a.yaml", True),
-    ("evals/baselines/a.yaml", False), ("evals/features/a.json", False),
-    ("evals/sub/a.yaml", False), ("scripts/a.yaml", False)])
-def test_case_path_matches_ci_rule(lane, path, ok):
-    assert lane.is_allowed_case_path(path) is ok
 
 
 def test_weekly_tokens_minus_one_means_uncapped(lane, monkeypatch, tmp_path):
