@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import re
+from urllib.parse import urlsplit
 
 import httpx
+from nanobot.agent.hook import AgentHook
 from nanobot.agent.runner import AgentRunSpec, AgentRunner
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.utils.llm_runtime import LLMRuntime
 
+from hearth_nb.integrity_hook import TurnIntegrityState, classify_tool_result
+from hearth_nb.provider_request_log import suppress_provider_request_dump
+from hearth_nb.read_check import LiveReadRunner
 from hearth_nb import meeting_notes, page_save, routine_offers, saved_articles, sheet_analysis, starter_routines
 from hearth_nb.browser.takeover import bind_takeover_turn, reset_takeover_turn
 from hearth_nb.memory_learn import remember_offer
@@ -363,15 +368,29 @@ _UNVERIFIED_MODEL_REPLY = "I can't run that look-up because I couldn't confirm H
 _NO_REPLY = "I couldn't finish that look-up."
 
 
-async def _local_model_verified(settings) -> bool:  # type: ignore[no-untyped-def] # HearthSettings would import app at load time
-    """True only when Ollama reports cloud off and local metadata for the model. Any doubt fails closed."""
+def _pinned_ollama_base(url: str) -> str | None:
+    """The configured loopback base with ``localhost`` pinned to a literal, so name resolution cannot move it."""
+    from hearth_nb.app import require_loopback_ollama_url
+
+    try:
+        base = urlsplit(require_loopback_ollama_url(url))
+        if base.username is not None or base.query or base.fragment:
+            return None
+        host = "127.0.0.1" if base.hostname == "localhost" else base.hostname
+        return str(httpx.URL(scheme=base.scheme, host=host, port=base.port, path=base.path)).rstrip("/")
+    except ValueError:
+        return None
+
+
+async def _local_model_verified(settings, base_url: str) -> bool:  # type: ignore[no-untyped-def] # HearthSettings would import app at load time
+    """True only when Ollama at ``base_url`` reports cloud off and local metadata for the model. Any doubt fails closed."""
     from hearth_nb.ollama_client import _ollama_root
 
     if re.search(r"[:-]cloud$", settings.ollama_model.strip().lower()):
         return False
-    root = _ollama_root(settings.ollama_base_url)
+    root = _ollama_root(base_url)
     try:
-        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False, follow_redirects=False) as client:
             status = await client.get(f"{root}/api/status")
             show = await client.post(f"{root}/api/show", json={"model": settings.ollama_model})
         cloud, info = status.json().get("cloud"), show.json()
@@ -386,6 +405,18 @@ async def _local_model_verified(settings) -> bool:  # type: ignore[no-untyped-de
         )
     except (httpx.HTTPError, ValueError, AttributeError):
         return False
+
+
+class _RecordReads(AgentHook):
+    """Keep each tool result for the Mail grounding check."""
+
+    def __init__(self, state: TurnIntegrityState) -> None:
+        super().__init__()
+        self._state = state
+
+    async def after_execute_tool(self, context, tool_call, tool, params, result) -> None:  # type: ignore[no-untyped-def]
+        text = "" if result is None else str(result)
+        self._state.tool_results.append(classify_tool_result(str(tool_call.name), text, outcome="success", source="nanobot"))
 
 
 async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) -> str:  # type: ignore[no-untyped-def] # see above
@@ -403,13 +434,19 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
     from hearth_nb.tools.registry import offered_tool_names
     from hearth_nb.turn.handlers.agent_loop import _keep_history
 
-    if not await _local_model_verified(settings):
+    # One pinned endpoint serves both the check and the inference call.
+    base_url = _pinned_ollama_base(str(config.providers.ollama.api_base or ""))
+    if base_url is None or not await _local_model_verified(settings, base_url):
         return _UNVERIFIED_MODEL_REPLY
     registry = ToolRegistry()
-    if nb_mail_read_enabled() and connection_scopes.enabled():
+    mail = nb_mail_read_enabled() and connection_scopes.enabled()
+    if mail:
         registry.register(MailSearchTool())
     composed = compose_hearth_system_prompt(settings, offered_tool_names=offered_tool_names(registry))
-    provider = _provider(config, settings)
+    pinned = config.model_copy(deep=True)
+    pinned.providers.ollama.api_base = base_url
+    provider = _provider(pinned, settings)
+    state = TurnIntegrityState(user_text)
     spec = AgentRunSpec(
         initial_messages=[{"role": "system", "content": composed}, {"role": "user", "content": user_text}],
         tools=registry,
@@ -423,15 +460,14 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
         consolidate_history=_keep_history,
         workspace=None,  # No workspace: long results are cut inline, never saved under .nanobot/tool-results.
         session_key=f"hearth-nb-read-only:{chat_id}",
+        hook=_RecordReads(state),
     )
+    # Same Mail runner as the full pipeline: it makes a missed look-up and checks the reply against what Mail returned.
+    runner = LiveReadRunner("mail", user_text, state) if mail else AgentRunner()
     try:
-        result = await AgentRunner().run(spec)
+        # The request body holds chat text and Mail results; never let it be dumped to disk.
+        with suppress_provider_request_dump():
+            result = await runner.run(spec)
     finally:
         await provider.aclose()
-    reads = [str(m.get("content")) for m in result.messages if m.get("role") == "tool"]
-    if reads and result.final_content:
-        # Same grounding as the full pipeline: a reply that doesn't fit what Mail returned is replaced by what it returned.
-        from hearth_nb.read_check import checked_reply
-
-        return checked_reply("mail", user_text, result.final_content, reads)
     return result.final_content or _NO_REPLY

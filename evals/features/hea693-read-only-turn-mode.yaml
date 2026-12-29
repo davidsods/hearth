@@ -12,6 +12,7 @@ cases:
       HEARTH_NB_PERSISTED_APPROVALS_ENABLED: "1"
       mac_seeded_approval: true
       nb_recorded_reply: true
+      nb_mock_full_turn: true
       mock_reply: "Nothing was changed. Ask me to look something up in Mail."
     evaluators:
       - ExpectedToolsCheck:

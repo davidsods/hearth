@@ -48,7 +48,7 @@ def mailbox(tmp_path, monkeypatch):
         reads=[], offers=[], denied=False, seen=[], scope=tmp_path / "connection-scopes.json",
         rows=[dict(row) for row in META["mail_eval_messages"]], tool="mail_search", queries=[], approvals=[], replies=[],
         during_turn=[], ollama_paths=[], ollama_down=False, cloud={"disabled": True},
-        show={"details": dict(GOOD_DETAILS)}, seeded={}, runs=[],
+        show={"details": dict(GOOD_DETAILS)}, seeded={}, runs=[], skip_tool=False, hosts=[],
     )
     state.scope.write_text(json.dumps({"email": META["selection"]}))
 
@@ -63,6 +63,7 @@ def mailbox(tmp_path, monkeypatch):
     async def local_ollama(self, request, **kwargs):
         # Only the third-party edge is faked: Ollama's own status and model metadata endpoints.
         state.ollama_paths.append(request.url.path)
+        state.hosts.append(request.url.host)
         if state.ollama_down:
             raise httpx.ConnectError("down", request=request)
         body = {"cloud": state.cloud} if request.url.path == "/api/status" else state.show
@@ -121,6 +122,9 @@ def mailbox(tmp_path, monkeypatch):
         state.offers.append(tools)
         if not tools and messages[-1]["role"] == "user":
             return LLMResponse(content="Mail access is off.", finish_reason="stop")
+        if messages[-1]["role"] == "user" and state.skip_tool:
+            state.skip_tool = False
+            return LLMResponse(content="Preview only. Hi Invented, thanks for the details about the made-up offer.", finish_reason="stop")
         if messages[-1]["role"] == "user":
             assert tools == {"mail_search"}
             call = ToolCallRequest("lookup", state.tool, {"query": "Juniper"})
@@ -249,6 +253,29 @@ def test_preview_leaves_approvals_pending_before_and_during_the_turn(mailbox):
     assert mailbox.approval_store.get_pending_for_chat(mac_chat) is not None
 
 
+def test_approval_added_for_this_chat_during_the_turn_stays_pending(mailbox):
+    # The turn starts with no approval for this chat; one appears for the same chat during inference.
+    mac_chat = "mac:" + CHAT
+    mailbox.during_turn.append(lambda: mailbox.seed(mac_chat))
+    assert mailbox.ask() == META["mock_reply"]
+    (late,) = mailbox.seeded
+    assert mailbox.approval_store.get_by_id(late).status == "pending"
+    assert mailbox.approval_store.get_pending_for_chat(mac_chat) is not None
+
+
+def test_model_that_skips_the_lookup_cannot_invent_a_preview(mailbox):
+    mailbox.skip_tool = True
+    reply = mailbox.ask()
+    assert reply == META["mock_reply"] and "Invented" not in reply
+    assert mailbox.reads == [META["selection"]]
+
+
+def test_inference_and_verification_use_a_literal_loopback_address(mailbox, monkeypatch):
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://localhost:1/v1")
+    mailbox.ask()
+    assert mailbox.hosts and set(mailbox.hosts) == {"127.0.0.1"}
+
+
 def test_namespaced_chat_id_reaches_the_runner_and_long_results_stay_in_memory(mailbox, monkeypatch, tmp_path):
     from nanobot.agent.runner import AgentRunner
 
@@ -309,6 +336,13 @@ def test_unoffered_tool_cannot_act(mailbox, tool):
     assert "Preview" not in reply
     # Only main's scoped live-read guard may touch Mail; the requested tool never runs.
     assert all(scope == META["selection"] for scope in mailbox.reads)
+
+
+def test_mail_read_on_with_connection_scopes_off_offers_no_tools(mailbox, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    reply = mailbox.ask()
+    assert "Preview" not in reply
+    assert not mailbox.reads and not any(mailbox.offers)
 
 
 def test_read_disabled_even_with_selection(mailbox, monkeypatch):
