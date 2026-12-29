@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T14:12:26.329168+00:00",
+  "base": "57742f6405f7b794e16852c25246122fcc84f441",
+  "branch": "fix/hea-688",
+  "done_when": "The existing browser action gate describes a checkbox click using the sanitized label from the browser snapshot, with the sanitized control reference as a fallback. The card says the click will tick or untick the named box when its current state is unknown and omits the Form POST line even when the checkbox belongs to a POST form. Final submissions already use a manual handoff. Keep that behavior and have the handoff say that submitting the form will send it to the verified destination site, using the existing URL redaction rules. Preserve the approval gate, private plan checks, and fail-closed behavior. Update the three existing test files that assert the old wording and use synthetic fixtures to verify the visible copy, zero actions before approval or after decline, and zero automatic submissions during handoff. Add and run the case named hea688-browser-approval-action-wording using synthetic browser fixtures. Use local qwen4:35b-a3b if the eval exercises a model. Change only: hearth-nb/src/hearth_nb/browser/actions.py, hearth-nb/tests/test_hea345_browser_redaction.py, hearth-nb/tests/test_hea346_browser_url_scrubber.py, hearth-nb/tests/test_hea347_browser_overlaps_short_values.py, evals/features/hea688-browser-approval-action-wording.yaml. Add a NEW eval case at evals/features/hea688-browser-approval-action-wording.yaml naming HEA-688 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T14:12:26.314709+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-688 slice: Browser approval card describes ticking a box and submitting a form correctly"
+}
