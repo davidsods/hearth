@@ -7,6 +7,9 @@ import os
 import shutil
 import subprocess
 import sys
+import urllib.request
+from contextlib import suppress
+from io import BytesIO
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -307,7 +310,8 @@ def test_narrowed_folder_grant_ranks_only_current_cached_files(configure, tmp_pa
 def test_flag_off_local_read_omits_absolute_source(configure, tmp_path, monkeypatch):
     from hearth_nb.document_memory import document_memory_store
 
-    monkeypatch.delenv("HEARTH_NB_CONNECTION_SCOPES")
+    # The unscoped read is now available only with an explicit opt-out.
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:9/v1")
@@ -387,6 +391,122 @@ def test_runtime_publishes_effective_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     connection_scopes.publish_runtime()
     assert json.loads(marker.read_text()) == []
+
+
+def test_engine_publishes_scope_service_with_safe_defaults(tmp_path, monkeypatch):
+    from telegram.request import HTTPXRequest
+
+    from hearth_nb.channels.telegram import run_telegram_bot
+
+    dataset = ROOT / "evals/features/hea714-connections-scope-service-ready.yaml"
+    case, = yaml.safe_load(dataset.read_text())["cases"]
+    scope = case["metadata"]["scope_service"]
+    marker = tmp_path / "connection-scopes-runtime.json"
+    selections = tmp_path / "connection-scopes.json"
+    database = tmp_path / scope["database"]
+    folder = tmp_path / scope["folder"]
+    folder.mkdir()
+    document = folder / "notes.txt"
+    document.write_text("Synthetic project notes.")
+    calendar_id = scope["calendar"]["id"]
+    for key, value in {
+        "HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path),
+        "HEARTH_DATA_DIR": str(tmp_path),
+        "HEARTH_LAUNCH_AGENT_LABEL": "com.hearth.nb",
+        "HEARTH_HEARTH_DB": str(database),
+        "HEARTH_NB_TEST_DAEMON": "1",
+        "HEARTH_TEST_BOT_TOKEN": "12345:synthetic",
+        "HEARTH_ALLOWED_TEST_BOT_IDS": "12345:hearth_test_davidsods_bot",
+        "HEARTH_NB_KEYCHAIN_DATA_PROTECTION": "0",
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:9/v1",
+        "HEARTH_INSTALL_RAM_GB": "32",
+    }.items():
+        monkeypatch.setenv(key, value)
+    for key in ("HEARTH_NB_CONNECTION_SCOPES", "HEARTH_NB_TOKEN_FILE", "HEARTH_TEST_BOT_USERNAME",
+                "HEARTH_NB_MAIL_FIXTURE", "HEARTH_NB_RESEARCH_FIXTURE"):
+        monkeypatch.delenv(key, raising=False)
+
+    def get_me(url, **kwargs):
+        assert url == "https://api.telegram.org/bot12345:synthetic/getMe"
+        return BytesIO(b'{"ok":true,"result":{"id":12345,"username":"hearth_test_davidsods_bot"}}')
+
+    def os_service(args, **kwargs):
+        if args[0] == "/usr/bin/defaults":
+            return subprocess.CompletedProcess(args, 1, "", "")
+        assert args[:2] == ["osascript", "-l"]
+        return subprocess.CompletedProcess(args, 0, '{"messages":[{"id":"fixture-message"}]}', "")
+
+    monkeypatch.setattr(urllib.request, "urlopen", get_me)
+    monkeypatch.setattr(subprocess, "run", os_service)
+
+    async def start_and_check(expected_marker):
+        connecting = asyncio.Event()
+
+        async def telegram_request(self, url, method, **kwargs):
+            assert url == "https://api.telegram.org/bot12345:synthetic/getMe"
+            connecting.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(HTTPXRequest, "do_request", telegram_request)
+        engine = asyncio.create_task(run_telegram_bot())
+        try:
+            await asyncio.wait_for(connecting.wait(), timeout=5)
+            assert json.loads(marker.read_text()) == expected_marker
+        finally:
+            engine.cancel()
+            with suppress(asyncio.CancelledError):
+                await engine
+
+    store = SimpleNamespace(
+        calendarWithIdentifier_={calendar_id: object()}.get,
+        predicateForEventsWithStartDate_endDate_calendars_=lambda *args: object(),
+        eventsMatchingPredicate_=lambda _: [],
+    )
+    monkeypatch.setitem(sys.modules, "EventKit", SimpleNamespace(EKEventStore=SimpleNamespace(
+        authorizationStatusForEntityType_=lambda _: 3,
+        alloc=lambda: SimpleNamespace(init=lambda: store),
+    )))
+    monkeypatch.setitem(sys.modules, "Foundation", SimpleNamespace(
+        NSDate=SimpleNamespace(dateWithTimeIntervalSince1970_=float),
+    ))
+
+    def read_sources():
+        # Emulate the macOS host only while querying its two faked native services.
+        with monkeypatch.context() as host:
+            host.setattr(sys, "platform", "darwin")
+            now = datetime.now(timezone.utc)
+            calendar = calendar_read.EventKitCalendarBackend().list_events(start=now, end=now)
+            return calendar, runtime.list_recent_mail()
+
+    expected_marker = [str(os.getpid()), str(database)]
+    asyncio.run(start_and_check(expected_marker))
+    calendar, mail = read_sources()
+    assert (calendar.permission, calendar.events) == ("denied", ())
+    assert "Choose an available calendar in Connections" in calendar.detail
+    assert (mail.permission, mail.messages) == ("denied", ())
+    assert "Choose a mailbox in Connections" in mail.detail
+    assert path_allowed_for_read(document, [tmp_path]) is None
+    assert not selections.exists()
+
+    info = folder.stat()
+    selections.write_text(json.dumps({
+        "calendar": scope["calendar"],
+        "email": scope["email"],
+        "folders": [{"path": str(folder), "device": info.st_dev, "inode": info.st_ino}],
+    }))
+    saved = selections.read_bytes()
+    marker.unlink()
+    asyncio.run(start_and_check(expected_marker))
+    assert selections.read_bytes() == saved
+    calendar, mail = read_sources()
+    assert calendar.permission == mail.permission == "granted"
+    assert [row.message_id for row in mail.messages] == ["fixture-message"]
+    assert path_allowed_for_read(document, [tmp_path]) == document
+
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    asyncio.run(start_and_check([]))
+    assert selections.read_bytes() == saved
 
 
 def test_read_access_never_approves_send(configure, synthetic_mail, tmp_path, monkeypatch):
