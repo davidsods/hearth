@@ -21,9 +21,16 @@ from pathlib import Path
 
 from hearth_nb import connection_scopes
 from hearth_nb.document_memory import document_memory_store
+from hearth_nb.documents.compare import compare_local_files, requested_pair
 from hearth_nb.documents.extract import safe_display_name
 from hearth_nb.documents.ingest import ingest_inbound_document
-from hearth_nb.documents.limits import COULD_NOT_READ, SUPPORTED_EXTENSIONS, oversize_reply
+from hearth_nb.documents.limits import (
+    COULD_NOT_READ,
+    DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT,
+    SUPPORTED_EXTENSIONS,
+    TIMEOUT_REPLY,
+    oversize_reply,
+)
 from hearth_nb.documents.prompt import DocumentView, asks_for_next_part, prepare_document_view
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.flags import flag_env_value
@@ -363,6 +370,17 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
     text = user_text or ""
     if not flag_env_value("HEARTH_NB_FILE_READ") or not settings.document_qa_enabled:
         return _outside_refusal(text)
+    # HEA-532 opts in separately from existing local-file opens.
+    compare_enabled = os.getenv("HEARTH_FILE_COMPARE", "").strip().lower() in {"1", "true", "yes", "on"}
+    if compare_enabled and (pair := requested_pair(text)):
+        timeout = settings.document_extract_timeout_sec
+        if timeout <= 0:
+            timeout = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
+        try:
+            reply = await asyncio.wait_for(asyncio.to_thread(compare_local_files, pair, settings), timeout)
+        except TimeoutError:
+            reply = TIMEOUT_REPLY
+        return FileReadTurn(reply=reply, searched=any("/" not in name for name in pair))
     if _FOLLOWUP.match(text) or asks_for_next_part(text):
         stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
         if stored is None or not stored.file_key.startswith(_KEY_PREFIX):
