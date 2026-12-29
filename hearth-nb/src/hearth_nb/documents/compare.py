@@ -12,6 +12,7 @@ from pathlib import Path
 from hearth_nb.documents.extract import extract_local_document, safe_display_name
 from hearth_nb.documents.limits import COULD_NOT_READ
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
+from hearth_nb.secret_redaction import redact_reply
 
 # No fuzzy matches or single-file fallback. Require quotes around names with spaces.
 _FILE = r'(?:"[^"\n]+\.(?:pdf|docx|md|txt)"|[\w./~()-]+\.(?:pdf|docx|md|txt))'
@@ -40,6 +41,7 @@ def requested_pair(text: str) -> tuple[str, str] | None:
 class Line:
     text: str
     reference: str
+    section: str
 
 
 def _read(path: Path, roots: list[Path], settings) -> list[Line] | str:
@@ -62,7 +64,7 @@ def _read(path: Path, roots: list[Path], settings) -> list[Line] | str:
         return _LIMIT
     if not result.ok:
         if result.reason in {"image_only", "empty"}:
-            return f"{name} has no extractable text. Please provide a text version."
+            return redact_reply(f"{name} has no extractable text. Please provide a text version.")
         return result.user_message or COULD_NOT_READ
     if result.chars_total >= settings.document_max_stored_chars:
         return _LIMIT
@@ -72,51 +74,55 @@ def _read(path: Path, roots: list[Path], settings) -> list[Line] | str:
     # Plain text and Office segments can split a line at the character budget.
     parts = result.segments if is_pdf else ("".join(result.segments),)
     lines = []
+    section = ""
     for i, part in enumerate(parts):
-        section = ""
         for number, raw in enumerate(part.splitlines(), 1):
             text = raw.strip()
             if not text:
                 continue
             if _HEADING.match(text):
-                section = text.lstrip("# ").strip() if len(text) <= 100 else ""
+                section = text.lstrip("# ").strip()
             where = f"page {i + 1}" if is_pdf else f"line {number}"
-            if section and not is_pdf:
+            if section and len(section) <= 100 and not is_pdf:
                 where = f"{section}, {where}"
             if len(lines) >= 10_000:
                 return _LIMIT
-            lines.append(Line(text, f"{name}, {where}"))
+            lines.append(Line(text, f"{name}, {where}", section))
     return lines or COULD_NOT_READ
 
 
-def _change_value(text: str) -> tuple[tuple[str, str] | None, str]:
+def _change_value(text: str) -> tuple[tuple[str, str, str] | None, str]:
     parts = _FIELD_SEPARATOR.split(text, maxsplit=1)
     if len(parts) == 2 and all(part.strip() for part in parts):
         label, value = (part.strip() for part in parts)
-        return ("field", label), value
+        template, count = _VALUE.subn("#", value)
+        return (("field", label, template), value) if count else (None, text)
     template, count = _VALUE.subn("#", text)
     if count and any(char.isalpha() for char in template):
-        return ("prose", template), text
+        return ("prose", "", template), text
     return None, text
 
 
 def _block_changes(old: list[Line], new: list[Line]) -> list[str]:
-    old_values = [_change_value(line.text) for line in old]
-    new_values = [_change_value(line.text) for line in new]
-    old_counts = Counter(key for key, _ in old_values)
-    new_counts = Counter(key for key, _ in new_values)
+    # Keep credential labels attached during redaction, before extracting field values.
+    old_quotes = [redact_reply(line.text) for line in old]
+    new_quotes = [redact_reply(line.text) for line in new]
+    old_values = [_change_value(quote) for quote in old_quotes]
+    new_values = [_change_value(quote) for quote in new_quotes]
+    old_counts = Counter((line.section, key) for line, (key, _) in zip(old, old_values))
+    new_counts = Counter((line.section, key) for line, (key, _) in zip(new, new_values))
     # Pair only keys that identify exactly one line on each side of this block.
     matches = {
-        key: (index, value)
-        for index, (key, value) in enumerate(new_values)
-        if key is not None and old_counts[key] == new_counts[key] == 1
+        (line.section, key): (index, value)
+        for index, (line, (key, value)) in enumerate(zip(new, new_values))
+        if key is not None and old_counts[line.section, key] == new_counts[line.section, key] == 1
     }
     changes = []
     paired = set()
-    for before, (key, prior) in zip(old, old_values):
-        match = matches.get(key)
+    for before, quote, (key, prior) in zip(old, old_quotes, old_values):
+        match = matches.get((before.section, key))
         if match is None or key is None or prior == match[1]:
-            changes.append(f"Removed ({before.reference}): “{before.text}”")
+            changes.append(f"Removed ({before.reference}): “{quote}”")
             continue
         index, current = match
         paired.add(index)
@@ -124,15 +130,15 @@ def _block_changes(old: list[Line], new: list[Line]) -> list[str]:
         changes.append(
             f"{label} from “{prior}” ({before.reference}) to “{current}” ({new[index].reference})."
         )
-    for index, line in enumerate(new):
+    for index, (line, quote) in enumerate(zip(new, new_quotes)):
         if index not in paired:
-            changes.append(f"Added ({line.reference}): “{line.text}”")
+            changes.append(f"Added ({line.reference}): “{quote}”")
     return changes
 
 
 def _summary(old: list[Line], new: list[Line]) -> str:
-    first = [line.text for line in old]
-    second = [line.text for line in new]
+    first = [(line.section, line.text) for line in old]
+    second = [(line.section, line.text) for line in new]
     if first == second:
         return "No material differences in the extracted text."
     # Bound quadratic work on repetitive documents and never silently cut a result.
@@ -151,7 +157,7 @@ def _summary(old: list[Line], new: list[Line]) -> str:
         "Changes from the first document to the second. Line numbers refer to the extracted text.\n"
     )
     body = "\n".join(changes)
-    return header + sanitize_assistant_reply(body) if len(header) + len(body) <= 3500 else _LIMIT
+    return header + redact_reply(sanitize_assistant_reply(body)) if len(header) + len(body) <= 3500 else _LIMIT
 
 
 def compare_local_files(pair: tuple[str, str], settings) -> str:
@@ -162,7 +168,7 @@ def compare_local_files(pair: tuple[str, str], settings) -> str:
         for name in pair:
             match = _locate(name, explicit=True, drafting=True)
             if not isinstance(match, tuple):
-                return match if isinstance(match, str) else "Please give the exact path for each file."
+                return redact_reply(match) if isinstance(match, str) else "Please give the exact path for each file."
             paths.append(match)
         old = _read(*paths[0], settings)
         if isinstance(old, str):

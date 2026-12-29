@@ -47,11 +47,11 @@ def test_cited_clauses_and_unchanged_sources(docs):
 def test_adjacent_fields_and_numeric_prose(docs):
     (docs / "old.txt").write_text(
         "Section 1 Lease\nRent: $900\nStart: May 1\nDeposit is $500.\nKeys are due May 1.\n"
-        "Tenant must sweep."
+        "Obligation: Tenant must sweep."
     )
     (docs / "new.md").write_text(
         "Section 1 Lease\nStart: May 8\nRent: $950\nDeposit is $550.\nKeys are due June 8.\n"
-        "Owner must repair."
+        "Obligation: Owner must repair."
     )
     reply = turn("Compare old.txt with new.md").reply
     assert (
@@ -70,8 +70,36 @@ def test_adjacent_fields_and_numeric_prose(docs):
         "Changed from “Keys are due May 1.” (old.txt, Section 1 Lease, line 5) "
         "to “Keys are due June 8.” (new.md, Section 1 Lease, line 5)"
     ) in reply
-    assert "Removed (old.txt, Section 1 Lease, line 6): “Tenant must sweep.”" in reply
-    assert "Added (new.md, Section 1 Lease, line 6): “Owner must repair.”" in reply
+    assert "Removed (old.txt, Section 1 Lease, line 6): “Obligation: Tenant must sweep.”" in reply
+    assert "Added (new.md, Section 1 Lease, line 6): “Obligation: Owner must repair.”" in reply
+
+
+def test_identical_rent_lines_cannot_match_across_sections(docs):
+    (docs / "old.txt").write_text("Section 1 Rent\nRent: $900\nSection 2 Rent\nRent: $950")
+    (docs / "new.md").write_text("Section 1 Rent\nRent: $950\nSection 2 Rent\nRent: $900")
+    reply = turn("Compare old.txt with new.md").reply
+    assert (
+        "Rent changed from “$900” (old.txt, Section 1 Rent, line 2) "
+        "to “$950” (new.md, Section 1 Rent, line 2)"
+    ) in reply
+    assert (
+        "Rent changed from “$950” (old.txt, Section 2 Rent, line 4) "
+        "to “$900” (new.md, Section 2 Rent, line 4)"
+    ) in reply
+    assert "Added" not in reply and "Removed" not in reply
+
+
+def test_comparison_redacts_credentials_in_changed_and_added_lines(docs):
+    prior = "fakeCredential" + str(123456)
+    current = "fakeCredential" + str(654321)
+    added = "fakeCredential" + str(456789)
+    (docs / "old.txt").write_text(f"Section 1 Access\nPassword: {prior}")
+    (docs / "new.md").write_text(f"Section 1 Access\nPassword: {current}\nAPI key: {added}")
+    reply = turn("Compare old.txt with new.md").reply
+    assert not any(value in reply for value in (prior, current, added))
+    assert reply.count("<REDACTED>") == 3
+    assert "old.txt, Section 1 Access, line 2" in reply
+    assert "new.md, Section 1 Access, line 3" in reply
 
 
 @pytest.mark.parametrize("first_page", ["Schedule", ""])
