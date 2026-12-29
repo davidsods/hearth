@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "key": "bug\thearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py\tTest: The HEA-427 trace check must exercise the inventory call\thea-427",
+      "kind": "bug",
+      "path": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py",
+      "line": 229,
+      "text": "Test: The HEA-427 trace check must exercise the inventory call",
+      "from": "blocking",
+      "item": "hea-427",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py\tTest: The inventory proof must detect dropped domains that need normalization\thea-427",
+      "kind": "bug",
+      "path": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py",
+      "line": 224,
+      "text": "Test: The inventory proof must detect dropped domains that need normalization",
+      "from": "blocking",
+      "item": "hea-427",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/src/hearth_nb/browser/profile.py\tNot done: Return a generic status when the cookie store cannot be read safely\thea-427",
+      "kind": "bug",
+      "path": "hearth-nb/src/hearth_nb/browser/profile.py",
+      "line": 203,
+      "text": "Not done: Return a generic status when the cookie store cannot be read safely",
+      "from": "blocking",
+      "item": "hea-427",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}

@@ -18,9 +18,107 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [
+    {
+      "area": "list_signed_in_sites() in hearth-nb/src/hearth_nb/browser/profile.py",
+      "file": "hearth-nb/src/hearth_nb/browser/profile.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 203,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Return a generic status when the cookie store cannot be read safely",
+      "work": 1
+    },
+    {
+      "area": "probe_site_inventory() in hearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py",
+      "file": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 229,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: The HEA-427 trace check must exercise the inventory call",
+      "work": 2
+    },
+    {
+      "area": "probe_site_inventory() in hearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py",
+      "file": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 224,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: The inventory proof must detect dropped domains that need normalization",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "e5406822255c367b83b81e49accb448fa021219575f53cf55646e1487a84f965",
+    "changed": "e73d0f9771b71f7c8fa00c5c97c6e768040552162d55433d61097690224e0266",
+    "commit": "9821f9ecbeb767fd937bfaa9102553beca6b7dae",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Not done\nCase: normal use - an opted-in profile contains cookies and Hearth runs on a Python build whose SQLite lacks the serialization API.\n`Connection.deserialize` is optional on standard Python builds. When it is absent, this call raises `AttributeError`, which escapes the exception handler. The caller gets an exception instead of `SiteInventory(\"unavailable\")`. The malformed-database test exercises a build that has the method and therefore misses this failure. [Python sqlite3 documentation](https://docs.python.org/3.13/library/sqlite3.html#sqlite3.Connection.deserialize)",
+        "file": "hearth-nb/src/hearth_nb/browser/profile.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 203,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Return a generic status when the cookie store cannot be read safely",
+        "work": 1
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - a traced caller requests the signed-in site inventory.\nThe shared probe calls `list_signed_in_sites()` before running the separate `read_orders()` browser action that produces the trace artifacts. Both the eval and its pytest wrapper can pass if cookie values leak only when the inventory runs inside a traced operation. Run the inventory under the trace capture being inspected and verify that the trace includes the inventory operation before checking for sentinel values.",
+        "file": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 229,
+        "priority": "P1",
+        "title": "Test: The HEA-427 trace check must exercise the inventory call",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - a site has only a domain cookie whose stored host key starts with a dot.\nThe fixture seeds both `.Shop.Example.` and `shop.example`, so the eval and its pytest wrapper still return the expected tuple if the implementation drops the first row instead of normalizing it. Give one expected site only a dotted host key and use the other site to exercise deduplication.",
+        "file": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_profile_fixture.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 224,
+        "priority": "P1",
+        "title": "Test: The inventory proof must detect dropped domains that need normalization",
+        "work": 1
+      }
+    ],
+    "id": "455dd9d8-2c52-4c66-b6c6-c4c6ed480712",
+    "last_finding_number": 3,
+    "review_inputs": {
+      "cited": "49a537f7ed86428d040c38b42bacdcb8beff5f270b88d03cae73cc56614c1290",
+      "product": "1f96fa7124aa686f2df496cd713f6015d91f1a206e6f1bd823d0cb2ff98bfc1e",
+      "proof": "e3e3e9b1780ef3f03f378ef4250d1ff421e08df35701445a6a695ae1c1de580c",
+      "requirements": "ec9c3ce53d131e66470682f2c9e754a0d519976fc61274a32b3e90e0bea60704",
+      "review_level": "P1",
+      "tests_workflows": "e2a6c45c77834af9eef6193f0f3aaa12e3cda7d1777b01e5cfcc4bf2c4c1135c"
+    },
+    "status": "blocked"
+  },
   "reviewer": "codex",
   "round": 1,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T12:59:13.911424+00:00",
@@ -30,6 +128,10 @@
       "at": "2026-12-29T12:59:23.022580+00:00",
       "round": 1,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-29T13:02:36.051602+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
