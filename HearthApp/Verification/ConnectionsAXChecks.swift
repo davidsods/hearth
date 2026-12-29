@@ -239,7 +239,7 @@ struct ConnectionsAXChecks {
             pauseRequest = false
             resumeRequest?.resume()
             try await expect("lost access", ["Access controls unavailable", "Reopen Connections"],
-                             absent: ["Notifications=", connectButton, "AXButton:Connect"])
+                             absent: ["Notifications=" + on, "Notifications=" + off, connectButton, "AXButton:Connect"])
             precondition(!saved())
 
             // Access verified again with permission already granted: pressing saves and shows Connected now.
