@@ -30,7 +30,7 @@ from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.tools.file_search import path_allowed_for_read
 from hearth_nb_dev.eval.browser_profile_fixture import (
     COOKIE, EXTRACT_SELECTORS, ORDER, ORDERS_HTML, PASSWORD, SECRETS, TOKEN, isolated_environment,
-    probe_signed_in_profile, read_orders,
+    SITE_COOKIE_VALUES, probe_signed_in_profile, probe_site_inventory, read_orders, write_cookie_store,
 )
 
 REAL_HOME = str(Path.home())
@@ -174,6 +174,23 @@ def test_daemon_disables_tab_restore_before_chromium_launch(hearth_data, monkeyp
 def test_profile_fixture_survives_restart_without_disclosing_secrets():
     checks = asyncio.run(probe_signed_in_profile())
     assert all(checks.values()), checks
+
+
+def test_signed_in_site_inventory_lists_unexpired_domains_without_cookie_values():
+    checks = asyncio.run(probe_site_inventory())
+    assert all(checks.values()), checks
+
+
+def test_site_inventory_requires_flag_and_returns_generic_status_for_unreadable_data(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "0")
+    assert profile.list_signed_in_sites() == profile.SiteInventory("disabled")
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, {".a.example": (SITE_COOKIE_VALUES[0], 60)})
+        (path / "Default" / "Network" / "Cookies").write_bytes(b"not a database " + SITE_COOKIE_VALUES[0].encode())
+    result = profile.list_signed_in_sites()
+    assert result == profile.SiteInventory("unavailable")
+    assert SITE_COOKIE_VALUES[0] not in repr(result)
 
 
 @pytest.mark.parametrize(

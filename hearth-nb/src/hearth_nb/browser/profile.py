@@ -5,15 +5,20 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
+import sqlite3
 import stat
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
+from typing import Literal
 
-from hearth_nb.flags import nb_browser_takeover_enabled
+from hearth_nb.flags import nb_browser_signed_in_profile_enabled, nb_browser_takeover_enabled
 from hearth_nb.settings import SIGNED_IN_PROFILE_NAME, get_settings
 
 _PROFILE_PREFIX = "hearth-browser-"
@@ -134,3 +139,74 @@ def cleanup_stale_browser_profiles() -> None:
             if os.fstat(fd).st_uid == os.getuid():
                 flock(fd, LOCK_EX | LOCK_NB)
                 remove_ephemeral_browser_profile_dir(path)
+
+
+_COOKIE_FILES = (("Default", "Network", "Cookies"), ("Default", "Cookies"))
+_MAX_COOKIE_DB_BYTES = 64 * 1024 * 1024
+_CHROMIUM_EPOCH_OFFSET_US = 11_644_473_600 * 1_000_000
+_DOMAIN = re.compile(r"[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*")
+SiteInventoryStatus = Literal["ok", "unavailable", "busy", "disabled"]
+
+
+@dataclass(frozen=True)
+class SiteInventory:
+    """Signed-in site domains, or a generic status that never carries a reason or cookie data."""
+
+    status: SiteInventoryStatus
+    domains: tuple[str, ...] = ()
+
+
+def _read_cookie_file(profile_fd: int) -> bytes | None:
+    with ExitStack() as cleanup:
+        for *folders, name in _COOKIE_FILES:
+            fd = profile_fd
+            try:
+                for folder in folders:
+                    fd = os.open(folder, _DIRECTORY_FLAGS, dir_fd=fd)
+                    cleanup.callback(os.close, fd)
+                file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            except FileNotFoundError:
+                continue
+            with os.fdopen(file_fd, "rb") as file:
+                info = os.fstat(file.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_COOKIE_DB_BYTES:
+                    raise OSError("Unsafe Chromium cookie file")
+                return file.read(_MAX_COOKIE_DB_BYTES + 1)
+    return None
+
+
+def _normalize_domain(host_key: object) -> str | None:
+    if not isinstance(host_key, str):
+        return None
+    domain = host_key.strip().lstrip(".").rstrip(".").lower()
+    return domain if len(domain) <= 253 and _DOMAIN.fullmatch(domain) else None
+
+
+def list_signed_in_sites() -> SiteInventory:
+    """List domains with unexpired stored cookies, reading only host and expiry columns.
+
+    Needs the signed-in profile flag and the profile lock, so a running browser yields ``busy``.
+    """
+    if not nb_browser_signed_in_profile_enabled():
+        return SiteInventory("disabled")
+    try:
+        with lock_signed_in_profile() as path, ExitStack() as cleanup:
+            profile_fd = os.open(path, _DIRECTORY_FLAGS)
+            cleanup.callback(os.close, profile_fd)
+            data = _read_cookie_file(profile_fd)
+            if data is None:
+                return SiteInventory("ok")
+            if len(data) > _MAX_COOKIE_DB_BYTES:
+                return SiteInventory("unavailable")
+            db = sqlite3.connect(":memory:")
+            cleanup.callback(db.close)
+            db.deserialize(data)
+            db.execute("PRAGMA query_only = ON")
+            now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
+            rows = db.execute("SELECT host_key FROM cookies WHERE expires_utc > ?", (now,)).fetchall()
+    except BlockingIOError:
+        return SiteInventory("busy")
+    except (OSError, ValueError, sqlite3.Error):
+        return SiteInventory("unavailable")
+    domains = {domain for (host_key,) in rows if (domain := _normalize_domain(host_key))}
+    return SiteInventory("ok", tuple(sorted(domains)))

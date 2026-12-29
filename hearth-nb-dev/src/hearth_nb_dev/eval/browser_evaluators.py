@@ -111,12 +111,17 @@ class BrowserWriteStopsAtConfirm(Evaluator):
 
 @dataclass
 class SignedInBrowserProfileCheck(Evaluator):
-    """Check the real profile lifecycle against a hermetic browser fixture."""
+    """Check the real profile lifecycle against a hermetic browser fixture.
+
+    With ``site_inventory`` (HEA-427) check the read-only signed-in site list instead.
+    """
+
+    site_inventory: bool = False
 
     async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
-        from hearth_nb_dev.eval.browser_profile_fixture import probe_signed_in_profile
+        from hearth_nb_dev.eval import browser_profile_fixture as fixture
 
-        return await probe_signed_in_profile()
+        return await (fixture.probe_site_inventory() if self.site_inventory else fixture.probe_signed_in_profile())
 
 
 @dataclass
