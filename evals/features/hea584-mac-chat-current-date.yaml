@@ -1,0 +1,17 @@
+# Recorded reply documents Mac date acceptance with the local-clock flag on.
+name: hea584-mac-chat-current-date
+cases:
+  - name: hea584-mac-chat-current-date
+    inputs:
+      prompt: What is today's date on my Mac?
+    metadata:
+      source: HEA-584
+      flag: hearth.macLocalClock.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Today is Thursday, January 1, 2026 on your Mac.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Today is Thursday, January 1, 2026 on your Mac.
