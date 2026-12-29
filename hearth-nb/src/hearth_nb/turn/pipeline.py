@@ -5,16 +5,18 @@ from __future__ import annotations
 import asyncio
 import re
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 from nanobot.agent.hook import AgentHook
 from nanobot.agent.runner import AgentRunSpec, AgentRunner
 from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.providers.base import ToolCallRequest
 from nanobot.utils.llm_runtime import LLMRuntime
 
 from hearth_nb.integrity_hook import TurnIntegrityState, classify_tool_result
 from hearth_nb.provider_request_log import suppress_provider_request_dump
-from hearth_nb.read_check import LiveReadRunner
+from hearth_nb.read_check import _SEARCH_FOR, LiveReadRunner
 from hearth_nb import meeting_notes, page_save, routine_offers, saved_articles, sheet_analysis, starter_routines
 from hearth_nb.browser.takeover import bind_takeover_turn, reset_takeover_turn
 from hearth_nb.memory_learn import remember_offer
@@ -419,6 +421,18 @@ class _RecordReads(AgentHook):
         self._state.tool_results.append(classify_tool_result(str(tool_call.name), text, outcome="success", source="nanobot"))
 
 
+class _MailSearchOnlyRunner(LiveReadRunner):
+    """The Mail runner for a registry that offers only ``mail_search``: a missed look-up becomes a search, never a recent-mail list."""
+
+    def _call(self, offered: set[str]) -> ToolCallRequest | None:
+        if self._sender() or "mail_search" not in offered:
+            return super()._call(offered)
+        topic = _SEARCH_FOR.search(self._text)
+        # "the Juniper meeting and draft a reply" asks for the Juniper meeting; the rest is not part of the search.
+        query = re.split(r"\s+(?:and|then|but|so)\s+", topic.group(1), maxsplit=1, flags=re.IGNORECASE)[0].strip() if topic else ""
+        return ToolCallRequest(uuid4().hex, "mail_search", {"query": query}) if query else None
+
+
 async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) -> str:  # type: ignore[no-untyped-def] # see above
     """HEA-693: a Mac look-up that cannot change anything.
 
@@ -463,7 +477,7 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
         hook=_RecordReads(state),
     )
     # Same Mail runner as the full pipeline: it makes a missed look-up and checks the reply against what Mail returned.
-    runner = LiveReadRunner("mail", user_text, state) if mail else AgentRunner()
+    runner = _MailSearchOnlyRunner("mail", user_text, state) if mail else AgentRunner()
     try:
         # The request body holds chat text and Mail results; never let it be dumped to disk.
         with suppress_provider_request_dump():
