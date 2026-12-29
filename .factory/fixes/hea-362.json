@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-29T03:42:55.606917+00:00",
+  "base": "95fa93e8e9a89bde353393215ce455e0ef39555f",
+  "branch": "fix/hea-362",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2bfe5-00c1-7dc1-afa8-efd74ad7cc27",
+    "head": null,
+    "start": "4b763c45a865c5bee2426596d68d70606454a868"
+  },
+  "done_when": "With the existing default-off photo flag enabled, Hearth uses configured local Qwen 4 vision to transcribe a validated JPEG or PNG and answers that the synthetic receipt is from Coffee Shop and totals $42.50. Send image bytes only after size, format, and dimension checks and after verifying that Ollama is on loopback, cloud features are disabled, and the model is installed locally. Disable proxies and redirects. Fall back to Apple Vision when native vision is unavailable or returns no usable text. Pass the transcription through the existing untrusted-text and no-tools photo route. Reuse Telegram temp-file cleanup and keep image bytes and transcriptions out of logs and traces. The Mac eval must demonstrate native success with Apple Vision fallback disabled and post-download processing restricted to loopback. Focused tests cover fallback, rejected inputs, and printed instructions treated as data. The existing Dot menu coverage is already on main. Change only: hearth-nb/src/hearth_nb/photos/pipeline.py, hearth-nb/src/hearth_nb/photos/ollama_vision.py, hearth-nb/tests/test_nb_photos.py, evals/features/hea362-native-receipt.yaml. Add a NEW eval case at evals/features/hea362-native-receipt.yaml naming HEA-362 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "1f73ad27d4c6aa9e358b6d74f179e17579f123e8a5d09fbdab06ae3c81388018",
+    "changed": "6adf17de96a287bc2b0523a8f5ca61d83f84c2441e4b24b7e4413e7c51cb9a2d",
+    "commit": "082866bd1f8661c334ebd72c0f7d7cbb75691125",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "f5322ad9-db12-4666-850a-cd0d46cc3c28",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "7c28d356f0a4168ba910d6bfaf807c9815a9202eee6d6e9cf124687c2e883d77",
+      "proof": "8b16a4845a0ff459e851476bbed505e250154062baa9001cac6127c26e40be3b",
+      "requirements": "d8500e917e9ff74f6ba39f526273dfed484aea1172cfc70b6d7c7fbda709c359",
+      "review_level": "P1",
+      "tests_workflows": "2de1646914d28dd7a86be93a994b5ae1244d86504f5e870d97c67119a7362c9e"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T03:42:55.590696+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T03:43:04.556253+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T03:55:42.858232+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "5c93e71e44d93db2eb14ecbb5718db1f4a30cbdc",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-362 slice: Photos and screenshots: read text and details from an image sent in Telegram (receipts, flyers, lists)",
+  "worker": "codex"
+}

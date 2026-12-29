@@ -81,11 +81,18 @@ extension OllamaService {
         var errorDescription: String? { "Update Ollama, disable its cloud features, and restart Ollama." }
     }
     typealias LocalRequest = (String, [String: Any]?) async throws -> Data
+    enum CloudStatus { case disabled, enabled, unverified }
+
     static func cloudDisabled(_ request: LocalRequest = localRequest) async -> Bool {
+        await cloudStatus(request) == .disabled
+    }
+
+    static func cloudStatus(_ request: LocalRequest = localRequest) async -> CloudStatus {
         struct Cloud: Decodable { let disabled: Bool }
         struct Status: Decodable { let cloud: Cloud }
-        guard let data = try? await request("status", nil) else { return false }
-        return (try? JSONDecoder().decode(Status.self, from: data).cloud.disabled) == true
+        guard let data = try? await request("status", nil),
+              let status = try? JSONDecoder().decode(Status.self, from: data) else { return .unverified }
+        return status.cloud.disabled ? .disabled : .enabled
     }
     static func isLocalModelAvailable(_ model: String, request: LocalRequest = localRequest) async -> Bool {
         guard let data = try? await request("show", ["model": model]),
@@ -140,7 +147,7 @@ extension OllamaService {
         guard process.terminationStatus == 0, let safe = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
         return safe
     }
-    private static func localRequest(_ path: String, _ payload: [String: Any]?) async throws -> Data {
+    static func localRequest(_ path: String, _ payload: [String: Any]?) async throws -> Data {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/\(path)")!,
                                  timeoutInterval: path == "chat" ? 180 : 5)
         if let payload {

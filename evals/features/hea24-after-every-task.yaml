@@ -1,0 +1,16 @@
+# New HEA-24 case for the feature-ticket case gate (mock turn, hermetic).
+name: hea24-after-every-task
+cases:
+  - name: hea24-after-every-task-recorded-reply
+    inputs:
+      prompt: HEA-24 recorded case
+    metadata:
+      source: HEA-24
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: HEA-24 case recorded.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: HEA-24 case recorded.
