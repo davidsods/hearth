@@ -2,6 +2,17 @@
   "accounting_since": "2026-12-29T11:05:04.621680+00:00",
   "base": "458e6442ee4bcdfde8989ad5472b6a2aa334495c",
   "branch": "fix/hea-698",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "99f94d25-2c5d-4270-920b-86b12c5b3953",
+      "rounds": 0,
+      "start": "102922765e29dd2dc0e16bd0c435528c2e3b45c6"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
   "done_when": "HEA-604 PR #864 is on main. With synthetic permissions, reopen Connections while Connect is pending, cancel the request, and verify the reopened pane shows retry guidance with Connect available and no grant saved. Capture the permission request count before the first Tab, verify it stays unchanged through keyboard navigation, and verify Space adds exactly one request. Read saved scopes directly before applying a change. Only a missing-file error starts with empty scopes. Any other read or decode failure shows the existing save error and leaves the saved file unchanged. Run the new fixture through the existing Mac pytest harness and keep all HEA-604 checks passing. Keep non-test changes within 400 lines and require Architecture review before merge. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/ConnectionsAXChecks.swift, tests/test_hea555_connections_ax.py, evals/features/hea698-connections-retry-and-scopes.yaml. Add a NEW eval case at evals/features/hea698-connections-retry-and-scopes.yaml naming HEA-698 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
