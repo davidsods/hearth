@@ -37,10 +37,13 @@ struct StopReplyChecks {
         UserDefaults.standard.set(true, forKey: WorkspaceChats.stopReplyFlag)
         try await verifyStop(fixture, root: root, lateFailure: false)
         try await verifyStop(fixture, root: root, lateFailure: true)
+        try await verifyStop(fixture, root: root, lateFailure: false, afterRetry: true)
+        try await verifyStop(fixture, root: root, lateFailure: true, afterRetry: true)
         try await verifyHelperFallback(fixture, root: root)
     }
 
-    static func verifyStop(_ fixture: Fixture, root: URL, lateFailure: Bool) async throws {
+    static func verifyStop(_ fixture: Fixture, root: URL, lateFailure: Bool,
+                           afterRetry: Bool = false) async throws {
         enum ReplyFailure: Error { case unavailable }
         let support = root.appendingPathComponent(UUID().uuidString)
         var turns: [String] = []
@@ -135,7 +138,7 @@ struct StopReplyChecks {
         store.stopText(in: first, task: stopped)
         precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
         let retry = store.chats[0].pendingText!
-        if !lateFailure {
+        if !lateFailure && !afterRetry {
             let probe = FocusProbe(frame: NSRect(x: 0, y: 0, width: 4, height: 4))
             view.addSubview(probe)
             precondition(window.makeFirstResponder(probe) && window.firstResponder === probe)
@@ -154,7 +157,7 @@ struct StopReplyChecks {
         _ = window.performKeyEquivalent(with: key)
         try await settle()
         precondition(cancelled.wait(timeout: .now()) == .timedOut)
-        if lateFailure {
+        if lateFailure && !afterRetry {
             pending.removeValue(forKey: fixture.prompt)!.resume(throwing: ReplyFailure.unavailable)
             guard case .failure(let error) = await stopped.result, error is ReplyFailure else {
                 fatalError("Expected an ordinary late reply failure")
@@ -182,6 +185,35 @@ struct StopReplyChecks {
             precondition(history.map(\.role) == ["user", "assistant"])
             precondition(history.map(\.content) == [text, fixture.reply])
             precondition(chat.messages.map(\.content) == [text, fixture.reply] && chat.draft.isEmpty)
+        }
+        if afterRetry {
+            // The stopped request settles only after the retry finished, with its chat selected and editable.
+            try await select(first)
+            let fresh = "Fresh draft"
+            focus().insertText(fresh, replacementRange: NSRange(location: 0, length: 0))
+            try await settle()
+            let probe = FocusProbe(frame: NSRect(x: 0, y: 0, width: 4, height: 4))
+            view.addSubview(probe)
+            precondition(window.makeFirstResponder(probe) && window.firstResponder === probe)
+            precondition(field(in: view)?.isEnabled == true && !store.chats[0].sending)
+            if lateFailure {
+                pending.removeValue(forKey: fixture.prompt)!.resume(throwing: ReplyFailure.unavailable)
+                guard case .failure(let error) = await stopped.result, error is ReplyFailure else {
+                    fatalError("Expected an ordinary late reply failure")
+                }
+            } else {
+                pending.removeValue(forKey: fixture.prompt)!.resume()
+                _ = await stopped.result
+            }
+            try await settle()
+            let current = store.chats[0]
+            precondition(window.firstResponder === probe, "A stale result after the retry moved focus")
+            precondition(current.draft == fresh && !current.sending && current.pendingText == nil)
+            precondition(current.sendIssue == nil && current.error == nil)
+            precondition(current.messages.map(\.content) == [corrected, fixture.reply])
+            let history = try FirstLocalChatHistory.read(from: first)
+            precondition(history.map(\.content) == [corrected, fixture.reply])
+            probe.removeFromSuperview()
         }
     }
 
