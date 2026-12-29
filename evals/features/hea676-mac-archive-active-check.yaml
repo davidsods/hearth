@@ -1,0 +1,29 @@
+# The native workspace pytest runs the archive scenarios below against the SwiftUI alert actions.
+name: hea676-mac-archive-active-check
+cases:
+  - name: hea676-archive-warns-before-active-check
+    inputs:
+      prompt: Morning standup notes
+    metadata:
+      source: HEA-676
+      flag: hearth.macChatArchive.enabled
+      archive_warning: >-
+        Morning standup notes has an Early-meeting check. Archiving moves this chat to Archived Chats
+        and the check keeps its current state.
+      archive_scenarios:
+        - {name: proposed-cancel, state: proposed, action: Cancel, archived: false}
+        - {name: proposed-confirm, state: proposed, action: Archive Chat, archived: true}
+        - {name: on-cancel, state: "on", action: Cancel, archived: false}
+        - {name: on-confirm, state: "on", action: Archive Chat, archived: true}
+        - {name: paused-cancel, state: paused, action: Cancel, archived: false}
+        - {name: paused-confirm, state: paused, action: Archive Chat, archived: true}
+        - {name: no-check, state: null, archived: true}
+        - {name: archive-disabled, state: "on", archive_enabled: false, archived: false}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Stand by at eight thirty.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Stand by at eight thirty.

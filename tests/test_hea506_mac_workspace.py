@@ -232,6 +232,100 @@ def test_workspace_ui_relaunch(workspace_host, workspace_fixture, tmp_path):
 
 @requires_swift
 @pytest.mark.timeout(225)
+def test_hea676_archive_warns_before_active_check(tmp_path):
+    """Drive the actions supplied to the native SwiftUI alert with synthetic saved chats."""
+    dataset = ROOT / "evals/features/hea676-mac-archive-active-check.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    driver = tmp_path / "ArchiveActiveCheck.swift"
+    driver.write_text("""
+import Foundation
+
+@main struct ArchiveActiveCheck {
+    @MainActor static func main() throws {
+        let support = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let chatKey = CommandLine.arguments[2]
+        let expectedAction = CommandLine.arguments[3]
+        let expectedMessage = CommandLine.arguments[4]
+        let shouldArchive = CommandLine.arguments[5] == "true"
+        let store = WorkspaceChats(support: support, reply: { _ in
+            fatalError("Archiving must not request a reply")
+        }, runtime: .init(enabled: { false }))
+        store.load()
+        guard let chat = store.activeChats.first(where: { $0.id.lastPathComponent == chatKey }),
+              let other = store.activeChats.first(where: { $0.id != chat.id }) else {
+            fatalError("Both synthetic chats must load")
+        }
+        let checksURL = support.appendingPathComponent("data/mac-checks.json")
+        let checksBefore = try Data(contentsOf: checksURL)
+        let historyURL = FirstLocalChatHistory.file(in: chat.id)
+        let historyBefore = try Data(contentsOf: historyURL)
+        var archived = false
+
+        let prompt = store.requestArchive(chat.id, chatTitle: chat.title) { archived = true }
+        if expectedAction.isEmpty {
+            precondition(prompt == nil, "Unexpected archive warning")
+        } else {
+            guard let prompt else { fatalError("Missing archive warning") }
+            precondition(!archived && store.archivedChats.isEmpty, "Archived before confirmation")
+            precondition(prompt.message == expectedMessage)
+            precondition(prompt.actions.map(\\.title) == ["Cancel", "Archive Chat"])
+            precondition(prompt.actions.filter(\\.isCancel).map(\\.title) == ["Cancel"])
+            guard let action = prompt.actions.first(where: { $0.title == expectedAction }) else {
+                fatalError("Missing expected alert action")
+            }
+            action.perform()
+        }
+
+        precondition(archived == shouldArchive)
+        precondition(store.archivedChats.map(\\.id) == (shouldArchive ? [chat.id] : []))
+        precondition(store.activeChats.contains { $0.id == other.id }, "Archived a different chat")
+        let checksAfter = try Data(contentsOf: checksURL)
+        let historyAfter = try Data(contentsOf: historyURL)
+        precondition(checksBefore == checksAfter, "Archiving changed the check record")
+        precondition(historyBefore == historyAfter, "Archiving changed chat history")
+    }
+}
+""")
+    journey = tmp_path / "ArchiveActiveCheck"
+    build_workspace(driver, journey, tmp_path / "modules")
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path))
+
+    for scenario in metadata["archive_scenarios"]:
+        support = tmp_path / scenario["name"]
+        chat_key, other_key = str(uuid.uuid4()), str(uuid.uuid4())
+        for key, title in [(chat_key, case["inputs"]["prompt"]), (other_key, "Other chat")]:
+            chat_dir = support / "workspace-chats" / key
+            chat_dir.mkdir(parents=True)
+            (chat_dir / "local-chat-v3.json").write_text(json.dumps([
+                {"role": "user", "content": title},
+                {"role": "assistant", "content": metadata["mock_reply"]},
+            ]))
+
+        state = scenario["state"]
+        data = support / "data"
+        data.mkdir()
+        (data / "mac-checks.json").write_text(json.dumps({"checks": [{
+            "chat": chat_key if state else other_key,
+            "state": state or "on",
+            "summary": "Synthetic early meeting",
+            "note": "",
+            "next": "today at 7:00 PM",
+            "can_resume": state == "paused",
+        }], "updates": []}))
+
+        flags = [f"-{metadata['flag']}", "YES"] if scenario.get("archive_enabled", True) else []
+        should_archive = scenario["archived"]
+        subprocess.run([
+            str(journey), str(support), chat_key, scenario.get("action", ""),
+            metadata["archive_warning"], str(should_archive).lower(), *flags,
+        ], check=True, timeout=10, env=env)
+        assert (support / "workspace-chats" / chat_key / "workspace-archived").exists() == should_archive
+        assert not (support / "workspace-chats" / other_key / "workspace-archived").exists()
+
+
+@requires_swift
+@pytest.mark.timeout(225)
 def test_hea572_archived_chat_restores_history_after_relaunch(tmp_path):
     dataset = ROOT / "evals/features/hea572-mac-chat-archive.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
