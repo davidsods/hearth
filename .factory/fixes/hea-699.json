@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T12:05:48.824937+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T12:05:59.048200+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "736717ea2ba353e35e306fd320df1a24175a72e0",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-699 slice: Mac chat email lookups stay inside the mailbox the user chose"
+  "why": "HEA-699 slice: Mac chat email lookups stay inside the mailbox the user chose",
+  "worker": "claude"
 }
