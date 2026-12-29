@@ -11,10 +11,10 @@ import json
 import os
 import re
 import secrets
-import tempfile
 import time
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +25,7 @@ _PDF_TYPE = "application/pdf"
 _PDF_MAGIC = b"%PDF-"
 _MAX_STEM = 80
 _UNSAFE = re.compile(r"[^A-Za-z0-9 _-]+")
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 class DownloadRefused(Exception):
@@ -44,7 +45,7 @@ class DownloadPlan:
 
 
 def downloads_folder(data_dir: Path) -> Path:
-    return Path(data_dir) / DOWNLOADS_DIRNAME
+    return Path(data_dir).absolute() / DOWNLOADS_DIRNAME
 
 
 def sanitize_pdf_name(raw: str) -> str:
@@ -99,39 +100,70 @@ class DownloadApprovals:
         return held is not None and held[0] == plan.digest() and self._clock() <= held[1]
 
 
-def _private_folder(path: Path) -> None:
-    if path.is_symlink():
-        raise DownloadRefused("The downloads folder is not a plain folder.")
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.chmod(0o700)
+@contextmanager
+def _open_folder(path: Path, *, create: bool = False) -> Iterator[int]:
+    if ".." in path.parts:
+        raise DownloadRefused("The downloads folder path is invalid.")
+    with ExitStack() as cleanup:
+        try:
+            fd = os.open(path.anchor, _DIRECTORY_FLAGS)
+            cleanup.callback(os.close, fd)
+            for part in path.parts[1:]:
+                try:
+                    child_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=fd)
+                except FileNotFoundError:
+                    if not create:
+                        raise
+                    with suppress(FileExistsError):
+                        os.mkdir(part, 0o700, dir_fd=fd)
+                    child_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=fd)
+                cleanup.callback(os.close, child_fd)
+                fd = child_fd
+        except OSError as exc:
+            raise DownloadRefused("The downloads folder could not be opened safely.") from exc
+        yield fd
 
 
-def save_download(plan: DownloadPlan, approvals: DownloadApprovals, token: str, chunks: Iterable[bytes]) -> Path:
-    """Write the approved bytes once. Raises DownloadRefused and leaves no file behind."""
+def save_download(
+    plan: DownloadPlan, approvals: DownloadApprovals, token: str, chunks: Iterable[bytes], *, data_dir: Path,
+) -> Path:
+    """Write the approved bytes once, under Hearth's trusted data directory."""
     if not approvals.consume(token, plan):
         raise DownloadRefused("There is no valid yes for this file, so nothing was saved.")
-    folder = Path(plan.folder)
-    _private_folder(folder)
-    fd, temp_name = tempfile.mkstemp(dir=folder, prefix=".download-", suffix=".part")
-    temp = Path(temp_name)
-    try:
-        written, head = 0, b""
-        with os.fdopen(fd, "wb") as out:
-            for chunk in chunks:
-                written += len(chunk)
-                if written > plan.size:
-                    raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
-                head = (head + chunk)[: len(_PDF_MAGIC)]
-                out.write(chunk)
-            out.flush()
-            os.fsync(out.fileno())
-        if written != plan.size or head != _PDF_MAGIC:
-            raise DownloadRefused("The file is not the PDF you approved, so nothing was saved.")
-        target = folder / plan.filename
+    validated = prepare_download_plan(data_dir, plan.filename, plan.content_type, plan.size)
+    if plan != validated:
+        raise DownloadRefused("The file details do not match a safe Hearth download.")
+
+    folder = Path(validated.folder)
+    with _open_folder(folder, create=True) as folder_fd:
+        os.fchmod(folder_fd, 0o700)
+        temp_name = f".download-{secrets.token_hex(16)}.part"
+        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
         try:
-            os.link(temp, target)  # fails if the name exists, so nothing is overwritten
-        except FileExistsError:
-            raise DownloadRefused(f"{plan.filename} is already saved, so nothing was changed.") from None
-        return target
-    finally:
-        temp.unlink(missing_ok=True)
+            written, head = 0, b""
+            with os.fdopen(fd, "wb") as out:
+                for chunk in chunks:
+                    payload = memoryview(chunk).cast("B")
+                    written += len(payload)
+                    if written > validated.size:
+                        raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
+                    head += payload[: len(_PDF_MAGIC) - len(head)]
+                    out.write(payload)
+                out.flush()
+                os.fsync(out.fileno())
+            if written != validated.size or head != _PDF_MAGIC:
+                raise DownloadRefused("The file is not the PDF you approved, so nothing was saved.")
+
+            # The returned path must still name the directory opened for this save.
+            with _open_folder(folder) as current_fd:
+                if not os.path.samestat(os.fstat(folder_fd), os.fstat(current_fd)):
+                    raise DownloadRefused("The downloads folder changed, so nothing was saved.")
+            try:
+                os.link(temp_name, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd,
+                        follow_symlinks=False)
+            except FileExistsError:
+                raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
+            return folder / validated.filename
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(temp_name, dir_fd=folder_fd)

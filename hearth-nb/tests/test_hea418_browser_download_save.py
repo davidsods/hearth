@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -28,19 +29,19 @@ def test_preview_and_decline_create_nothing(tmp_path):
     assert "Trip Notes.pdf" in preview and f"{len(PDF):,} bytes" in preview and str(tmp_path / "downloads") in preview
     assert list(tmp_path.iterdir()) == []
     with pytest.raises(DownloadRefused):
-        save_download(plan, approvals, token, [PDF])
+        save_download(plan, approvals, token, [PDF], data_dir=tmp_path)
     assert list(tmp_path.iterdir()) == []
 
 
 def test_approved_save_writes_one_private_file_then_refuses_replay(tmp_path):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     token = approvals.issue(plan)
-    saved = save_download(plan, approvals, token, [PDF[:4], PDF[4:]])
+    saved = save_download(plan, approvals, token, [PDF[:4], PDF[4:]], data_dir=tmp_path)
     folder = tmp_path / "downloads"
     assert saved == folder / "Trip Notes.pdf" and saved.read_bytes() == PDF
     assert (folder.stat().st_mode & 0o777) == 0o700
-    with pytest.raises(DownloadRefused):
-        save_download(plan, approvals, token, [PDF])
+    with pytest.raises(DownloadRefused, match="There is no valid yes"):
+        save_download(plan, approvals, token, [PDF], data_dir=tmp_path)
     assert [p.name for p in folder.iterdir()] == ["Trip Notes.pdf"]
 
 
@@ -48,9 +49,9 @@ def test_approval_for_another_plan_is_refused_and_spent(tmp_path):
     approvals = DownloadApprovals()
     token = approvals.issue(_plan(tmp_path, "One.pdf"))
     with pytest.raises(DownloadRefused):
-        save_download(_plan(tmp_path, "Two.pdf"), approvals, token, [PDF])
+        save_download(_plan(tmp_path, "Two.pdf"), approvals, token, [PDF], data_dir=tmp_path)
     with pytest.raises(DownloadRefused):
-        save_download(_plan(tmp_path, "One.pdf"), approvals, token, [PDF])
+        save_download(_plan(tmp_path, "One.pdf"), approvals, token, [PDF], data_dir=tmp_path)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -61,7 +62,7 @@ def test_late_approval_is_refused(tmp_path):
     token = approvals.issue(plan)
     now[0] = 10_000
     with pytest.raises(DownloadRefused):
-        save_download(plan, approvals, token, [PDF])
+        save_download(plan, approvals, token, [PDF], data_dir=tmp_path)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -71,7 +72,7 @@ def test_existing_file_is_never_overwritten(tmp_path):
     folder.mkdir()
     (folder / "Trip Notes.pdf").write_bytes(b"mine")
     with pytest.raises(DownloadRefused):
-        save_download(plan, approvals, approvals.issue(plan), [PDF])
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     assert [(p.name, p.read_bytes()) for p in folder.iterdir()] == [("Trip Notes.pdf", b"mine")]
 
 
@@ -94,11 +95,75 @@ def test_risky_offers_are_refused_without_touching_disk(tmp_path, name, kind, si
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("changes", [
+    {"folder": "elsewhere/downloads"},
+    {"filename": "../Escape.pdf"},
+    {"filename": "Trip Notes.PDF"},
+    {"content_type": "text/html"},
+    {"size": True},
+    {"size": MAX_DOWNLOAD_BYTES + 1},
+])
+def test_issued_noncanonical_plan_is_refused_and_spent_before_writing(tmp_path, changes):
+    data_dir = tmp_path / "hearth"
+    if "folder" in changes:
+        changes = {"folder": str(tmp_path / changes["folder"])}
+    plan = replace(_plan(data_dir), **changes)
+    approvals = DownloadApprovals()
+    token = approvals.issue(plan)
+
+    def unexpected_stream():
+        pytest.fail("An invalid plan must be refused before streaming")
+        yield PDF
+
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, token, unexpected_stream(), data_dir=data_dir)
+    with pytest.raises(DownloadRefused, match="There is no valid yes"):
+        save_download(plan, approvals, token, [PDF], data_dir=data_dir)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("linked_component", ["ancestor", "downloads"])
+def test_symlink_destination_is_refused_without_touching_its_target(tmp_path, linked_component):
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o755)
+    outside.chmod(0o755)
+    data_dir = tmp_path / "hearth"
+    if linked_component == "ancestor":
+        data_dir.symlink_to(outside, target_is_directory=True)
+        data_dir = data_dir / "nested"
+    else:
+        data_dir.mkdir()
+        (data_dir / "downloads").symlink_to(outside, target_is_directory=True)
+    plan, approvals = _plan(data_dir), DownloadApprovals()
+
+    with pytest.raises(DownloadRefused, match="could not be opened safely"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=data_dir)
+    assert list(outside.iterdir()) == []
+    assert (outside.stat().st_mode & 0o777) == 0o755
+
+
+def test_replaced_folder_is_refused_and_partial_removed_from_original(tmp_path):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    moved = tmp_path / "moved"
+
+    def replace_destination():
+        yield PDF[:5]
+        folder.rename(moved)
+        folder.mkdir()
+        yield PDF[5:]
+
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), replace_destination(), data_dir=tmp_path)
+    assert list(moved.iterdir()) == []
+    assert list(folder.iterdir()) == []
+
+
 @pytest.mark.parametrize("body", [[PDF, b"x"], [PDF[:-1]], [b"MZ" + b"x" * (len(PDF) - 2)]])
 def test_wrong_size_or_non_pdf_body_leaves_no_file(tmp_path, body):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     with pytest.raises(DownloadRefused):
-        save_download(plan, approvals, approvals.issue(plan), body)
+        save_download(plan, approvals, approvals.issue(plan), body, data_dir=tmp_path)
     assert list((tmp_path / "downloads").iterdir()) == []
 
 
@@ -110,7 +175,7 @@ def test_stream_failure_leaves_no_partial_file(tmp_path):
         raise ConnectionError("dropped")
 
     with pytest.raises(ConnectionError):
-        save_download(plan, approvals, approvals.issue(plan), broken())
+        save_download(plan, approvals, approvals.issue(plan), broken(), data_dir=tmp_path)
     assert list((tmp_path / "downloads").iterdir()) == []
 
 

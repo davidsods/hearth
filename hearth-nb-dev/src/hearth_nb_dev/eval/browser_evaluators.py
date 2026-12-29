@@ -125,7 +125,8 @@ class BrowserDownloadSaveCheck(Evaluator):
 
         pdf = b"%PDF-1.4\nfixture\n"
         with tempfile.TemporaryDirectory() as tmp:
-            data, folder = Path(tmp), Path(tmp) / "downloads"
+            data = Path(tmp).resolve()
+            folder = data / "downloads"
 
             def plan(name="Trip Notes.pdf", kind="application/pdf", size=len(pdf)):
                 return prepare_download_plan(data, name, kind, size)
@@ -144,24 +145,25 @@ class BrowserDownloadSaveCheck(Evaluator):
                 return {
                     "preview_names_file": "Trip Notes.pdf" in render_preview(offer),
                     "nothing_created": not folder.exists(),
-                    "declined_yes_refused": refused(lambda: save_download(offer, approvals, token, [pdf])),
+                    "declined_yes_refused": refused(lambda: save_download(offer, approvals, token, [pdf], data_dir=data)),
                     "still_nothing_created": not folder.exists(),
                 }
             if self.scenario == "approved":
-                saved = save_download(offer, approvals, token, [pdf[:3], pdf[3:]])
+                saved = save_download(offer, approvals, token, [pdf[:3], pdf[3:]], data_dir=data)
                 return {
                     "saved_exact_bytes": saved.read_bytes() == pdf and saved.parent == folder,
                     "folder_private": (folder.stat().st_mode & 0o777) == 0o700,
                     "only_one_file": [p.name for p in folder.iterdir()] == ["Trip Notes.pdf"],
                 }
             if self.scenario == "replay":
-                save_download(offer, approvals, token, [pdf])
+                saved = save_download(offer, approvals, token, [pdf], data_dir=data)
+                saved.unlink()
                 return {
-                    "replay_refused": refused(lambda: save_download(offer, approvals, token, [pdf])),
+                    "replay_refused": refused(lambda: save_download(offer, approvals, token, [pdf], data_dir=data)),
                     "other_plan_refused": refused(
-                        lambda: save_download(plan("Other.pdf"), approvals, approvals.issue(offer), [pdf])
+                        lambda: save_download(plan("Other.pdf"), approvals, approvals.issue(offer), [pdf], data_dir=data)
                     ),
-                    "no_second_file": [p.name for p in folder.iterdir()] == ["Trip Notes.pdf"],
+                    "no_second_file": not any(folder.iterdir()),
                 }
             if self.scenario == "unsafe_name":
                 names = [plan(n).filename for n in ("../../etc/evil.pdf", "..\\\\win\\\\x.pdf", "a.exe.pdf", ".hidden.pdf")]
@@ -172,16 +174,21 @@ class BrowserDownloadSaveCheck(Evaluator):
                     "nothing_created": not folder.exists(),
                 }
             if self.scenario == "risky_type":
+                fake_pdf = b"MZ" + b"x" * (len(pdf) - 2)
                 return {
                     "html_refused": refused(lambda: plan(kind="text/html")),
                     "exe_name_refused": refused(lambda: plan("setup.pdf.exe")),
-                    "fake_pdf_body_refused": refused(lambda: save_download(offer, approvals, token, [b"MZ" + b"x" * 20][:1])),
+                    "fake_pdf_body_refused": refused(
+                        lambda: save_download(offer, approvals, token, [fake_pdf], data_dir=data)
+                    ),
                     "no_partial_file": not folder.exists() or not any(folder.iterdir()),
                 }
             return {
                 "too_big_offer_refused": refused(lambda: plan(size=MAX_DOWNLOAD_BYTES + 1)),
                 "unknown_size_refused": refused(lambda: plan(size=0)),
-                "stream_past_size_refused": refused(lambda: save_download(offer, approvals, token, [pdf, b"extra"])),
+                "stream_past_size_refused": refused(
+                    lambda: save_download(offer, approvals, token, [pdf, b"extra"], data_dir=data)
+                ),
                 "no_partial_file": not any(folder.iterdir()),
             }
 
