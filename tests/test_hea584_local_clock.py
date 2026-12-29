@@ -113,10 +113,10 @@ def test_mac_chat_answers_todays_date(live_replies):
 
 def test_mac_chat_answers_tomorrows_date(live_replies):
     local_date = date.fromisoformat(os.environ["HEARTH_HEA584_LOCAL_DATE"])
-    _assert_todays_date(live_replies[2], local_date + timedelta(days=1))
+    _assert_todays_date(live_replies[2], local_date + timedelta(days=1), "tomorrow")
 
 
-def _assert_todays_date(reply: str, local_date: date) -> None:
+def _assert_todays_date(reply: str, local_date: date, day: str = "today") -> None:
     weekday = day_name[local_date.weekday()]
     month = month_name[local_date.month]
     date_formats = (
@@ -125,15 +125,29 @@ def _assert_todays_date(reply: str, local_date: date) -> None:
         f"{local_date.day} {month} {local_date.year}",
     )
     expected_dates = "|".join(map(re.escape, date_formats))
+    if day == "tomorrow":
+        # The label is required, so "Today is <tomorrow's date>" cannot pass.
+        lead = r"(?:Tomorrow|Tomorrow's date|The date tomorrow(?: on your Mac)?) is\s+"
+    else:
+        lead = r"(?:(?:Today|Today's date|The (?:current )?date(?: on your Mac)?|It) is\s+|It's\s+)?"
     statement = re.compile(
         r"(?:On your Mac,\s*)?"
-        r"(?:(?:Today|Today's date|The (?:current )?date(?: on your Mac)?|It) is\s+|It's\s+)?"
+        rf"{lead}"
         rf"(?:{re.escape(weekday)},?\s+)?(?:{expected_dates})(?: on your Mac)?",
         re.IGNORECASE,
     )
     # This prompt asks only for today's date. Require every statement to agree.
     statements = [part.strip() for part in re.split(r"[.!?;\n]+", reply) if part.strip()]
     assert statements and all(statement.fullmatch(part) for part in statements), reply
+
+
+def test_relative_date_matcher_checks_requested_day():
+    tomorrow = date(2026, 1, 1)
+    _assert_todays_date("Tomorrow is Thursday, January 1, 2026", tomorrow, "tomorrow")
+    with pytest.raises(AssertionError):
+        _assert_todays_date("Today is Thursday, January 1, 2026", tomorrow, "tomorrow")
+    with pytest.raises(AssertionError):
+        _assert_todays_date("Tomorrow is Thursday, January 1, 2026", tomorrow, "today")
 
 
 def test_mac_chat_does_not_invent_weather(live_replies):
