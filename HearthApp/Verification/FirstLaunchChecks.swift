@@ -55,7 +55,10 @@ struct FirstLaunchChecks {
                     fatalError("Unexpected Ollama operation during readiness: \(path)")
                 }
             }
-            await flow.prepare(request: request)
+            await flow.prepare(request: request, preflight: { configuredModel in
+                require(initial && configuredModel == model, "Only initial setup should run preflight for the configured model.")
+                return BundledPreflightReport(supportsHearth: true, freeDiskGib: nil, downloadSizeGib: nil)
+            })
             require(sawStatus, "Each attempt must fetch fresh status. Runtime: \(flow.runtime)")
             if step.modelInstalled != nil { require(checkedModel, "The installed model must be verified.") }
             let expected: FirstLaunchFlow.Runtime
@@ -99,10 +102,7 @@ struct FirstLaunchChecks {
         require(!FirstLaunch.isActive(in: defaults), "A legacy install should keep its existing entry point.")
         defaults.removeObject(forKey: OnboardingStore.completedKey)
 
-        #if arch(arm64)
-        // The real setup path requires Apple silicon. The synthetic permissions and chat checks also run on Intel.
         await checkReadiness(fixture, defaults: defaults)
-        #endif
         let expected: [String: FirstLaunchOutcome] = [
             "connected": .connected, "denied": .denied, "skipped": .skipped, "failed": .failed
         ]

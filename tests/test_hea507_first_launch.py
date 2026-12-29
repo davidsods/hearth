@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -72,6 +73,11 @@ def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
         None,
     )
     assert python, "Python 3.11+ is required for the draft-storage policy"
+    # The copied guards are namespace packages. An installed hearth_nb can
+    # otherwise shadow them even with Python's isolated mode enabled.
+    guard_python = tmp_path / "guard-python"
+    guard_python.write_text(f'#!/bin/sh\nexec {shlex.quote(python)} -S "$@"\n')
+    guard_python.chmod(0o700)
     env = dict(
         os.environ,
         HOME=str(tmp_path),
@@ -80,8 +86,9 @@ def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
         OLLAMA_MODELS=str(tmp_path / "models"),
         HEARTH_OLLAMA_MODEL="synthetic:model",
         HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED="1",
+        HEARTH_NB_SEND_ENABLED="0",
     )
     subprocess.run(
-        [str(binary), str(guards), python, str(tmp_path / "history")],
+        [str(binary), str(guards), str(guard_python), str(tmp_path / "history")],
         input=json.dumps(fixture), text=True, check=True, timeout=30, env=env,
     )

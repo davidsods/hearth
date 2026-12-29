@@ -47,6 +47,7 @@ final class FirstLaunchFlow {
     func outcome(_ connection: FirstLaunchConnection) -> FirstLaunchOutcome { outcomes[connection] ?? .pending }
     func prepare(
         request: OllamaService.LocalRequest = OllamaService.localRequest,
+        preflight: (String) -> BundledPreflightReport = { MacPreflightService.evaluate(model: $0) },
         using prepareRuntime: (@MainActor (@escaping Progress) async -> Runtime)? = nil
     ) async {
         guard stage == .welcome, !working else { return }
@@ -65,7 +66,8 @@ final class FirstLaunchFlow {
         if let prepareRuntime {
             runtime = await prepareRuntime(onProgress)
         } else {
-            runtime = await FirstLaunchMac.prepare(recoveryOnly: recoveryOnly, request: request, onProgress: onProgress)
+            runtime = await FirstLaunchMac.prepare(recoveryOnly: recoveryOnly, request: request,
+                                                   preflight: preflight, onProgress: onProgress)
         }
         acceptingProgress = false
         working = false
@@ -118,7 +120,8 @@ final class FirstLaunchFlow {
 }
 @MainActor enum FirstLaunchMac {
     static func prepare(
-        recoveryOnly: Bool, request: OllamaService.LocalRequest, onProgress: @escaping FirstLaunchFlow.Progress
+        recoveryOnly: Bool, request: OllamaService.LocalRequest,
+        preflight: (String) -> BundledPreflightReport, onProgress: @escaping FirstLaunchFlow.Progress
     ) async -> FirstLaunchFlow.Runtime {
         let environment = ProcessInfo.processInfo.environment
         let model = EnvConfigStore.configuredModel(at: .shared, environment: environment) ?? MacPreflightService.recommendedModel()
@@ -128,8 +131,8 @@ final class FirstLaunchFlow {
                 return .recoveryBlocked("The configured model isn’t installed. Ask whoever manages Ollama to install it locally, then try again.")
             }
         }
-        let preflight = MacPreflightService.evaluate(model: model)
-        guard preflight.supportsHearth else { return .failed("Hearth requires a Mac with Apple silicon.") }
+        let report = preflight(model)
+        guard report.supportsHearth else { return .failed("Hearth requires a Mac with Apple silicon.") }
         let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.electron.ollama")
         let cli = OllamaService.ollamaExecutable() ?? app?.appendingPathComponent("Contents/Resources/ollama").path
         if (try? await request("tags", nil)) == nil {
@@ -148,7 +151,7 @@ final class FirstLaunchFlow {
         }
         return await checkReadiness(await OllamaService.cloudStatus(request)) {
             if await OllamaService.isLocalModelAvailable(model, request: request) { return .ready(model) }
-            if preflight.shouldDeferDownload(modelReady: false, enabled: true) { return .failed("Free up space to download the model.") }
+            if report.shouldDeferDownload(modelReady: false, enabled: true) { return .failed("Free up space to download the model.") }
             let result = await OllamaService.pullModel(model, findExecutable: { cli }) { line in Task { @MainActor in onProgress(line) } }
             if case let .failed(message) = result { return .failed(message) }
             return await OllamaService.isLocalModelAvailable(model, request: request) ? .ready(model) : .failed("Local model unavailable. Try again.")
