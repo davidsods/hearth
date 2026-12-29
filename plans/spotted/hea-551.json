@@ -1,0 +1,59 @@
+{
+  "items": [
+    {
+      "key": "bug\tdocs/product-design/hearth-mac/hea551-chat-bridge.md\tNot done: Record the affected interfaces and define the native composer release gate\thea-551",
+      "kind": "bug",
+      "path": "docs/product-design/hearth-mac/hea551-chat-bridge.md",
+      "line": 18,
+      "text": "Not done: Record the affected interfaces and define the native composer release gate",
+      "from": "blocking",
+      "item": "hea-551",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\tevals/features/hea551-mac-chat.yaml\tNot done: Add the three ticket cases to the new eval\thea-551",
+      "kind": "bug",
+      "path": "evals/features/hea551-mac-chat.yaml",
+      "line": 4,
+      "text": "Not done: Add the three ticket cases to the new eval",
+      "from": "blocking",
+      "item": "hea-551",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/tests/test_hea551_mac_chat.py\tTest: Assert that no approval occurs\thea-551",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea551_mac_chat.py",
+      "line": 113,
+      "text": "Test: Assert that no approval occurs",
+      "from": "blocking",
+      "item": "hea-551",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "bug\thearth-nb/tests/test_hea551_mac_chat.py\tTest: Empty or denied results produce no search-success or draft claim\thea-551",
+      "kind": "bug",
+      "path": "hearth-nb/tests/test_hea551_mac_chat.py",
+      "line": 133,
+      "text": "Test: Empty or denied results produce no search-success or draft claim",
+      "from": "blocking",
+      "item": "hea-551",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\tdocs/product-design/hearth-mac/hea551-chat-bridge.md\tGate: proof list",
+      "kind": "edge",
+      "path": "docs/product-design/hearth-mac/hea551-chat-bridge.md",
+      "line": 80,
+      "text": "Gate: proof list",
+      "from": "review",
+      "item": "hea-551",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
