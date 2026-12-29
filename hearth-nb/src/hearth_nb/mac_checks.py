@@ -204,9 +204,23 @@ async def _read(settings: Any, text: str, check: Check | None) -> _Request | Non
 
 
 async def handle(settings: Any, payload: dict) -> dict:
-    """One action from the app. An empty reply means the message is ordinary chat."""
-    store, chat, now = CheckStore(settings.data_dir), str(payload["chat"]), datetime.fromtimestamp(clock(), local_zone())
-    action, check = str(payload["action"]), store.get(chat)
+    """One action from the app. An empty reply means there is no native reply.
+
+    Keep the same backend process for both Calendar memory actions so the
+    confirmation can reach the in-memory proposal.
+    """
+    action, chat = str(payload["action"]), payload["chat"]
+    now = datetime.fromtimestamp(clock(), local_zone())
+    if action in ("review_first_calendar", "confirm_calendar_memory"):
+        from hearth_nb.memory import bootstrap
+
+        if not isinstance(chat, str) or not chat.strip():
+            return {"reply": ""}
+        if action == "review_first_calendar":
+            return await bootstrap.review_first_calendar(settings, chat, now)
+        return {"reply": bootstrap.confirm_calendar_memory(settings, chat, payload.get("proposal_id"), payload.get("selected"))}
+    store, chat = CheckStore(settings.data_dir), str(chat)
+    check = store.get(chat)
     if action == "say":
         text = str(payload.get("text") or "")
         words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
