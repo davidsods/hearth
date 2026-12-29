@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T15:40:25.963326+00:00",
   "base": "b20043aaae024f6a6a0fa2dbc7c45b1eca83e198",
   "branch": "fix/hea-665",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c275-e620-7700-a046-4632971de96d",
+    "head": null,
+    "start": "d90f48273ee1db36d485b9dee9b31bf246805a6a"
+  },
   "done_when": "With the new default-off flag enabled, the shared reply finalizer suppresses raw invoke and function_calls payloads in model replies, including opening tags split by whitespace or line breaks and incomplete calls. If the requested action did not happen, the reply says so plainly. Genuine approval prompts and verified outcomes still reach the user. Code questions retain a useful explanation in plain text without exposing raw tool instructions. The guard never executes or retries text that resembles a tool call. Add synthetic hea665- recorded-reply cases covering a reminder request, split markup embedded in prose, and a code question. Assert that the reminder tool was never called and that the visible replies contain the expected explanation or failure message. Regenerate docs/flags.md with scripts/gen-flags-table.py as the fifth changed file and keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/reply_sanitize.py, hearth-nb/src/hearth_nb/finalize_reply.py, hearth-nb/src/hearth_nb/flags.py, evals/features/hea665-hide-raw-tool-calls.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea665-hide-raw-tool-calls.yaml naming HEA-665 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
