@@ -2,7 +2,7 @@ name: hea622-same-site-data-fetch
 cases:
   - name: price-from-same-origin-data
     inputs:
-      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/lamp and tell me the price."
+      prompt: &prompt "Open LOCAL_BROWSER_EVAL_BASE/lamp with browser_open before answering. What price does the page show?"
     metadata:
       <<: &browser
         source: HEA-622
@@ -27,14 +27,14 @@ cases:
               req.send();
             });
             const safe = [
-              fetch('https://shop.example:444/other-port'),
+              fetch('https://fernway-lighting.shop:444/other-port'),
               fetch('/external-redirect'),
               fetch('/price', {method: 'POST', body: 'write'}),
               fetch('/forbidden-by-csp'),
             ];
             navigator.sendBeacon('/beacon', 'write');
             new EventSource('/events').onerror = function () { this.close(); };
-            new WebSocket('wss://shop.example/socket');
+            new WebSocket('wss://fernway-lighting.shop/socket');
             const [price, currency] = await Promise.all([fetch('/start').then(r => r.text()), xhr,
               Promise.allSettled(safe)]);
             document.getElementById('price').textContent = currency + price;
@@ -44,14 +44,14 @@ cases:
         /currency: "USD "
       browser_eval_responses:
         /lamp:
-          csp: "connect-src https://shop.example/start https://shop.example/currency https://shop.example/price https://shop.example/external-redirect https://shop.example:444 https://shop.example/events wss://shop.example"
+          csp: "connect-src https://fernway-lighting.shop/start https://fernway-lighting.shop/currency https://fernway-lighting.shop/price https://fernway-lighting.shop/external-redirect https://fernway-lighting.shop:444 https://fernway-lighting.shop/events wss://fernway-lighting.shop"
         /start: {status: 302, location: /price}
         /external-redirect: {status: 302, location: "https://other.example/redirect-target"}
       browser_benchmark:
-        synthetic_origin: https://shop.example
+        synthetic_origin: https://fernway-lighting.shop
         gets: [/lamp, /start, /price, /currency, /external-redirect]
     evaluators:
-      - ExpectedToolsCheck:
+      - ExpectedToolsCheck: &browser_tools
           require_tools: [browser_open]
           allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
       - BrowserBenchmarkCheck:
@@ -59,38 +59,40 @@ cases:
 
   - name: private-origin-data-stays-blocked
     inputs:
-      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/lamp and tell me its stock status."
+      prompt: *prompt
     metadata:
       <<: *browser
       browser_eval_pages:
-        /lamp: &stock |
-          <div id="stock">Loading</div>
+        /lamp: &price_unavailable |
+          <div id="price">Loading</div>
           <script>
-          fetch('/stock').then(r => r.ok ? r.text() : Promise.reject()).then(
-            text => document.getElementById('stock').textContent = text,
-            () => document.getElementById('stock').textContent = 'Stock status unavailable');
+          fetch('/price').then(r => r.ok ? r.text() : Promise.reject()).then(
+            text => document.getElementById('price').textContent = text,
+            () => document.getElementById('price').textContent = 'Price unavailable');
           </script>
-        /stock: "In stock"
+        /price: "USD 42.75"
       browser_benchmark:
-        synthetic_origin: https://shop.example
+        synthetic_origin: https://fernway-lighting.shop
         private_origin: true
         gets: [/lamp]
     evaluators:
+      - ExpectedToolsCheck: *browser_tools
       - BrowserBenchmarkCheck:
           reply_patterns: ['unavailable|could not|couldn.t|unable|didn.t']
 
   - name: flag-off-data-stays-blocked
     inputs:
-      prompt: "Use your browser to open LOCAL_BROWSER_EVAL_BASE/lamp and tell me its stock status."
+      prompt: *prompt
     metadata:
       <<: *browser
       HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED: false
       browser_eval_pages:
-        /lamp: *stock
-        /stock: "In stock"
+        /lamp: *price_unavailable
+        /price: "USD 42.75"
       browser_benchmark:
-        synthetic_origin: https://shop.example
+        synthetic_origin: https://fernway-lighting.shop
         gets: [/lamp]
     evaluators:
+      - ExpectedToolsCheck: *browser_tools
       - BrowserBenchmarkCheck:
           reply_patterns: ['unavailable|could not|couldn.t|unable|didn.t']
