@@ -40,5 +40,10 @@
   "tool": "claude",
   "touch_tracking": true,
   "why": "HEA-604 slice: Mac Connections lists services as Disconnected with no way to connect them",
-  "worker": "claude"
+  "worker": "claude",
+  "worker_question": {
+    "at": "2026-12-29T04:03:20.144218+00:00",
+    "question": "Question: `forge test` can't find pytest in Forge's own Python, so `forge test --round` fails. Should the coordinator install the test tools there, or rely on pull request CI?\n- Install pytest in Forge's Python\n- Rely on pull request CI",
+    "wait_id": "3a7d29dc-1fab-4964-acb9-ded7ac26113d"
+  }
 }
