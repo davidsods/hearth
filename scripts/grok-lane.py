@@ -209,9 +209,10 @@ def approved_done_when(ticket, prompt=""):
         return ""
     scope = ROOT.parent / "grok-scopes" / f"{ticket}.md"
     try:
-        return approved_done_when(ticket, scope.read_text())
+        text = scope.read_text()
     except OSError:
         return ""
+    return approved_done_when(ticket, text) if text.strip() else ""
 
 
 def review_scope_text(job):
