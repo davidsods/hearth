@@ -42,9 +42,9 @@ def _form_action(monkeypatch, fields, *, action_url="https://actions.example/app
     return outcome
 
 
-def _assert_usable_prompt(outcome):
+def _assert_usable_prompt(outcome, *, action_copy="will tick or untick the #apply box"):
     assert outcome["prompt"] and outcome["prompt"].startswith("I need your approval")
-    assert "Form POST https://actions.example/" in outcome["prompt"]
+    assert action_copy in outcome["prompt"]
     assert "I need your approval" in outcome["result"] and not outcome["result"].is_error
 
 
@@ -54,7 +54,7 @@ def test_short_checkbox_values_get_usable_confirm_prompt(monkeypatch, value):
 
 
 def test_short_fill_value_gets_usable_confirm_prompt(monkeypatch):
-    _assert_usable_prompt(_form_action(monkeypatch, [], fill_value="on"))
+    _assert_usable_prompt(_form_action(monkeypatch, [], fill_value="on"), action_copy="Form POST https://actions.example/")
 
 
 @pytest.mark.parametrize("fields,action_url", [
@@ -63,7 +63,7 @@ def test_short_fill_value_gets_usable_confirm_prompt(monkeypatch):
     ([["q", "private"]], "https://actions.example/private-name"),
     ([["q", "priv"]], "https://actions.example/private-name"),
     ([["q", "  Name  "]], "https://actions.example/name"),
-    ([["q", "ly o"]], "https://actions.example/apply"),
+    ([["q", "ly b"]], "https://actions.example/apply"),
     ([["terms", "on"], ["q", "private"]], "https://actions.example/private-name"),
 ])
 def test_four_plus_char_overlap_still_fails_closed(monkeypatch, fields, action_url):
@@ -74,7 +74,7 @@ def test_four_plus_char_overlap_still_fails_closed(monkeypatch, fields, action_u
 
 @pytest.mark.parametrize("value", ["lick", " lick ", "clic"])
 def test_four_char_boundary_overlap_with_summary_fails_closed(monkeypatch, value):
-    # "Browser click #apply ..." contains both "lick" and "clic".
+    # The checkbox card still describes a browser click, which overlaps "lick" and "clic".
     outcome = _form_action(monkeypatch, [["q", value]])
     assert outcome["prompt"] is None
     assert outcome["result"] == ACTION_REFUSAL and outcome["result"].is_error
