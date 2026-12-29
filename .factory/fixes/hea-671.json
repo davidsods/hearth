@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T13:10:18.656650+00:00",
   "base": "9914cdb82d29e75fe0001c3177a6d967a9b6ba61",
   "branch": "fix/hea-671",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c1ec-7027-7390-b501-72574f05baf0",
+    "head": null,
+    "start": "54c983a008494f405fab5e060bf9ac7cbd65bc71"
+  },
   "done_when": "Behind a default-off Mac chat flag, use the existing redact_credentials helper for native user history and native assistant replies. The helper preserves contact details while applying the credential checks already used by redact_secrets. With the flag enabled, the synthetic case hea671-mac-chat-contact-details verifies that tester@example.com and +12025550123 survive display, save, reopen, and the next turn's context in both roles. Register the synthetic exact secret inside the test guard subprocess because registration is process-local, and verify that the registered secret, a synthetic API key, and a synthetic bearer token are masked in both roles. Verify that send-request and approval-prompt storage placeholders still apply, guard failure still prevents persistence, and logs and traces still mask both contact details. Run the feature eval with local qwen4:35b-a3b and live search disabled. Change only: HearthApp/Hearth/OllamaService.swift, HearthApp/Verification/FirstLaunchChecks.swift, tests/test_hea507_first_launch.py, evals/features/hea671-mac-chat-contact-details.yaml. Add a NEW eval case at evals/features/hea671-mac-chat-contact-details.yaml naming HEA-671 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
