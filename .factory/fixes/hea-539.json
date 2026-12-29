@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-29T16:53:10.475206+00:00",
   "base": "46cf1ac42330aac843e1824e11890f859ed5d4c6",
   "branch": "fix/hea-539",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c2b8-7ce5-7b02-9473-63873bc56941",
+    "head": null,
+    "start": "1060069a05e13da03fccfb17c702d5c948a2501d"
+  },
   "done_when": "Deliver the Markdown slice behind the default-off HEARTH_NB_BROWSER_ARCHIVE_ENABLED flag. After the requester reads a short synthetic order confirmation in Hearth's browser, 'archive this as Markdown' previews the source and destination. Reuse the existing approval gate to require a delivered, action-bound confirmation from the same requester and chat. Keep the sanitized snapshot in short-lived memory and put only its reference and destination metadata in the approval record. After confirmation, save the captured text, scrubbed source URL, and UTC capture timestamp under the fixed per-chat Hearth archive folder, then report the exact absolute path. Refuse custom destinations, symlink escapes, and missing or truncated captures. The eval checks the actual file and verifies zero archive files before confirmation, after decline, and for an outside-folder request. Pass hermetic CI and the local qwen4:35b-a3b eval, and obtain Architecture design review before merge. PDF export is a separate slice. Keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/page_save.py, hearth-nb/src/hearth_nb/approvals_store.py, hearth-nb/src/hearth_nb/channels/telegram_approvals.py, hearth-nb-dev/src/hearth_nb_dev/eval/page_save_fixture.py, evals/features/hea539-browser-archive-page-local.yaml. Add a NEW eval case at evals/features/hea539-browser-archive-page-local.yaml naming HEA-539 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
