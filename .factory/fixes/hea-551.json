@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T02:50:00.652653+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T02:50:09.362303+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "223bf6e2dd7d19997b37a092b8f8d12e025b0070",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-551 slice: Urgent: native Mac chat must use the actual Hearth agent for connected email and drafts"
+  "why": "HEA-551 slice: Urgent: native Mac chat must use the actual Hearth agent for connected email and drafts",
+  "worker": "claude"
 }
