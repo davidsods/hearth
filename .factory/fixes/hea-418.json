@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T14:29:21.548069+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T14:29:46.112014+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "bf2d6457855831ac4af4b2705db96a8873ddcce6",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-418 slice: General browser: download a file from a site into a Hearth folder, after an explicit yes"
+  "why": "HEA-418 slice: General browser: download a file from a site into a Hearth folder, after an explicit yes",
+  "worker": "claude"
 }
