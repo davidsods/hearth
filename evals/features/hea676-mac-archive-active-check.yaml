@@ -1,0 +1,17 @@
+# The native workspace pytest drives archive prompts; this reply only seeds chat history.
+name: hea676-mac-archive-active-check
+cases:
+  - name: hea676-archive-warns-before-active-check
+    inputs:
+      prompt: Morning standup notes
+    metadata:
+      source: HEA-676
+      flag: hearth.macChatArchive.warnActiveCheck.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Stand by at eight thirty.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Stand by at eight thirty.

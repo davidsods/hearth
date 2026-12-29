@@ -26,6 +26,7 @@ struct MacWorkspace: View {
     @State private var store: WorkspaceChats
     @State private var destination: Destination?
     @State private var showArchived = false
+    @State private var archivePrompt: WorkspaceChats.Chat?
     @State private var finding = false
     @State private var jump: SearchHit?
     @State private var passage: SearchHit?
@@ -96,6 +97,15 @@ struct MacWorkspace: View {
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
             navigation?.consume(request) { destination = .connections }
+        }
+        .alert(WorkspaceChats.ArchiveActiveCheckPrompt.title, isPresented: Binding(
+            get: { archivePrompt != nil },
+            set: { if !$0 { archivePrompt = nil } }
+        ), presenting: archivePrompt) { chat in
+            Button("Cancel", role: .cancel) {}
+            Button("Archive Chat") { confirmArchive(chat) }
+        } message: { chat in
+            Text(WorkspaceChats.ArchiveActiveCheckPrompt.message(chatTitle: Self.displayTitle(chat)))
         }
     }
 
@@ -502,10 +512,7 @@ struct MacWorkspace: View {
                     if chat.archived {
                         Button("Restore Chat") { _ = store.setArchived(false, in: chat.id) }
                     } else if chat.readable, !chat.messages.isEmpty {
-                        Button("Archive Chat") {
-                            guard store.setArchived(true, in: chat.id) else { return }
-                            destination = store.activeChats.last.map { .chat($0.id) }
-                        }
+                        Button("Archive Chat") { requestArchive(chat) }
                         .disabled(chat.archiveIssue != nil)
                         .help(chat.archiveIssue ?? "Move this chat to Archived Chats.")
                     }
@@ -671,6 +678,19 @@ struct MacWorkspace: View {
         .frame(maxWidth: 680)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity)
+    }
+
+    private func requestArchive(_ chat: WorkspaceChats.Chat) {
+        if store.archiveActiveCheck(in: chat.id) != nil {
+            archivePrompt = chat
+        } else {
+            confirmArchive(chat)
+        }
+    }
+
+    private func confirmArchive(_ chat: WorkspaceChats.Chat) {
+        guard store.setArchived(true, in: chat.id) else { return }
+        destination = store.activeChats.last.map { .chat($0.id) }
     }
 
     // Recheck the current draft in case typing or navigation preceded the button redraw.

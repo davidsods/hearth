@@ -232,6 +232,120 @@ def test_workspace_ui_relaunch(workspace_host, workspace_fixture, tmp_path):
 
 @requires_swift
 @pytest.mark.timeout(225)
+def test_hea676_archive_warns_before_active_check(workspace_host, tmp_path):
+    """HEA-676: proposed, on, and paused checks warn; cancel, confirm, and no-check paths."""
+    _, binary, _ = workspace_host
+    dataset = ROOT / "evals/features/hea676-mac-archive-active-check.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    prompt = case["inputs"]["prompt"]
+    reply = case["metadata"]["mock_reply"]
+    driver = tmp_path / "ArchiveActiveCheck.swift"
+    driver.write_text("""
+import Foundation
+
+@main struct ArchiveActiveCheck {
+    @MainActor static func main() throws {
+        let support = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let chatKey = CommandLine.arguments[2]
+        let chatID = support.appendingPathComponent("workspace-chats/\\(chatKey)", isDirectory: true)
+        let state = CommandLine.arguments[3]
+        let action = CommandLine.arguments[4]
+        let store = WorkspaceChats(support: support, runtime: .init(enabled: { false }))
+        store.load()
+        let checksURL = support.appendingPathComponent("data/mac-checks.json")
+        let checksBefore = try Data(contentsOf: checksURL)
+        let historyBefore = try Data(contentsOf: FirstLocalChatHistory.file(in: chatID))
+        let expectedMessage = WorkspaceChats.ArchiveActiveCheckPrompt.message(
+            chatTitle: store.chats.first { $0.id == chatID }!.title)
+
+        func archive(confirmed: Bool?) -> Bool {
+            if store.archiveActiveCheck(in: chatID) != nil {
+                guard let confirmed else { return false }
+                return store.setArchived(true, in: chatID)
+            }
+            return store.setArchived(true, in: chatID)
+        }
+
+        switch state {
+        case "none":
+            precondition(store.archiveActiveCheck(in: chatID) == nil)
+            precondition(archive(confirmed: true))
+        case "proposed", "on", "paused":
+            precondition(store.archiveActiveCheck(in: chatID)?.state.rawValue == state)
+            precondition(expectedMessage.contains(WorkspaceChats.ArchiveActiveCheckPrompt.checkName))
+            precondition(expectedMessage.contains("Archived Chats"))
+            if action == "cancel" {
+                precondition(!archive(confirmed: nil))
+                precondition(store.activeChats.contains { $0.id == chatID })
+            } else {
+                precondition(archive(confirmed: true))
+                precondition(store.archivedChats.contains { $0.id == chatID })
+            }
+        case "warning-off":
+            precondition(store.archiveActiveCheck(in: chatID) == nil)
+            precondition(archive(confirmed: true))
+            precondition(store.archivedChats.contains { $0.id == chatID })
+        default:
+            fatalError("Unexpected state")
+        }
+
+        let checksAfter = try Data(contentsOf: checksURL)
+        let historyAfter = try Data(contentsOf: FirstLocalChatHistory.file(in: chatID))
+        precondition(checksBefore == checksAfter, "Archiving changed the check record")
+        precondition(historyBefore == historyAfter, "Archiving changed chat history")
+    }
+}
+""")
+    journey = tmp_path / "ArchiveActiveCheck"
+    build_workspace(driver, journey, tmp_path / "modules")
+    support = tmp_path / "profile"
+    chats = support / "workspace-chats"
+    data = support / "data"
+    chats.mkdir(parents=True)
+    data.mkdir(parents=True)
+    chat_key = uuid.uuid4().hex
+    chat_dir = chats / chat_key
+    chat_dir.mkdir()
+    history = [
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": reply},
+    ]
+    (chat_dir / "local-chat-v3.json").write_text(json.dumps(history))
+
+    def write_check(state: str | None):
+        payload = {"checks": [], "updates": []}
+        if state:
+            payload["checks"] = [{
+                "chat": chat_key,
+                "state": state,
+                "summary": "Synthetic early meeting",
+                "note": "",
+                "next": "today at 7:00 PM",
+                "can_resume": state == "paused",
+            }]
+        (data / "mac-checks.json").write_text(json.dumps(payload))
+
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path))
+    flags = ["-hearth.macChatArchive.enabled", "YES", "-hearth.macChatArchive.warnActiveCheck.enabled", "YES"]
+    marker = chat_dir / "workspace-archived"
+
+    def run(state, action, extra_flags=flags):
+        write_check(state if state not in {"none", "warning-off"} else ("on" if state == "warning-off" else None))
+        if marker.exists():
+            marker.unlink()
+        subprocess.run([str(journey), str(support), chat_key, state, action, *extra_flags],
+                       check=True, timeout=10, env=env)
+
+    for state, action in [("proposed", "cancel"), ("proposed", "confirm"),
+                          ("on", "cancel"), ("on", "confirm"),
+                          ("paused", "cancel"), ("paused", "confirm")]:
+        run(state, action)
+    run("warning-off", "confirm", ["-hearth.macChatArchive.enabled", "YES"])
+    run("none", "confirm")
+
+
+@requires_swift
+@pytest.mark.timeout(225)
 def test_hea572_archived_chat_restores_history_after_relaunch(tmp_path):
     dataset = ROOT / "evals/features/hea572-mac-chat-archive.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
