@@ -181,8 +181,8 @@ else
   cd "${WORK}/src"
 
   DEVDIR="$(xcode-select -p 2>/dev/null || true)"
-  if [[ "${DEVDIR}" == */CommandLineTools* && -x /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild ]]; then
-    DEVDIR=/Applications/Xcode.app/Contents/Developer
+  if [[ "${DEVDIR}" == */CommandLineTools* && -x "${HEARTH_XCODE_APP:-/Applications/Xcode.app}/Contents/Developer/usr/bin/xcodebuild" ]]; then
+    DEVDIR="${HEARTH_XCODE_APP:-/Applications/Xcode.app}/Contents/Developer"
     export DEVELOPER_DIR="${DEVDIR}"
   fi
   if [[ -n "${DEVDIR}" && "${DEVDIR}" != */CommandLineTools* ]]; then
@@ -255,14 +255,13 @@ ENT
     PREVIOUS="$(mktemp -d "${DEST_DIR}/.hearth-test-previous.XXXXXX")"
     mv "${DEST}" "${PREVIOUS}/${APP_NAME}"
   fi
-  if [[ -e "${DEST}" || -L "${DEST}" ]] || ! mv "${STAGE}/${APP_NAME}" "${DEST}"; then
-    if [[ -n "${PREVIOUS}" ]] && { [[ -e "${DEST}" || -L "${DEST}" ]] || ! mv "${PREVIOUS}/${APP_NAME}" "${DEST}"; }; then
+  if [[ -e "${DEST}" || -L "${DEST}" ]] || ! python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "${STAGE}/${APP_NAME}" "${DEST}"; then
+    if [[ -n "${PREVIOUS}" ]] && { [[ -e "${DEST}" || -L "${DEST}" ]] || ! python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "${PREVIOUS}/${APP_NAME}" "${DEST}"; }; then
       die "could not move the new ${APP_NAME} into place; the previous copy is kept at ${PREVIOUS}"
     fi
     rmdir "${PREVIOUS}" 2>/dev/null || true
     die "could not move the new ${APP_NAME} into place; previous copy restored"
   fi
-  [[ -z "${PREVIOUS}" ]] || rm -rf "${PREVIOUS}"
   rmdir "${STAGE}" && STAGE=""
   cd "${REPO}"
 fi
@@ -272,6 +271,7 @@ got="$(revision_of "${DEST}")"
 verify_isolation "${DEST}" "installed ${APP_NAME}"
 
 [[ "$(model_of "${DEST}")" == "${MODEL}" ]] || die "installed model is not ${MODEL}"
+[[ -z "${PREVIOUS:-}" ]] || rm -rf "${PREVIOUS}"
 snapshot_live "after install"
 
 if [[ "${LAUNCH}" == true ]]; then

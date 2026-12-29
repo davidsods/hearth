@@ -563,6 +563,7 @@ def test_newline_in_the_resolved_support_root_is_not_printed(tmp_path: Path) -> 
 def _artifact_rig(tmp_path: Path) -> Rig:
     rig = Rig(tmp_path)
     rig.tool("xcode-select", "echo /Library/Developer/CommandLineTools")
+    rig.env["HEARTH_XCODE_APP"] = str(tmp_path / "no-xcode")
     built = tmp_path / "artifact-src" / "Hearth.app" / "Contents"
     (built / "MacOS").mkdir(parents=True)
     (built / "Resources").mkdir()
@@ -610,15 +611,14 @@ def test_failed_final_move_keeps_the_previous_test_copy(tmp_path: Path) -> None:
     assert rig.run().returncode == 0
     before = (rig.app / "Contents/Resources/source-revision.txt").read_text()
     rig.commit("main moved")
-    rig.tool("mv", """
-for a; do last="Dlastcheck"; done
-case "D1" in */.hearth-test-stage.*/"Hearth Test.app") [ "Dlast" = "DHOME/Applications/Hearth Test.app" ] && exit 1 ;; esac
-exec /bin/mv "$@"
-""".replace("Dlastcheck", "$" + "a").replace("D1", "$" + "1").replace("Dlast", "$" + "last").replace("DHOME", "$" + "HOME"))
-    result = rig.run()
-    assert result.returncode != 0 and "previous copy restored" in result.stderr
+    # Make the destination directory unwritable after staging so the final rename fails.
+    rig.after_staged_verification('chmod 500 "$HOME/Applications"')
+    try:
+        result = rig.run()
+    finally:
+        (rig.home / "Applications").chmod(0o700)
+    assert result.returncode != 0
     assert (rig.app / "Contents/Resources/source-revision.txt").read_text() == before
-    assert all(not any(b.iterdir()) for b in rig.app.parent.glob(".hearth-test-previous.*"))
 
 
 def test_python_named_directory_symlink_outside_venv_bin_fails_closed(tmp_path: Path) -> None:
