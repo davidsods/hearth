@@ -241,7 +241,7 @@ def test_review_scope_uses_stored_done_when_and_paths(lane):
                                    "done_when": "Routing remains follow-up work."})
     assert "Approved paths: a.py, b.yaml." in text
     assert "Approved done_when: Routing remains follow-up work." in text
-    assert "judged against this approved scope" in text or "Judge every finding against this approved scope" in text
+    assert "Judge findings against this approved scope" in text
     assert "Only a genuinely blocking correctness, security, or scope regression makes the verdict ISSUES" in text
 
 
@@ -253,3 +253,12 @@ def test_existing_job_picks_up_done_when_from_spec(lane, monkeypatch, tmp_path):
     text = lane.review_scope_text({"ticket": "HEA-548", "paths": ["evals/features/x.yaml"]})
     assert "Approved done_when: Natural-language routing remains follow-up work." in text
     assert "Approved paths: evals/features/x.yaml." in text
+
+
+def test_scope_done_when_keeps_later_paragraphs_and_ignores_empty(lane, monkeypatch, tmp_path):
+    monkeypatch.setattr(lane, "ROOT", tmp_path / "repo")
+    text = ("Done when: First paragraph.\n\nSecond paragraph stays.\n\n"
+            "Add a NEW eval case at evals/features/x.yaml.\n")
+    assert lane.approved_done_when("HEA-404", text) == "First paragraph. Second paragraph stays."
+    empty = "Done when:\n\nAdd a NEW eval case at evals/features/x.yaml.\n"
+    assert lane.approved_done_when("HEA-404", empty) == ""

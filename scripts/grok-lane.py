@@ -197,11 +197,13 @@ def approved_done_when(ticket, prompt=""):
     try:
         done = json.loads(spec.read_text()).get("done_when")
         if isinstance(done, str) and done.strip():
-            return done.strip()[:4000]
+            return done.strip()
     except (OSError, ValueError, AttributeError):
         pass
-    match = re.search(r"^Done when:\s*(.+?)(?:\n\s*\n|\Z)", prompt or "", re.S | re.M)
-    return " ".join(match.group(1).split())[:4000] if match else ""
+    match = re.search(
+        r"^Done when:[ \t]*(.*?)(?=\n(?:Add a NEW |For substantial |No refactors\b)|\Z)",
+        prompt or "", re.S | re.M)
+    return " ".join(match.group(1).split()) if match else ""
 
 
 def review_scope_text(job):
@@ -212,10 +214,12 @@ def review_scope_text(job):
     paths = ", ".join(job.get("paths") or []) or "(none recorded)"
     done = done.strip() if isinstance(done, str) and done.strip() else "(no approved done_when recorded)"
     return (f"Approved paths: {paths}.\nApproved done_when: {done}\n"
-            "Judge every finding against this approved scope. Work the done_when leaves as follow-up "
+            "Judge findings against this approved scope. Work the done_when leaves as follow-up "
             "is out of scope and is not a finding. Only a genuinely blocking correctness, security, "
             "or scope regression makes the verdict ISSUES; style, preference, and out-of-scope "
-            "follow-up work do not. The existing path, safety, and Architecture checks still apply.")
+            "follow-up work do not. A blocking safety, privacy, or security regression is always "
+            "grounds for ISSUES, even when it falls outside the ticket acceptance criteria. "
+            "The existing path, safety, and Architecture checks still apply.")
 
 
 def review_grok(args, jobs, directory, stack):
