@@ -11,6 +11,7 @@ import pytest
 from hearth_nb.contacts.fixture_data import FIXTURE_CONTACTS
 from hearth_nb.contacts.runtime import (
     FIND_CONTACT_TOOL_NAME,
+    MSG_DENIED,
     MSG_NO_MATCH,
     ContactCard,
     ContactLookupResult,
@@ -81,8 +82,18 @@ def test_no_match_is_honest() -> None:
     assert MSG_NO_MATCH in run_find_contact("Nobody Here", ("phone",))
 
 
+def test_permission_denied_message() -> None:
+    from hearth_nb.contacts.runtime import set_contacts_backend_for_tests
+
+    set_contacts_backend_for_tests(FakeContactsBackend(permission="denied"))
+    for _ in range(2):
+        body = run_find_contact("Sam Miller", ("phone",))
+        assert MSG_DENIED in body
+        assert "System Settings" in body
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Exercises the macOS Contacts bridge")
-def test_permission_denied_message(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_platform_permission_denied_without_retrying_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     def authorization_status(entity: int) -> int:
         assert entity == 0
         return 2  # CNAuthorizationStatusDenied
