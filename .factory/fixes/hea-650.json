@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T12:53:28.656081+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T12:53:36.194996+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "4e66aa3c90c5f55a1352c163cc5599b3b7f5a55d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-650 slice: Mac chat: open and read web pages through Hearth's browser"
+  "why": "HEA-650 slice: Mac chat: open and read web pages through Hearth's browser",
+  "worker": "codex"
 }
