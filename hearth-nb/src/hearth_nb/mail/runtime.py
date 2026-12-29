@@ -18,6 +18,7 @@ from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.mail.jxa import (
     LIST_RECENT_JXA,
+    LIST_RECENT_SOURCE_JXA,
     READ_MESSAGE_JXA,
     SEARCH_MAIL_STDIN_JXA,
     STDIN_JXA_SCRIPTS,
@@ -407,7 +408,7 @@ class OsascriptMailBackend:
             payload = {**payload, "scope": choice}
         command = ["osascript", "-l", "JavaScript", "-e", script]
         stdin = None
-        if script in STDIN_JXA_SCRIPTS and not payload.get("raw_source"):
+        if script in STDIN_JXA_SCRIPTS:
             stdin = json.dumps({**payload, "scoped": scoped}, ensure_ascii=False)
             try:
                 if len(stdin.encode("utf-8")) > self._MAX_SEARCH_BYTES:
@@ -537,7 +538,7 @@ class OsascriptMailBackend:
 
     def list_recent_source(self, *, limit: int, since_hours: int) -> MailListResult:
         return self._invoke(
-            LIST_RECENT_JXA,
+            LIST_RECENT_SOURCE_JXA,
             {"limit": limit, "since_hours": since_hours, "raw_source": True},
             tool="mail_recent_source",
         )

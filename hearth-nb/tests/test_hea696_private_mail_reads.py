@@ -150,3 +150,26 @@ function readStdinInput() { return JSON.parse(require('fs').readFileSync(0, 'utf
 console.log(run([]));"""
     proc = subprocess.run([node, "-e", program], input=json.dumps(request_json), capture_output=True, text=True, timeout=30)
     assert json.loads(proc.stdout) == {"error": "invalid_input"}
+
+
+@pytest.mark.parametrize("script", [jxa.LIST_RECENT_JXA, jxa.READ_MESSAGE_JXA], ids=["list", "read"])
+def test_script_rejects_argv_input_before_touching_mail(script):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to execute the static JXA script")  # reason: JXA runs under node here
+    argv_request = json.dumps({"scoped": False, "message_id": "1", "mailbox": "m"})
+    program = script + "\nfunction Application() { throw new Error('Mail touched'); }\n"
+    program += "console.log(run([" + json.dumps(argv_request) + "]));"
+    proc = subprocess.run([node, "-e", program], capture_output=True, text=True, timeout=30)
+    assert json.loads(proc.stdout) == {"error": "invalid_input"}
+
+
+def test_raw_source_reads_keep_their_own_argv_script(boundary):
+    calls, reply, scope = boundary
+    scope(False)
+    reply["proc"] = ok(json.dumps({"messages": []}))
+    runtime.OsascriptMailBackend().list_recent_source(limit=2, since_hours=3)
+    argv, stdin, _env, timeout = calls[0]
+    assert argv[4] is jxa.LIST_RECENT_SOURCE_JXA and stdin is None
+    assert json.loads(argv[5])["raw_source"] is True and timeout == 5
+    assert jxa.LIST_RECENT_SOURCE_JXA not in jxa.STDIN_JXA_SCRIPTS

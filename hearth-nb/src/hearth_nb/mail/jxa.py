@@ -46,10 +46,9 @@ function* allMailboxes(Mail, strict) {
 """
 
 # HEA-696: lookups read their JSON from stdin so private ids stay out of argv.
-# A raw-source call (HEA-696 follow-up) still passes argv[0].
 STDIN_INPUT_JXA = r"""
 function readStdinInput(argv) {
-  if (argv.length) return JSON.parse(argv[0]);
+  if (argv.length) throw new Error('argv input rejected');
   ObjC.import('Foundation');
   var bytes = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
   return JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(bytes, $.NSUTF8StringEncoding)));
@@ -64,13 +63,7 @@ function validScope(input) {
 """
 
 # Read-only Mail.app access. Never interpolate user text into script source.
-LIST_RECENT_JXA = SELECTED_MAILBOX_JXA + STDIN_INPUT_JXA + r"""
-function run(argv) {
-  var input;
-  try { input = readStdinInput(argv); } catch (_) {}
-  if (!input || typeof input !== 'object' || (!argv.length && !validScope(input))) {
-    return JSON.stringify({ error: 'invalid_input' });
-  }
+_LIST_RECENT_BODY = r"""
   var Mail = Application('Mail');
   var mailboxName = input.mailbox || 'INBOX';
   var limit = Math.max(1, Math.min(100, input.limit || 20));
@@ -116,11 +109,24 @@ function run(argv) {
 }
 """
 
+LIST_RECENT_JXA = SELECTED_MAILBOX_JXA + STDIN_INPUT_JXA + r"""
+function run(argv) {
+  var input;
+  try { input = readStdinInput(argv); } catch (_) {}
+  if (!input || typeof input !== 'object' || !validScope(input)) {
+    return JSON.stringify({ error: 'invalid_input' });
+  }""" + _LIST_RECENT_BODY
+
+# Raw-source reads (HEA-696 follow-up) keep their own argv entry point.
+LIST_RECENT_SOURCE_JXA = SELECTED_MAILBOX_JXA + r"""
+function run(argv) {
+  var input = JSON.parse(argv[0]);""" + _LIST_RECENT_BODY
+
 READ_MESSAGE_JXA = SELECTED_MAILBOX_JXA + MAILBOX_TREE_JXA + STDIN_INPUT_JXA + r"""
 function run(argv) {
   var input;
   try { input = readStdinInput(argv); } catch (_) {}
-  if (!input || typeof input !== 'object' || (!argv.length && !validScope(input))) {
+  if (!input || typeof input !== 'object' || !validScope(input)) {
     return JSON.stringify({ error: 'invalid_input' });
   }
   var targetId = String(input.message_id || '');
@@ -285,7 +291,7 @@ function run(argv) {
   if (!validSearch(input)) return JSON.stringify({error: 'invalid_search_input'});""" + _SEARCH_BODY
 
 STDIN_JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_STDIN_JXA)
-_JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA)
+_JXA_SCRIPTS = (LIST_RECENT_JXA, LIST_RECENT_SOURCE_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA, SEARCH_MAIL_STDIN_JXA)
 
 _WRITE_VERB = re.compile(
     r"\b(?:send|delete|move|setFlagged)\b",
