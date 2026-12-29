@@ -149,6 +149,32 @@ First launch: if Gatekeeper blocks Hearth, **Right-click → Open** in Applicati
 
 ---
 
+## Separate test copy of current main (HEA-669)
+
+Build the newest `origin/main` as **`~/Applications/Hearth Test.app`** without touching `/Applications/Hearth.app` or live LaunchAgents.
+
+1. Use a dedicated, signed-in **standard** (non-admin) macOS account named `hearthtest` (or set `HEARTH_TEST_ACCOUNT`) on an Apple silicon Mac. Do not connect mail, calendar, Telegram or any other service in it.
+2. From a checkout of this repo in that account, run:
+
+```bash
+scripts/install-current-main-test-app.sh            # qwen4:35b-a3b, needs 48 GB+
+scripts/install-current-main-test-app.sh --model NAME   # or HEARTH_TEST_MODEL=NAME
+```
+
+The script refuses other accounts before changing anything. It fetches `origin/main`, builds that exact commit in a detached worktree with the same `xcodebuild`, `package-bundled-daemon.sh` and ad hoc `codesign-hearth-app.sh` steps as `macos-build.yml`, and installs the app. The model is written as `HEARTH_OLLAMA_MODEL` in the test account's own `~/Library/Application Support/Hearth/.env`.
+
+A second run for the same commit keeps the one copy and your synthetic data, even while the test app is running. The installer checks the installed executable and signature, shows the installed `source-revision.txt`, and reports `MATCH` or `STALE` against the remote main tip. Quit the test app before replacing it with a newer revision. If you change the model while the app is running, restart it to use the new setting. The installer appends only the model assignment to the original `.env` when the setting changes.
+
+**Built-app smoke and local chat**
+
+1. In the dedicated test account, confirm the installer ends with `MATCH`. Run `open "$HOME/Applications/Hearth Test.app"` and check that the app launches and its chat opens. Skip service connections.
+2. With Ollama running locally and the selected model available, keep web research disabled and send `Reply with exactly HEA-669-OK.` in local chat. Confirm you receive `HEA-669-OK` without connecting an account.
+3. Keep the app open and run the installer again with the same model. Confirm it reports that the running app's bundle was verified and ends with `MATCH` if main has stayed at the same commit. Check that the chat still contains your test message and reply.
+
+The focused installer tests use a local Git origin and stubbed macOS tools. They check the build, packaging, and signature verification calls and the installed revision on a running-app rerun. The launch and local chat checks above require a built app and local Ollama on the dedicated Mac account.
+
+---
+
 ## Logs and troubleshooting
 
 | What | Where |

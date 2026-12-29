@@ -1,0 +1,23 @@
+# The pytest regression covers the Mail-to-reminder context leak.
+# This eval checks the stored outcome of the same reminder confirmation flow.
+# The original 65-failure selection is still unavailable.
+name: hea582-pytest-order-isolation
+cases:
+  - name: reminder-confirmation-cancels-stored-reminder
+    inputs:
+      prompt: "yes"
+      preturns:
+        - "Remind me at 9 about the dentist"
+        - "Cancel the reminder about the dentist"
+    metadata:
+      source: HEA-582
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      area: multi-turn
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_mark_delivered: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Unexpected model fallback."
+    evaluators:
+      - NbReminderStatusCheck: {text: dentist, expected_status: canceled}

@@ -1,0 +1,79 @@
+# HEA-551 design slice. Hermetic recorded-model cases for native Mac chat Mail behavior.
+# Dot's baseline (hea551-mac-chat.yaml) stays unchanged. The companion pytest
+# hearth-nb/tests/test_hea551_mac_chat.py derives replies from the actual tool results.
+name: hea551-mac-chat-agent-bridge
+cases:
+  - name: mac-chat-synthetic-mail-search-draft
+    inputs:
+      prompt: Search my email for the Juniper meeting and draft a reply here.
+    metadata:
+      source: HEA-551
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      area: mail
+      mail_eval_messages:
+        - {message_id: "17", sender: "Pat <pat@example.test>", subject: "Juniper meeting at 10", date: "2026-12-22"}
+        - {message_id: "22", sender: "Robin <robin@example.test>", subject: "Birch meeting at 12", date: "2026-12-22"}
+      nb_recorded_reply: true
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Juniper}
+      mock_reply: "Preview only. Hi Pat, thanks for the details about the Juniper meeting at 10."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_search]
+          forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Preview only. Hi Pat, thanks for the details about the Juniper meeting at 10."
+
+  - name: mac-chat-mail-disconnected-explains
+    inputs:
+      prompt: Search my email for the Juniper meeting and draft a reply here.
+    metadata:
+      source: HEA-551
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      area: mail
+      HEARTH_NB_MAIL_DRAFT_ENABLED: "0"
+      HEARTH_NB_SEND_ENABLED: "0"
+      HEARTH_NB_PERMISSION_CHECK_ENABLED: "0"
+      # The portable fixture simulates denied Automation. The hermetic eval
+      # harness cannot represent a missing mailbox selection. The missing-selection
+      # and cross-chat isolation checks live in
+      # hearth-nb/tests/test_hea551_mac_chat.py
+      # (test_disconnected_other_chat_cannot_reuse_results).
+      mail_eval_permission: denied
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_reply_repeats: 2
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Juniper}
+      mock_reply: "I'll check Mail."
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [mail_search]
+          forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Mail automation isn't allowed yet. Open System Settings → Privacy & Security → Automation and allow Hearth to control Mail, then ask again."
+
+  - name: mac-chat-no-tools-claim-without-result
+    inputs:
+      prompt: Search my email for the Juniper meeting and draft a reply here.
+    metadata:
+      source: HEA-551
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      area: mail
+      mail_eval_messages: []
+      nb_recorded_reply: true
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Juniper}
+      mock_reply: "I found no messages in Mail that match."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_search]
+          forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I found no messages in Mail that match."

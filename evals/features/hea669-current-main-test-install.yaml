@@ -1,0 +1,16 @@
+# New HEA-669 case for the feature-ticket case gate (mock turn, hermetic).
+name: hea669-current-main-test-install
+cases:
+  - name: hea669-current-main-test-install-recorded-reply
+    inputs:
+      prompt: HEA-669 recorded case
+    metadata:
+      source: HEA-669
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: HEA-669 case recorded.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: HEA-669 case recorded.

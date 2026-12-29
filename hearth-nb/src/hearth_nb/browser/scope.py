@@ -215,14 +215,14 @@ _OPEN_THEN_ACT = re.compile(
 _ACT_ON_ADDRESS = re.compile(rf"{_COMMAND_LEAD}{_PAGE_ACTION}[^!?\n\0]{{1,120}}\b(?:on|at|in)\b[^.!?\n\0]{{0,20}}\0")
 
 
-def page_actions_requested(text: str) -> frozenset[str]:
+def requested_page_actions(text: str) -> frozenset[str]:
     """The actions the user commands on a page whose address they gave, or an empty set.
 
-    This only chooses tools. Each action still passes the checks in ``browser/actions.py``.
+    Unlike ``page_actions_requested``, this does not depend on the browser-actions flag.
     """
     from hearth_nb.turn_policy import user_message_contains_https_url
 
-    if not nb_browser_actions_enabled() or not user_message_contains_https_url(text):
+    if not user_message_contains_https_url(text):
         return frozenset()
     body = text.replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION).lower()
     if "\0" in body or _NON_PLAIN_TEXT.search(body):
@@ -232,6 +232,16 @@ def page_actions_requested(text: str) -> frozenset[str]:
     if opened := _OPEN_THEN_ACT.search(masked):
         found.update(match[1] for match in _ACTION_CLAUSE.finditer(masked, opened.end()))
     return frozenset(found)
+
+
+def page_actions_requested(text: str) -> frozenset[str]:
+    """The actions the user commands on a page whose address they gave, or an empty set.
+
+    This only chooses tools. Each action still passes the checks in ``browser/actions.py``.
+    """
+    if not nb_browser_actions_enabled():
+        return frozenset()
+    return requested_page_actions(text)
 
 
 def browser_form_request(text: str) -> bool:
