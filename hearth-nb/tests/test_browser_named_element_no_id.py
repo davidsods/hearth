@@ -91,7 +91,7 @@ def test_ticks_the_one_visible_box_with_no_id(monkeypatch, shop, page):
 @pytest.mark.parametrize("page", ["help-a", "help-b"])
 def test_opens_the_panel_of_the_one_returns_button_with_no_id(monkeypatch, shop, page):
     _, results = _turn(monkeypatch, f"Go to {shop}/{page} and click Returns. What does it say?", [
-        _click(RETURNS), READ, "Items can be returned within 30 days."])
+        _click("label:Returns"), READ, "Items can be returned within 30 days."])
     assert "has no ID" in results[0] and RETURNS in results[0]
     assert "The panel is open" in results[1]
     assert SHOWN in results[2]

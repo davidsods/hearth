@@ -278,7 +278,7 @@ class _BrowserActionTool(Tool):
         if self.kind == "click" and scope and scope.named_clicks and target.startswith("label:"):
             if len(scope.click_matches() or ()) > 1:
                 return ToolResult.error(f"TOOL_ERROR: {LINK_CLICK_MANY}")
-            if target == scope.nameless_click_target():  # HEA-690: a named box or button the page gave no ID.
+            if " ".join(target.casefold().split()) == scope.nameless_click_target():  # HEA-690: a named box or button the page gave no ID.
                 result = await session.perform_nameless_click(scope) if hasattr(session, "perform_nameless_click") else ACTION_REFUSAL
                 return ToolResult.error(result) if scope.handoff or result.startswith("TOOL_ERROR:") else ToolResult(result)
             if not _CLICK_LABEL.fullmatch(target):
