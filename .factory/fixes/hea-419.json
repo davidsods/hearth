@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T03:11:52.927974+00:00",
+  "base": "82b9b46d7af5fd0a4b2434473dadecabf3392076",
+  "branch": "fix/hea-419",
+  "done_when": "Behind a default-off flag, support one explicit browser instruction that names an exact local filename or path, the form URL, and a field ID. Reuse the existing browser click route and HEA-416 approval gate. Accept a native file input or a label styled as an upload button and linked to that input. Resolve exactly one regular file using the existing allowed-folder rules and require an explicitly allowed folder. Refuse traversal, symlink escapes, dotfiles, secret stores, keychains, and Hearth data paths before prompting. The code-built prompt names the canonical path, byte size, site, and field. The input stays empty until a valid yes. On yes, recheck the file and the same inert document and field, then attach exactly that file with network requests blocked. No, cancel, replay, and a changed file or target attach nothing. Ignore page instructions to add files. Stop after attachment and tell the user to review and submit the form themselves. Keep file contents out of model context and traces. Use the existing approval eval fixture for synthetic confirmation cases and focused Chromium tests for actual file selection and the absence of submission. Obtain Architecture design review before merge. Pass the new feature case once on current main with local qwen4:35b-a3b, with one rerun allowed after a failure. Change only: hearth-nb/src/hearth_nb/browser/actions.py, hearth-nb/src/hearth_nb/browser/backend.py, hearth-nb-dev/src/hearth_nb_dev/eval/action_fixture.py, hearth-nb/tests/test_hea419_browser_upload_confirm.py, evals/features/hea419-browser-upload-confirm.yaml. Add a NEW eval case at evals/features/hea419-browser-upload-confirm.yaml naming HEA-419 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T03:11:52.913208+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-419 slice: General browser: attach a local file to a web form's upload field, after an explicit yes"
+}
