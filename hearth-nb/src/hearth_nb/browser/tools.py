@@ -18,6 +18,7 @@ from hearth_nb.browser.backend import (
     PROFILE_BUSY,
     PROFILE_DEBUG_DISABLED,
     PROFILE_UNAVAILABLE,
+    MAX_BROWSER_TABS,
     BrowserPageState,
     PlaywrightBrowserBackend,
     ensure_browser_page,
@@ -40,7 +41,7 @@ from hearth_nb.browser.evidence import (
     tool_result_reference_overhead,
     visible_char_count,
 )
-from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
+from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled, nb_browser_tabs_enabled
 from hearth_nb.browser.handoff import PageControls, navigation_barrier, reading_barrier
 from hearth_nb.browser.page_scripts import missing_content_note
 from hearth_nb.browser.runtime import (
@@ -196,7 +197,7 @@ def _list_page_links(
 
 
 async def _execute_page_tool(
-    tool: BrowserToolName, *, url: str | None = None, query: str = "", selector: str = ""
+    tool: BrowserToolName, *, url: str | None = None, query: str = "", selector: str = "", new_tab: bool = False,
 ) -> ToolResult:
     scope = browser_host_scope()
     observation = PageObservation(tool, url or "", None, "failed")
@@ -216,6 +217,13 @@ async def _execute_page_tool(
             session = await get_browser_backend()
             set_browser_session(session)
         scope.signed_in_profile = isinstance(session, PlaywrightBrowserBackend) and session.signed_in_profile
+        new_tab = new_tab and bool(url) and tool == "browser_open" and nb_browser_tabs_enabled()
+        if new_tab and session.tab_count >= MAX_BROWSER_TABS:
+            # HEA-422: refuse before any tab is made or page is loaded, so the current page stays.
+            return ToolResult(
+                f"I can keep at most {MAX_BROWSER_TABS} tabs open at once, so I did not open another. "
+                "Tell the user to ask about the pages already open."
+            )
         previous = scope.last_page
         recovering = (scope.actions_enabled and bool(previous) and session.page is None
                       and (tool == "browser_read" or tool == "browser_open" and scope.takeover_recovery))
@@ -233,7 +241,7 @@ async def _execute_page_tool(
             ):
                 return ToolResult.error(scope.stop(url, step))
         with user_egress_tool(tool, declared_hosts=tuple(sorted(scope.allowed_hosts()))):
-            state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url)
+            state, acquired = await ensure_browser_page(session, tool=tool, scope=scope, url=url, new_tab=new_tab)
         observation = acquired
         if not isinstance(state, str):
             observation = replace(observation, page_title=state.title)
@@ -329,6 +337,8 @@ async def _execute_page_tool(
         if tool == "browser_open":
             safe_url = sanitize_document_text(browser_display_url(state.url)) or "[page]"
             opened_prefix = f"Opened {safe_url}\n\n"
+            if new_tab:
+                opened_prefix = f"Opened {safe_url} in tab {session.tab_count} of {MAX_BROWSER_TABS}\n\n"
         if scope.actions_enabled and tool != "browser_extract":
             controls_room = 700 if tool == "browser_read" and "<form" in state.html.lower() else 0
             # HEA-641: keep room for links only when this result lists them.
@@ -337,6 +347,9 @@ async def _execute_page_tool(
                 state, scope, extra=len(opened_prefix) + controls_room + len(closing), list_links=list_links,
             ):
                 raw_text = source_text = pattern.sub("••••", fitted)
+        if new_tab and tool == "browser_open" and state.title:
+            # The title is page text, so it travels inside the untrusted block.
+            raw_text = source_text = f"Page title: {state.title}\n{raw_text}"
         if tool == "browser_read":
             if scope.signed_in_profile and isinstance(session, PlaywrightBrowserBackend):
                 controls = await session.capture_visible_controls()  # Rendered controls only.
@@ -419,10 +432,16 @@ class BrowserOpenTool(Tool):
 
     @property
     def parameters(self) -> dict[str, Any]:
-        return {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}
+        properties: dict[str, Any] = {"url": {"type": "string"}}
+        if nb_browser_tabs_enabled():
+            properties["new_tab"] = {
+                "type": "boolean",
+                "description": f"Open in a new tab and keep the current page (at most {MAX_BROWSER_TABS} tabs).",
+            }
+        return {"type": "object", "properties": properties, "required": ["url"]}
 
-    async def execute(self, url: str) -> ToolResult:
-        return await _execute_page_tool("browser_open", url=url)
+    async def execute(self, url: str, new_tab: bool = False) -> ToolResult:
+        return await _execute_page_tool("browser_open", url=url, new_tab=new_tab)
 
 
 class BrowserReadTool(Tool):

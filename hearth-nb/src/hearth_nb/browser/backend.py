@@ -75,6 +75,8 @@ _MAX_PAGE_LINKS = 40
 # HEA-658: look through the whole page for a name the user gave. The model still sees at most 40 links.
 _MAX_NAMED_OPTIONS = 5000
 _MAX_TITLE_CHARS = 300
+# HEA-422: pages one turn may hold open side by side.
+MAX_BROWSER_TABS = 3
 
 _TEST_BACKEND: BrowserBackend | None = None
 PROFILE_BUSY = "TOOL_ERROR: The Hearth browser profile is in use. Quit the sign-in window or retry after the other browser task."
@@ -235,9 +237,12 @@ def extract_links(url: str, html: str) -> list[tuple[str, str]]:
 
 class BrowserBackend(ABC):
     page: BrowserPageState | None = None
+    tab_count = 0  # HEA-422: tabs opened with new_tab this turn.
 
     @abstractmethod
-    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+    async def open_url(
+        self, url: str, *, tool: str, scope: BrowserHostScope, new_tab: bool = False,
+    ) -> BrowserPageState | str:
         ...
 
     @abstractmethod
@@ -250,8 +255,15 @@ class FakeBrowserBackend(BrowserBackend):
         self._fixtures = dict(fixtures or {})
         self._post_blocks = post_blocks
         self.page: BrowserPageState | None = None
+        self.tabs: list[BrowserPageState] = []
 
-    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+    @property
+    def tab_count(self) -> int:  # type: ignore[override]  # reason: the fake counts its own tab list
+        return len(self.tabs)
+
+    async def open_url(
+        self, url: str, *, tool: str, scope: BrowserHostScope, new_tab: bool = False,
+    ) -> BrowserPageState | str:
         if self._post_blocks:
             self._post_blocks -= 1
             return READ_ONLY_NAVIGATION_REFUSAL
@@ -280,10 +292,13 @@ class FakeBrowserBackend(BrowserBackend):
         self.page = BrowserPageState(
             url=url, html=html, text=text, links=links, title=document_title_from_html(html)
         )
+        if new_tab:
+            self.tabs.append(self.page)
         return self.page
 
     async def close(self) -> None:
         self.page = None
+        self.tabs = []
 
 
 _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
@@ -574,6 +589,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._route_policy_installed = False
         self._popup_handler_installed = False
         self._primary_adopt_next_page = False
+        self._tab_pages: list[Any] = []
         self._profile_dir: Path | None = None
         self.signed_in_profile = signed_in
         self._profile_lock = ExitStack()
@@ -735,6 +751,18 @@ class PlaywrightBrowserBackend(BrowserBackend):
             await self._install_popup_page_handler()
         return None
 
+    @property
+    def tab_count(self) -> int:  # type: ignore[override]  # reason: derived from the pages this backend opened
+        return len(self._tab_pages)
+
+    async def _start_tab(self) -> None:
+        """HEA-422: give the next page its own tab. A blank first page is reused; others stay open."""
+        if self.page is None and not self._tab_pages and not self._primary_page_closed():
+            self._tab_pages.append(self._page)
+            return
+        await self._new_primary_page()
+        self._tab_pages.append(self._page)
+
     def _tool_name(self) -> str:
         return self._active_tool
 
@@ -875,7 +903,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
         assert last_exc is not None
         raise last_exc
 
-    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+    async def open_url(
+        self, url: str, *, tool: str, scope: BrowserHostScope, new_tab: bool = False,
+    ) -> BrowserPageState | str:
         if self.manual_control:
             return "TOOL_ERROR: The user has control of the Hearth browser."
         handback_url, self._handback_url = self._handback_url, ""
@@ -886,7 +916,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         try:
             if scope.note_open(url, tool=tool):
                 return page_fetch_failed_tool_message(url)
-            if self._context is None and url not in self._read_plainly and reads_plainly_first(scope):
+            if self._context is None and not new_tab and url not in self._read_plainly and reads_plainly_first(scope):
                 state = await self._open_with_reader(url, tool=tool, scope=scope)
                 if state is not None:
                     success = isinstance(state, BrowserPageState)
@@ -894,11 +924,15 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._reader_page = False
             boot = await self._ensure_primary_page()
             if boot == _NO_BROWSER:
+                if new_tab:
+                    return "TOOL_ERROR: Separate tabs need the Hearth browser, which is not installed."
                 state = await self._open_without_browser(url, tool=tool, scope=scope)
                 success = isinstance(state, BrowserPageState)
                 return state
             if boot:
                 return boot
+            if new_tab:
+                await self._start_tab()
             current = url
             for hop in range(MAX_REDIRECT_HOPS + 1):
                 if hop == 0 and current == handback_url == self._page.url:
@@ -1334,6 +1368,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._playwright_start = None
             self._page = None
             self.page = None
+            self._tab_pages = []
             self._route_policy_installed = False
             self._popup_handler_installed = False
             self._primary_adopt_next_page = False
@@ -1376,6 +1411,7 @@ async def ensure_browser_page(
     tool: BrowserToolName,
     scope: BrowserHostScope,
     url: str | None,
+    new_tab: bool = False,
 ) -> tuple[BrowserPageState | str, PageObservation]:
     requested_url = url if url is not None else (backend.page.url if backend.page else "")
     observation = PageObservation(tool, requested_url, None, "failed")
@@ -1396,7 +1432,8 @@ async def ensure_browser_page(
             navigating = True
             scope.open_failure = ""
             followed = scope.followed_link_positions(url)
-            state = await backend.open_url(url, tool=tool, scope=scope)
+            state = await (backend.open_url(url, tool=tool, scope=scope, new_tab=True) if new_tab
+                           else backend.open_url(url, tool=tool, scope=scope))
         if isinstance(state, BrowserPageState):
             if navigating:
                 scope.note_page(state.url, (href for href, _ in state.links or ()), followed=followed)

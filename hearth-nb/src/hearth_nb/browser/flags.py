@@ -17,3 +17,9 @@ def nb_browser_enabled() -> bool:
 
 def browser_disabled_message() -> str:
     return _OFF
+
+
+def nb_browser_tabs_enabled() -> bool:
+    from hearth_nb import flags
+
+    return flags.nb_browser_tabs_enabled()
