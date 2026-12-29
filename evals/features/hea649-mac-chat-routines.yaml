@@ -1,0 +1,55 @@
+name: hea649-mac-chat-routines
+cases:
+  - name: hea649-weekday-reminder-confirm-list-run-and-stop
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-649
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        structured:
+          - {operation: remind, check_time: "09:00", meeting_before: "", task: "water the basil"}
+          - {operation: list_reminders, check_time: "", meeting_before: "", task: ""}
+          - {operation: list_reminders, check_time: "", meeting_before: "", task: ""}
+          - {operation: stop_reminder, check_time: "", meeting_before: "", task: "basil"}
+        steps:
+          - at: "2030-01-07T10:00"
+            action: {action: say, text: "Remind me every weekday at 9 AM to water the basil"}
+            reply: ["weekday at 9:00 AM", "water the basil", "off until you turn it on"]
+            state: []
+          - {at: "2030-01-07T23:00", state: []}
+          - {at: "2030-01-07T23:01", action: {action: say, text: "What reminders do I have?"}, reply: ["no reminders"], state: []}
+          - {at: "2030-01-07T23:02", action: {action: say, text: "Yes"}, reply: ["It's on", "Tuesday at 9:00 AM"], state: [], routines: ["water the basil"]}
+          - {at: "2030-01-07T23:03", action: {action: say, text: "What reminders do I have?"}, reply: ["water the basil"], state: [], routines: ["water the basil"]}
+          - at: "2030-01-08T09:00"
+            state: []
+            routines: ["water the basil"]
+            updates: &once ["Reminder: water the basil"]
+          - {at: "2030-01-08T09:30", state: [], routines: ["water the basil"], updates: *once}
+          - {at: "2030-01-08T10:00", action: {action: say, text: "Stop my basil reminder"}, reply: ["stopped"], state: [], updates: *once}
+          - {at: "2030-01-09T09:30", state: [], updates: *once}
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}
+  - name: hea649-second-chat-cannot-confirm-list-stop-or-receive
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-649
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        structured:
+          - {operation: remind, check_time: "09:00", meeting_before: "", task: "water the basil"}
+          - {operation: none, check_time: "", meeting_before: "", task: ""}
+          - {operation: list_reminders, check_time: "", meeting_before: "", task: ""}
+          - {operation: stop_reminder, check_time: "", meeting_before: "", task: "basil"}
+        steps:
+          - {at: "2030-01-07T10:00", action: {action: say, text: "Remind me every weekday at 9 AM to water the basil"}, state: []}
+          - {at: "2030-01-07T10:01", chat: other, action: {action: say, text: "Yes"}, reply: [], state: []}
+          - {at: "2030-01-07T10:02", action: {action: say, text: "Yes"}, reply: ["It's on"], state: [], routines: ["water the basil"]}
+          - {at: "2030-01-07T10:03", chat: other, action: {action: say, text: "What reminders do I have?"}, reply: ["no reminders"], state: [], routines: ["water the basil"]}
+          - {at: "2030-01-07T10:04", chat: other, action: {action: say, text: "Stop my basil reminder"}, reply: ["couldn't find"], state: [], routines: ["water the basil"]}
+          - {at: "2030-01-08T09:00", state: [], routines: ["water the basil"], updates: ["Reminder: water the basil"], update_chat: synthetic-chat}
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

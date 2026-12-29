@@ -54,12 +54,14 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
         """Steps set the clock ``at``, then run one app ``action`` or the background service, then compare what the app shows.
 
         ``chat`` names another chat, and ``update_chat`` is the only chat with an update. ``calendar: false`` is a skipped connection.
+        ``routines`` lists the tasks of the confirmed weekday reminders the app shows (HEA-649).
         ``delivery`` is what the app recorded after showing the newest update. ``debug`` compares the Debug panel's report: ``trace`` is
         the newest run in order, the rest are fields. None of ``never_shown`` may appear in it, and reading it may not change anything."""
         with mac_checks.CheckStore(settings.data_dir)._db.conn as conn:  # repeats share one data folder
             conn.execute("DELETE FROM mac_checks")
             conn.execute("DELETE FROM mac_check_updates")
             conn.execute("DELETE FROM mac_check_runs")
+            conn.execute("DELETE FROM mac_routines")
         for name in (mac_debug.DELIVERY, mac_checks.SNAPSHOT):
             (settings.data_dir / name).unlink(missing_ok=True)
         for step in script["steps"]:
@@ -75,9 +77,10 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
                 mac_checks.tick(settings)
             assert all(phrase in reply for phrase in step.get("reply", ())), reply
             file = settings.data_dir / mac_checks.SNAPSHOT
-            shown = json.loads(file.read_text()) if file.exists() else {"checks": [], "updates": []}
+            shown = json.loads(file.read_text()) if file.exists() else {"checks": [], "updates": [], "routines": []}
             assert [c["state"] for c in shown["checks"]] == step["state"], shown
             assert [u["text"] for u in shown["updates"]] == step.get("updates", []), shown
+            assert [r["task"] for r in shown["routines"]] == step.get("routines", []), shown
             if "update_chat" in step:
                 assert {u["chat"] for u in shown["updates"]} == {step["update_chat"]}, shown
             note = "".join(c["note"] for c in shown["checks"])

@@ -1,5 +1,7 @@
 """The early-meeting check a Mac chat can turn on: "a heads-up the night before if I start before 9" (HEA-509).
 
+A chat can also hold one weekday reminder routine ("remind me every weekday at 9 AM to water the basil", HEA-649).
+It follows the same rules: proposed until the user says yes in that chat, then ``tick`` adds one update to that chat.
 The Mac app calls ``handle`` through ``python -m hearth_nb mac-check``. The background service calls ``tick``.
 The local model only reads what the user asked for. Code writes the review card, keeps the check off until the
 user approves it, reads the one calendar chosen in Connections, compares times and writes the update.
@@ -38,6 +40,7 @@ _RETRY_S = 300
 _KEEP_UPDATES_S = 30 * 86_400
 _DEFAULT_AT = "19:00"
 _MAX_TEXT = 2000
+_MAX_TASK = 100
 _YES = {"yes", "yes please", "ok", "okay", "sure", "turn it on", "turn on", "yes turn it on"}
 _NO = {"no", "no thanks", "leave it off", "not now", "cancel"}
 _CHOOSE_CALENDAR = "Choose a calendar for Hearth in Connections, then ask me again. Nothing is turned on yet."
@@ -50,9 +53,11 @@ class _Request(BaseModel):
     """Every field is required: qwen4 leaves out fields that have a default."""
 
     model_config = ConfigDict(extra="forbid")
-    operation: Literal["create", "change", "pause", "resume", "remove", "none"]
+    operation: Literal["create", "change", "pause", "resume", "remove", "none", "remind", "list_reminders", "stop_reminder"]
     check_time: str = Field(pattern=_TIME)
     meeting_before: str = Field(pattern=_TIME)
+    # Older scripted reads leave this out; the model is still asked for it (see ``_schema``).
+    task: str = ""
 
 
 @dataclass(frozen=True)
@@ -69,6 +74,17 @@ class Check:
     done_day: str = ""
     retry_at: float = 0
     note: str = ""
+
+
+@dataclass(frozen=True)
+class Routine:
+    """One weekday reminder per chat. ``task`` is display text only; nothing ever runs it."""
+
+    chat: str
+    state: Literal["proposed", "on"]
+    at: str
+    task: str
+    next_day: str = ""
 
 
 def enabled() -> bool:
@@ -104,6 +120,22 @@ def run_id(chat: str, day: str) -> str:
     return hashlib.sha256(f"{chat}/{day}".encode()).hexdigest()[:12]
 
 
+def _task_text(raw: str) -> str:
+    return redact_reply(" ".join(raw.split()))[:_MAX_TASK]
+
+
+def _next_weekday(now: datetime, at: str) -> str:
+    """The next Monday-to-Friday slot at ``at`` that is still ahead of ``now``."""
+    day = now.date()
+    while day.weekday() > 4 or _slot(day, at, now.tzinfo).timestamp() <= now.timestamp():
+        day += timedelta(days=1)
+    return day.isoformat()
+
+
+def _routine_rule(routine: Routine) -> str:
+    return f"Every weekday at {_spoken(routine.at)} I'll remind you here: {routine.task}."
+
+
 def _next_line(check: Check, now: datetime) -> str:
     day = date.fromisoformat(check.next_day)
     when = {0: "today", 1: "tomorrow"}.get((day - now.date()).days, f"{day:%A, %B} {day.day}")
@@ -122,6 +154,7 @@ class CheckStore:
         for sql in ("mac_checks (chat TEXT PRIMARY KEY, body TEXT NOT NULL)",
                     "mac_check_updates (chat TEXT NOT NULL, day TEXT NOT NULL, text TEXT NOT NULL, created_s REAL NOT NULL, PRIMARY KEY (chat, day))",
                     "mac_check_runs (run TEXT NOT NULL, chat TEXT NOT NULL, at_s REAL NOT NULL, step TEXT NOT NULL, outcome TEXT NOT NULL)",
+                    "mac_routines (chat TEXT PRIMARY KEY, body TEXT NOT NULL)",
                     "mac_check_beat (id INTEGER PRIMARY KEY CHECK (id=1), at_s REAL NOT NULL)"):
             self._write(f"CREATE TABLE IF NOT EXISTS {sql}")
 
@@ -145,6 +178,27 @@ class CheckStore:
 
     def remove(self, chat: str) -> None:
         self._write("DELETE FROM mac_checks WHERE chat=?", (chat,))
+
+    def routine(self, chat: str) -> Routine | None:
+        rows = self._rows("SELECT body FROM mac_routines WHERE chat=?", (chat,))
+        return Routine(**json.loads(rows[0]["body"])) if rows else None
+
+    def routines(self) -> list[Routine]:
+        return [Routine(**json.loads(row["body"])) for row in self._rows("SELECT body FROM mac_routines ORDER BY chat")]
+
+    def save_routine(self, routine: Routine) -> None:
+        self._write("INSERT OR REPLACE INTO mac_routines VALUES (?,?)", (routine.chat, json.dumps(asdict(routine))))
+
+    def remove_routine(self, chat: str) -> None:
+        self._write("DELETE FROM mac_routines WHERE chat=?", (chat,))
+
+    def finish_routine(self, before: Routine, after: Routine, text: str, now_s: float) -> None:
+        """Move to the next weekday and store the one update for this day, unless the user stopped the routine meanwhile."""
+        with self._db.lock, self._db.conn as conn:
+            changed = conn.execute("UPDATE mac_routines SET body=? WHERE chat=? AND body=?",
+                                   (json.dumps(asdict(after)), before.chat, json.dumps(asdict(before)))).rowcount
+            if changed and text:
+                conn.execute("INSERT OR IGNORE INTO mac_check_updates VALUES (?,?,?,?)", (before.chat, f"routine-{before.next_day}", text, now_s))
 
     def beat(self, now_s: float) -> None:
         self._write("INSERT OR REPLACE INTO mac_check_beat VALUES (1,?)", (now_s,))
@@ -172,7 +226,10 @@ class CheckStore:
                    "next": _next_line(c, now) if c.state == "on" else ""} for c in self.all()]
         updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"], "run": run_id(row["chat"], row["day"])}
                    for row in self._rows("SELECT * FROM mac_check_updates ORDER BY created_s")]
-        body = json.dumps({"checks": checks, "updates": updates})
+        # Only confirmed routines are listed; a proposal is not scheduled and not shown as active.
+        routines = [{"chat": r.chat, "task": r.task, "summary": _routine_rule(r), "next": f"{date.fromisoformat(r.next_day):%A} at {_spoken(r.at)}"}
+                    for r in self.routines() if r.state == "on"]
+        body = json.dumps({"checks": checks, "updates": updates, "routines": routines})
         if self._path.exists() and self._path.read_text() == body:
             return
         pending = self._path.with_suffix(f".{os.getpid()}.tmp")
@@ -191,14 +248,18 @@ def _chosen_calendar() -> tuple[str, str]:
 
 async def _read(settings: Any, text: str, check: Check | None) -> _Request | None:
     current = "There is no check in this chat yet." if check is None else f"This chat's check is {check.state}, looks at {check.at}, meeting before {check.before}."
+    schema = _Request.model_json_schema()
+    schema["required"] = list(schema["properties"])  # qwen4 leaves out fields that have a default
     return await research_ollama.ollama_json_chat(
-        settings, schema=_Request.model_json_schema(), model_cls=_Request, timeout_seconds=30,
+        settings, schema=schema, model_cls=_Request, timeout_seconds=30,
         system=(
             "Hearth can run one kind of check: each day at check_time it looks at the next day's calendar and tells the user if their "
             "first meeting starts before meeting_before. Classify the user's message. create: they ask for that heads-up. "
             "change: they want a different time for the current check. pause, resume, remove: they want that done to the current check. "
-            "none: only when it is something else, such as a question about their calendar, a single reminder, or any other kind of check or condition. "
-            "Times are 24-hour HH:MM and only what the user said; use an empty string for a time they did not say. "
+            "remind: they ask to be reminded every weekday at a time; task is the short thing to remind them of and check_time is that time. "
+            "list_reminders: they ask what reminders they have. stop_reminder: they want a weekday reminder stopped; task is a word naming it. "
+            "none: only when it is something else, such as a question about their calendar, a one-time reminder, or any other kind of check or condition. "
+            "Times are 24-hour HH:MM and only what the user said; use an empty string for a time or task they did not say. "
             "\"The night before\" or \"the evening before\" is not a time."),
         user=f"{current}\n\nMessage: {text[:_MAX_TEXT]}")
 
@@ -210,6 +271,11 @@ async def handle(settings: Any, payload: dict) -> dict:
     if action == "say":
         text = str(payload.get("text") or "")
         words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
+        routine = store.routine(chat)
+        if routine is not None and routine.state == "proposed" and words in _YES | _NO:
+            reply = _answer_routine(store, routine, words in _YES, now)
+            store.publish(now)
+            return {"reply": reply}
         if check is not None and check.state == "proposed" and words in _YES | _NO:
             action = "approve" if words in _YES else "decline"
         else:
@@ -217,6 +283,10 @@ async def handle(settings: Any, payload: dict) -> dict:
             if request is None or request.operation == "none":
                 return {"reply": ""}
             action = request.operation
+            if action in ("remind", "list_reminders", "stop_reminder"):
+                reply = _routine(store, chat, request, now)
+                store.publish(now)
+                return {"reply": reply}
             if action == "change" and check is None:
                 action = "create"
             if action in ("create", "change"):
@@ -224,6 +294,37 @@ async def handle(settings: Any, payload: dict) -> dict:
     reply = _apply(store, chat, check, action, now)
     store.publish(now)
     return {"reply": reply}
+
+
+def _routine(store: CheckStore, chat: str, request: _Request, now: datetime) -> str:
+    routine = store.routine(chat)
+    active = routine if routine is not None and routine.state == "on" else None
+    if request.operation == "list_reminders":
+        if active is None:
+            return "You have no reminders in this chat."
+        return f"{_routine_rule(active)} Next: {date.fromisoformat(active.next_day):%A} at {_spoken(active.at)}."
+    task = _task_text(request.task)
+    if request.operation == "stop_reminder":
+        if active is None or (task and task.casefold() not in active.task.casefold() and active.task.casefold() not in task.casefold()):
+            return "I couldn't find that reminder in this chat."
+        store.remove_routine(chat)
+        return f"Done. I stopped the reminder: {active.task}."
+    if active is not None:
+        return f"This chat already has a weekday reminder: {active.task}. Ask me to stop it first."
+    if not request.check_time or not task:
+        return "What time, and what should I remind you of? For example: \"every weekday at 9 AM to water the basil\". Nothing is turned on yet."
+    proposal = Routine(chat, "proposed", request.check_time, task)
+    store.save_routine(proposal)
+    return f"Here's the reminder I'd set up. {_routine_rule(proposal)} It's off until you turn it on."
+
+
+def _answer_routine(store: CheckStore, routine: Routine, yes: bool, now: datetime) -> str:
+    if not yes:
+        store.remove_routine(routine.chat)
+        return "OK, I left it off."
+    routine = replace(routine, state="on", next_day=_next_weekday(now, routine.at))
+    store.save_routine(routine)
+    return f"It's on. Next reminder: {date.fromisoformat(routine.next_day):%A} at {_spoken(routine.at)}."
 
 
 def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, now: datetime) -> str:
@@ -329,6 +430,13 @@ def tick(settings: Any) -> None:
                 steps.append(("decision", "early" if update else "nothing_early"))
         if after != check:
             store.finish(check, after, update, now.timestamp(), steps)
+    for routine in store.routines():
+        if routine.state == "on" and routine.next_day <= now.date().isoformat():
+            # Only today's slot is sent; days the Mac slept through are skipped, never sent late.
+            due = routine.next_day == now.date().isoformat() and now.timestamp() >= _slot(now.date(), routine.at, now.tzinfo).timestamp()
+            if due or routine.next_day < now.date().isoformat():
+                after = replace(routine, next_day=_next_weekday(now, routine.at))
+                store.finish_routine(routine, after, f"Reminder: {routine.task}" if due else "", now.timestamp())
     store.publish(now)
 
 
