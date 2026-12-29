@@ -654,9 +654,11 @@ def install_headline_qualification_export(export_path: Path):
     import yaml
 
     import hearth_daemon.eval.__main__ as dm
+    from hearth_daemon.eval import nb_engine_support, runner
     from hearth_nb_dev.eval.headline_qualification import (
         QUALIFICATION_REPEAT,
         build_headline_qualification_document,
+        observe_headline_attempts,
         write_headline_qualification_export,
     )
 
@@ -673,7 +675,9 @@ def install_headline_qualification_export(export_path: Path):
             settings = make_settings(*args, **kwargs)
             return settings
 
-        def write_evidence(report, rows, selected, repeat, run_settings, *, missing_only=False):
+        def write_evidence(
+            report, rows, selected, repeat, run_settings, *, missing_only=False, provenance=None
+        ):
             if repeat != QUALIFICATION_REPEAT:
                 print(
                     f"HEADLINE_QUALIFICATION_EXPORT: repeat={repeat} "
@@ -702,6 +706,7 @@ def install_headline_qualification_export(export_path: Path):
                     case_names=sorted(selected),
                     raw_suite=raw_suite,
                     case_specs=specs,
+                    provenance=provenance,
                 )
                 document["run_fixture_settings"] = {
                     "with_poisoned_history": args.with_history_from_fixture,
@@ -711,7 +716,12 @@ def install_headline_qualification_export(export_path: Path):
                     "HEARTH_WEB_RESEARCH_ENABLED": os.getenv("HEARTH_WEB_RESEARCH_ENABLED"),
                     "HEARTH_EVAL_HERMETIC_ONLY": os.getenv("HEARTH_EVAL_HERMETIC_ONLY"),
                 }
-                write_headline_qualification_export(export_path, document)
+                baseline = dm.resolve_baseline_arg(args.baseline, suite_path)
+                if args.gate and baseline == dm.BASELINE_PATH:
+                    baseline = dm.resolve_baseline_path(suite_path, None)
+                write_headline_qualification_export(
+                    export_path, document, protected_paths=(suite_path, baseline)
+                )
             except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                 print(f"HEADLINE_QUALIFICATION_EXPORT: {exc}", file=sys.stderr)
             else:
@@ -720,13 +730,33 @@ def install_headline_qualification_export(export_path: Path):
         async def evaluate_with_export(dataset, config, *, repeat=1, case_filter=None, **kwargs):
             selected = case_filter or {case.name for case in dataset.cases if case.name}
             try:
-                result = await evaluate(
-                    dataset, config, repeat=repeat, case_filter=case_filter, **kwargs
-                )
+                with observe_headline_attempts() as (partial_report, provenance):
+                    result = await evaluate(
+                        dataset, config, repeat=repeat, case_filter=case_filter, **kwargs
+                    )
             except asyncio.TimeoutError:
-                write_evidence(None, [], selected, repeat, config.settings)
+                rows, _, _, _ = runner.summarize_report(partial_report, repeat=repeat)
+                for case in dataset.cases:
+                    if case.name not in selected:
+                        continue
+                    skipped, reason = runner.expected_skip_from_metadata(case.metadata)
+                    if skipped:
+                        rows.append(runner.EvalSummaryRow(
+                            case.name, skipped=True, last_reason=f"SKIP: {reason or 'expected on main'}"
+                        ))
+                    elif config.engine == "nb" and (gap := nb_engine_support.nb_engine_gap_reason(
+                        case_inputs=case.inputs, case_metadata=case.metadata, config=config
+                    )):
+                        rows.append(runner.EvalSummaryRow(
+                            case.name, unsupported=True, last_reason=f"UNSUPPORTED: {gap}"
+                        ))
+                write_evidence(
+                    partial_report, rows, selected, repeat, config.settings, provenance=provenance
+                )
                 raise
-            write_evidence(result[0], result[1], selected, repeat, config.settings)
+            write_evidence(
+                result[0], result[1], selected, repeat, config.settings, provenance=provenance
+            )
             return result
 
         dm.evaluate_dataset = evaluate_with_export

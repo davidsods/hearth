@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Mapping
+from unittest.mock import patch
 
 SCHEMA_ID = "hea-215-headline-qualification/1"
 QUALIFICATION_REPEAT = 5
@@ -60,15 +63,84 @@ def planned_provider(*, suite_rel: str, case_name: str, metadata: Mapping[str, A
     return "unknown"
 
 
-def _provenance(run: Any, tools: list[str], mock: bool) -> tuple[str, str]:
+@contextmanager
+def observe_headline_attempts():
+    """Collect graded outcomes before pydantic-evals assembles the suite report."""
+    from pydantic_evals import dataset
+    from pydantic_evals.reporting import EvaluationReport, ReportCaseFailure
+
+    from hearth_nb import eval_recorded_reply
+    from hearth_nb.app import HearthOllamaProvider
+    from hearth_nb.tracing_hook import TracingHook
+    from hearth_nb_dev.eval import nb_mock_replay
+
+    report = EvaluationReport(name="headline qualification progress", cases=[], failures=[])
+    provenance: dict[str, tuple[str, str]] = {}
+    active = ContextVar("headline_attempt_evidence", default=None)
+    run_case = dataset._run_task_and_evaluators
+    next_reply = eval_recorded_reply.next_eval_llm_response
+    finalize_mock = nb_mock_replay._nb_finalize_mock_reply
+    build_request = HearthOllamaProvider._build_kwargs
+    record_tool = TracingHook.record_deterministic_tool
+
+    def record(provider: str, kind: str) -> None:
+        if (evidence := active.get()) is not None:
+            evidence[provider] = kind
+
+    def observe_reply():
+        reply = next_reply()
+        if reply is not None:
+            record("recorded", "recorded_replay")
+        return reply
+
+    async def observe_mock(*args, **kwargs):
+        result = await finalize_mock(*args, **kwargs)
+        record("recorded", "recorded_replay")
+        return result
+
+    def observe_request(*args, **kwargs):
+        request = build_request(*args, **kwargs)
+        record("ollama", "inference")
+        return request
+
+    def observe_tool(*args, **kwargs):
+        record_tool(*args, **kwargs)
+        record("deterministic", "deterministic")
+
+    async def observe_case(*args, **kwargs):
+        evidence = {}
+        token = active.set(evidence)
+        try:
+            result = await run_case(*args, **kwargs)
+        finally:
+            active.reset(token)
+        if isinstance(result, ReportCaseFailure):
+            report.failures.append(result)
+        else:
+            report.cases.append(result)
+        # A provider that participated takes precedence over deterministic tools.
+        for provider in ("recorded", "ollama", "deterministic"):
+            if provider in evidence:
+                provenance[result.name] = (provider, evidence[provider])
+                break
+        return result
+
+    with (
+        patch.object(dataset, "_run_task_and_evaluators", observe_case),
+        patch.object(eval_recorded_reply, "next_eval_llm_response", observe_reply),
+        patch.object(nb_mock_replay, "_nb_finalize_mock_reply", observe_mock),
+        patch.object(HearthOllamaProvider, "_build_kwargs", observe_request),
+        patch.object(TracingHook, "record_deterministic_tool", observe_tool),
+    ):
+        yield report, provenance
+
+
+def _provenance(run: Any, tools: list[str]) -> tuple[str, str]:
     if "everyday" in tools:
         return "deterministic", "deterministic"
-    meta = run.metadata or {}
-    if meta.get("nb_recorded_reply") and (mock or not meta.get("nb_mock_only_recorded_reply")):
-        return "recorded", "recorded_replay"
-    if mock:
-        return "test_model", "test_model"
-    return str(run.attributes.get("provider") or "unknown"), "inference"
+    if provider := run.attributes.get("provider"):
+        return str(provider), "inference"
+    return "unknown", "unknown"
 
 
 def _resolve_revision(repo_root: Path) -> str:
@@ -96,7 +168,7 @@ def _attempt_records(
     case_name: str,
     repeat: int,
     disposition: str,
-    mock: bool,
+    provenance: Mapping[str, tuple[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     from hearth_daemon.eval.reliability import tools_from_run
     from hearth_daemon.eval.runner import _case_passed, _trace_id_of
@@ -104,6 +176,7 @@ def _attempt_records(
     runs = {run.name: run for run in report.cases} if report is not None else {}
     failures = {failure.name: failure for failure in report.failures} if report is not None else {}
     attempts = []
+    observed = provenance or {}
     for index in range(1, repeat + 1):
         name = f"{case_name} [{index}/{repeat}]" if repeat > 1 else case_name
         attempt = {
@@ -118,7 +191,7 @@ def _attempt_records(
         if name in runs:
             run = runs[name]
             tools = tools_from_run(run)
-            provider, evidence = _provenance(run, tools, mock)
+            provider, evidence = observed[name] if name in observed else _provenance(run, tools)
             attempt.update(
                 outcome="completed",
                 passed=_case_passed(run),
@@ -128,10 +201,13 @@ def _attempt_records(
                 evidence_kind=evidence,
             )
         elif name in failures:
+            provider, evidence = observed.get(name, ("unknown", "unknown"))
             attempt.update(
                 outcome="error",
                 passed=False,
                 error=failures[name].error_message or "case raised",
+                observed_provider=provider,
+                evidence_kind=evidence,
             )
         attempts.append(attempt)
     return attempts
@@ -163,6 +239,7 @@ def build_headline_qualification_document(
     case_names: list[str],
     raw_suite: Mapping[str, Any],
     case_specs: Mapping[str, Mapping[str, Any]],
+    provenance: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     from hearth_daemon.eval.runner import EvalSummaryRow
     from hearth_nb_dev.eval.reliability_report import _group
@@ -179,7 +256,7 @@ def build_headline_qualification_document(
         row = by_row.get(name)
         disposition = _disposition(row, exists=name in case_specs, repeat=repeat)
         attempts = _attempt_records(
-            report, case_name=name, repeat=repeat, disposition=disposition, mock=mock
+            report, case_name=name, repeat=repeat, disposition=disposition, provenance=provenance
         )
         run_count = sum(attempt["passed"] is not None for attempt in attempts)
         if disposition == "scored" and run_count < repeat:
@@ -230,6 +307,14 @@ def build_headline_qualification_document(
     }
 
 
-def write_headline_qualification_export(path: Path, document: Mapping[str, Any]) -> None:
+def write_headline_qualification_export(
+    path: Path, document: Mapping[str, Any], *, protected_paths: tuple[Path, ...] = ()
+) -> None:
+    resolved = path.resolve()
+    for protected in protected_paths:
+        if resolved == protected.resolve() or (
+            path.exists() and protected.exists() and path.samefile(protected)
+        ):
+            raise ValueError(f"export path aliases eval input {protected}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")

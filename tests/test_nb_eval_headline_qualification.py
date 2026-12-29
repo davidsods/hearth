@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -169,7 +171,7 @@ def test_attempts_preserve_original_slots(qualification) -> None:
     )
     report = EvaluationReport(name="stub", cases=[run], failures=[failure])
     attempts = qualification._attempt_records(
-        report, case_name=name, repeat=5, disposition="incomplete", mock=False
+        report, case_name=name, repeat=5, disposition="incomplete"
     )
     assert [attempt["outcome"] for attempt in attempts] == [
         "unobserved", "error", "completed", "unobserved", "unobserved",
@@ -181,8 +183,48 @@ def test_attempts_preserve_original_slots(qualification) -> None:
     assert attempts[2]["tools"] == ["everyday"]
 
 
+def test_calendar_export_distinguishes_direct_handler_from_replay(tmp_path: Path) -> None:
+    export = tmp_path / "calendar.json"
+    env = dict(
+        os.environ,
+        PYTHONPATH=os.pathsep.join(
+            str(ROOT / path) for path in ("src", "hearth-nb/src", "hearth-nb-dev/src")
+        ),
+        HEARTH_EGRESS_LOG=str(tmp_path / "egress.jsonl"),
+        HEARTH_EVAL_HERMETIC_ONLY="1",
+        HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED="0",
+        HEARTH_WEB_RESEARCH_ENABLED="0",
+    )
+    env.pop("HEARTH_OLLAMA_BASE_URL", None)
+    subprocess.run(
+        [
+            sys.executable, "-m", "hearth_nb_dev.eval", "--mock", "--repeat", "5",
+            "--dataset", str(ROOT / "evals/features/hea51-calendar-read.yaml"),
+            "--case", "agenda-today", "--case", "busy-during-workshop",
+            "--headline-qualification-export", str(export),
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        timeout=60,
+    )
+    cases = {case["case"]: case for case in json.loads(export.read_text(encoding="utf-8"))["cases"]}
+    for name, provider, kind in (
+        ("agenda-today", "deterministic", "deterministic"),
+        ("busy-during-workshop", "recorded", "recorded_replay"),
+    ):
+        case = cases[name]
+        assert case["planned_provider"] == "recorded"
+        assert case["run_count"] == 5
+        assert [
+            (attempt["observed_provider"], attempt["evidence_kind"], attempt["tools"])
+            for attempt in case["attempts"]
+        ] == [(provider, kind, ["list_calendar_events"])] * 5
+
+
+@pytest.mark.parametrize("baseline_kind", [None, "explicit", "gate_default", "nb"])
 def test_headline_export_hook_writes_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification, baseline_kind
 ) -> None:
     import argparse
     import asyncio
@@ -193,6 +235,8 @@ def test_headline_export_hook_writes_file(
 
     dataset_path = ROOT / "evals/features/hea215-headline-qualification.yaml"
     export = tmp_path / "hook.json"
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text('{"baseline": true}', encoding="utf-8")
     from types import SimpleNamespace
 
     dataset = SimpleNamespace(
@@ -225,6 +269,17 @@ def test_headline_export_hook_writes_file(
     monkeypatch.setattr(dm, "evaluate_dataset", fake_evaluate)
     monkeypatch.setattr(dm, "_async_main", fake_async_main)
 
+    baseline_arg = dm.BASELINE_PATH
+    if baseline_kind == "explicit":
+        baseline_arg = baseline
+        export.symlink_to(baseline)
+    elif baseline_kind in {"gate_default", "nb"}:
+        export.hardlink_to(baseline)
+        if baseline_kind == "gate_default":
+            monkeypatch.setattr(dm, "resolve_baseline_path", lambda dataset, override: baseline)
+        else:
+            baseline_arg = Path("nb")
+            monkeypatch.setattr(dm, "resolve_baseline_arg", lambda value, dataset: baseline)
     args = argparse.Namespace(
         check_schema=False,
         seed=42,
@@ -234,13 +289,89 @@ def test_headline_export_hook_writes_file(
         dataset=dataset_path,
         with_history_from_fixture=False,
         v2=False,
+        gate=baseline_kind is not None,
+        baseline=baseline_arg,
     )
     with install_headline_qualification_export(export):
         assert asyncio.run(dm._async_main(args)) == 0
     assert dm._async_main is fake_async_main
     assert dm.evaluate_dataset is fake_evaluate
     payload = json.loads(export.read_text(encoding="utf-8"))
-    assert payload["cases"][0]["case"] == "hea215-export-smoke"
+    if baseline_kind is None:
+        assert payload["cases"][0]["case"] == "hea215-export-smoke"
+    else:
+        assert payload == {"baseline": True}
+        assert baseline.read_text(encoding="utf-8") == '{"baseline": true}'
+
+
+def test_suite_timeout_keeps_graded_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qualification
+) -> None:
+    import asyncio
+
+    import hearth_daemon.eval.__main__ as dm
+    from hearth_daemon.eval import runner
+    from hearth_nb_dev.eval.__main__ import install_headline_qualification_export
+
+    attempt_count = 0
+
+    async def run_case(runtime, inputs, name):
+        nonlocal attempt_count
+        attempt_count += 1
+        if attempt_count == 2:
+            raise ValueError("synthetic attempt error")
+        if attempt_count == 3:
+            # Cancel at the suite boundary without depending on wall-clock timing.
+            suite_task.cancel()
+            await asyncio.Future()
+        return runner.HearthEvalOutput(
+            reply="This time does not exist in America/New_York due to daylight saving.",
+            tools_invoked=["everyday"],
+        )
+
+    evaluate = dm.evaluate_dataset
+
+    async def time_out_evaluation(dataset, config, **kwargs):
+        nonlocal suite_task
+        # Cancel the inner suite task as asyncio.wait_for would on a real deadline.
+        real_wait_for = asyncio.wait_for
+
+        async def wait_for(coro, timeout):
+            nonlocal suite_task
+            suite_task = asyncio.create_task(coro)
+            try:
+                return await real_wait_for(suite_task, timeout)
+            except asyncio.CancelledError as exc:
+                raise asyncio.TimeoutError from exc
+
+        with monkeypatch.context() as context:
+            context.setattr(runner.asyncio, "wait_for", wait_for)
+            return await evaluate(dataset, config, **kwargs)
+
+    suite_task = None
+    monkeypatch.setattr(runner, "_run_case_inputs", run_case)
+    monkeypatch.setattr(dm, "evaluate_dataset", time_out_evaluation)
+    # Use the runner's full-agent path without the CLI's unrelated Ollama preflight.
+    async def no_preflight(settings):
+        pass
+
+    monkeypatch.setattr(dm, "check_ollama", no_preflight)
+    args = dm._build_parser().parse_args([
+        "--engine", "nb", "--repeat", "5", "--dataset", str(EVERYDAY),
+        "--case", "hea79-dst-gap",
+    ])
+    export = tmp_path / "timeout.json"
+    with install_headline_qualification_export(export):
+        assert asyncio.run(dm._async_main(args)) == 4
+
+    case = json.loads(export.read_text(encoding="utf-8"))["cases"][0]
+    assert case["disposition"] == "incomplete"
+    assert case["run_count"] == 2
+    assert [attempt["outcome"] for attempt in case["attempts"]] == [
+        "completed", "error", "unobserved", "unobserved", "unobserved",
+    ]
+    assert case["attempts"][0]["passed"] is True
+    assert case["attempts"][1]["error"] == "ValueError: synthetic attempt error"
 
 
 def test_unknown_selection_exports_without_changing_eval_failure(
