@@ -352,8 +352,13 @@ class _BrowserActionTool(Tool):
             page = snapshot.url
             action = form.action_url if form else element.navigation_url or page
             _page_host(page)
+            display_target = redact(target)
+            if self.kind == "click" and display_target != target:
+                return ToolResult.error(
+                    "TOOL_ERROR: I can't safely show the click target for approval. No click was made."
+                )
             metadata = {
-                "kind": redact(self.kind), "host": redact(_page_host(action)), "target": redact(target),
+                "kind": redact(self.kind), "host": redact(_page_host(action)), "target": display_target,
                 "page": redact_url(page), "form_action": redact_url(action) if form else None,
                 "method": redact(form.method) if form else None,
                 "fields": [(redact(name), len(raw)) for name, raw in fields],
