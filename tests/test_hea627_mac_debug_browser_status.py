@@ -1,8 +1,12 @@
 """The Mac Debug runtime view reports installation from a fresh browser check."""
 
 import os
+import platform
 import subprocess
 import sys
+from pathlib import Path
+
+import yaml
 
 from test_hea506_mac_workspace import ROOT, requires_swift, workspace_host  # noqa: F401 # shared Mac app fixture
 
@@ -62,3 +66,69 @@ def test_debug_shows_browser_installation_status_without_installing(workspace_ho
     assert_status("not installed")
     mark_installed("chromium_headless_shell")
     assert_status("installed")
+
+
+@requires_swift
+def test_hea672_connections_installs_browser_only_on_click_and_can_retry(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    support = tmp_path / "support"
+    support.mkdir()
+    cache = tmp_path / "browser cache"
+    cache.mkdir()
+    dataset = ROOT / "evals/features/hea672-mac-browser-install-button.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    venv = support / "venv-nb"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=30)
+    python = venv / "bin/python"
+    site = Path(subprocess.check_output(
+        [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True, timeout=10,
+    ).strip())
+    (site / "hearth-source.pth").write_text(str(ROOT / "hearth-nb/src") + "\n")
+    playwright = site / "playwright"
+    playwright.mkdir()
+    (playwright / "__init__.py").touch()
+    (playwright / "__main__.py").write_text(
+        """import errno, os, socket, sys
+from pathlib import Path
+
+cache = Path(os.environ['PLAYWRIGHT_BROWSERS_PATH'])
+parts = ('chromium', 'chromium_headless_shell', 'ffmpeg')
+if sys.argv[1:] == ['install', '--dry-run', 'chromium']:
+    with socket.socket() as probe:
+        denied = probe.connect_ex(('127.0.0.1', 9)) in (errno.EPERM, errno.EACCES)
+    if denied:
+        (cache / 'offline-check').touch()
+    for name in parts:
+        print('  Install location: ' + str(cache / name))
+elif sys.argv[1:] == ['install', 'chromium']:
+    attempts = cache / 'attempts'
+    with attempts.open('a') as log:
+        log.write('download\\n')
+    if len(attempts.read_text().splitlines()) == 1:
+        raise SystemExit('Synthetic download failure')
+    for name in parts:
+        (cache / name).mkdir()
+        (cache / name / 'INSTALLATION_COMPLETE').touch()
+else:
+    raise SystemExit(2)
+"""
+    )
+    env = {
+        "HOME": str(tmp_path),
+        "CFFIXED_USER_HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin",
+        "PLAYWRIGHT_BROWSERS_PATH": str(cache),
+    }
+    result = subprocess.run(
+        [binary, "browser-install", support, cache, guards, python,
+         case["inputs"]["prompt"], metadata["workspace_reply"],
+         str(metadata["download_mb"][platform.machine()])],
+        env=env, text=True, capture_output=True, timeout=90,
+    )
+    assert result.returncode == 0, f"Connections browser journey failed: {result.stderr}"
+    assert (cache / "attempts").read_text().splitlines() == ["download", "download"]
+    assert {p.parent.name for p in cache.glob("*/INSTALLATION_COMPLETE")} == {
+        "chromium", "chromium_headless_shell", "ffmpeg",
+    }

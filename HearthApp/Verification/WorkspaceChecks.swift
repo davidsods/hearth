@@ -47,6 +47,10 @@ private struct Fixture: Decodable {
             print(content.lines(.runtime).joined(separator: "\n"))
             return
         }
+        if arguments[0] == "browser-install" {
+            try await checkBrowserInstall(arguments)
+            return
+        }
         if arguments[0] == "debug" {
             try await checkDebug(arguments)
             return
@@ -71,6 +75,54 @@ private struct Fixture: Decodable {
         default:
             fatalError("Unknown check")
         }
+    }
+
+    @MainActor private static func checkBrowserInstall(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let cache = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let offlineCheck = cache.appendingPathComponent("offline-check")
+        let attempts = cache.appendingPathComponent("attempts")
+        let browser = MacBrowserInstallation(daemon: DaemonManager(paths: HearthPaths(support: support)))
+        let store = WorkspaceChats(
+            support: support, reply: { _ in .init(role: "assistant", content: arguments[6]) },
+            guardRoot: URL(fileURLWithPath: arguments[3]), python: URL(fileURLWithPath: arguments[4]),
+            runtime: .init(enabled: { false }))
+        precondition(!MacBrowserInstallation.enabled)
+        UserDefaults.standard.register(defaults: [MacBrowserInstallation.flag: true])
+
+        await browser.refresh()
+        precondition(browser.state.status == "Not installed", browser.state.status)
+        precondition(browser.state.action == "Install (about \(arguments[7]) MB)")
+        precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
+        let chat = store.create()!
+        store.setDraft(arguments[5], in: chat)
+        await store.send(in: chat)
+        store.load()
+        precondition(store.chats.first?.messages.map(\.content) == [arguments[5], arguments[6]])
+        precondition(!FileManager.default.fileExists(atPath: attempts.path))
+
+        let firstClick = Task { await browser.install() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while browser.state == .missing && ContinuousClock.now < deadline { await Task.yield() }
+        precondition(browser.state.status == "Installing…" && browser.state.action == nil)
+        await browser.refresh() // Reopening Connections while the download runs.
+        await browser.install() // A second window cannot start another download.
+        await firstClick.value
+        precondition(browser.state.status.contains("couldn’t install"))
+        precondition(browser.state.action == "Retry")
+        let firstAttempt = try String(contentsOf: attempts, encoding: .utf8)
+        precondition(firstAttempt == "download\n")
+        precondition(!FileManager.default.fileExists(atPath: cache.appendingPathComponent("chromium").path))
+
+        await browser.refresh()
+        precondition(browser.state.action == "Retry")
+        try FileManager.default.removeItem(at: offlineCheck)
+        await browser.install()
+        precondition(browser.state.status == "Installed", browser.state.status)
+        precondition(browser.state.action == nil)
+        precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
+        await browser.refresh()
+        precondition(browser.state.status == "Installed")
     }
 
     @MainActor private static func checkRecovery(_ arguments: [String]) async throws {

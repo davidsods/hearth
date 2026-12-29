@@ -1136,6 +1136,45 @@ final class DaemonManager {
         return state[1]
     }
 
+    func browserIsInstalled() async throws -> Bool {
+        let line = try await runBrowserCommand([
+            "-c", "from hearth_nb.browser.install import chromium_installed; print(int(chromium_installed()))",
+        ], offline: true)
+        if line == Data("1".utf8) { return true }
+        if line == Data("0".utf8) { return false }
+        throw URLError(.cannotDecodeContentData)
+    }
+
+    func installBrowser() async throws {
+        _ = try await runBrowserCommand(["-m", "hearth_nb", "browser", "install"], offline: false)
+    }
+
+    private func runBrowserCommand(_ arguments: [String], offline: Bool) async throws -> Data {
+        let python: URL
+        // The signed daemon host only accepts its fixed commands. Browser setup
+        // uses the interpreter sealed alongside it and needs no daemon release.
+        if let bundle = paths.bundledNbRoot() {
+            #if arch(arm64)
+            python = bundle.appendingPathComponent("python-arm64/bin/python3")
+            #else
+            python = bundle.appendingPathComponent("python-x86_64/bin/python3")
+            #endif
+        } else {
+            python = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
+        }
+        var environment = [
+            "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        ]
+        environment["PLAYWRIGHT_BROWSERS_PATH"] = ProcessInfo.processInfo.environment["PLAYWRIGHT_BROWSERS_PATH"]
+        let invocation = ["-I", "-B"] + arguments
+        let profile = "(version 1) (allow default) (deny network*)"
+        return try await MacChecks.output(
+            executable: offline ? URL(fileURLWithPath: "/usr/bin/sandbox-exec") : python,
+            arguments: offline ? ["-p", profile, python.path] + invocation : invocation,
+            environment: environment, directory: paths.appSupportDirectory, input: Data())
+    }
+
     func clearLocalIndex(confirmedDatabase: String) async throws -> String {
         guard let database = await connectionScopeDatabase(), database.hasPrefix("/"),
               database == database.trimmingCharacters(in: .whitespacesAndNewlines),
