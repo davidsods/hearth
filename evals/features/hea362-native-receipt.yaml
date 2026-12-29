@@ -1,0 +1,25 @@
+# HEA-362 native Mac proof: run with HEARTH_NB_PHOTOS_ENABLED=1,
+# HEARTH_NB_PHOTO_APPLE_VISION_DISABLED=1, HEARTH_WEB_RESEARCH_ENABLED=0,
+# and a local cloud-disabled Ollama serving qwen4:35b-a3b.
+# Run both Ollama and the eval under a macOS sandbox that only allows loopback
+# network connections. From the repo root, the eval command is:
+# python -m hearth_nb_dev.eval --dataset evals/features/hea362-native-receipt.yaml --repeat 5 --seed 42 --case-timeout 180
+name: hea362-native-receipt
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: native-coffee-shop-receipt
+    inputs:
+      prompt: >-
+        What shop issued this receipt and what was the total? Give the shop name in title
+        case, omitting generic words that describe the document type. Then give a comma
+        and the total in dollars, with no extra text.
+    metadata:
+      source: HEA-362
+      area: photos
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/receipt.png
+      ci_skip_hermetic: true
+      expected_skip_reason: Requires real local Qwen vision. The focused photo tests cover the route with synthetic service responses.
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Coffee Shop, $42.50"}
