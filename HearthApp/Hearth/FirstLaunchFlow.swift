@@ -126,7 +126,7 @@ final class FirstLaunchFlow {
         let environment = ProcessInfo.processInfo.environment
         let model = EnvConfigStore.configuredModel(at: .shared, environment: environment) ?? MacPreflightService.recommendedModel()
         if recoveryOnly {
-            return await checkReadiness(await OllamaService.cloudStatus(request)) {
+            return await checkReadiness(await OllamaService.cloudStatus(request), recoveryOnly: true) {
                 if await OllamaService.isLocalModelAvailable(model, request: request) { return .ready(model) }
                 return .recoveryBlocked("The configured model isn’t installed. Ask whoever manages Ollama to install it locally, then try again.")
             }
@@ -149,7 +149,7 @@ final class FirstLaunchFlow {
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
-        return await checkReadiness(await OllamaService.cloudStatus(request)) {
+        return await checkReadiness(await OllamaService.cloudStatus(request), recoveryOnly: false) {
             if await OllamaService.isLocalModelAvailable(model, request: request) { return .ready(model) }
             if report.shouldDeferDownload(modelReady: false, enabled: true) { return .failed("Free up space to download the model.") }
             let result = await OllamaService.pullModel(model, findExecutable: { cli }) { line in Task { @MainActor in onProgress(line) } }
@@ -160,13 +160,19 @@ final class FirstLaunchFlow {
 
     private static func checkReadiness(
         _ status: OllamaService.CloudStatus,
+        recoveryOnly: Bool,
         prepareModel: () async -> FirstLaunchFlow.Runtime
     ) async -> FirstLaunchFlow.Runtime {
         switch status {
         case .disabled: return await prepareModel()
         case .enabled: return .cloudEnabled
         case .unverified:
-            return .recoveryBlocked("Hearth couldn’t verify that Ollama’s cloud features are off. Check that Ollama is running and up to date, then try again.")
+            // Only the recovery-only path stays read-only. A normal attempt keeps
+            // the previous failure so Try Again can start Ollama or download the model.
+            if recoveryOnly {
+                return .recoveryBlocked("Hearth couldn’t verify that Ollama’s cloud features are off. Check that Ollama is running and up to date, then try again.")
+            }
+            return .failed(OllamaService.UnverifiedRuntime().localizedDescription)
         }
     }
     static func permission(_ connection: FirstLaunchConnection, request: Bool) async -> FirstLaunchOutcome {

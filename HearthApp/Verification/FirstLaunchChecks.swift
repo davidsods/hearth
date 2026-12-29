@@ -83,6 +83,60 @@ struct FirstLaunchChecks {
 
         guard let alreadyLocal = fixture.readinessCases.last?.last else { fatalError("Missing local-only fixture.") }
         await attempt(FirstLaunchFlow(defaults: defaults), alreadyLocal, initial: true)
+
+        // Transient unverified status on a normal first attempt, then a normal retry.
+        let transient = FirstLaunchFlow(defaults: defaults)
+        var preflightCalls = 0
+        var tagCalls = 0
+        let preflight: (String) -> BundledPreflightReport = { configuredModel in
+            require(configuredModel == model, "Normal setup should preflight the configured model.")
+            preflightCalls += 1
+            return BundledPreflightReport(supportsHearth: true, freeDiskGib: nil, downloadSizeGib: nil)
+        }
+        let unverifiedRequest: OllamaService.LocalRequest = { path, _ in
+            switch path {
+            case "tags":
+                tagCalls += 1
+                return Data(#"{"models":[]}"#.utf8)
+            case "status":
+                throw URLError(.cannotConnectToHost)
+            default:
+                fatalError("Unexpected Ollama operation during transient unverified attempt: \(path)")
+            }
+        }
+        await transient.prepare(request: unverifiedRequest, preflight: preflight)
+        let unverifiedFailure = OllamaService.UnverifiedRuntime().localizedDescription
+        require(
+            transient.runtime == .failed(unverifiedFailure) && !transient.working,
+            "A transient unverified status on the first attempt must stay a normal failure."
+        )
+        require(preflightCalls == 1 && tagCalls == 1, "The first attempt should follow normal setup.")
+
+        let retryRequest: OllamaService.LocalRequest = { path, payload in
+            switch path {
+            case "tags":
+                tagCalls += 1
+                return Data(#"{"models":[]}"#.utf8)
+            case "status":
+                require(payload == nil, "Status must only read cloud policy.")
+                return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+            case "show":
+                require(payload?["model"] as? String == model, "The retry must check the configured model.")
+                return Data(#"{"model_info":{}}"#.utf8)
+            default:
+                fatalError("Unexpected Ollama operation during normal retry: \(path)")
+            }
+        }
+        await transient.prepare(request: retryRequest, preflight: preflight)
+        require(
+            transient.runtime == .ready(model) && !transient.working,
+            "A normal retry after a transient unverified status should resume setup."
+        )
+        require(
+            preflightCalls == 2 && tagCalls == 2,
+            "Retry after a transient unverified status must stay on the normal setup path."
+        )
+        print("transient unverified first attempt followed by normal retry: ok")
     }
 
     @MainActor
