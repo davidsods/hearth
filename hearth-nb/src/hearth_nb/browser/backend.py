@@ -39,8 +39,8 @@ from hearth_nb.browser.evidence import (
 )
 from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
-from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
-from hearth_nb.browser.named_click import ClickOption
+from hearth_nb.browser.handoff import CAPTCHA, SIGN_IN, control_barrier, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
+from hearth_nb.browser.named_click import ClickOption, matching_options
 from hearth_nb.browser.page_scripts import SCRIPT_WAIT_SECONDS, is_placeholder
 from hearth_nb.browser.plain_open import (
     READER_MAX_HTML_CHARS,
@@ -495,6 +495,63 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return scope.stop(self.page.url, step, origin_only=True)
             self.page = replace(self.page, text=cap_browser_visible_text(text), html=html, links=await self._capture_links(), full_text="")
             scope.note_page(self.page.url, (href for href, _ in self.page.links or ()))
+        return result
+
+    async def perform_nameless_click(self, scope) -> str:
+        """HEA-690: tick the one visible box, or open the one native popover, the user named when it has no ID."""
+        from hearth_nb.browser.form_controls import _CONTROL_FACTS, CONTINUE, UNKNOWN_CONTROL, UNVERIFIED
+
+        unknown = f"TOOL_ERROR: {UNKNOWN_CONTROL}"
+        if (self.manual_control or not self._inert or not self.page or self._primary_page_closed()
+                or self.page.url != self._page.url or not scope.named_clicks):
+            return unknown
+        if step := page_barrier(self.page.url, await self._page.content(), await self._page.inner_text("body")):
+            return scope.stop(self.page.url, step, origin_only=True)
+        # The matcher runs again on the live document; the listing the model saw is not trusted.
+        found = matching_options(scope.named_clicks[0], await self.named_controls() or ())
+        if len(found) != 1 or found[0].target:
+            return unknown
+        option = found[0]
+        locator = (self._page.get_by_label(option.label, exact=True) if option.kind == "box"
+                   else self._page.get_by_role("button", name=option.label, exact=True)).and_(self._page.locator(":visible"))
+        if await locator.count() != 1:
+            return unknown
+        facts = await locator.evaluate(_CONTROL_FACTS, timeout=1500)
+        if step := control_barrier(facts["identity"]) or navigation_barrier(facts["form"], final=False) or navigation_barrier(facts["destination"]):
+            return scope.stop(self.page.url, step, origin_only=True)
+        if not facts["shown"] or facts["disabled"]:
+            return unknown
+        self._scope = None  # A local click authorizes no network request.
+        if option.kind == "box":
+            if facts["type"] != "checkbox":
+                return unknown
+            before = await locator.is_checked(timeout=1500)
+            await locator.click(timeout=1500)
+            now = await locator.is_checked(timeout=1500)
+            if now == before:
+                return f"TOOL_ERROR: {UNVERIFIED}"
+            done, result = "Changed a box locally", f"The box is now {'checked' if now else 'unchecked'}. No form was submitted."
+        else:
+            if not (facts["button"] and facts["type"] == "button" and facts["show"] and facts["popover"]):
+                return scope.stop(self.page.url, CONTINUE, origin_only=True)
+            # Only a unique, closed, native popover is local and checkable.
+            if not await locator.evaluate("""el => {
+                const panel = el.popoverTargetElement;
+                return panel?.hasAttribute('popover') && !panel.matches(':popover-open') &&
+                    [...document.querySelectorAll('[id]')].filter(node => node.id === panel.id).length === 1;
+            }""", timeout=1500):
+                return scope.stop(self.page.url, CONTINUE, origin_only=True)
+            await locator.click(timeout=1500)
+            if not await locator.evaluate("el => el.popoverTargetElement?.matches(':popover-open')", timeout=1500):
+                return f"TOOL_ERROR: {UNVERIFIED}"
+            done, result = "Opened a panel locally", "The panel is open. No form was submitted."
+        text = await self._page.inner_text("body")
+        html = await self._page.content()
+        if step := page_barrier(self.page.url, html, text):
+            return scope.stop(self.page.url, step, origin_only=True)
+        self.page = replace(self.page, text=cap_browser_visible_text(text), html=html, links=await self._capture_links(), full_text="")
+        scope.note_page(self.page.url, (href for href, _ in self.page.links or ()))
+        scope.note_nameless_click(done)
         return result
 
     async def perform_local_action(self, kind, args, expected) -> bool:

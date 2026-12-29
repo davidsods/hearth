@@ -12,7 +12,8 @@ from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.browser.content import browser_display_url
 from hearth_nb.browser.handoff import ACTION_LINK, SUBMIT, control_barrier, manual_handoff, navigation_barrier, page_barrier
-from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
+from hearth_nb.browser.evidence import LINK_CLICK_MANY
+from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 
 if TYPE_CHECKING:
@@ -128,7 +129,7 @@ def _validate_action_args(kind: ActionKind, args: dict[str, Any]) -> None:
             nb_browser_form_controls_enabled() and (
                 kind == "fill" and re.fullmatch(_FILL_LABEL, target) and _valid_value(target)
                 or kind == "click" and _CLICK_LABEL.fullmatch(target)
-            )
+            ) or kind == "click" and nb_browser_click_by_name_enabled() and re.fullmatch(_FILL_LABEL, target)
         ))
         or (kind == "fill" and not _valid_value(value))
     ):
@@ -211,8 +212,9 @@ class _BrowserActionTool(Tool):
     @property
     def parameters(self) -> dict[str, Any]:
         pattern, max_length = _TARGET_PATTERN, 65
-        if nb_browser_form_controls_enabled() and self.kind != "submit":
-            label_pattern = _FILL_LABEL if self.kind == "fill" else _CLICK_LABEL.pattern
+        by_name = self.kind == "click" and nb_browser_click_by_name_enabled()
+        if (nb_browser_form_controls_enabled() and self.kind != "submit") or by_name:
+            label_pattern = _FILL_LABEL if self.kind == "fill" or by_name else _CLICK_LABEL.pattern
             pattern, max_length = f"(?:{pattern}|{label_pattern})", 126
         properties: dict[str, Any] = {
             "target": {"type": "string", "pattern": pattern, "maxLength": max_length},
@@ -273,6 +275,14 @@ class _BrowserActionTool(Tool):
             handoff = scope.stop if scope else manual_handoff
             return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
         attrs = dict(element.attrs) if element else {}
+        if self.kind == "click" and scope and scope.named_clicks and target.startswith("label:"):
+            if len(scope.click_matches() or ()) > 1:
+                return ToolResult.error(f"TOOL_ERROR: {LINK_CLICK_MANY}")
+            if target == scope.nameless_click_target():  # HEA-690: a named box or button the page gave no ID.
+                result = await session.perform_nameless_click(scope) if hasattr(session, "perform_nameless_click") else ACTION_REFUSAL
+                return ToolResult.error(result) if scope.handoff or result.startswith("TOOL_ERROR:") else ToolResult(result)
+            if not _CLICK_LABEL.fullmatch(target):
+                return ToolResult.error("TOOL_ERROR: That isn't the one the user named.")
         if nb_browser_form_controls_enabled() and session is not None and scope and (
             target.startswith("label:") or element and (
                 self.kind == "fill" and (element.tag == "select" or attrs.get("type", "").lower() in {"date", "radio", "checkbox"})

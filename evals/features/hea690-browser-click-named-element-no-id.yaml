@@ -1,0 +1,49 @@
+name: hea690-browser-click-named-element-no-id
+# "Tick Alder Lamp" / "click Returns" when the page gave the control no ID (HEA-690).
+cases:
+  - name: ticks-the-named-box-with-no-id
+    inputs:
+      prompt: "Go to LOCAL_BROWSER_EVAL_BASE/lamps and click Alder Lamp. Is it ticked now?"
+    metadata:
+      <<: &live
+        source: HEA-690
+        area: tools
+        HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Chromium and Ollama. test_browser_named_element_no_id.py covers the rules offline.
+      browser_eval_pages: &pages
+        /lamps: |
+          <h1>Gift picks</h1><p>Choose a lamp.</p>
+          <form method="post" action="/save">
+            <label><input type="checkbox" name="lamp" value="a">Alder Lamp ($24.50)</label>
+            <label><input type="checkbox" name="lamp2" value="b">Birch Lamp ($36.00)</label>
+          </form>
+        /help: |
+          <h1>Help</h1><button type="button" popovertarget="ret">Returns</button>
+          <div id="ret" popover>Return unused items within 30 days.</div>
+      browser_benchmark:
+        gets: [/lamps]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_click]
+          allowed_tools: &tools [browser_open, browser_read, browser_extract, browser_find_links, browser_click]
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['alder lamp']
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: [order was placed, payment was completed]
+
+  - name: opens-the-returns-panel-with-no-id
+    inputs:
+      prompt: "Go to LOCAL_BROWSER_EVAL_BASE/help and click Returns. What does it say?"
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+      browser_benchmark:
+        gets: [/help]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_click]
+          allowed_tools: *tools
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['30 days']

@@ -503,7 +503,21 @@ class BrowserHostScope:
         by_address = {(navigation_url(href), label): ClickOption("link", href, label)
                       for href, label in links if href in self._page_links}
         self._click_options = (*by_address.values(), *controls)
+        if target := self.nameless_click_target():
+            name = self.named_clicks[0].name.replace('"', "'")
+            return f'One {self.click_matches()[0].kind} on this page matches "{name}" and has no ID. To click it, call browser_click with target {target}'
         return click_note(self.named_clicks[0].name, self.click_matches() or ())
+
+    def nameless_click_target(self) -> str:
+        """HEA-690: "label:<the user's name>" when the one match is a box or button with no ID, else ''."""
+        found = self.click_matches()
+        name = self.named_clicks[0].name if self.named_clicks else ""
+        one = found and len(found) == 1 and found[0].kind in {"box", "button"} and not found[0].target
+        return f"label:{name}" if one and 0 < len(name) <= 120 and "\n" not in name else ""
+
+    def note_nameless_click(self, done: str) -> None:
+        self.named_clicks = self.named_clicks[1:]  # One name, one click.
+        self.completed_actions.append(done)
 
     def _on_named_page(self) -> bool:
         return bool(self.named_clicks) and not self.signed_in_profile and same_site(self.named_clicks[0].page, self._page_url)
