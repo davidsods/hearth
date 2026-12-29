@@ -50,6 +50,7 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": SHA}})
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
     monkeypatch.setitem(policy, "paths_match", lambda paths, kind: False)
+    monkeypatch.setattr(lane, "exists_at", lambda sha, rel: False)
     args = argparse.Namespace(ticket="HEA-123", paths=["scripts/x.py", "evals/features/hea123-case.yaml"], prompt=scope, safety="normal")
     return args, sent
 
@@ -69,6 +70,7 @@ def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     assert "non-safety" in text
     assert "NEW hermetic (mock) eval case" in text
     assert "evals/features/" in text and "evals/roundtrip/" in text and "hearth-nb/evals/" in text
+    assert "directly under evals/" in text
     assert "ci-check-feature-ticket-case.py" in text
     assert "HEA-123" in text
     assert "must be one of the allowed paths listed above" in text
@@ -124,6 +126,25 @@ def test_submit_holds_without_case_path(lane, monkeypatch, tmp_path, paths):
 def test_submit_proceeds_with_case_path(lane, monkeypatch, tmp_path, case):
     args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
     args.paths = ["scripts/x.py", case]
+    _submit(lane, args, tmp_path, [])
+    assert len(sent) == 1
+
+
+def test_submit_holds_when_only_case_path_exists_at_main(lane, monkeypatch, tmp_path):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    seen = []
+    monkeypatch.setattr(lane, "exists_at", lambda sha, rel: seen.append((sha, rel)) or True)
+    jobs = []
+    with pytest.raises(lane.Hold, match="already exists"):
+        _submit(lane, args, tmp_path, jobs)
+    assert seen == [(SHA, "evals/features/hea123-case.yaml")]
+    assert not sent and not jobs
+
+
+def test_submit_proceeds_when_one_case_path_is_new(lane, monkeypatch, tmp_path):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    args.paths = ["scripts/x.py", "evals/features/old.yaml", "evals/features/new.yaml"]
+    monkeypatch.setattr(lane, "exists_at", lambda sha, rel: rel.endswith("old.yaml"))
     _submit(lane, args, tmp_path, [])
     assert len(sent) == 1
 
