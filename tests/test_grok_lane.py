@@ -45,7 +45,6 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setattr(lane, "api", fake_api)
     policy = lane.POLICY
     monkeypatch.setitem(policy, "check_paths", lambda paths: None)
-    monkeypatch.setitem(policy, "route", lambda paths, safety: "agent")
     monkeypatch.setitem(policy, "preflight", lambda paths, ticket: None)
     monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": SHA}})
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
@@ -94,6 +93,19 @@ def test_submit_without_case_path_is_not_gated(lane, monkeypatch, tmp_path):
     _submit(lane, args, tmp_path, [])
     assert len(sent) == 1
     assert "NEW hermetic (mock) eval case" in sent[0][1]["prompt"]["text"]
+
+
+@pytest.mark.parametrize("paths", [
+    ["one.py", "two.py", "three.py", CASE],
+    ["HearthApp/project.yml"], ["tools/example.swift"], ["docs/browser.md"],
+    ["tools/mail_read.py"], ["tools/calendar_read.py"], ["tools/contacts.py"], ["docs/messaging.md"],
+])
+def test_submit_refuses_large_or_excluded_scopes(lane, monkeypatch, tmp_path, paths):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    args.paths = paths
+    with pytest.raises(lane.Hold, match="Grok Build only accepts"):
+        _submit(lane, args, tmp_path, [])
+    assert not sent
 
 
 def test_uncapped_flag_skips_weekly_ceiling(lane, monkeypatch, tmp_path):
@@ -232,11 +244,13 @@ def test_submit_stores_done_when_from_spec(lane, monkeypatch, tmp_path):
 
 def test_review_scope_uses_stored_done_when_and_paths(lane):
     text = lane.review_scope_text({"ticket": "HEA-548", "paths": ["a.py", "b.yaml"],
+                                   "fix_test_paths": ["tests/test_app.py"],
                                    "done_when": "Routing remains follow-up work."})
-    assert "Approved paths: a.py, b.yaml." in text
+    assert "Approved paths: a.py, b.yaml, tests/test_app.py." in text
     assert "Approved done_when: Routing remains follow-up work." in text
     assert "Judge findings against this approved scope" in text
     assert "Only a genuinely blocking correctness, security, or scope regression makes the verdict ISSUES" in text
+    assert "Flag test edits that merely weaken coverage as blocking" in text
 
 
 def test_existing_job_picks_up_done_when_from_spec(lane, monkeypatch, tmp_path):
@@ -252,3 +266,65 @@ def test_existing_job_picks_up_done_when_from_spec(lane, monkeypatch, tmp_path):
 def test_missing_spec_does_not_use_scope_text(lane, monkeypatch, tmp_path):
     monkeypatch.setattr(lane, "ROOT", tmp_path / "repo")
     assert lane.approved_done_when("HEA-404", "Done when: Something else.\n") == ""
+
+
+@pytest.mark.parametrize("paths,safety", [
+    (["hearth-nb/src/hearth_nb/browser/runtime.py"], "normal"),
+    (["scripts/x.py"], "architecture"),
+])
+def test_grok_submit_refuses_safety(lane, monkeypatch, tmp_path, paths, safety):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    args.paths = paths
+    args.safety = safety
+    with pytest.raises(lane.Hold, match="non-safety"):
+        _submit(lane, args, tmp_path, [])
+    assert not sent
+
+
+def test_grok_submit_refuses_shared_core(lane, monkeypatch, tmp_path):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    monkeypatch.setitem(lane.POLICY, "paths_match", lambda paths, kind: kind == "shared_core")
+    with pytest.raises(lane.Hold, match="shared-core"):
+        _submit(lane, args, tmp_path, [])
+    assert not sent
+
+
+def test_review_refreshes_legacy_clean_at_cap_with_checklist(lane, monkeypatch, tmp_path):
+    monkeypatch.setattr(lane, "ROOT", tmp_path)
+    policy = lane.POLICY
+    monkeypatch.setitem(policy, "read", lambda command, *args: b"" if command[1] != "merge-base" else SHA.encode())
+    monkeypatch.setitem(policy, "github", lambda *args: {
+        "baseRefName": "main", "headRefName": "cursor/x", "headRefOid": SHA,
+        "isCrossRepository": False, "isDraft": False, "state": "OPEN", "files": [{"path": CASE}],
+    })
+    monkeypatch.setitem(policy, "guard_diff", lambda args: ({CASE: 1}, 1))
+    merges = []
+    monkeypatch.setitem(policy, "merge", lambda *args, **kwargs: merges.append(args[2]))
+
+    def codex_review(command, **kwargs):
+        prompt = command[-1]
+        for term in ("blocking finding", "approval/no-send gates", "cannot be bypassed or replayed",
+                     "fail closed on unreadable state", "personal data stays local", "Frozen paths and secrets",
+                     ".factory/fixes", "obtain Architecture review"):
+            assert term in prompt
+        Path(command[command.index("-o") + 1]).write_text("VERDICT: CLEAN\n")
+
+    monkeypatch.setattr(lane.subprocess, "run", codex_review)
+    reviews = [{"head": str(n) * 40, "round": n, "result": "ISSUES"} for n in range(1, 4)]
+    reviews.append({"head": SHA, "round": 4, "result": "CLEAN"})
+    job = {"ticket": "HEA-123", "pr": 10, "status": "FINISHED", "paths": [CASE],
+           "done_when": "Fixture passes. Obtain Architecture review.", "reviews": reviews}
+    args = argparse.Namespace(pr=10, checkout=tmp_path, merge=True)
+    with ExitStack() as stack, pytest.raises(lane.Hold, match="with the safety checklist"):
+        lane.review_grok(args, [job], tmp_path, stack)
+    assert merges == []
+    args.merge = False
+    with ExitStack() as stack:
+        lane.review_grok(args, [job], tmp_path, stack)
+    assert len(reviews) == 4
+    assert reviews[-1] == {"head": SHA, "round": 4, "result": "CLEAN",
+                           "safety_checklist": lane.SAFETY_CHECKLIST_VERSION}
+    args.merge = True
+    with ExitStack() as stack:
+        lane.review_grok(args, [job], tmp_path, stack)
+    assert merges == [SHA]

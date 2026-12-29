@@ -28,6 +28,14 @@ RUN = re.compile(r"run-[0-9a-f-]{36}")
 PR = re.compile(re.escape(REPO) + r"/pull/(\d+)")
 SHA = re.compile(r"[0-9a-f]{40}")
 Hold = POLICY["Hold"]
+SAFETY_CHECKLIST_VERSION = 2
+SAFETY_CHECKLIST = """Safety checklist. Treat every violation as a blocking finding:
+- Sends and messaging: nothing sends, posts, or messages anyone without the existing approval/no-send gates; no new outbound channel.
+- Approvals: approvals stay explicit, bound to the exact action and target, and cannot be bypassed or replayed.
+- Writes and undo: writes are scoped, do not overwrite newer or unrelated data, fail closed on unreadable state, and undo only reverses its own change.
+- Privacy and egress: no new network egress, no loosening of sanitizer, redaction, egress, prompt-leak or permission checks; personal data stays local and out of logs and command lines.
+- Frozen paths and secrets are untouched; new behavior stays behind its flag unless the ticket says default-on.
+- Ignore .factory/fixes metadata and any "obtain Architecture review" wording in done_when."""
 
 
 class DenyRedirect(HTTPRedirectHandler):
@@ -110,8 +118,12 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
 def submit(args, key, directory, jobs, stack):
     paths = args.paths
     POLICY["check_paths"](paths)
-    if not TICKET.fullmatch(args.ticket) or POLICY["route"](paths, args.safety) != "agent":
+    if not TICKET.fullmatch(args.ticket) or POLICY["is_safety"](paths, args.safety):
         raise Hold("the cloud lane requires an approved HEA ticket and a non-safety change")
+    if POLICY["paths_match"](paths, "shared_core"):
+        raise Hold("shared-core changes use the local lane")
+    if not POLICY["grok_build_paths_ok"](paths):
+        raise Hold("Grok Build only accepts up to three non-test paths and excludes Mac-app, browser, mail, calendar, contacts, and messaging paths")
     if any(job["active"] and job["ticket"] == args.ticket for job in jobs):
         raise Hold("this ticket already has an active or uncertain cloud reservation")
     if type(CONFIG["maximum_concurrent"]) is not int or not 1 <= CONFIG["maximum_concurrent"] <= 3:
@@ -214,7 +226,7 @@ def review_scope_text(job, done=None):
     """Approved done_when and paths for the review prompt. Existing jobs fall back to the spec."""
     if done is None:
         done = job_done_when(job)
-    paths = ", ".join(job.get("paths") or []) or "(none recorded)"
+    paths = ", ".join([*(job.get("paths") or []), *(job.get("fix_test_paths") or [])]) or "(none recorded)"
     done = done.strip() if isinstance(done, str) and done.strip() else "(no approved done_when recorded)"
     return (f"Approved paths: {paths}.\nApproved done_when: {done}\n"
             "Judge findings against this approved scope. Work the done_when leaves as follow-up "
@@ -222,7 +234,8 @@ def review_scope_text(job, done=None):
             "or scope regression makes the verdict ISSUES; style, preference, and out-of-scope "
             "follow-up work do not. A blocking safety, privacy, or security regression is always "
             "grounds for ISSUES, even when it falls outside the ticket acceptance criteria. "
-            "The existing path, safety, and Architecture checks still apply.")
+            "Flag test edits that merely weaken coverage as blocking. Update expectations only when the ticket intentionally changes the behavior."
+            f"\n{SAFETY_CHECKLIST}")
 
 
 def review_grok(args, jobs, directory, stack):
@@ -241,33 +254,43 @@ def review_grok(args, jobs, directory, stack):
         raise Hold("review from the clean migration clone")
     base = POLICY["read"](["git", "merge-base", "origin/main", head], checkout).decode().strip()
     diff_args = argparse.Namespace(base=base, head=head, item=job["ticket"].lower(),
-                                   paths=job["paths"], checkout=checkout)
+                                   paths=job["paths"], fix_test_paths=job.get("fix_test_paths") or [], checkout=checkout)
     changed, _ = POLICY["guard_diff"](diff_args)
-    if ({row["path"] for row in pr["files"]} != set(changed)
-            or POLICY["route"](changed, "normal") != "agent"):
-        raise Hold("Grok PR diff or safety classification needs Architecture")
+    if {row["path"] for row in pr["files"]} != set(changed):
+        raise Hold("item parked: Grok PR paths do not match the guarded diff")
+    paths = [*changed, *job["paths"]]
+    if POLICY["is_safety"](paths) or POLICY["paths_match"](paths, "shared_core"):
+        raise Hold("item parked: safety and shared-core changes use the local lane")
     review_lock = stack.enter_context(POLICY["lock"](directory / "grok-review"))
     if not review_lock:
         raise Hold("a Grok review is already running")
     reviews = job.setdefault("reviews", [])
+    latest = reviews[-1] if reviews else {}
+    exact_clean = latest.get("head") == head and latest.get("result") == "CLEAN"
+    checklist_used = latest.get("safety_checklist") == SAFETY_CHECKLIST_VERSION
     if args.merge:
-        if not reviews or (reviews[-1]["head"], reviews[-1]["result"]) != (head, "CLEAN"):
-            raise Hold("the latest review must be CLEAN on this exact PR head")
+        if not exact_clean or not checklist_used:
+            raise Hold("the latest review must be CLEAN with the safety checklist on this exact PR head")
         merge_args = argparse.Namespace(pr=args.pr, safety="normal", checkout=checkout,
                                         execute=True, item=job["ticket"].lower())
         POLICY["merge"](merge_args, changed, head, branch=pr["headRefName"])
         return
-    if reviews and reviews[-1].get("head") == head:
+    refresh = exact_clean and not checklist_used
+    if latest.get("head") == head and not refresh:
         raise Hold("the current head has already used a review round")
-    if len(reviews) >= POLICY["POLICY"]["maximum_review_rounds"]:
-        raise Hold("round four is exhausted; Architecture must split")
+    if not refresh and len(reviews) >= POLICY["POLICY"]["maximum_review_rounds"]:
+        raise Hold("item parked: round four is exhausted")
     approved = job_done_when(job)
     if not approved:
         raise Hold("no approved done_when is recorded for this ticket; not reviewing")
     scope_text = review_scope_text(job, approved)
     output = directory / f"grok-review-{args.pr}-{head}.md"
-    record = {"head": head, "round": len(reviews) + 1, "result": "INCOMPLETE"}
-    reviews.append(record)
+    record = {"head": head, "round": latest["round"] if refresh else len(reviews) + 1,
+              "result": "INCOMPLETE", "safety_checklist": SAFETY_CHECKLIST_VERSION}
+    if refresh:
+        reviews[-1] = record
+    else:
+        reviews.append(record)
     save(directory, jobs)
     prompt = (f"Review only the Git diff from {base} to {head} in this repository. "
               "Check correctness, testing, and safety regressions. Read changed files using Git. "
@@ -287,7 +310,7 @@ def review_grok(args, jobs, directory, stack):
     save(directory, jobs)
     print(f"PR #{args.pr} round {record['round']}: {record['result']}")
     if record["result"] != "CLEAN" and record["round"] == POLICY["POLICY"]["maximum_review_rounds"]:
-        raise Hold("round four was not CLEAN; Architecture must split")
+        raise Hold("item parked: round four was not CLEAN")
 
 
 def main():
