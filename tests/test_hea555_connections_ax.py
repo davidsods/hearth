@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_hea555_connections_ax(tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea555-mac-connections-ax.yaml").read_text())["cases"][0]
     recovery = yaml.safe_load((ROOT / "evals/features/hea567-connections-fallback.yaml").read_text())["cases"][0]
+    connect = yaml.safe_load((ROOT / "evals/features/hea604-connections-connect-action.yaml").read_text())["cases"][0]
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
@@ -29,12 +30,51 @@ def test_hea555_connections_ax(tmp_path):
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
           if path.name in phase.split() and path.name != "HearthApp.swift"),
     ], check=True, timeout=180)
-    for fixture, key in [(case, "mixed"), (recovery, "fallback")]:
+    # HEA-604: native buttons join the Tab order only when keyboard navigation is on. Report it on for the
+    # connect check's own process by answering AppleKeyboardUIMode reads inside that process. Nothing is written
+    # to any preferences domain, so the user's keyboard settings are untouched.
+    keyboard_nav = tmp_path / "keyboard-nav.dylib"
+    keyboard_nav_source = tmp_path / "keyboard-nav.c"
+    keyboard_nav_source.write_text(r"""
+#include <CoreFoundation/CoreFoundation.h>
+static int is_keyboard_mode(CFStringRef key) {
+    return key && CFStringCompare(key, CFSTR("AppleKeyboardUIMode"), 0) == kCFCompareEqualTo;
+}
+static CFNumberRef keyboard_mode_on(void) {
+    int two = 2;
+    return CFNumberCreate(NULL, kCFNumberIntType, &two);
+}
+static CFPropertyListRef nav_copy_value(CFStringRef key, CFStringRef app, CFStringRef user, CFStringRef host) {
+    if (is_keyboard_mode(key)) return keyboard_mode_on();
+    return CFPreferencesCopyValue(key, app, user, host);
+}
+static CFPropertyListRef nav_copy_app_value(CFStringRef key, CFStringRef app) {
+    if (is_keyboard_mode(key)) return keyboard_mode_on();
+    return CFPreferencesCopyAppValue(key, app);
+}
+static CFIndex nav_integer(CFStringRef key, CFStringRef app, Boolean *valid) {
+    if (is_keyboard_mode(key)) { if (valid) *valid = true; return 2; }
+    return CFPreferencesGetAppIntegerValue(key, app, valid);
+}
+#define INTERPOSE(replacement, replacee) \
+    __attribute__((used)) static struct { const void *replacement; const void *replacee; } \
+    _interpose_##replacee __attribute__((section("__DATA,__interpose"))) = \
+    { (const void *)(unsigned long)&replacement, (const void *)(unsigned long)&replacee };
+INTERPOSE(nav_copy_value, CFPreferencesCopyValue)
+INTERPOSE(nav_copy_app_value, CFPreferencesCopyAppValue)
+INTERPOSE(nav_integer, CFPreferencesGetAppIntegerValue)
+""")
+    subprocess.run(["cc", "-dynamiclib", "-o", str(keyboard_nav), str(keyboard_nav_source),
+                    "-framework", "CoreFoundation"], check=True, timeout=60)
+    for fixture, key in [(case, "mixed"), (recovery, "fallback"), (connect, "connect")]:
         home = tmp_path / key
         home.mkdir()
-        subprocess.run([str(binary), str(home)], input=json.dumps({
-            "title": fixture["inputs"]["prompt"], key: fixture["metadata"][key],
-            "reply": fixture["metadata"]["mock_reply"],
-        }), text=True, check=True, timeout=25, env={
-            "HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin",
-        })
+        # HEA-604 relaunches the binary on the same home: restart restores Connected, revoked clears the preference.
+        for phase in (["first", "restart", "revoked"] if key == "connect" else ["first"]):
+            env = {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin"}
+            if key == "connect":
+                env["DYLD_INSERT_LIBRARIES"] = str(keyboard_nav)
+            subprocess.run([str(binary), str(home), phase], input=json.dumps({
+                "title": fixture["inputs"]["prompt"], key: fixture["metadata"][key],
+                "reply": fixture["metadata"]["mock_reply"],
+            }), text=True, check=True, timeout=60 if key == "connect" else 25, env=env)
