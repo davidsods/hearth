@@ -39,6 +39,8 @@ class IdleScheduler:
         self.url = _ollama_root(require_loopback_ollama_url(settings.ollama_base_url)) + "/api/generate"
         self.model = settings.ollama_model
         self.cooldown, self.clock, self.power = cooldown, clock, power
+        self._composer_activity = self.data_dir / "nb" / "mac-composer-activity"
+        self._composer_mtime: int | None = None
         self.db = sqlite3.connect(get_hearth_db(settings.data_dir).path, timeout=0)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(
@@ -78,6 +80,16 @@ class IdleScheduler:
         return step if step is not None and not step.done() else None
 
     def eligible(self) -> bool:
+        # The writer touches an empty file on edits and draft clear. Use its mtime
+        # only as a change signal, keeping the cooldown on the monotonic clock.
+        try:
+            mtime = self._composer_activity.stat().st_mtime_ns
+        except OSError:
+            pass
+        else:
+            if mtime != self._composer_mtime:
+                self._composer_mtime = mtime
+                self.ready_at = self.clock() + self.cooldown
         pending = any_live_approval(self.db)
         if self.pending and not pending:
             self.ready_at = self.clock() + self.cooldown
