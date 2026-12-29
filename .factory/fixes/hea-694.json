@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-29T12:53:21.170501+00:00",
+  "base": "9914cdb82d29e75fe0001c3177a6d967a9b6ba61",
+  "branch": "fix/hea-694",
+  "done_when": "Implement and test only the wire format for one Mac chat turn. Decode one length-prefixed UTF-8 JSON request with exactly four fields: version, a mac- chat UUID, a request UUID, and bounded text. Check the advertised length before allocating or reading the payload. Reject unsupported versions, invalid IDs, duplicate JSON keys, extra fields, empty or oversized text, truncated frames, a second request on the same turn, and any response whose request UUID differs from the pending request. Use a monotonic deadline for the turn. Add an opt-in eval fixture that passes synthetic frames through the real decoder and checks both acceptance and rejection without calling chat or inference. Leave the codec disconnected from production callers. Peer authentication, replay protection across connections, and engine wiring are later slices. Change only: hearth-nb/src/hearth_nb/mac_chat_channel.py, hearth-nb/tests/test_hea694_host_channel.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, evals/features/hea694-authenticated-host-channel.yaml. Add a NEW eval case at evals/features/hea694-authenticated-host-channel.yaml naming HEA-694 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-29T12:53:21.156054+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-694 slice: Only the genuine Hearth app can send chat to Hearth's engine"
+}
