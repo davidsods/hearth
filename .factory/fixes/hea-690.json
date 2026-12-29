@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T13:45:52.677687+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T13:46:04.403401+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "e653d90faeff57176c844ebfbef71c5f15b445e0",
+    "keys": {},
+    "round": null
+  },
   "tool": "claude",
   "touch_tracking": true,
-  "why": "HEA-690 slice: Browser: click a named button or box that has no ID"
+  "why": "HEA-690 slice: Browser: click a named button or box that has no ID",
+  "worker": "claude"
 }
