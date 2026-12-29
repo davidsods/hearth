@@ -51,17 +51,20 @@ import Foundation
             }
         }
 
-        defaults.set(true, forKey: OllamaService.macLocalClockFlag)
+        // Unset preference: still no clock sample while the runtime is unverified.
+        defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
         try await capture()
         precondition(samples == 0 && prompts.isEmpty)
-        defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
+        // Explicit false: exact previous prompt, clock never sampled.
+        defaults.set(false, forKey: OllamaService.macLocalClockFlag)
         verified = true
         try await capture()
         precondition(samples == 0 && prompts.count == 1)
         precondition(prompts[0]
             == "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action.")
+        // Unset preference now defaults on.
         messages = [user]
-        defaults.set(true, forKey: OllamaService.macLocalClockFlag)
+        defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
         try await capture()
         messages.append(user)
         now.addTimeInterval(1)

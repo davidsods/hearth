@@ -1,6 +1,6 @@
 """Check the Mac clock request and, separately, replies from a real Hearth chat.
 
-For live acceptance, enable hearth.macLocalClock.enabled in a Mac app built
+For live acceptance, leave hearth.macLocalClock.enabled unset (default on) in a Mac app built
 from this change, set its chat model to qwen4:35b-a3b, and send LIVE_PROMPTS in
 a new chat. Set HEARTH_HEA584_LIVE_CHAT to that chat's local-chat-v3.json and
 HEARTH_HEA584_LOCAL_DATE to the Mac's YYYY-MM-DD when the date turn was sent.
@@ -88,7 +88,7 @@ def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict) -> None:
 
 @pytest.mark.timeout(240)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
-@pytest.mark.parametrize("dataset", ["hea584-mac-local-clock", "hea584-mac-chat-current-date"])
+@pytest.mark.parametrize("dataset", ["hea584-mac-local-clock", "hea584-mac-chat-current-date", "hea670-mac-date-default-on"])
 def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
     case = yaml.safe_load((ROOT / f"evals/features/{dataset}.yaml").read_text())["cases"][0]
     _run_clock_fixture(clock_binary, tmp_path, case)
