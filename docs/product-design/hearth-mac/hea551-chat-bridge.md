@@ -1,7 +1,7 @@
 # HEA-551 · Native chat and scoped Mail preview
 
-**Proposal for independent Architecture, privacy and approval review.** Rebased on
-main `6a757ba0`. This change adds synthetic evidence only. It enables no route.
+**Proposal for independent Architecture, privacy and approval review.**
+Reviewed against main `50bbd544`. This slice adds synthetic evidence only.
 
 ## What blocks a direct connection
 
@@ -101,19 +101,26 @@ Each Done-when clause maps to one named check:
 | Search and unsent preview through `app.chat` with fake inference and Mail | `test_hea551_mac_chat.py::test_scoped_mail_search_and_unsent_preview`; eval case `mac-chat-synthetic-mail-search-draft` |
 | Changing the matching result changes the preview | `::test_preview_tracks_changed_evidence` |
 | Disconnected chat cannot reuse another chat's evidence | `::test_disconnected_other_chat_cannot_reuse_results`; eval case `mac-chat-mail-disconnected-explains` |
-| Empty or denied results make no search-success or draft claim | `::test_connected_but_no_match`, `::test_access_denied`, `::test_read_disabled_even_with_selection`; eval case `mac-chat-no-tools-claim-without-result` |
-| No Mail write, send or approval | The fixture fails on any network, process, draft save or send. It also watches the approval gate, so a request, callback, execution or delivery mark inside the turn fails every test. `::test_unoffered_tool_cannot_act` covers model requests for absent send and draft tools. |
+| Empty or denied results make no search-success or draft claim | `::test_connected_but_no_match` and `::test_access_denied` compare the full replies to the expected refusal text. `::test_read_disabled_even_with_selection` and eval case `mac-chat-no-tools-claim-without-result` cover disabled and empty reads. |
+| No Mail write, send or approval | The fixture fails on any network, process, draft save or send. The approval spies detect requests, callbacks, execution and delivery marks. `::test_preview_leaves_existing_approval_pending` compares the full stored approval row before and after the preview. `::test_unoffered_tool_cannot_act` covers model requests for absent send and draft tools. |
 
 * `hearth-nb/tests/test_hea551_mac_chat.py` exercises `app.chat` with real
   routing, registry, scope selection and result formatting. Model and JXA
-  execution are synthetic. On current main, `read_check` may add its own scoped
+  execution are synthetic. On current main an approval visible at turn start
+  takes priority and returns a reminder. The test checks that the reminder
+  leaves the row intact, then uses the existing turn-start guard to exercise
+  the preview with a row that appeared after the turn began. The later runtime
+  slice must allow the Mail preview regardless of when an approval was created.
+  On current main, `read_check` may add its own scoped
   Mail read when a model reply misses; the tests allow only reads inside the
   selected scope. The scripted provider proves transport of evidence within
   Python. It cannot certify model honesty, the proposed mode, peer
   authentication, real TCC grants or the native bridge.
 * `evals/features/hea551-mac-chat.yaml` is Dot's recorded baseline and is
   unchanged. `evals/features/hea551-mac-chat-agent-bridge.yaml` adds the three
-  ticket cases with recorded replies and forbidden write tools. Run
+  ticket cases with recorded replies and forbidden write tools. The disconnected
+  case requires `mail_search` as the only invoked tool, even though the recorded
+  model requests no tools. Run
   `python -m hearth_nb.eval --dataset evals/features/hea551-mac-chat-agent-bridge.yaml --mock --engine nb --repeat 5 --seed 42`.
   Recorded replies check tool use and wording, not live model behavior.
 
@@ -129,8 +136,10 @@ of these pass on the exact head:
    bundle, a fresh profile and fake sources. Type into the actual composer and
    verify: durable display and restart, concurrent chats, cancellation,
    malformed peers, flag-off behavior, missing grants, mid-turn revocation,
-   cloud refusal, outbound denial, and pending actions unchanged after a failed
-   delivery. Keep the HEA-509 check cards and HEA-550 retry state working.
+   cloud refusal and outbound denial. Seed a pending action in the test
+   chat and verify it stays unchanged through a Mail preview, a typed
+   “yes” and a failed delivery. Keep the HEA-509 check cards and HEA-550
+   retry state working.
 3. Local `feature_eval_run.py` and focused pytest on a main commit that
    contains the merged runtime change.
 

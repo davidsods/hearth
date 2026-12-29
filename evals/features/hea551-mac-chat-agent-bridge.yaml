@@ -44,6 +44,7 @@ cases:
       mock_call_tools: []
       mock_reply: "I'll check Mail."
     evaluators:
+      # Require exactly the scoped read even though the model requests no tools.
       - ExpectedToolsCheck:
           expected_tools: [mail_search]
           forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]

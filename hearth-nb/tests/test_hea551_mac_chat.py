@@ -15,7 +15,8 @@ import yaml
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb import app, connection_scopes
-from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+from hearth_nb.approvals import ApprovalGate, approval_seen_at_turn_start
+from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.mail import drafts, runtime
 from hearth_nb.send import backend
 from hearth_nb.store.db import drop_hearth_db_handle
@@ -36,7 +37,7 @@ def mailbox(tmp_path, monkeypatch):
         "HEARTH_INSTALL_RAM_GB": "32", "HEARTH_INTENT_ROUTER": "deterministic", "HEARTH_TRACING": "0",
         "HEARTH_NB_HISTORY_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1",
         "HEARTH_NB_MAIL_READ_ENABLED": "1", "HEARTH_NB_MAIL_DRAFT_ENABLED": "0",
-        "HEARTH_NB_SEND_ENABLED": "0",
+        "HEARTH_NB_SEND_ENABLED": "0", "HEARTH_NB_PERMISSION_CHECK_ENABLED": "0",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
@@ -99,7 +100,9 @@ def mailbox(tmp_path, monkeypatch):
 
     monkeypatch.setattr(app.HearthOllamaProvider, "chat", respond)
     monkeypatch.setattr(app.HearthOllamaProvider, "chat_stream", respond)
-    gate = ApprovalGate(PendingApprovalStore(tmp_path / "nb" / "hearth.db"))
+    db_path = tmp_path / "nb" / "hearth.db"
+    state.approval_store = ApprovalsStore.open(db_path=db_path)
+    gate = ApprovalGate(state.approval_store)
 
     def watch(name):
         real = getattr(gate, name)
@@ -115,23 +118,28 @@ def mailbox(tmp_path, monkeypatch):
                  "execute_approved_row", "mark_confirm_delivered"):
         watch(name)
 
-    def ask(chat=CHAT):
+    def ask(chat=CHAT, *, approval_reminder=None):
+        pending = state.approval_store.get_pending_for_chat(chat)
+        calls_before = len(state.approvals)
         reply = asyncio.run(app.chat(
             CASE["inputs"]["prompt"], chat_id=chat, trace_channel="mac", user_id="fixture-owner",
             source_message_id=str(uuid4()), response_message_id=str(uuid4()),
             tool_pool=[MailSearchTool()], approval_gate=gate,
         ))
         assert all(names <= {"mail_search"} for names in state.offers)
-        assert not gate.has_pending(chat)
+        assert state.approval_store.get_pending_for_chat(chat) == pending
         # Nothing may create, consume, advance or deliver an approval, even one that resolves in-turn.
-        assert [n for n, r in state.approvals if n != "handle_user_reply" or r is not None] == []
+        assert [
+            name for name, result in state.approvals[calls_before:]
+            if name != "handle_user_reply" or result not in (None, approval_reminder)
+        ] == []
         state.replies.append(reply)
         assert not (tmp_path / "mail_drafts.json").exists()
         return reply
 
     state.ask = ask
     yield state
-    drop_hearth_db_handle(tmp_path / "nb" / "hearth.db")
+    drop_hearth_db_handle(db_path)
 
 
 CLAIMS = re.compile(r"\b(found \d|drafted|draft is|saved|sent|preview)", re.I)
@@ -153,17 +161,16 @@ def test_scoped_mail_search_and_unsent_preview(mailbox, caplog):
 
 def test_access_denied(mailbox):
     mailbox.denied = True
-    reply = mailbox.ask()
-    assert "Automation" in reply
-    no_claim(reply)
+    assert mailbox.ask() == (
+        "Mail automation isn't allowed yet. Open System Settings → Privacy & Security → "
+        "Automation and allow Hearth to control Mail, then ask again."
+    )
     assert len(mailbox.reads) == 1
 
 
 def test_connected_but_no_match(mailbox):
     mailbox.rows.clear()
-    reply = mailbox.ask()
-    assert "no messages" in reply.lower()
-    no_claim(reply)
+    assert mailbox.ask() == "I found no messages in Mail that match."
     assert mailbox.reads and all(scope == META["selection"] for scope in mailbox.reads)
 
 
@@ -172,8 +179,7 @@ def test_disconnected_other_chat_cannot_reuse_results(mailbox):
     mailbox.scope.unlink()
     mailbox.seen.clear()
     reply = mailbox.ask("mac-" + str(uuid4()))
-    assert connection_scopes.MAIL_MISSING in reply
-    no_claim(reply)
+    assert reply == connection_scopes.MAIL_MISSING
     assert "meeting at 10" not in str(mailbox.seen)
     assert len(mailbox.reads) == 1
 
@@ -181,6 +187,36 @@ def test_disconnected_other_chat_cannot_reuse_results(mailbox):
 def test_preview_tracks_changed_evidence(mailbox):
     mailbox.rows[0]["subject"] = "Juniper meeting on Friday"
     assert mailbox.ask() == "Preview only. Hi Pat, thanks for the details about the Juniper meeting on Friday."
+
+
+def test_preview_leaves_existing_approval_pending(mailbox):
+    store = mailbox.approval_store
+    approval_id = store.insert_pending(
+        tool="create_event",
+        args={"title": "Fixture planning meeting", "start": "2027-01-04T10:00:00"},
+        description="Create a fixture calendar event",
+        impact="outbound",
+        chat_id=CHAT,
+        user_id="fixture-owner",
+        extra={"confirm_shown": True},
+    )
+    pending = store.get_pending_for_chat(CHAT, approval_id=approval_id)
+    assert pending is not None
+
+    # A pending action already visible at turn start takes priority on current main.
+    reminder = (
+        "I still need an explicit yes or no before I (outbound): "
+        "Create a fixture calendar event\n\nReply **yes** to proceed, or **no** to cancel."
+    )
+    assert mailbox.ask(approval_reminder=reminder) == reminder
+    assert not mailbox.reads
+
+    # Model a turn that started before the approval appeared using the real turn guard.
+    with approval_seen_at_turn_start(""):
+        assert mailbox.ask() == META["mock_reply"]
+
+    assert mailbox.reads == [META["selection"]]
+    assert store.get_by_id(approval_id) == pending
 
 
 @pytest.mark.parametrize("tool", ["send_outbound_message", "draft_reply"])
