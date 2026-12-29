@@ -83,19 +83,19 @@ elif not os.path.lexists(arg):
 else:
     root = arg
 out = ['.\troot\t' + str(root)] if kind == 'data' else []
-for base, dirs, files in os.walk(root):
+for base, dirs, files in os.walk(root, onerror=lambda e: (_ for _ in ()).throw(e)):
     for name in dirs + files:
         p, rel = os.path.join(base, name), os.path.relpath(os.path.join(base, name), root)
         st = os.lstat(p)
         if kind == "agents" and not name.startswith("com.hearth"):
             continue
         if stat.S_ISLNK(st.st_mode):
-            what = "-> " + os.readlink(p)
+            what = "-> " + os.readlink(p).replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
         elif stat.S_ISREG(st.st_mode) and not (kind == "data" and rel in VOLATILE):
             what = hashlib.sha256(open(p, "rb").read()).hexdigest()
         else:
             what = ""
-        out.append(f"{rel}\t{stat.filemode(st.st_mode)}\t{what}")
+        out.append(f"{rel.replace(chr(92), chr(92)*2).replace(chr(10), chr(92)+chr(110)).replace(chr(9), chr(92)+chr(116))}\t{stat.filemode(st.st_mode)}\t{what}")
 print("\n".join(sorted(out)))
 PY
 }

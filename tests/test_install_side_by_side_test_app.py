@@ -480,3 +480,32 @@ def test_mismatch_lists_only_changed_relative_paths(tmp_path: Path) -> None:
     listed = [line for line in result.stderr.splitlines() if line.startswith("  ")]
     assert listed == ["  data: .env"]
     assert "protected-change-marker" not in result.stderr and SECRET not in result.stderr
+
+
+def test_unreadable_live_directory_fails_the_snapshot(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    hidden = rig.support / "data" / "locked"
+    hidden.mkdir(parents=True)
+    (hidden / "inside.txt").write_text("x")
+    hidden.chmod(0)
+    try:
+        result = rig.run()
+    finally:
+        hidden.chmod(0o755)
+    if os.geteuid() == 0:
+        pytest.skip("root can read mode 000 directories")
+    assert result.returncode != 0 and "cannot read the live Hearth data" in result.stderr
+    assert not rig.app.exists()
+
+
+def test_symlink_target_with_a_newline_is_not_printed_as_a_changed_path(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    link = rig.support / "data-link"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to("first\nnot-a-path-line")
+    _rewrite_during_launch(rig, 'ln -sfn "second\nnot-a-path-line" "$HOME/Library/Application Support/Hearth/data-link"')
+    result = rig.run("--launch")
+    assert result.returncode != 0 and "changed after launch: data" in result.stderr
+    listed = [line for line in result.stderr.splitlines() if line.startswith("  ")]
+    assert listed == ["  data: data-link"]
+    assert "not-a-path-line" not in result.stdout + result.stderr
