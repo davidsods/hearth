@@ -1,10 +1,12 @@
 # After every task (agent checklist)
 
-Run this checklist **before you end an agent turn** so Hearth work never sits idle: CI, Mac verification, subscriptions, and the next issue should always have a named owner and wake source.
+Before ending a turn, Pip checks GitHub Actions, runs the applicable verification,
+and picks the next item in Product's order. Every open task needs a named owner,
+a concrete next step, and a recorded wake source.
 
-## 1. CI is running on a runner (not just queued)
+## 1. Check GitHub Actions
 
-For the commit you care about (usually the PR head SHA):
+Check GitHub Actions for the commit you care about (usually the PR head SHA):
 
 ```bash
 scripts/ci-check-sha.sh <sha>
@@ -27,40 +29,14 @@ Required jobs (see [`ci-minutes.md`](./ci-minutes.md)):
 
 **Docs-only PRs** (only `docs/**` and `**/*.md` under [`ci.yml`](../.github/workflows/ci.yml) `paths-ignore`): workflows are skipped on purpose — billed minutes stay at **0**. Record `CI: skipped (docs-only per ci-minutes.md)` in the PR; do not treat missing runs as a stuck queue.
 
-## 2. Name the wake source for every in-flight item
+## 2. Run verification
 
-Nothing should be “we’ll check later” without **how** it will resume. For each open thread, write one line:
+For Hearth Forge items, follow the verification rules in [AGENTS.md](../AGENTS.md#hearth-forge-lane).
+After merge, run the feature eval and focused pytest on the applicable main
+commit, then run `python3 scripts/forge-hearth.py verify` with the proof for
+that commit. Record any pending verification with its next step and wake source.
 
-| In-flight item | Wake source (pick one or combine) |
-|----------------|-----------------------------------|
-| PR waiting on CI | `cursor-subscriptions` **subscribe_github_ci** on the PR, or poll `ci-check-sha.sh` after a timer |
-| PR waiting on review | **subscribe_github_pr** on the PR |
-| Linear issue / comment | **subscribe_linear_issue** or **subscribe_linear_comment** |
-| Slack coordination | **subscribe_slack_thread** or **subscribe_slack_channel** |
-| Mac verify / Telegram E2E | **subscribe_timer** on David’s Mac, or human “Mac is awake” message |
-| Release / appcast | **workflow_dispatch** on [`macos-app-release.yml`](../.github/workflows/macos-app-release.yml) |
-
-If you leave a subscription active, say so in the PR or task notes.
-
-## 3. Record state in the task / PR
-
-Update **at least one** durable surface before you stop:
-
-- PR description or a short comment: SHA checked, CI summary, Mac verify result or **Mac-blocked**, wake sources listed.
-- Linear issue (if applicable): same summary + link to PR.
-
-Use plain status lines, for example:
-
-```text
-CI @ abc1234: PASS (all three required jobs)
-Mac verify: BLOCKED (agent VM — David to run hearth-mac-verify.sh)
-Wake: subscribe_github_ci on PR #NN
-Next: HEA-XX (reliability)
-```
-
-## 4. Mac verify and Telegram round trip (when Mac is available)
-
-On David’s signed-in Mac (see [`TESTING.md`](./TESTING.md)):
+For the Mac checklist, when applicable, run this on David’s signed-in Mac (see [`TESTING.md`](./TESTING.md)):
 
 ```bash
 ~/hearth/scripts/hearth-mac-verify.sh
@@ -75,14 +51,52 @@ That script covers preflight, `git pull`, daemon + Ollama health, eval suites, a
 
 Do not claim Telegram or Screen Recording checks passed unless they ran on a live Mac.
 
-## 5. Pick the next task (priority order)
+## 3. Pick the next item in Product's order
 
-Choose **one** next issue and start it or leave it queued with a wake source (step 2). Order:
+Pick the first actionable item in **Product's current order**. Start it if
+you can. If an item is blocked, record its next step and what will wake it in
+step 4, then look at the next item in Product's order.
+
+Use the following priorities when Product has left items unranked:
 
 1. **Iteration velocity & tests** — CI green, eval baselines, flaky Mac verify, remove agent idle time (this doc, `ci-check-sha`, subscriptions).
 2. **Reliability & fewer setup steps** — install/uninstall, onboarding drift, daemon stability, cheaper CI paths.
 3. **Features** — rank by **impact ÷ effort** (user-visible value vs risk and minutes).
-4. **Feature branches** — keep product features on a branch until **David approves** merge; do not merge speculative features to `main` without explicit OK.
+
+Keep product features on a branch until **David approves** merge.
+
+## 4. Record the next step and wake source for every open task
+
+For **every open task**, record who owns the next step, what they will do,
+and the event or timer that will wake them. Use the task or PR notes so another
+turn can pick up the work. For the next item you picked, record its wake source
+there too.
+
+| In-flight item | Wake source (pick one or combine) |
+|----------------|-----------------------------------|
+| PR waiting on CI | `cursor-subscriptions` **subscribe_github_ci** on the PR, or poll `ci-check-sha.sh` after a timer |
+| PR waiting on review | **subscribe_github_pr** on the PR |
+| Linear issue / comment | **subscribe_linear_issue** or **subscribe_linear_comment** |
+| Slack coordination | **subscribe_slack_thread** or **subscribe_slack_channel** |
+| Mac verify / Telegram E2E | **subscribe_timer** on David’s Mac, or human “Mac is awake” message |
+| Release / appcast | **workflow_dispatch** on [`macos-app-release.yml`](../.github/workflows/macos-app-release.yml) |
+
+If you leave a subscription active, say so in the PR or task notes.
+
+Update **at least one** durable surface before you stop:
+
+- PR description or a short comment: SHA checked, CI summary, Mac verify result or **Mac-blocked**, next step and wake source.
+- Linear issue (if applicable): same summary + link to PR.
+
+Use plain status lines, for example:
+
+```text
+CI @ abc1234: running
+Mac verify: pending merge
+Owner: Pip
+Wake: subscribe_github_ci on PR #NN
+Next: Check the results when Actions finishes.
+```
 
 ## Quick reference
 
