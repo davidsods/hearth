@@ -18,6 +18,15 @@ MESSAGE_ID = "MSG-SECRET-42"
 MARKERS = (MAILBOX, ACCOUNT, MESSAGE_ID)
 LISTING = json.dumps({"messages": [{"message_id": "7", "sender": "Ari", "subject": "Hi", "date": "d", "read": True}]})
 MESSAGE = json.dumps({"message_id": MESSAGE_ID, "sender": "Ari", "subject": "Hi", "date": "d", "read": True, "body": "B"})
+FOUNDATION_STUB = """
+var ObjC = { import() {}, unwrap: value => value };
+var $ = {
+  NSFileHandle: {fileHandleWithStandardInput: {
+    get readDataToEndOfFile() { return require('fs').readFileSync(0, 'utf8'); }
+  }},
+  NSString: {alloc: {initWithDataEncoding: value => value}}
+};
+"""
 
 
 @pytest.fixture
@@ -56,6 +65,17 @@ def lookups():
         "list": lambda: runtime.OsascriptMailBackend().list_recent(limit=5, mailbox=MAILBOX, since_hours=0),
         "read": lambda: runtime.OsascriptMailBackend().read_message(message_id=MESSAGE_ID),
     }
+
+
+def run_jxa(script, stub, request):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to execute the static JXA script")
+    proc = subprocess.run(
+        [node, "-e", script + FOUNDATION_STUB + "\n" + stub], input=json.dumps(request),
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    return json.loads(proc.stdout)
 
 
 @pytest.mark.parametrize("scoped", [False, True])
@@ -141,27 +161,75 @@ def test_lookup_outside_the_selected_mailbox_never_launches(boundary):
     {"message_id": "1", "mailbox": "m"},
 ])
 def test_script_rejects_a_damaged_scope_before_touching_mail(script, request_json):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("Node is needed to execute the static JXA script")  # reason: JXA runs under node here
-    program = script + """
+    stub = """
 function Application() { throw new Error('Mail touched'); }
-function readStdinInput() { return JSON.parse(require('fs').readFileSync(0, 'utf8')); }
 console.log(run([]));"""
-    proc = subprocess.run([node, "-e", program], input=json.dumps(request_json), capture_output=True, text=True, timeout=30)
-    assert json.loads(proc.stdout) == {"error": "invalid_input"}
+    assert run_jxa(script, stub, request_json) == {"error": "invalid_input"}
 
 
 @pytest.mark.parametrize("script", [jxa.LIST_RECENT_JXA, jxa.READ_MESSAGE_JXA], ids=["list", "read"])
 def test_script_rejects_argv_input_before_touching_mail(script):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("Node is needed to execute the static JXA script")  # reason: JXA runs under node here
-    argv_request = json.dumps({"scoped": False, "message_id": "1", "mailbox": "m"})
-    program = script + "\nfunction Application() { throw new Error('Mail touched'); }\n"
-    program += "console.log(run([" + json.dumps(argv_request) + "]));"
-    proc = subprocess.run([node, "-e", program], capture_output=True, text=True, timeout=30)
-    assert json.loads(proc.stdout) == {"error": "invalid_input"}
+    request = {"scoped": False, "message_id": "1", "mailbox": "m"}
+    stub = """
+function Application() { throw new Error('Mail touched'); }
+console.log(run(['{"scoped": false, "message_id": "1", "mailbox": "m"}']));
+"""
+    assert run_jxa(script, stub, request) == {"error": "invalid_input"}
+
+
+@pytest.mark.parametrize("form", ["number", "text"])
+@pytest.mark.parametrize("location", ["list_lookup", "read_listing", "read_messages"])
+def test_stdin_lookup_propagates_automation_denial(form, location):
+    stub = f'const form = "{form}", location = "{location}";' + """
+const denial = form === 'number'
+  ? Object.assign(new Error('Automation denied'), {errorNumber: -1743})
+  : new Error('Not authorized (-1743)');
+function fail() { throw denial; }
+function Application() {
+  const account = location === 'read_listing'
+    ? {get mailboxes() { fail(); }}
+    : {mailboxes: [{messages: fail}]};
+  return {accounts: () => [account], mailboxes: {byName: fail}};
+}
+try {
+  console.log(run([]));
+} catch (error) {
+  console.log(JSON.stringify({propagated: error === denial}));
+}
+"""
+    script = jxa.LIST_RECENT_JXA if location == "list_lookup" else jxa.READ_MESSAGE_JXA
+    assert run_jxa(script, stub, {"scoped": False, "message_id": "2"}) == {"propagated": True}
+
+
+def test_stdin_read_skips_an_unavailable_nested_mailbox():
+    stub = """
+function Application() {
+  const unavailable = {messages() { throw new Error('Mailbox unavailable'); }, mailboxes: []};
+  const message = {
+    id: () => 2, sender: () => 'Ari', subject: () => 'Itinerary',
+    dateReceived: () => new Date(0), readStatus: () => true, content: () => 'Synthetic body'
+  };
+  const available = {messages: () => [message], mailboxes: []};
+  const parent = {messages: () => [], mailboxes: [unavailable, available]};
+  return {accounts: () => [{mailboxes: [parent]}], mailboxes: []};
+}
+console.log(run([]));
+"""
+    result = run_jxa(jxa.READ_MESSAGE_JXA, stub, {"scoped": False, "message_id": "2"})
+    assert result["message_id"] == "2"
+    assert result["body"] == "Synthetic body"
+
+
+def test_stdin_list_omits_private_mailbox_error():
+    stub = """
+function Application() {
+  return {mailboxes: {byName(name) { throw new Error('Mailbox unavailable: ' + name); }}};
+}
+console.log(run([]));
+"""
+    assert run_jxa(jxa.LIST_RECENT_JXA, stub, {"scoped": False, "mailbox": MAILBOX}) == {
+        "error": "mail_unavailable"
+    }
 
 
 def test_raw_source_reads_keep_their_own_argv_script(boundary):
@@ -171,5 +239,24 @@ def test_raw_source_reads_keep_their_own_argv_script(boundary):
     runtime.OsascriptMailBackend().list_recent_source(limit=2, since_hours=3)
     argv, stdin, _env, timeout = calls[0]
     assert argv[4] is jxa.LIST_RECENT_SOURCE_JXA and stdin is None
-    assert json.loads(argv[5])["raw_source"] is True and timeout == 5
+    assert json.loads(argv[5]) == {"limit": 2, "since_hours": 3}
+    assert timeout == 5
     assert jxa.LIST_RECENT_SOURCE_JXA not in jxa.STDIN_JXA_SCRIPTS
+
+
+def test_only_the_raw_source_entry_point_reads_source():
+    stub = """
+function Application() {
+  const msg = {
+    id: () => 1, sender: () => 'Ari', subject: () => 'Itinerary',
+    dateReceived: () => new Date(0), readStatus: () => true, source: () => 'Synthetic source'
+  };
+  return {mailboxes: {byName: () => ({exists: () => true, messages: () => [msg]})}};
+}
+"""
+    normal = run_jxa(jxa.LIST_RECENT_JXA, stub + "console.log(run([]));", {
+        "scoped": False, "raw_source": True,
+    })
+    raw = run_jxa(jxa.LIST_RECENT_SOURCE_JXA, stub + "console.log(run(['{}']));", {})
+    assert "body" not in normal["messages"][0]
+    assert raw["messages"][0]["body"] == "Synthetic source"

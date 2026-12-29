@@ -99,7 +99,6 @@ def synthetic_mail(monkeypatch):
             else:
                 script += """
                 function readSearchInput() { return require('fs').readFileSync(0, 'utf8'); }
-                function readStdinInput() { return JSON.parse(readSearchInput()); }
                 console.log(run([]));
                 """
                 proc = real_run([node, "-e", script], **kwargs)

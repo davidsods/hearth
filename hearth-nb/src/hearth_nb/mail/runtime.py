@@ -407,6 +407,7 @@ class OsascriptMailBackend:
                 return MailListResult((), "denied", "That mailbox is outside the selection in Connections.")
             payload = {**payload, "scope": choice}
         command = ["osascript", "-l", "JavaScript", "-e", script]
+        raw_source = script == LIST_RECENT_SOURCE_JXA
         stdin = None
         if script in STDIN_JXA_SCRIPTS:
             stdin = json.dumps({**payload, "scoped": scoped}, ensure_ascii=False)
@@ -426,7 +427,7 @@ class OsascriptMailBackend:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=5 if payload.get("raw_source") and payload.get("since_hours") else self._TIMEOUT,
+                timeout=5 if raw_source and payload.get("since_hours") else self._TIMEOUT,
                 shell=False,
             )
         except subprocess.TimeoutExpired:
@@ -447,7 +448,7 @@ class OsascriptMailBackend:
             parsed = None
         merged_err = (proc.stderr or "") + (proc.stdout or "")
         # A decoded raw-source response carries message content in stdout.
-        if scoped or (payload.get("raw_source") and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list)):
+        if scoped or (raw_source and isinstance(parsed, dict) and isinstance(parsed.get("messages"), list)):
             merged_err = proc.stderr or ""
             if isinstance(parsed, dict) and parsed.get("error") == "mail_unavailable":
                 merged_err += str(parsed.get("detail", ""))
@@ -539,7 +540,7 @@ class OsascriptMailBackend:
     def list_recent_source(self, *, limit: int, since_hours: int) -> MailListResult:
         return self._invoke(
             LIST_RECENT_SOURCE_JXA,
-            {"limit": limit, "since_hours": since_hours, "raw_source": True},
+            {"limit": limit, "since_hours": since_hours},
             tool="mail_recent_source",
         )
 
