@@ -59,10 +59,10 @@ def test_short_fill_value_gets_usable_confirm_prompt(monkeypatch):
 
 @pytest.mark.parametrize("fields,action_url", [
     ([["q", "abcd"]], "https://actions.example/abcd"),
-    ([["q", "apply"]], "https://actions.example/apply"),
+    ([["q", "name"]], "https://actions.example/name"),
     ([["q", "private"]], "https://actions.example/private-name"),
     ([["q", "priv"]], "https://actions.example/private-name"),
-    ([["q", "  Apply  "]], "https://actions.example/apply"),
+    ([["q", "  Name  "]], "https://actions.example/name"),
     ([["q", "ly o"]], "https://actions.example/apply"),
     ([["terms", "on"], ["q", "private"]], "https://actions.example/private-name"),
 ])
@@ -88,6 +88,12 @@ def test_four_char_value_without_overlap_still_prompts(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["short_on", "long_overlap", "delivered", "checked"])
 def test_eval_probe_modes(mode):
+    checks = asyncio.run(probe_action_confirm(mode))
+    assert checks and all(checks.values()), checks
+
+
+@pytest.mark.parametrize("mode", ["click_target_private", "click_target_redacted"])
+def test_click_approval_refuses_hidden_or_changed_target(mode):
     checks = asyncio.run(probe_action_confirm(mode))
     assert checks and all(checks.values()), checks
 
