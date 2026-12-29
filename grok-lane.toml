@@ -1,5 +1,9 @@
-# Enable only after provisioning a Grok Build Cloud Agents key outside this repo.
-enabled = false
+# The Grok Build Cloud Agents key is provisioned outside this repo (GROK_BUILD_API_KEY).
+enabled = true
 maximum_concurrent = 2
+# The weekly amount is uncapped for now. Usage is still recorded per run so a cap
+# can be added later: set uncapped = false and weekly_tokens to a positive number.
+# (weekly_tokens = -1 also means uncapped.)
+uncapped = true
 weekly_tokens = 0
 reserve_tokens_per_run = 100000
