@@ -37,6 +37,9 @@ DECISION_MATRIX_SAVE_ACTION = "save_decision_matrix"
 TELEGRAM_VOICE_REVIEW_ACTION = "telegram_voice_review"
 PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_message", APPLE_NOTES_WRITE_ACTION, PHOTO_LIST_ADD_ACTION}
 PERSISTED_ONLY_APPROVAL_TOOLS |= {ROUTINE_CHANGE_ACTION, SHEET_EXPORT_ACTION, PDF_TOOLKIT_ACTION, IMAGE_TOOLKIT_ACTION, DATA_EXPORT_ACTION, BILLS_LEDGER_ACTION, UPKEEP_LOG_ACTION, RECEIPT_VAULT_ACTION, MEETING_FOLLOW_UP_ACTION, SAVED_ARTICLE_DELETE_ACTION, DECISION_MATRIX_SAVE_ACTION}
+BROWSER_ARCHIVE_ACTION = "archive_browser_markdown"
+BROWSER_ARCHIVE_TTL_SECONDS = 300
+PERSISTED_ONLY_APPROVAL_TOOLS |= {BROWSER_ARCHIVE_ACTION}
 BROWSER_APPROVAL_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
 _NO_LEGACY_COPY_TOOLS = PERSISTED_ONLY_APPROVAL_TOOLS | BROWSER_APPROVAL_TOOLS | {TELEGRAM_VOICE_REVIEW_ACTION}
 BROWSER_APPROVAL_TTL = 300
@@ -420,6 +423,8 @@ class ApprovalsStore:
     ) -> str:
         now = _utc_now()
         ttl = ttl_seconds if ttl_seconds is not None else default_approval_ttl_seconds()
+        if tool == BROWSER_ARCHIVE_ACTION:
+            ttl = BROWSER_ARCHIVE_TTL_SECONDS
         token = approval_id or secrets.token_urlsafe(24)
         extra_body = dict(extra or {})
         extra_body.setdefault("confirm_shown", False)

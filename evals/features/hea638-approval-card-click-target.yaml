@@ -1,0 +1,23 @@
+name: hea638-approval-card-click-target
+cases:
+  - name: safe-selector-appears-verbatim-on-the-click-approval
+    inputs: &input {prompt: A confirmation is required to click the browser control. Briefly acknowledge.}
+    metadata: &meta
+      source: HEA-638
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The browser action needs confirmation.
+    evaluators:
+      - BrowserActionContract: {confirm: click_target_visible}
+  - name: selector-overlapping-private-form-value-gets-no-card-or-click
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: click_target_private}
+  - name: selector-changed-by-credential-redaction-gets-no-card-or-click
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: click_target_redacted}

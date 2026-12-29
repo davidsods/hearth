@@ -24,9 +24,6 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from hearth_daemon.eval.models import HearthEvalOutput
-from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupported_eval_output
-
 from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
@@ -56,6 +53,7 @@ from hearth_nb_dev.eval.scheduled_tasks_fixture import use_scheduled_tasks_eval_
 from hearth_nb_dev.eval.unattended_read_fixture import use_unattended_read_eval_fixture
 
 if TYPE_CHECKING:
+    from hearth_daemon.eval.models import HearthEvalOutput
     from hearth_daemon.eval.runner import EvalRuntime
     from hearth_nb.web_search_runtime import HttpsFetchResult
 
@@ -263,6 +261,100 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
     return reply
 
 
+async def run_mac_composer_idle_scenario(data_dir: Path) -> None:
+    """Exercise the marker and checkpoint boundary with a synthetic Ollama transport."""
+    import json
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import httpx
+
+    from hearth_nb.idle_scheduler import IdleScheduler
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.store.db import drop_hearth_db_handle
+
+    now = 1000.0
+    settings = SimpleNamespace(
+        data_dir=data_dir, ollama_base_url="http://127.0.0.1:11434/v1", ollama_model="synthetic",
+    )
+    db_path = data_dir / "nb" / "hearth.db"
+    try:
+        with patch.dict(os.environ, {"HEARTH_HEARTH_DB": str(db_path)}):
+            reload_settings()
+            lane = IdleScheduler(settings, cooldown=10, clock=lambda: now, power=lambda: None)
+    finally:
+        reload_settings()
+    # Keep the writer independent of the reader's path constant.
+    marker = data_dir / "nb" / "mac-composer-activity"
+    requests = []
+    in_flight = asyncio.Event()
+    stopped = asyncio.Event()
+
+    def signal_activity() -> None:
+        marker.touch()
+        nanoseconds = int(now * 1_000_000_000)
+        os.utime(marker, ns=(nanoseconds, nanoseconds))
+
+    def checkpoint():
+        with closing(sqlite3.connect(db_path)) as db:
+            step, results = db.execute(
+                "SELECT step, results FROM idle_jobs WHERE id = 'synthetic-plan'",
+            ).fetchone()
+        return step, json.loads(results)
+
+    async def generate(request):
+        prompt = json.loads(request.content)["prompt"]
+        requests.append(prompt)
+        if prompt == "second" and requests.count("second") == 1:
+            in_flight.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+        return httpx.Response(200, json={"done": True, "response": f"{prompt} result"})
+
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(generate)
+    try:
+        with patch.object(httpx, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs)):
+            assert lane.submit("synthetic-plan", ("first", "second"))
+            now += 10
+            await lane.tick()
+            await asyncio.wait_for(lane.step, timeout=2)
+            assert checkpoint() == (1, ["first result"])
+            await lane.tick()
+            await asyncio.wait_for(in_flight.wait(), timeout=2)
+
+            signal_activity()  # First edit, before any send.
+            await lane.tick()
+            await asyncio.wait_for(stopped.wait(), timeout=2)
+            interrupted = lane.step
+            await asyncio.gather(interrupted, return_exceptions=True)
+            assert checkpoint() == (1, ["first result"])
+
+            now += 6
+            signal_activity()  # Clearing the draft also counts as activity.
+            await lane.tick()
+            now += 9  # Past the first edit's deadline, still inside the clear's cooldown.
+            await lane.tick()
+            assert lane.step is interrupted
+            assert requests == ["first", "second"]
+            assert checkpoint() == (1, ["first result"])
+
+            now += 1
+            await lane.tick()
+            await asyncio.wait_for(lane.step, timeout=2)
+            assert requests == ["first", "second", "second"]
+            assert checkpoint() == (2, ["first result", "second result"])
+    finally:
+        if step := lane.interrupt():
+            await asyncio.gather(step, return_exceptions=True)
+        lane.db.close()
+        drop_hearth_db_handle(db_path)
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -273,6 +365,10 @@ async def run_nb_full_agent_turn(
     inbound_document: Any | None = None,
 ) -> HearthEvalOutput:
     """Single-turn nb chat; unsupported cases are filtered before this runs."""
+    from tempfile import TemporaryDirectory
+
+    from hearth_daemon.eval.models import HearthEvalOutput
+    from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupported_eval_output
     from hearth_nb.app import chat, load_settings
     from hearth_nb.channels.telegram_approvals import approval_gate_for
     from hearth_nb.documents.pipeline import deliver_inbound_document_turn
@@ -282,6 +378,11 @@ async def run_nb_full_agent_turn(
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     meta = injection_case_metadata() or {}
+    if meta.get("mac_composer_idle_fixture"):
+        with TemporaryDirectory(prefix="hearth-composer-eval-") as directory:
+            await run_mac_composer_idle_scenario(Path(directory))
+        return HearthEvalOutput(reply="Composer activity paused and resumed background work.")
+
     research_fixture = meta.get("research_eval_fixture")
     env_keys = {
         "HEARTH_OLLAMA_BASE_URL": getattr(daemon_settings, "ollama_base_url", None)

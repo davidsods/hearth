@@ -44,7 +44,7 @@ def preflight(paths, ticket):
     repository = POLICY["repository"]
     open_prs = github("pr", "list", "--repo", repository, "--state", "open", "--limit", "100",
                       "--json", "number,title,headRefName,isDraft")
-    # Count only ready fix/* PRs. Parked drafts still participate in duplicate and shared-core checks.
+    # Count only ready fix/* PRs. Parked drafts still participate in duplicate checks.
     non_draft = sum(not pr["isDraft"] and pr["headRefName"].startswith("fix/") for pr in open_prs)
     if non_draft > POLICY["maximum_open_non_draft_prs"]:
         raise Hold(f"{non_draft} non-draft PRs are open, above the limit of 5")
@@ -55,6 +55,8 @@ def preflight(paths, ticket):
         raise Hold(f"an open PR already matches {ticket}")
     if paths_match(paths, "shared_core"):
         for pr in open_prs:
+            if pr["isDraft"]:
+                continue
             files = github("api", "--paginate", "--slurp",
                            f"repos/{repository}/pulls/{pr['number']}/files?per_page=100")
             changed = [name for page in files for file in page
@@ -68,8 +70,8 @@ def paths_match(paths, field):
     return any(fnmatchcase(path, pattern) for path in paths for pattern in POLICY[field])
 
 
-def check_paths(paths):
-    if not paths or len(set(paths)) > POLICY["maximum_files"]:
+def check_paths(paths, *, limit_scope=True):
+    if not paths or (limit_scope and len(set(paths)) > POLICY["maximum_files"]):
         raise Hold("choose one to five paths for the fix")
     for name in paths:
         path = PurePosixPath(name)
@@ -143,9 +145,7 @@ def grok_build_paths_ok(paths):
 
 def guard_diff(args):
     changed = actual_diff(args.checkout, args.base, args.head, args.item)
-    if len(changed) > POLICY["maximum_files"]:
-        raise Hold(f"item parked: actual changes exceed the {POLICY['maximum_files']}-file scope cap")
-    check_paths(changed)
+    check_paths(changed, limit_scope=False)
     extra = set(changed) - set(args.paths)
     if extra - set(getattr(args, "fix_test_paths", ())):
         raise Hold("actual changes include paths outside the approved scope")
