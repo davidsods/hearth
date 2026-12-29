@@ -59,9 +59,24 @@ def _canonical_uuid(value: Any) -> str:
     return value
 
 
-def read_request(read: Callable[[int], bytes]) -> MacChatRequest:
-    """Read one frame through ``read(n)`` and decode it. Raises MacChatFrameError."""
-    header = read(LENGTH_PREFIX_BYTES)
+def read_request(
+    read: Callable[..., bytes], remaining: Callable[[], float] | None = None
+) -> MacChatRequest:
+    """Read one frame and decode it. Raises MacChatFrameError.
+
+    Without ``remaining`` the reader is called as ``read(n)``. With it, every read is
+    ``read(n, seconds_left)`` and no read starts once the budget is spent.
+    """
+
+    def take(n: int) -> bytes:
+        if remaining is None:
+            return read(n)
+        left = remaining()
+        if left <= 0:
+            raise MacChatFrameError("deadline_exceeded")
+        return read(n, left)
+
+    header = take(LENGTH_PREFIX_BYTES)
     if len(header) != LENGTH_PREFIX_BYTES:
         raise MacChatFrameError("truncated")
     length = int.from_bytes(header, "big")
@@ -69,7 +84,7 @@ def read_request(read: Callable[[int], bytes]) -> MacChatRequest:
         raise MacChatFrameError("empty_frame")
     if length > MAX_PAYLOAD_BYTES:  # before any payload is read or allocated
         raise MacChatFrameError("frame_too_large")
-    payload = read(length)
+    payload = take(length)
     if len(payload) != length:
         raise MacChatFrameError("truncated")
     return _decode_payload(payload)
@@ -97,7 +112,7 @@ def _decode_payload(payload: bytes) -> MacChatRequest:
         body = json.loads(payload.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
     except MacChatFrameError:
         raise
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise MacChatFrameError("malformed_json") from None
     if not isinstance(body, dict):
         raise MacChatFrameError("malformed_json")
@@ -136,12 +151,12 @@ class MacChatTurn:
         if self._clock() >= self._deadline:
             raise MacChatFrameError("deadline_exceeded")
 
-    def accept_request(self, read: Callable[[int], bytes]) -> MacChatRequest:
+    def accept_request(self, read: Callable[..., bytes]) -> MacChatRequest:
         if self._seen:  # a second request on the same turn, even after a refusal
             raise MacChatFrameError("second_request")
         self._seen = True
         self._check_deadline()
-        request = read_request(read)
+        request = read_request(read, lambda: self._deadline - self._clock())
         self._check_deadline()  # the clock may have advanced during the read
         self._pending = request
         return request

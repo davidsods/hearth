@@ -80,11 +80,26 @@ def test_malformed_frames_are_refused_with_a_reason(data: bytes, expected: str):
     assert reason(data) == expected
 
 
+def test_parser_depth_failure_is_a_frame_refusal(monkeypatch: pytest.MonkeyPatch):
+    # Python 3.13's parser raises RecursionError on a deeply nested "text" value.
+    def too_deep(*args: object, **kwargs: object) -> object:
+        raise RecursionError
+
+    monkeypatch.setattr(json, "loads", too_deep)
+    assert reason(frame()) == "malformed_json"
+    nested = '{"version":1,"chat_id":"%s","request_id":"%s","text":%s%s}' % (CHAT, REQ, "[" * 16000, "]" * 16000)
+    monkeypatch.undo()
+    try:
+        assert reason(frame_of(nested)) in {"malformed_json", "empty_text"}
+    except RecursionError:  # pragma: no cover - would be the bug
+        pytest.fail("RecursionError escaped the codec")
+
+
 def test_oversized_length_is_refused_before_the_payload_is_read():
     reads: list[int] = []
     stream = (MAX_PAYLOAD_BYTES + 1).to_bytes(4, "big")
 
-    def read(n: int) -> bytes:
+    def read(n: int, timeout: float) -> bytes:
         reads.append(n)
         return stream if len(reads) == 1 else b""
 
@@ -105,7 +120,7 @@ class FakeClock:
 def reader(data: bytes):
     chunks = [data]
 
-    def read(n: int) -> bytes:
+    def read(n: int, timeout: float | None = None) -> bytes:
         taken, chunks[0] = chunks[0][:n], chunks[0][n:]
         return taken
 
@@ -149,7 +164,7 @@ def test_request_completed_after_the_deadline_is_refused():
     turn = MacChatTurn(5, clock=clock)
     inner = reader(frame())
 
-    def slow(n: int) -> bytes:
+    def slow(n: int, timeout: float) -> bytes:
         data = inner(n)
         if n > 4:
             clock.now += 6
@@ -161,6 +176,24 @@ def test_request_completed_after_the_deadline_is_refused():
     with pytest.raises(MacChatFrameError) as after:
         turn.accept_response(REQ)
     assert after.value.reason == "deadline_exceeded"
+
+
+def test_expired_header_read_never_starts_a_payload_read():
+    clock = FakeClock()
+    turn = MacChatTurn(5, clock=clock)
+    inner = reader(frame())
+    calls: list[tuple[int, float]] = []
+
+    def read(n: int, timeout: float) -> bytes:
+        calls.append((n, timeout))
+        data = inner(n)
+        clock.now += 6
+        return data
+
+    with pytest.raises(MacChatFrameError) as caught:
+        turn.accept_request(read)
+    assert caught.value.reason == "deadline_exceeded"
+    assert calls == [(4, 5.0)]
 
 
 def test_completed_turn_refuses_a_second_response():

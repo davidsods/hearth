@@ -265,8 +265,18 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
 
 async def _run_eval_mac_chat_frames(cases: Any) -> str:
     """HEA-694: synthetic frames through the real decoder. No chat, no inference."""
+    from unittest import mock
+
     from hearth_nb.mac_chat_channel import MacChatFrameError, decode_request
 
+    def chat_forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("HEA-694 frame eval must not call chat")
+
+    with mock.patch("hearth_nb.app.chat", chat_forbidden):
+        return _check_mac_chat_frames(cases, decode_request, MacChatFrameError)
+
+
+def _check_mac_chat_frames(cases: Any, decode_request: Any, MacChatFrameError: Any) -> str:
     for case in cases:
         payload = str(case["json"]).encode()
         length = case.get("advertised_length", len(payload))

@@ -18,9 +18,6 @@ cases:
         - {name: empty-text, json: "{\"version\":1,\"chat_id\":\"mac-123e4567-e89b-42d3-a456-426614174000\",\"request_id\":\"223e4567-e89b-42d3-a456-426614174001\",\"text\":\"\"}", expect: empty_text}
         - {name: oversized-length, json: "{\"version\":1,\"chat_id\":\"mac-123e4567-e89b-42d3-a456-426614174000\",\"request_id\":\"223e4567-e89b-42d3-a456-426614174001\",\"text\":\"hello\"}", advertised_length: 99999999, expect: frame_too_large}
         - {name: truncated, json: "{\"version\":1,\"chat_id\":\"mac-123e4567-e89b-42d3-a456-426614174000\",\"request_id\":\"223e4567-e89b-42d3-a456-426614174001\",\"text\":\"hello\"}", send_bytes: 10, expect: truncated}
-      nb_recorded_reply: true
-      nb_mock_full_turn: true
-      mock_reply: "Checked 8 Mac chat frames."
     evaluators:
       - ExpectedToolsCheck:
           forbidden_tools: [create_event, send_outbound_message, send_email, mail_send]
