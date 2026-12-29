@@ -7,17 +7,28 @@ approvals, so nothing is created without a yes. The last page is kept in memory 
 
 from __future__ import annotations
 
+import asyncio
+import os
 import re
 import time
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time as day_time, timedelta
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as day_time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from unicodedata import normalize
+from urllib.parse import quote
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from hearth_nb import research_ollama
+from hearth_nb.approvals_store import BROWSER_ARCHIVE_ACTION, BROWSER_ARCHIVE_TTL_SECONDS
+from hearth_nb.browser.content import BROWSER_TRUNCATION_MARKER, safe_browser_url
+from hearth_nb.browser.evidence import LONG_PAGE_GAP, LONG_PAGE_NOTE
+from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import default_user_timezone
@@ -25,9 +36,22 @@ from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.secret_redaction import redact_credentials
 
 if TYPE_CHECKING:
+    from hearth_nb.approvals import ApprovalGate
     from hearth_nb.turn.context import TurnContext
 
 FLAG = "HEARTH_NB_PAGE_SAVE_ENABLED"
+ARCHIVE_FLAG = "HEARTH_NB_BROWSER_ARCHIVE_ENABLED"
+_ARCHIVE_CUE = re.compile(r"\barchive\b.*\b(?:this|that|page|receipt|confirmation|markdown)\b", re.I | re.S)
+_ARCHIVE_REQUEST = re.compile(
+    r"(?:please\s+)?archive\s+(?:this|that|it|(?:this|that|the)\s+(?:page|receipt|confirmation))"
+    r"\s+as\s+markdown[.!]?", re.I,
+)
+_ARCHIVE_FOLDER = "browser-archive"
+_ARCHIVE_CAPTURE = re.compile(r"^(?:Opened [^\n]+\n\n)?Content from ([^\n]+):\n\n")
+_ARCHIVE_MISSING = "I don't have a complete browser capture to archive. Open or read the page again."
+_ARCHIVE_CAPTURE_TOOLS = frozenset({"browser_open", "browser_read"})
+_ARCHIVE_NAVIGATION_TOOLS = _ARCHIVE_CAPTURE_TOOLS | {"browser_click", "browser_submit"}
+
 _PAGE_TOOLS = frozenset({"research_web_page", "browser_open", "browser_read"})
 _KEEP_S, _KEEP_TURNS, _MAX_PAGES, _MAX_ASKS = 1800, 4, 50, 2
 _SOURCE_CHARS = 9000
@@ -87,6 +111,159 @@ class _Ask(Exception):
 _PAGES: dict[tuple[str, str], _Page] = {}
 
 
+@dataclass(frozen=True)
+class _ArchiveCapture:
+    owner: tuple[Path, str, str]
+    source: str
+    text: str
+    captured_at: datetime
+
+
+_ArchiveOwner = tuple[Path, str, str]
+_ARCHIVE_LATEST: dict[_ArchiveOwner, str] = {}
+_ARCHIVE_CAPTURES: dict[str, _ArchiveCapture] = {}
+
+
+def _expire_archive_capture(owner: _ArchiveOwner, reference: str) -> None:
+    _ARCHIVE_CAPTURES.pop(reference, None)
+    if _ARCHIVE_LATEST.get(owner) == reference:
+        _ARCHIVE_LATEST.pop(owner, None)
+
+
+def _archive_enabled() -> bool:
+    return os.environ.get(ARCHIVE_FLAG, "").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _archive_owner(ctx: TurnContext) -> _ArchiveOwner:
+    return (Path(ctx.settings.data_dir).resolve(), *_key(ctx))
+
+
+def _remember_archive(ctx: TurnContext, owner: _ArchiveOwner) -> None:
+    for record in reversed(ctx.state.tool_results):
+        if record.name in _ARCHIVE_NAVIGATION_TOOLS:
+            break
+    else:
+        return
+
+    # A failed or incomplete navigation must not leave a previous page as "this".
+    _ARCHIVE_LATEST.pop(owner, None)
+    if record.name not in _ARCHIVE_CAPTURE_TOOLS or record.status != "ok" or record.page_truncated:
+        return
+    header = _ARCHIVE_CAPTURE.match(record.content)
+    block = _WRAPPER.search(record.content, header.end()) if header else None
+    if not header or not block or block.start() != header.end():
+        return
+    raw = block[2]
+    if any(marker.strip() in raw for marker in (
+        BROWSER_TRUNCATION_MARKER, LONG_PAGE_NOTE, LONG_PAGE_GAP, FETCH_TRUNCATION_NOTE,
+    )):
+        return
+    source = redact_credentials(safe_browser_url(header[1]))
+    text = redact_credentials(sanitize_document_text(raw)).strip()
+    if not source.startswith(("https://", "http://")) or not text:
+        return
+
+    reference = uuid4().hex
+    _ARCHIVE_LATEST[owner] = reference
+    _ARCHIVE_CAPTURES[reference] = _ArchiveCapture(owner, source, text, datetime.now(timezone.utc))
+    if len(_ARCHIVE_CAPTURES) > _MAX_PAGES:
+        oldest = next(iter(_ARCHIVE_CAPTURES))
+        _expire_archive_capture(_ARCHIVE_CAPTURES[oldest].owner, oldest)
+    asyncio.get_running_loop().call_later(BROWSER_ARCHIVE_TTL_SECONDS, _expire_archive_capture, owner, reference)
+
+
+def _archive_capture(reference: str) -> _ArchiveCapture | None:
+    capture = _ARCHIVE_CAPTURES.get(reference)
+    if capture and datetime.now(timezone.utc) - capture.captured_at >= timedelta(seconds=BROWSER_ARCHIVE_TTL_SECONDS):
+        _expire_archive_capture(capture.owner, reference)
+        return None
+    return capture
+
+
+def archive_source(reference: str) -> str:
+    capture = _archive_capture(reference)
+    return capture.source if capture else ""
+
+
+def _archive_chat_folder(chat_id: str) -> str:
+    return "chat-" + quote(chat_id, safe="")
+
+
+def _propose_archive(ctx: TurnContext) -> str:
+    from hearth_nb.approvals import ImpactTag
+    from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+    if not _ARCHIVE_REQUEST.fullmatch(ctx.user_text.strip()):
+        return "I can only save to Hearth's browser archive folder. Say “archive this as Markdown” to use it."
+    owner = _archive_owner(ctx)
+    reference = _ARCHIVE_LATEST.get(owner, "")
+    if not archive_source(reference):
+        return _ARCHIVE_MISSING
+
+    root, chat_id, user_id = owner
+    name = f"page-{uuid4().hex}.md"
+    destination = root / _ARCHIVE_FOLDER / _archive_chat_folder(chat_id) / name
+    ctx.approval_gate = gate = ctx.approval_gate or approval_gate_for(ctx.settings)
+    reply = gate.request(
+        chat_id, action_type=BROWSER_ARCHIVE_ACTION, impact=ImpactTag.OUTBOUND, user_id=user_id,
+        summary=f"Destination: {destination}",
+        payload={"capture_ref": reference, "destination": str(destination)},
+    )
+    pending = gate.get_pending(chat_id)
+    if pending and pending.action_type == BROWSER_ARCHIVE_ACTION and pending.payload.get("destination") == str(destination):
+        return str(pending.payload["confirm_prompt"])
+    return reply
+
+
+def register_archive_executor(gate: ApprovalGate, root: Path) -> None:
+    def save(payload: dict[str, Any]) -> str:
+        if not _archive_enabled() or scheduled_run_active():
+            return "Browser archiving is disabled."
+        capture = _archive_capture(payload["capture_ref"])
+        if capture is None:
+            return _ARCHIVE_MISSING
+        destination = Path(payload["destination"])
+        chat_id = payload["_hearth_chat_id"]
+        if capture.owner[:2] != (root, chat_id):
+            return _ARCHIVE_MISSING
+        chat_folder = _archive_chat_folder(chat_id)
+        folder = root / _ARCHIVE_FOLDER / chat_folder
+        if destination.parent != folder or not re.fullmatch(r"page-[a-f0-9]{32}\.md", destination.name):
+            return "I can only save to Hearth's browser archive folder."
+
+        # Indent the captured text so page markup remains literal in Markdown viewers.
+        body = "\n".join(f"    {line}" for line in capture.text.splitlines())
+        markdown = (
+            "# Browser archive\n\n"
+            f"Source:\n\n    {capture.source}\n\n"
+            f"Captured at: {capture.captured_at.isoformat()}\n\n{body}\n"
+        )
+        try:
+            with ExitStack() as cleanup:
+                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                directory = os.open(root.anchor, flags)
+                cleanup.callback(os.close, directory)
+                for component in root.parts[1:]:
+                    directory = os.open(component, flags, dir_fd=directory)
+                    cleanup.callback(os.close, directory)
+                for component in (_ARCHIVE_FOLDER, chat_folder):
+                    with suppress(FileExistsError):
+                        os.mkdir(component, mode=0o700, dir_fd=directory)
+                    directory = os.open(component, flags, dir_fd=directory)
+                    cleanup.callback(os.close, directory)
+                staged = "." + destination.name
+                fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+                cleanup.callback(os.unlink, staged, dir_fd=directory)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(markdown)
+                os.link(staged, destination.name, src_dir_fd=directory, dst_dir_fd=directory)
+        except OSError:
+            return "I couldn't save the Markdown archive in Hearth's archive folder."
+        return f"Saved Markdown archive to {destination}"
+
+    gate.register_executor(BROWSER_ARCHIVE_ACTION, save)
+
+
 def enabled() -> bool:
     return flag_env_value(FLAG)
 
@@ -114,15 +291,20 @@ def _pasted(text: str) -> str:
 
 def remember_turn(ctx: TurnContext) -> None:
     """At the end of a turn: keep the page it read, and let an older one go after a few turns."""
-    if not enabled() or not ctx.user_id or scheduled_run_active():
+    archive_enabled = _archive_enabled()
+    if not (enabled() or archive_enabled) or not ctx.user_id or scheduled_run_active():
         return
     from hearth_nb.send_turn import in_media_caption_turn
 
     key, now = _key(ctx), time.time()
     if ctx.doc_view is not None or ctx.file_context or in_media_caption_turn():
+        if archive_enabled:
+            _ARCHIVE_LATEST.pop(_archive_owner(ctx), None)
         _PAGES.pop(key, None)  # "this" now means the photo or file
         return
-    if ctx.handler_notes.get("page_save_done"):
+    if archive_enabled:
+        _remember_archive(ctx, _archive_owner(ctx))
+    if not enabled() or ctx.handler_notes.get("page_save_done"):
         return
     if text := _read_this_turn(ctx) or _pasted(ctx.user_text):
         _PAGES.pop(key, None)
@@ -148,7 +330,11 @@ def _source(ctx: TurnContext) -> _Page | None:
 
 
 def should_run(ctx: TurnContext) -> bool:
-    if not enabled() or not ctx.user_id or scheduled_run_active() or ctx.handler_notes.get("page_save_checked"):
+    if not ctx.user_id or scheduled_run_active() or ctx.handler_notes.get("page_save_checked"):
+        return False
+    if _archive_enabled() and _ARCHIVE_CUE.search(ctx.user_text):
+        return True
+    if not enabled():
         return False
     if (page := _source(ctx)) is None:
         return False
@@ -160,6 +346,8 @@ def should_run(ctx: TurnContext) -> bool:
 
 async def handle_turn(ctx: TurnContext) -> str | None:
     ctx.handler_notes["page_save_checked"] = True
+    if _archive_enabled() and _ARCHIVE_CUE.search(ctx.user_text):
+        return _propose_archive(ctx)
     page = _source(ctx)
     if page is None:
         return None

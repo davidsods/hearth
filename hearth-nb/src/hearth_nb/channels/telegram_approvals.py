@@ -3,18 +3,63 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Awaitable
 
 from hearth_nb.approvals import (
     ApprovalGate,
     PendingAction,
     PendingApprovalStore,
+    _approval_prompt_text,
+    parse_bound_confirmation,
     persisted_approvals_enabled,
     uses_bound_approval_id,
 )
+from hearth_nb.approvals_store import BROWSER_ARCHIVE_ACTION, ApprovalRow
 from hearth_nb.app import HearthSettings
 from hearth_nb.store.db import resolve_hearth_db_path
 
 _GATES: dict[str, ApprovalGate] = {}
+
+
+class _BrowserArchiveApprovalGate(ApprovalGate):
+    def handle_user_reply(
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        user_id: str | None = None,
+        expected_approval_id: str | None = None,
+        telegram_message_ids: tuple[int | None, int | None] | None = None,
+        telegram_callback: bool = False,
+    ) -> str | Awaitable[str] | None:
+        decision = parse_bound_confirmation(text)
+        if decision and decision[1]:
+            row = self._approval_row_by_id(decision[1])
+            if row and row.tool == BROWSER_ARCHIVE_ACTION and (row.chat_id, row.user_id) != (chat_id, user_id):
+                return "That confirmation must come from the original requester in the original chat."
+        return super().handle_user_reply(
+            chat_id, text, user_id=user_id, expected_approval_id=expected_approval_id,
+            telegram_message_ids=telegram_message_ids, telegram_callback=telegram_callback,
+        )
+
+    def _pending_from_row(self, row: ApprovalRow) -> PendingAction:
+        pending = super()._pending_from_row(row)
+        if row.tool == BROWSER_ARCHIVE_ACTION:
+            from hearth_nb.page_save import archive_source
+
+            source = archive_source(row.args["capture_ref"])
+            summary = f"Source: {source}\n{row.description}" if source else row.description
+            pending.payload["confirm_prompt"] = _approval_prompt_text(
+                pending.impact, summary, replaced_summary=None, approval_id=row.id,
+            )
+        return pending
+
+    def _handle_bound_reply(self, chat_id: str, pending: PendingAction, text: str, *, user_id: str) -> str:
+        if pending.action_type == BROWSER_ARCHIVE_ACTION and parse_bound_confirmation(text) == (True, None):
+            from hearth_nb.approvals import ApprovalReshow
+
+            return ApprovalReshow(pending.payload["confirm_prompt"], pending.action_id)
+        return super()._handle_bound_reply(chat_id, pending, text, user_id=user_id)
 
 
 def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
@@ -38,7 +83,7 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
         )
 
         if persisted_approvals_enabled():
-            gate = ApprovalGate(PendingApprovalStore(db))
+            gate = _BrowserArchiveApprovalGate(PendingApprovalStore(db))
         else:
             side_store = None
             if nb_shortcuts_enabled():
@@ -46,15 +91,15 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             if side_store is None and nb_apple_reminders_enabled():
                 side_store = try_open_apple_reminders_approvals_store(settings.data_dir)
             if (nb_shortcuts_enabled() or nb_apple_reminders_enabled()) and side_store is None:
-                gate = ApprovalGate(PendingApprovalStore(db))
+                gate = _BrowserArchiveApprovalGate(PendingApprovalStore(db))
                 if nb_shortcuts_enabled():
                     gate._shortcuts_store_unavailable = True  # type: ignore[attr-defined]
                 if nb_apple_reminders_enabled():
                     gate._apple_reminders_store_unavailable = True  # type: ignore[attr-defined]
             elif side_store is not None:
-                gate = ApprovalGate(side_store)
+                gate = _BrowserArchiveApprovalGate(side_store)
             else:
-                gate = ApprovalGate(PendingApprovalStore(db))
+                gate = _BrowserArchiveApprovalGate(PendingApprovalStore(db))
         if nb_shortcuts_enabled() and not getattr(gate, "_shortcuts_store_unavailable", False):
             register_shortcut_gate_executor(gate)
         if nb_apple_reminders_enabled() and not getattr(
@@ -75,8 +120,10 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             wrap_tool(SendOutboundMessageTool(), gate=gate, chat_id="")
         if gate._organize_store is not None:
             from hearth_nb.decision_matrix import register_save_executor
+            from hearth_nb.page_save import register_archive_executor
             from hearth_nb.scheduled_tasks.routines import register_routine_executor
 
+            register_archive_executor(gate, Path(key))
             register_save_executor(gate, settings.data_dir)
             register_routine_executor(gate, settings.data_dir)
             from hearth_nb.sheet_analysis import register_export_executor
