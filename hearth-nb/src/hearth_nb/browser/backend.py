@@ -467,7 +467,8 @@ _NAMED_CONTROLS = r"""([limit, live]) => {
         if (!box && !button) continue;
         const label = box ? el.labels?.[0] : null;
         if (![el, label].some(node => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible')) continue;
-        const text = (box ? label?.textContent : el.localName === 'button' ? el.textContent : el.value) || '';
+        // innerText, so text the page hides doesn't change the name the user sees.
+        const text = (box ? label?.innerText : el.localName === 'button' ? el.innerText : el.value) || '';
         // A visible disabled control still counts as a match, but it has no usable ID.
         const disabled = el.matches(':disabled');
         out.push([box ? 'box' : 'button', !disabled && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) ? el.id : '',
@@ -573,7 +574,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             }""")
             if not panel:
                 return scope.stop(self.page.url, CONTINUE, origin_only=True)
-            if step := page_barrier(self.page.url, panel[0], panel[1]):  # The closed panel is read before it opens.
+            # The closed panel is read before it opens, and an account change inside it hands off too.
+            if step := page_barrier(self.page.url, panel[0], panel[1]) or control_barrier(panel[1] + " " + panel[0], _SENSITIVE_BOX):
                 return scope.stop(self.page.url, step, origin_only=True)
             await element.click(timeout=1500)
             if not await element.evaluate("el => el.popoverTargetElement?.matches(':popover-open')"):

@@ -57,7 +57,12 @@ _PAGES = {
     "/sends": """<h1>Help</h1><form method="post" action="/return-request"><button type="submit">Returns</button></form>""",
     "/booking-panel": """<h1>Help</h1><button type="button" popovertarget="p">Review</button>
         <div id="p" popover>Confirm your booking.</div>""",
-    "/many": '<h1>Help</h1><button type="button" popovertarget="a">Returns</button>' + '<button type="button">Misc</button>' * 5000
+    "/account-panel": """<h1>Help</h1><button type="button" popovertarget="p">Returns</button>
+        <div id="p" popover><a href="/acct">Update your account</a></div>""",
+    "/hidden-twin": """<h1>Help</h1><button type="button" popovertarget="a">Returns</button>
+        <button type="button" popovertarget="b">Returns<span style="display:none"> archive</span></button>
+        <div id="a" popover>Return unused items within 30 days.</div><div id="b" popover>Other.</div>""",
+    "/many":'<h1>Help</h1><button type="button" popovertarget="a">Returns</button>' + '<button type="button">Misc</button>' * 5000
              + '<button type="button" popovertarget="b">Returns</button>'
              '<div id="a" popover>Return unused items.</div><div id="b" popover>Other.</div>',
     "/plain":"""<h1>Help</h1><button type="button" onclick="document.body.append('Return unused items within 30 days')">Returns</button>""",
@@ -255,3 +260,27 @@ def test_tick_wording_keeps_each_verb_and_quoted_names():
     assert [c.name for c in both.named_clicks] == ["alder lamp", "returns"] and both.tick_requested
     both.note_nameless_click("done")
     assert not both.tick_requested
+
+
+def test_tick_never_authorizes_opening_a_link():
+    scope = BrowserHostScope(user_turn_text="Go to https://shop.example/lamps and tick Alder Lamp")
+    scope.note_page("https://shop.example/lamps", ["https://shop.example/alder"])
+    note = scope.note_click_options("https://shop.example/lamps", [("https://shop.example/alder", "Alder Lamp")], [])
+    assert "browser_open" not in note and "No link or box" in note
+    assert not scope.click_matches()
+
+
+def test_an_account_change_inside_a_closed_panel_stays_closed(monkeypatch, shop):
+    reply, results, dom = _turn(monkeypatch, f"Go to {shop}/account-panel and click Returns", [
+        _click(RETURNS), READ, "Opened."])
+    assert "Manual step" in reply and "Update your account" not in "".join(results)
+    assert dom["panels"] == [False]
+    assert _no_writes()
+
+
+def test_text_the_page_hides_does_not_make_two_buttons_look_different(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/hidden-twin and click Returns", [_click(RETURNS), READ, "Which?"])
+    assert "2 things on this page match" in results[0]
+    assert "The panel is open" not in "".join(results)
+    assert dom["panels"] == [False, False]
+    assert _no_writes()
