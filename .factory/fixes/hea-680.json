@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-29T16:17:35.591541+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-29T16:17:43.519769+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "806f8e90393b5a3d8bfbf17bdb4e77b51ac6f449",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-680 slice: Mac app: suggest personalized things Hearth can help with on day one"
+  "why": "HEA-680 slice: Mac app: suggest personalized things Hearth can help with on day one",
+  "worker": "codex"
 }
