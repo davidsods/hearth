@@ -2,10 +2,10 @@
 
 import asyncio
 import json
-import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 
@@ -82,10 +82,19 @@ settings = load_settings()
 result = asyncio.run(mac_checks.handle(settings, json.loads(sys.argv[1])))
 print(json.dumps([result["reply"], [note.body for note in list_active_notes(hearth_db_store(settings.data_dir))]]))
 """
+        # The fresh interpreter does not inherit pytest's source import path.
+        env = {
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            "HEARTH_DATA_DIR": str(tmp_path),
+            "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+            "HEARTH_NB_CONNECTION_SCOPES": "1",
+            "HEARTH_NB_MEMORY_BOOTSTRAP_ENABLED": "1",
+        }
         reloaded = subprocess.run(
-            [sys.executable, "-c", script, json.dumps(payload)], env=os.environ.copy(),
-            capture_output=True, text=True, check=True, timeout=30,
+            [sys.executable, "-c", script, json.dumps(payload)], env=env,
+            capture_output=True, text=True, timeout=30,
         )
+        assert reloaded.returncode == 0, reloaded.stderr
         return json.loads(reloaded.stdout)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", model)
