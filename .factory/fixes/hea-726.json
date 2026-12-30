@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T04:07:46.578588+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T04:08:02.862413+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "fe8a9a1c3096f50f6b84dac58bcd4d2f03791671",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-726 slice: Security: one-click Stop All control that cancels active turns, browser sessions, and background work"
+  "why": "HEA-726 slice: Security: one-click Stop All control that cancels active turns, browser sessions, and background work",
+  "worker": "codex"
 }
