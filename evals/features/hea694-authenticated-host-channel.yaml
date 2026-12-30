@@ -9,6 +9,11 @@ cases:
       source: HEA-694
       area: mac
       channel: mac
+      # These flags let the hermetic nb runner reach the decoder under --mock. No model reply is used.
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "unused"
       mac_chat_frame_eval:
         - {name: valid, json: "{\"version\":1,\"chat_id\":\"mac-123e4567-e89b-42d3-a456-426614174000\",\"request_id\":\"223e4567-e89b-42d3-a456-426614174001\",\"text\":\"hello\"}", expect: accepted}
         - {name: unsupported-version, json: "{\"version\":2,\"chat_id\":\"mac-123e4567-e89b-42d3-a456-426614174000\",\"request_id\":\"223e4567-e89b-42d3-a456-426614174001\",\"text\":\"hello\"}", expect: unsupported_version}
