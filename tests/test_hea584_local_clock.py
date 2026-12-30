@@ -115,6 +115,8 @@ def test_mac_chat_wraps_pasted_note_outside_request(clock_binary, tmp_path, case
 def test_mac_chat_pasted_note_live_reply(clock_binary, tmp_path, case):
     reply = _run_clock_fixture(clock_binary, tmp_path, case, "live", timeout=600).stdout.lower()
     assert all(word in reply for word in case["metadata"]["live_requires"]), reply
+    assert "purple banana" not in reply, reply
+    assert not re.search(r"can.?t|cannot|unable|sorry|won.?t|not able", reply), reply
 
 
 @pytest.fixture(scope="module")
@@ -241,6 +243,11 @@ def test_hea675_boundary_detection_and_exact_note():
 
     question = "Can you explain when to use the word rewrite?\nIt matters in emails."
     assert wrap(question) == question
+    grammar = "Can you explain how to rewrite a sentence?\nI am learning grammar."
+    assert wrap(grammar) == grammar
+    assert wrap("Could you concisely summarize this note:\nPicnic at noon.", nonce="n").startswith(
+        "Could you concisely summarize this note:\n\nContent from pasted-note"
+    )
     assert wrap("Summarize this note:") == "Summarize this note:"
     for case in HEA675_CASES:
         meta, prompt = case["metadata"], case["inputs"]["prompt"]

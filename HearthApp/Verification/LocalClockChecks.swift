@@ -109,6 +109,8 @@ import Foundation
             }, guardRoot: root, python: URL(fileURLWithPath: "/usr/bin/python3"))
         }
         func rows() -> [[String: String]] { bodies.last!["messages"] as! [[String: String]] }
+        // The composer trims the message ends before it is stored, so fixtures must already be trimmed.
+        precondition(fixture.prompt == fixture.prompt.trimmingCharacters(in: .whitespacesAndNewlines))
         let user = FirstLocalChatMessage(role: "user", content: fixture.prompt)
         // The note must reach the model verbatim between nonce markers, with the request outside it.
         func assertWrapped(_ content: String) {
@@ -135,6 +137,7 @@ import Foundation
         _ = try await send([user])
         precondition(bodies.last!["tools"] == nil && calls == ["show", "status", "chat"] && rows().count == 2)
         assertWrapped(rows()[1]["content"]!)
+        precondition(rows()[0]["content"]!.contains("same id as the START line"))
         let followUp = FirstLocalChatMessage(role: "user", content: "What is 2+2?")
         let reply = try await send([user, .init(role: "assistant", content: "Done."), followUp])
         precondition(reply.content == fixture.reply && calls == ["show", "status", "chat"])

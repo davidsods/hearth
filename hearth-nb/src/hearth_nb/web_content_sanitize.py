@@ -159,7 +159,7 @@ def _wrap_untrusted_page(url: str, plain: str, *, nonce: str | None = None) -> s
 
 
 _NOTE_VERB = r"(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proofread|tl;?dr)"
-_NOTE_ADV = r"(?:(?:just|quickly|briefly|also)\s+)*"
+_NOTE_ADV = r"(?:(?:just|also|\w+ly)\s+)*"
 _NOTE_LEAD = (
     r"(?:please|kindly|can\s+you|could\s+you|would\s+you|will\s+you"
     r"|i\s+(?:need|want)\s+you\s+to|help\s+me|to|and|then)"
@@ -172,7 +172,7 @@ _NOTE_NOUN = (
 # so a question that merely mentions the word "rewrite" stays ordinary chat.
 _PASTED_NOTE_REQUEST = re.compile(
     rf"^\s*(?P<head>(?:{_NOTE_ADV}{_NOTE_VERB}"
-    rf"|[^\n:]{{0,200}}?\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
+    rf"|(?![^\n:]*\b(?:how|why|explain|teach|learn\w*)\b)[^\n:]{{0,200}}?\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
     rf"\b[^\n:]{{0,200}})(?:(?P<colon>:)[ \t]*\r?\n?|[ \t]*\r?\n)(?P<note>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
