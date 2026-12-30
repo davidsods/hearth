@@ -5,9 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import secrets
 import shutil
 import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
@@ -16,13 +20,14 @@ import httpx
 from pydantic import BaseModel
 
 from hearth_nb.action_verify import classify_tool_result
-from hearth_nb.ollama_defaults import should_disable_thinking
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.files import safe_file_key
 from hearth_nb.documents.make_sheet import (
+    Column,
     Edit,
     Formula,
     Operation,
+    Sheet,
     Spec,
     apply_edit,
     spec_from_table,
@@ -32,7 +37,11 @@ from hearth_nb.documents.make_sheet import (
 from hearth_nb.documents.sheets import TableData, is_tabular_document_kind
 from hearth_nb.file_delivery import send_telegram_file
 from hearth_nb.flags import flag_env_value
-from hearth_nb.intent_router_ollama import _format_schema_request_failed, _ollama_native_base
+from hearth_nb.intent_router_ollama import (
+    _format_schema_request_failed,
+    _ollama_native_base,
+)
+from hearth_nb.ollama_defaults import should_disable_thinking
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -67,6 +76,126 @@ _REFERS_BACK = re.compile(
     r"(?=\s*(?:$|[.!?,;:]|(?i:please|pls|thanks|thank you)\b))"
 )
 _TRAILING_COMMA_COURTESY = re.compile(r",[ \t]*(?:please|pls|thanks|thank you)[.!?]*$", re.IGNORECASE)
+
+_LOCAL_SAVE = re.compile(
+    r"\bsave\s+(?:(?:it|the file|the spreadsheet)\s+)?"
+    r"(?:locally|(?:in|to)\s+(?:my\s+|the\s+)?Documents(?: folder)?|on\s+(?:my|this)\s+Mac)\b",
+    re.IGNORECASE,
+)
+_TRAILING_LOCAL_SAVE = re.compile(r"[,;]\s*(?:and\s+)?" + _LOCAL_SAVE.pattern + r"[.!]?\s*$", re.IGNORECASE)
+_LOCAL_ROW = re.compile(r"([^\n:$;]{1,100}?)\s+(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)")
+_LOCAL_DECISION = re.compile(r"(confirm|cancel) spreadsheet(?:\s+(.*))?$", re.IGNORECASE)
+_LOCAL_TTL_SECONDS = 15 * 60
+_LOCAL_IDENTITY_REQUIRED = "Local spreadsheet saves require a verified private Telegram message."
+_LOCAL_NO_MATCH = "That code does not match a pending spreadsheet save. Request a new preview if needed."
+
+
+@dataclass(frozen=True)
+class _LocalSave:
+    token: str
+    path: Path
+    spec: Spec
+    expires_at: float
+
+
+_LOCAL_PENDING: dict[tuple[Path, str, str], _LocalSave] = {}
+_LOCAL_LOCK = threading.Lock()
+
+
+def _local_budget_spec(rows_text: str) -> Spec:
+    rows = []
+    for item in re.split(r",\s+|[;\n]+", rows_text.strip().rstrip(".")):
+        match = _LOCAL_ROW.fullmatch(item.strip())
+        if not match:
+            raise ValueError("expected an item and its amount")
+        rows.append([match[1].strip(), match[2]])
+    return Spec(sheets=[Sheet(
+        name="Budget", columns=[Column(name="Item"), Column(name="Amount", type="currency")],
+        rows=rows, totals=["Amount"],
+    )], title="Budget")
+
+
+def _publish_local_budget(pending: _LocalSave) -> tuple[str, bool]:
+    destination = pending.path
+    try:
+        with TemporaryDirectory(prefix=".spreadsheet-", dir=destination.parent) as staging_dir:
+            staged = Path(staging_dir) / destination.name
+            write_xlsx(pending.spec, staged)
+            # A hard link publishes the complete workbook and fails if the name is taken.
+            os.link(staged, destination)
+    except FileExistsError:
+        return f"{destination.as_posix()} already exists. I left it unchanged.", False
+    except FileNotFoundError:
+        return "I couldn't save the spreadsheet. The Documents folder must already exist.", False
+    except (OSError, ValueError) as exc:
+        logger.warning("local spreadsheet save failed error_type=%s", type(exc).__name__)
+        return FAILED, False
+    return f"Saved {destination.as_posix()}.", True
+
+
+def _local_budget_turn(
+    text: str, *, data_dir: Path, channel: str, chat_id: str, sender_id: str | None, verified: bool,
+) -> tuple[str, bool] | None:
+    decision = _LOCAL_DECISION.fullmatch(text)
+    header, _, rows_text = text.partition(":")
+    save = _LOCAL_SAVE.search(header)
+    if not save and (trailing := _TRAILING_LOCAL_SAVE.search(rows_text)):
+        rows_text = rows_text[:trailing.start()]
+        save = trailing
+    if not decision and not (save and _CREATE.match(header) and re.search(r"\bbudget\b", header, re.IGNORECASE)):
+        return None
+    if channel != "telegram" or not verified or not sender_id or sender_id != chat_id:
+        return _LOCAL_IDENTITY_REQUIRED, False
+
+    key = (data_dir, chat_id, sender_id)
+    with _LOCAL_LOCK:
+        now = time.monotonic()
+        for expired in [k for k, pending in _LOCAL_PENDING.items() if pending.expires_at <= now]:
+            del _LOCAL_PENDING[expired]
+        if decision:
+            pending = _LOCAL_PENDING.get(key)
+            if pending is None or decision[2] != pending.token:
+                return _LOCAL_NO_MATCH, False
+            del _LOCAL_PENDING[key]
+        else:
+            try:
+                spec = _local_budget_spec(rows_text)
+                path = (Path.home() / "Documents").resolve() / "Budget.xlsx"
+            except ValueError:
+                guidance = (
+                    "Type each budget item and its dollar amount in the request. "
+                    "For example, make a budget XLSX and save it locally: Rent $1200, Groceries $85.50."
+                )
+                return guidance, False
+            except (OSError, RuntimeError):
+                return "I couldn't locate the Documents folder.", False
+            pending = _LocalSave(secrets.token_hex(8), path, spec, now + _LOCAL_TTL_SECONDS)
+            _LOCAL_PENDING[key] = pending
+            preview = (
+                f"I can save {path.as_posix()} on this Mac. "
+                f"Send “confirm spreadsheet {pending.token}” to save it or "
+                f"“cancel spreadsheet {pending.token}” to cancel. The code expires in 15 minutes."
+            )
+            return preview, True
+    if decision[1].lower() == "cancel":
+        return "Cancelled. I did not save the spreadsheet.", True
+    return _publish_local_budget(pending)
+
+
+def try_local_budget_turn(
+    user_text: str, *, settings: HearthSettings, channel: str, chat_id: str, sender_id: str | None,
+    verified: bool, state: Any, tracing_hook: Any,
+) -> str | None:
+    if not flag_env_value(FLAG):
+        return None
+    result = _local_budget_turn(
+        user_text.strip(), data_dir=Path(settings.data_dir), channel=channel, chat_id=chat_id,
+        sender_id=sender_id, verified=verified,
+    )
+    if result is None:
+        return None
+    reply, ok = result
+    return _finish(state, tracing_hook, reply, ok=ok)
 
 
 def _has_inline_data_marker(text: str) -> bool:

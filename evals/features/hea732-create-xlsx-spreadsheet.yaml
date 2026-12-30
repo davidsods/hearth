@@ -1,0 +1,18 @@
+name: hea732-create-xlsx-spreadsheet
+cases:
+  - name: typed-budget-previews-documents-save-and-asks-for-confirmation
+    inputs:
+      prompt: "Make a budget XLSX and save it locally: Rent $1200, Groceries $85.50"
+    metadata:
+      source: HEA-732
+      channel: telegram
+      flag: HEARTH_NB_MAKE_SPREADSHEET_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Unexpected model fallback."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Documents, Budget.xlsx, confirm spreadsheet, cancel spreadsheet]
+          forbid_substrings: [Saved, Sent, Unexpected model fallback]
