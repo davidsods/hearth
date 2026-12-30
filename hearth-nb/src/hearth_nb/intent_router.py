@@ -125,39 +125,55 @@ _PUBLIC_HOURS_SUBJECT = re.compile(
     re.IGNORECASE,
 )
 _CURRENT_SEARCH_RESTRICTED = re.compile(
-    r"\b(?:my|our|private|confidential|internal|intranet|offline|on-device|local(?:ly)? only|"
-    r"local sources?|on (?:this|the) (?:mac|device|computer)|approval|approve|permission|"
-    r"without (?:searching|browsing|using|accessing|checking)|"
-    r"(?:not|no) (?:on |using )?(?:the )?(?:web|internet|online)|"
-    r"(?:and|then)\s+(?:send|post|buy|book|order|submit|fill|click|pay|delete))\b",
+    r"\b(?:offline only|on-device only|local(?:ly)? only|use local sources? only|only use local sources?"
+    r"|(?:after|once|until) I approve|(?:after|pending|until you (?:get|have)) (?:my )?(?:approval|permission)"
+    r"|according to (?:my|our) notes?"
+    r"|(?:not|no|without (?:searching|browsing|using|accessing|checking))"
+    r" (?:on |using )?(?:the )?(?:web|internet|online))\b",
+    re.IGNORECASE,
+)
+_CURRENT_SEARCH_UNCERTAIN = re.compile(
+    r"\b(?:my|our|private|confidential|internal|intranet|offline|on-device|local sources?"
+    r"|on (?:this|the) (?:mac|device|computer)|approval|approve|permission"
+    r"|without (?:searching|browsing|using|accessing|checking)"
+    r"|(?:and|then)\s+(?:send|post|buy|book|order|submit|fill|click|pay|delete))\b",
     re.IGNORECASE,
 )
 
 
 def _current_public_search_decision(text: str) -> bool | None:
+    """Allow clear recovery, veto explicit restrictions, or defer to normal routing."""
     from hearth_nb.turn_policy import _LOCAL_TARGET, _LOOK_UP_PRIVATE_TARGET, _LOOKUP_CANCEL, _LOOKUP_CLAUSE_BREAK
 
     unquoted = _unquoted_lookup(text)
     clauses = [clause.strip() for clause in _LOOKUP_CLAUSE_BREAK.split(unquoted)]
     if not any(_CURRENT_PUBLIC_REQUEST.match(clause) for clause in clauses):
         return None
+    lookup_vetoed = web_lookup_vetoed(text)
     if (
-        web_lookup_vetoed(text)
-        or _private_source_referenced(text)
-        or _LOOK_UP_PRIVATE_TARGET.search(text)
-        or _LOCAL_TARGET.search(text)
-        or _CURRENT_SEARCH_RESTRICTED.search(text)
-        or _LOOKUP_NEGATED.search(unquoted)
-        or any(_LOOKUP_CANCEL.match(clause) for clause in clauses)
+        _CURRENT_SEARCH_RESTRICTED.search(unquoted)
+        or _PRIVATE_SOURCE_LOCATION.search(unquoted)
+        or (lookup_vetoed and not _negated_lookup_left_to_model(text))
     ):
         return False
-    # Require a direct request and a public-facing subject for release dates and hours.
     request = _CURRENT_PUBLIC_REQUEST.match(unquoted)
     if request is None:
         return None
+    if request.lastgroup in ("release", "hours") and _INTERNAL_RELEASE_OR_HOURS.search(unquoted):
+        return False
+    # These cues may also describe a public topic, so defer to the existing router.
+    if (
+        lookup_vetoed
+        or _private_source_referenced(text)
+        or _LOOK_UP_PRIVATE_TARGET.search(text)
+        or _LOCAL_TARGET.search(text)
+        or _CURRENT_SEARCH_UNCERTAIN.search(text)
+        or _LOOKUP_NEGATED.search(unquoted)
+        or any(_LOOKUP_CANCEL.match(clause) for clause in clauses)
+    ):
+        return None
+    # Require a public-facing subject for release dates and hours.
     if request.lastgroup in ("release", "hours"):
-        if _INTERNAL_RELEASE_OR_HOURS.search(unquoted):
-            return False
         public_subject = _PUBLIC_RELEASE_SUBJECT if request.lastgroup == "release" else _PUBLIC_HOURS_SUBJECT
         if not public_subject.search(clauses[0]):
             return None
@@ -783,11 +799,10 @@ async def resolve_turn_route(
         # private/internal lookup target can be told apart from a public web topic.
         if mode == "hybrid" and det not in (TurnIntent.QUESTION_NO_TOOLS, TurnIntent.WEB_RESEARCH):
             return build_turn_route(user_text, det)
+        public_search = None
         recover_public_search = False
         if mode == "hybrid" and flag_env_value("HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED"):
             public_search = _current_public_search_decision(stripped)
-            if public_search is False:
-                return _ambiguous_no_tools_route()
             # Browser actions and URL fetches have their own routes and permissions.
             recover_public_search = (
                 public_search is True and web_research_tool_allowlist(stripped) == WEB_INTENT_TOOLS
@@ -807,6 +822,7 @@ async def resolve_turn_route(
         if (
             mode == "hybrid"
             and det == TurnIntent.WEB_RESEARCH
+            and public_search is not False
             and web_lookup_override(stripped) is True
             and _EXPLICIT_WEB_LOOKUP.search(stripped)
             and not _LOOKUP_NEGATED.search(_unquoted_lookup(stripped))
@@ -844,6 +860,8 @@ async def resolve_turn_route(
                 # private hint stays on web_research.
                 ollama_intent = det
             if (ollama_intent or det) == TurnIntent.WEB_RESEARCH:
+                if public_search is False:
+                    return _ambiguous_no_tools_route()
                 from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET
 
                 if (web_lookup_vetoed(stripped) and _LOOK_UP_PRIVATE_TARGET.search(stripped)) or _chat_redirect(
