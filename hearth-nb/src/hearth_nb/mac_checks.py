@@ -209,7 +209,13 @@ async def handle(settings: Any, payload: dict) -> dict:
     Keep the same backend process for both Calendar memory actions so the
     confirmation can reach the in-memory proposal.
     """
-    action, chat = str(payload["action"]), payload["chat"]
+    action = str(payload["action"])
+    if action == "day_one_ideas":
+        from hearth_nb.day_one_ideas import mac_ideas
+
+        ideas = await mac_ideas(datetime.fromtimestamp(clock(), local_zone()))
+        return {"ideas": [idea.model_dump() for idea in ideas]}
+    chat = payload["chat"]
     if action == "starter_preview":
         from hearth_nb.starter_routines import mac_preview
 
