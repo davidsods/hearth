@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T01:44:01.813924+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:44:12.445940+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "b1dcb1bfb1f776ee29a82ff869815443a354d635",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-732 slice: Spreadsheets: create formatted Excel spreadsheets (.xlsx) locally using openpyxl (MIT)"
+  "why": "HEA-732 slice: Spreadsheets: create formatted Excel spreadsheets (.xlsx) locally using openpyxl (MIT)",
+  "worker": "codex"
 }
