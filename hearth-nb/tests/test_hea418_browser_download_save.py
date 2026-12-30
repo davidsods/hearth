@@ -521,3 +521,57 @@ def test_short_write_with_every_cleanup_failing_reports_the_partial_bytes(tmp_pa
     monkeypatch.undo()
     left = list((tmp_path / "downloads").iterdir())
     assert left and all(0 < p.stat().st_size < len(PDF) for p in left)  # the report was honest about the bytes
+
+
+def test_staging_entry_replaced_after_write_is_never_published(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+
+    def replace_stage():
+        (stage,) = folder.iterdir()
+        stage.unlink()
+        stage.write_bytes(b"unapproved")
+
+    _after_write(monkeypatch, replace_stage)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert plan.filename not in [p.name for p in folder.iterdir()]
+
+
+def test_folder_swapped_at_second_lookup_is_not_reported_as_saved(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, moved = tmp_path / "downloads", tmp_path / "moved"
+    real_stat, seen = os.stat, []
+
+    def stat_then_swap(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if path == plan.filename and kwargs.get("dir_fd") is not None:
+            seen.append(1)
+            if len(seen) == 2:
+                folder.rename(moved)
+                folder.mkdir(mode=0o700)
+        return result
+
+    monkeypatch.setattr(os, "stat", stat_then_swap)
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert len(seen) >= 2 and list(moved.iterdir()) == [] and list(folder.iterdir()) == []
+
+
+def test_failed_stage_unlink_after_publication_is_not_reported_as_saved(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    real_unlink, failed = os.unlink, []
+
+    def unlink(path, *args, **kwargs):
+        if str(path).endswith(".part") and not failed:
+            failed.append(1)
+            raise OSError("injected")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises(OSError, match="injected"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert list((tmp_path / "downloads").iterdir()) == []
