@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T01:49:46.867150+00:00",
+  "base": "58ee77c59cc5e5521c2a6e8672860e28fdadd44a",
+  "branch": "fix/hea-734",
+  "done_when": "Reproduce the failure on main with real Chromium and a loopback-only synthetic listing whose price appears only after a same-origin GET fetch completes. Fix the reproduced failure within the listed files. Keep the production route policy active in the fixture and add a focused regression that verifies the rendered price and that a cross-origin redirect from a permitted data request is blocked before transport. Preserve exact-origin checks, anonymous GET, public-host checks, the existing time and hop limits, and the default-off flag. Pass the new eval 5/5 with qwen4:35b-a3b and live search disabled, pass focused pytest and PR CI, obtain Forge safety review, and repeat the eval and focused pytest on main at a commit containing the merge. Record the verified commit. Default-on rollout remains a separate HEA-710 decision. Change only: hearth-nb/src/hearth_nb/browser/route_policy.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_fixture.py, hearth-nb/tests/test_hea607_page_scripts.py, evals/features/hea734-same-origin-data-fetch-verify.yaml. Add a NEW eval case at evals/features/hea734-same-origin-data-fetch-verify.yaml naming HEA-734 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T01:49:46.850445+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-734 slice: Browser: fix and verify same-origin data fetch for dynamic pages (HEA-622 follow-up)"
+}
