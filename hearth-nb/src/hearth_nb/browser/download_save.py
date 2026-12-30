@@ -139,9 +139,12 @@ def _verify_destination(folder: Path, folder_fd: int) -> None:
         _require_private_folder(current)
 
 
-def _unlink(folder_fd: int, name: str) -> bool:
+def _discard(folder_fd: int, name: str, ours: os.stat_result) -> bool:
+    """Remove ``name`` only while it is still our file; True when nothing of ours is left."""
     for _ in range(_RETRIES):
         try:
+            if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), ours):
+                return True  # someone else's file now: leave it alone
             os.unlink(name, dir_fd=folder_fd)
             return True
         except FileNotFoundError:
@@ -149,29 +152,6 @@ def _unlink(folder_fd: int, name: str) -> bool:
         except OSError:
             continue
     return False
-
-
-def _remove(folder_fd: int, name: str, *ours: os.stat_result) -> bool:
-    """Remove ``name``; True when it is gone. With ``ours``, a different file is put back, never deleted.
-
-    The entry is first renamed to a private name, so the identity check and the delete act on the same file.
-    """
-    if not ours:
-        return _unlink(folder_fd, name)
-    claim = f".gone-{secrets.token_hex(8)}"
-    try:
-        os.rename(name, claim, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    try:
-        found = os.stat(claim, dir_fd=folder_fd, follow_symlinks=False)
-        if not any(os.path.samestat(found, mine) for mine in ours):
-            os.link(claim, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-    except OSError:
-        return False
-    return _unlink(folder_fd, claim)
 
 
 def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
@@ -198,12 +178,14 @@ def save_download(
     folder = Path(validated.folder)
     with _open_folder(folder, create=True) as folder_fd, ExitStack() as cleanup:
         _require_private_folder(os.fstat(folder_fd))
-        name, stage = validated.filename, f".save-{secrets.token_hex(16)}.part"
-        fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)  # secret name, never final
+        name = validated.filename
+        try:  # O_EXCL: never overwrites, and the open descriptor is the file we verify
+            fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
+        except FileExistsError:
+            raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
         cleanup.callback(_close, fd)
-        identity, placed, out, published = None, None, None, False
+        identity, out = os.fstat(fd), None
         try:
-            identity = os.fstat(fd)
             out = os.fdopen(fd, "w+b", closefd=False)
             cleanup.callback(_close, out)
             written = 0
@@ -216,27 +198,14 @@ def save_download(
             out.flush()
             _verify_pdf(out, validated, written)
             os.fsync(fd)
-            _verify_destination(folder, folder_fd)
-            try:  # no-overwrite publish: the final name appears only complete and verified
-                os.link(stage, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-            except FileExistsError:
-                raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-            published = True
-            linked = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
-            staged = os.stat(stage, dir_fd=folder_fd, follow_symlinks=False)
-            placed = linked if os.path.samestat(linked, staged) else identity  # the entry our link created
-            if not _remove(folder_fd, stage):
-                raise DownloadRefused("The staging file could not be removed, so nothing was saved.")
-            _verify_destination(folder, folder_fd)  # last step: nothing runs after the final checks
             if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
                 raise DownloadRefused("The saved file changed, so nothing was saved.")
+            _verify_destination(folder, folder_fd)  # last step: nothing runs after the final checks
             return folder / name
         except BaseException as exc:
             out is None or _close(out)
-            with suppress(OSError):  # every name shares this inode, so no bytes outlive a failed cleanup
+            with suppress(OSError):  # the inode is ours alone, so no bytes outlive a failed removal
                 os.ftruncate(fd, 0)
-            clean = not published or _remove(folder_fd, name, identity, placed)
-            clean = _remove(folder_fd, stage) and clean
-            if not clean and isinstance(exc, Exception):
+            if not _discard(folder_fd, name, identity) and isinstance(exc, Exception):
                 raise DownloadRefused("The save failed and could not be fully cleaned up.") from exc
             raise
