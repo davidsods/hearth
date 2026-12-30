@@ -131,16 +131,18 @@ def _require_private_folder(folder_stat: os.stat_result) -> None:
         raise DownloadRefused("The downloads folder must be private to Hearth to save this file.")
 
 
-def _verify_destination(folder: Path, folder_fd: int, name: str = "", identity: os.stat_result | None = None) -> None:
-    """Re-walk the path without following links: it must still lead to our folder (and our file)."""
+def _verify_destination(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
+    """Walk the path twice without following links: it must lead to our folder and our file both times.
+
+    The second walk starts after the file lookup, so a swap in between is caught too.
+    """
     try:
-        with _open_folder(folder) as fresh:
-            ok = os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)) and (
-                identity is None or _same_at(fresh, name, identity))
+        for _ in range(2):
+            with _open_folder(folder) as fresh:
+                if not (os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)) and _same_at(fresh, name, identity)):
+                    raise DownloadRefused("changed")
     except (DownloadRefused, OSError):
-        ok = False
-    if not ok:
-        raise DownloadRefused("The downloads folder changed, so nothing was saved.")
+        raise DownloadRefused("The downloads folder changed, so nothing was saved.") from None
     _require_private_folder(os.fstat(folder_fd))
 
 
@@ -157,22 +159,35 @@ def _same_at(folder_fd: int, name: str, identity: os.stat_result) -> bool:
     return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
 
 
-def _remove(name: str, folder_fd: int, identity: os.stat_result) -> bool:
-    """Unlink ``name`` only while it is still ``identity``. True: nothing of ours is left there.
+def _discard(name: str, folder_fd: int, fd: int) -> bool:
+    """Delete ``name`` only if it is our inode. True: nothing of ours is left under that name.
 
-    Our bytes are already truncated through the descriptor; nothing is ever moved aside.
+    The entry is first renamed to a private random name, so the ownership check and the delete act on the same
+    entry; anything that is not ours is put back, never deleted.
     """
-    for _ in range(3):
+    aside = f".{secrets.token_hex(8)}.gone"
+    try:
+        ours = os.fstat(fd)
+        os.rename(name, aside, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        if os.path.samestat(os.stat(aside, dir_fd=folder_fd, follow_symlinks=False), ours):
+            os.unlink(aside, dir_fd=folder_fd)
+            return True
+    except OSError:
+        return False
+    with suppress(OSError):  # someone else's entry: put it back (a link cannot replace; directories rename)
         try:
-            if not _same_at(folder_fd, name, identity):
-                return True
-            os.unlink(name, dir_fd=folder_fd)
-            return True
-        except FileNotFoundError:
-            return True
+            os.link(aside, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+            os.unlink(aside, dir_fd=folder_fd)
+        except FileExistsError:
+            pass
         except OSError:
-            continue
-    return False
+            os.rename(aside, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    return True
 
 
 def save_download(
@@ -195,11 +210,9 @@ def save_download(
             if len(body) > validated.size:
                 raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
         _verify_pdf(bytes(body), validated)
-        try:  # O_EXCL never replaces an entry, and the descriptor is the inode we own
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
-        except FileExistsError:
-            raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-        identity, emptied = None, False
+        stage = f".{secrets.token_hex(8)}.part"  # bytes go to a private random name, never to the final one
+        fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
+        published = emptied = False
         try:
             os.fchmod(fd, 0o600)
             identity = os.fstat(fd)
@@ -207,7 +220,14 @@ def save_download(
             while view:
                 view = view[os.write(fd, view):]
             os.fsync(fd)
+            try:  # a hard link never replaces an existing entry
+                os.link(stage, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+            except FileExistsError:
+                raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
+            published = True
             _verify_destination(folder, folder_fd, name, identity)
+            with suppress(OSError):
+                os.unlink(stage, dir_fd=folder_fd)
             return folder / name
         except BaseException:
             for _ in range(3):
@@ -215,11 +235,7 @@ def save_download(
                     os.ftruncate(fd, 0)
                     emptied = True
                     break
-            with suppress(OSError):
-                identity = identity or os.fstat(fd)
-            with suppress(OSError):
-                identity = identity or os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
-            if identity is None or not _remove(name, folder_fd, identity):
+            if not (_discard(stage, folder_fd, fd) and (not published or _discard(name, folder_fd, fd))):
                 state = "it is emptied" if emptied else "it may still hold part of the file"
                 raise DownloadRefused(f"A leftover file in {folder} could not be removed ({state}).") from None
             raise
