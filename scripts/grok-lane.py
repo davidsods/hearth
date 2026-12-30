@@ -229,11 +229,9 @@ def review_scope_text(job, done=None):
     paths = ", ".join([*(job.get("paths") or []), *(job.get("fix_test_paths") or [])]) or "(none recorded)"
     done = done.strip() if isinstance(done, str) and done.strip() else "(no approved done_when recorded)"
     return (f"Approved paths: {paths}.\nApproved done_when: {done}\n"
-            "Judge findings against this approved scope. Work the done_when leaves as follow-up "
-            "is out of scope and is not a finding when it is absent. If the diff implements work the done_when defers, that is a scope regression, and it makes the verdict ISSUES only when it is blocking. Only a genuinely blocking correctness, security, "
-            "or scope regression makes the verdict ISSUES; style, preference, and out-of-scope "
-            "follow-up work do not. A blocking safety, privacy, or security regression is always "
-            "grounds for ISSUES, even when it falls outside the ticket acceptance criteria. "
+            "Judge findings against this approved scope. Scope violations, bugs in required behavior, "
+            "and safety, privacy and security regressions make the verdict FINDINGS. "
+            "Treat any implementation of deferred work as a scope violation. "
             "Flag test edits that merely weaken coverage as blocking. Update expectations only when the ticket intentionally changes the behavior."
             f"\n{SAFETY_CHECKLIST}")
 
@@ -256,7 +254,8 @@ def review_grok(args, jobs, directory, stack):
     diff_args = argparse.Namespace(base=base, head=head, item=job["ticket"].lower(),
                                    paths=job["paths"], fix_test_paths=job.get("fix_test_paths") or [], checkout=checkout)
     changed, _ = POLICY["guard_diff"](diff_args)
-    if {row["path"] for row in pr["files"]} != set(changed):
+    record_path = f".factory/fixes/{job['ticket'].lower()}.json"
+    if {row["path"] for row in pr["files"] if row["path"] != record_path} != set(changed):
         raise Hold("item parked: Grok PR paths do not match the guarded diff")
     paths = [*changed, *job["paths"]]
     if POLICY["is_safety"](paths) or POLICY["paths_match"](paths, "shared_core"):
@@ -266,37 +265,53 @@ def review_grok(args, jobs, directory, stack):
         raise Hold("a Grok review is already running")
     reviews = job.setdefault("reviews", [])
     latest = reviews[-1] if reviews else {}
+    if any(row["head"] == head and row["result"] in ("ISSUES", "FINDINGS") for row in reviews):
+        raise Hold("a FINDINGS verdict is recorded for this head; fix the findings and review the new head")
     exact_clean = latest.get("head") == head and latest.get("result") == "CLEAN"
     checklist_used = latest.get("safety_checklist") == SAFETY_CHECKLIST_VERSION
+    builder = job.get("fix_builders", {}).get(head, "grok")
+    reviewer = latest.get("reviewer", "codex")
     if args.merge:
         if not exact_clean or not checklist_used:
             raise Hold("the latest review must be CLEAN with the safety checklist on this exact PR head")
+        if (reviewer not in ("codex", "claude", "grok") or reviewer == builder
+                or (builder == "local-unknown" and reviewer != "grok")):
+            raise Hold("the exact-head review must be independent of the fix builder")
         merge_args = argparse.Namespace(pr=args.pr, safety="normal", checkout=checkout,
                                         execute=True, item=job["ticket"].lower())
         POLICY["merge"](merge_args, changed, head, branch=pr["headRefName"])
         return
+    # Standalone lane reviews are Codex. Dispatcher fixes record their family by head.
+    if builder in ("codex", "local-unknown"):
+        raise Hold("a Codex fix requires an independent reviewer through the dispatcher")
     refresh = exact_clean and not checklist_used
-    if latest.get("head") == head and not refresh:
+    retry = latest.get("result") == "INCOMPLETE"
+    if latest.get("head") == head and not (refresh or retry):
         raise Hold("the current head has already used a review round")
-    if not refresh and len(reviews) >= POLICY["POLICY"]["maximum_review_rounds"]:
-        raise Hold("item parked: round four is exhausted")
     approved = job_done_when(job)
     if not approved:
         raise Hold("no approved done_when is recorded for this ticket; not reviewing")
     scope_text = review_scope_text(job, approved)
     output = directory / f"grok-review-{args.pr}-{head}.md"
-    record = {"head": head, "round": latest["round"] if refresh else len(reviews) + 1,
-              "result": "INCOMPLETE", "safety_checklist": SAFETY_CHECKLIST_VERSION}
-    if refresh:
-        reviews[-1] = record
-    else:
-        reviews.append(record)
-    save(directory, jobs)
+    round_number = latest.get("round", 0) + (0 if refresh or retry else 1)
+    output.unlink(missing_ok=True)
+    prior = next((row for row in reversed(reviews) if row["result"] in ("FINDINGS", "ISSUES")), None)
+    if round_number >= 3:
+        scope_text += (
+            "\nCheck that previous blocking findings are fixed and changes since that review add no regressions. "
+            "List non-safety edge cases that do not break required behavior under FOLLOW-UPS:. "
+            "These optional follow-ups do not make the verdict FINDINGS."
+        )
+        if prior:
+            prior_text = directory / f"grok-review-{args.pr}-{prior['head']}.md"
+            findings = prior_text.read_text() if prior_text.exists() else prior.get("text", "")
+            findings = re.split(r"(?im)^\s*(?:FOLLOW-UPS:|VERDICT:)", findings, maxsplit=1)[0].strip()
+            scope_text += f"\nPrevious blocking findings at {prior['head']}:\n{findings[-14000:]}"
     prompt = (f"Review only the Git diff from {base} to {head} in this repository. "
               "Check correctness, testing, and safety regressions. Read changed files using Git. "
-              "Do not execute project code, access secrets, use connected tools, or edit files.\n"
+              "Do not execute project code, access secrets, contact Architecture, use connected tools, or edit files.\n"
               + scope_text + "\n"
-              "End with exactly VERDICT: CLEAN or VERDICT: ISSUES.")
+              "End with exactly VERDICT: CLEAN or VERDICT: FINDINGS.")
     env = {name: os.environ[name] for name in ("PATH", "HOME", "LANG", "TMPDIR") if name in os.environ}
     subprocess.run(["codex", "exec", "--ephemeral", "--ignore-user-config", "-s", "read-only",
                     "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="medium"',
@@ -306,11 +321,17 @@ def review_grok(args, jobs, directory, stack):
                    cwd=checkout, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=600, check=True)
     last = output.read_text().rstrip().splitlines()[-1:]
-    record["result"] = "CLEAN" if last == ["VERDICT: CLEAN"] else "ISSUES"
+    result = {"VERDICT: CLEAN": "CLEAN", "VERDICT: FINDINGS": "FINDINGS"}.get(last[0]) if last else None
+    if result is None:
+        raise Hold("review produced no exact-head verdict")
+    record = {"head": head, "round": round_number, "result": result,
+              "safety_checklist": SAFETY_CHECKLIST_VERSION}
+    if refresh or retry:
+        reviews[-1] = record
+    else:
+        reviews.append(record)
     save(directory, jobs)
     print(f"PR #{args.pr} round {record['round']}: {record['result']}")
-    if record["result"] != "CLEAN" and record["round"] == POLICY["POLICY"]["maximum_review_rounds"]:
-        raise Hold("item parked: round four was not CLEAN")
 
 
 def main():
