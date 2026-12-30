@@ -14,6 +14,13 @@
     "start": null
   },
   "done_when": "Behind the existing default-off Mac checks flag, typed Mac chat supports one weekday reminder routine per chat with a supplied time and task. A request such as \u201cRemind me every weekday at 9 AM to water the basil\u201d proposes the routine. The scheduler and active list stay empty until the user confirms the reminder in that chat. Listing then shows it, and \u201cStop my basil reminder\u201d removes it and prevents future runs. With a fake clock, a due weekday run adds one update to the originating chat and the native delivery test observes one call to its fake notifier, even after repeated ticks and refreshes. A second chat cannot confirm, list, stop, or receive the first chat\u2019s reminder. Treat the task as display text only. Preserve the early-meeting check and its existing approval flow. Use only synthetic fixtures and name the new eval cases with the hea649- prefix. Change only: hearth-nb/src/hearth_nb/mac_checks.py, hearth-nb-dev/src/hearth_nb_dev/eval/mac_checks_fixture.py, hearth-nb/tests/test_hea509_mac_checks.py, HearthApp/Verification/WorkspaceChecks.swift, evals/features/hea649-mac-chat-routines.yaml. Add a NEW eval case at evals/features/hea649-mac-chat-routines.yaml naming HEA-649 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "drop": {
+    "at": "2026-12-30T01:11:34.658505+00:00",
+    "because": "Parked on the Hearth work list",
+    "by": "davidsods <97199732+davidsods@users.noreply.github.com> 1798593094 -0400",
+    "pull_request": 880,
+    "status": "fixing"
+  },
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
   "human_touches": 0,
@@ -167,7 +174,7 @@
   },
   "reviewer": "codex",
   "round": 1,
-  "status": "fixing",
+  "status": "dropped",
   "steps": [
     {
       "at": "2026-12-29T13:02:43.480878+00:00",
@@ -181,6 +188,10 @@
     {
       "at": "2026-12-29T13:11:52.420024+00:00",
       "step": "review"
+    },
+    {
+      "at": "2026-12-30T01:11:34.658818+00:00",
+      "step": "drop"
     }
   ],
   "stuck": {
