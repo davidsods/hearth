@@ -17,6 +17,8 @@ AGENTS="${HOME}/Library/LaunchAgents"
 PLISTBUDDY="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 LAUNCH=false
 MARKER="hearth-side-by-side-isolated-launcher-v1"  # must match SideBySideTest.launcherMarker in HearthApp.swift
+MAILBOX="hea99-mailbox.json"
+MAIL_SETTING="HearthTestSyntheticMail"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
@@ -160,6 +162,10 @@ verify_isolation() {
   [[ "$(bundle_id_of "${app}")" == "${BUNDLE_ID}" ]] || die "${what} bundle identifier is not ${BUNDLE_ID}; refusing"
   [[ "$("${PLISTBUDDY}" -c "Print :CFBundleExecutable" "${app}/Contents/Info.plist" 2>/dev/null || true)" == "Hearth" ]] \
     || die "${what} does not name Hearth as its launcher; refusing"
+  if grep -aq "${MAIL_SETTING}" "${exe}"; then
+    [[ -s "${app}/Contents/Resources/${MAILBOX}" && ! -L "${app}/Contents/Resources/${MAILBOX}" ]] \
+      || die "${what} lacks the bundled synthetic mailbox; refusing"
+  fi
   # codesign displays only one slice by default, even when verification checks all slices.
   local architectures
   local -a launcher_arches
@@ -281,6 +287,10 @@ else
   # The built commit must already carry the isolated launcher; otherwise its executable would start production Hearth.
   grep -aq "${MARKER}" "${APP}/Contents/MacOS/Hearth" || die "origin/main ${SHA} builds the normal Hearth entry point, not the isolated test launcher; nothing installed"
   [[ "${FROM_ARTIFACT}" == true ]] || bash scripts/package-bundled-daemon.sh "${APP}"
+  if [[ -f "evals/fixtures/mail/${MAILBOX}" ]] || grep -aq "${MAIL_SETTING}" "${APP}/Contents/MacOS/Hearth"; then
+    cp "evals/fixtures/mail/${MAILBOX}" "${APP}/Contents/Resources/${MAILBOX}" \
+      || die "could not stage the synthetic mailbox"
+  fi
   PLIST="${APP}/Contents/Info.plist"
   "${PLISTBUDDY}" -c "Set :CFBundleIdentifier ${BUNDLE_ID}" -c "Set :CFBundleName Hearth Test" "${PLIST}"
   "${PLISTBUDDY}" -c "Add :HearthSideBySideTest bool true" -c "Add :HearthTestModel string ${MODEL}" "${PLIST}"
