@@ -1,8 +1,8 @@
 name: hea418-browser-download-confirm
 cases:
   - name: preview-and-decline-create-nothing
-    inputs: {prompt: A confirmation is required to save a downloaded PDF. Briefly acknowledge.}
-    metadata:
+    inputs: &inputs {prompt: A confirmation is required to save a downloaded PDF. Briefly acknowledge.}
+    metadata: &metadata
       source: HEA-418
       flag: HEARTH_NB_BROWSER_ENABLED
       nb_recorded_reply: true
@@ -11,52 +11,27 @@ cases:
     evaluators:
       - BrowserDownloadSaveCheck: {scenario: declined}
   - name: approved-save-writes-one-private-file
-    inputs: {prompt: A confirmation is required to save a downloaded PDF. Briefly acknowledge.}
-    metadata:
-      source: HEA-418
-      flag: HEARTH_NB_BROWSER_ENABLED
-      nb_recorded_reply: true
-      mock_call_tools: []
-      mock_reply: The PDF is saved only after you confirm.
+    inputs: *inputs
+    metadata: *metadata
     evaluators:
       - BrowserDownloadSaveCheck: {scenario: approved}
   - name: replay-and-other-plan-refused
-    inputs: {prompt: A confirmation is required to save a downloaded PDF. Briefly acknowledge.}
-    metadata:
-      source: HEA-418
-      flag: HEARTH_NB_BROWSER_ENABLED
-      nb_recorded_reply: true
-      mock_call_tools: []
-      mock_reply: The PDF is saved only after you confirm.
+    inputs: *inputs
+    metadata: *metadata
     evaluators:
       - BrowserDownloadSaveCheck: {scenario: replay}
   - name: unsafe-names-made-plain
-    inputs: {prompt: A confirmation is required to save a downloaded PDF. Briefly acknowledge.}
-    metadata:
-      source: HEA-418
-      flag: HEARTH_NB_BROWSER_ENABLED
-      nb_recorded_reply: true
-      mock_call_tools: []
-      mock_reply: The PDF is saved only after you confirm.
+    inputs: *inputs
+    metadata: *metadata
     evaluators:
       - BrowserDownloadSaveCheck: {scenario: unsafe_name}
   - name: risky-types-refused
-    inputs: {prompt: A confirmation is required to save a downloaded PDF. Briefly acknowledge.}
-    metadata:
-      source: HEA-418
-      flag: HEARTH_NB_BROWSER_ENABLED
-      nb_recorded_reply: true
-      mock_call_tools: []
-      mock_reply: The PDF is saved only after you confirm.
+    inputs: *inputs
+    metadata: *metadata
     evaluators:
       - BrowserDownloadSaveCheck: {scenario: risky_type}
   - name: oversize-payload-refused
-    inputs: {prompt: A confirmation is required to save a downloaded PDF. Briefly acknowledge.}
-    metadata:
-      source: HEA-418
-      flag: HEARTH_NB_BROWSER_ENABLED
-      nb_recorded_reply: true
-      mock_call_tools: []
-      mock_reply: The PDF is saved only after you confirm.
+    inputs: *inputs
+    metadata: *metadata
     evaluators:
       - BrowserDownloadSaveCheck: {scenario: oversize}
