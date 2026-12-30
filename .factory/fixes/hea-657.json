@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-657 slice: Browser: a refusal to pay sometimes says Hearth will pay once the user approves",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-30T06:12:13.959754+00:00",
+    "question": "Question:\nMay I add one pytest file that runs the existing eval so Forge can verify the handoff?",
+    "wait_id": "ca4cbded-0f56-4f10-90a1-4321a808ebf4"
+  }
 }
