@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T00:29:42.327536+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:29:50.903635+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "4ecf6f3c730181a9344de38b3262c28ba3120665",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-736 slice: Mac app: viewable memory with automatic saving, sensitive-topic toggles, and disconnect prompt"
+  "why": "HEA-736 slice: Mac app: viewable memory with automatic saving, sensitive-topic toggles, and disconnect prompt",
+  "worker": "codex"
 }
