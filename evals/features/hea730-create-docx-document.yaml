@@ -1,0 +1,35 @@
+# Synthetic renderer eval. The pytest twin opens the returned Word bytes.
+name: hea730-create-docx-document
+cases:
+  - name: hea730-formatted-word-draft
+    metadata: {source: HEA-730}
+    inputs:
+      title: Lantern Workshop Plan
+      format: docx
+      content_markdown: |-
+        # Setup
+        Bring materials to the courtyard.
+
+        ## Supplies
+        - Paper lanterns
+        - Reusable clips
+
+        | Task | Lead |
+        | --- | --- |
+        | Set up tables | Mina |
+        | Check supplies | Jules |
+
+        Meet at the east gate.
+    expected_output:
+      paragraphs:
+        - [Title, Lantern Workshop Plan]
+        - [Heading 1, Setup]
+        - [Normal, Bring materials to the courtyard.]
+        - [Heading 2, Supplies]
+        - [List Bullet, Paper lanterns]
+        - [List Bullet, Reusable clips]
+        - [Normal, Meet at the east gate.]
+      table:
+        - [Task, Lead]
+        - [Set up tables, Mina]
+        - [Check supplies, Jules]
