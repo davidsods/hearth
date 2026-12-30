@@ -21,6 +21,7 @@ struct MacWorkspace: View {
     static let windowID = "mac-workspace"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: flag) }
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
+    static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
 
     private enum Destination: Hashable { case chat(URL), connections, debug }
 
@@ -1157,9 +1158,7 @@ private struct WorkspaceConnections: View {
                             .foregroundStyle(.secondary)
                         Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
                         Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
-                        if TelegramConnection.enabled(in: support) {
-                            TelegramConnection(store: .init(support: support))
-                        }
+                        telegramSetup
                     }
                 }
             }
@@ -1229,6 +1228,15 @@ private struct WorkspaceConnections: View {
         }
     }
 
+    @ViewBuilder private var telegramSetup: some View {
+        if TelegramConnection.enabled(in: support) {
+            if UserDefaults.standard.bool(forKey: MacWorkspace.sleepNoticeFlag) {
+                Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")
+            }
+            TelegramConnection(store: .init(support: support))
+        }
+    }
+
     @ViewBuilder private var controls: some View {
         browserConnection
         picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
@@ -1256,7 +1264,7 @@ private struct WorkspaceConnections: View {
         }
         .disabled(clearingIndex)
         if let indexClearStatus { Text(indexClearStatus) }
-        if TelegramConnection.enabled(in: support) { TelegramConnection(store: .init(support: support)) }
+        telegramSetup
     }
 
     // Pressing Connect is the only path that asks macOS for notification permission.
