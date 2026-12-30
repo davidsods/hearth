@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T01:49:46.850445+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:49:58.533917+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "4890a945095a7635c41cc5a4d9f7399a88887e08",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-734 slice: Browser: fix and verify same-origin data fetch for dynamic pages (HEA-622 follow-up)"
+  "why": "HEA-734 slice: Browser: fix and verify same-origin data fetch for dynamic pages (HEA-622 follow-up)",
+  "worker": "codex"
 }
