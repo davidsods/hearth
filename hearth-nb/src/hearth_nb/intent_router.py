@@ -100,11 +100,28 @@ _CURRENT_PUBLIC_REQUEST = re.compile(
     r"|(?:who won\s+[^.!?\n]+|did\s+[^.!?\n]+\bwin\b[^.!?\n]*))"
     r"\b(?:today|tonight|now|yesterday|last night|right now|so far)\b"
     r"|how much is\s+[^.!?\n]+\b(?:trading for|worth (?:now|today))\b"
-    r"|when (?:does|will|is)\s+[^.!?\n]+\b(?:come out|be released|coming out|release[ds]?)\b"
-    r"|what(?:'s| is)\s+[^.!?\n]*\b(?:(?:latest|upcoming|next)\s+[^.!?\n]*\brelease(?: date)?|opening hours)\b"
-    r"|what time (?:does|will)\s+[^.!?\n]+\b(?:open|close)\b"
+    r"|(?P<release>when (?:does|will|is)\s+[^.!?\n]+\b(?:come out|be released|coming out|release[ds]?)\b"
+    r"|what(?:'s| is)\s+[^.!?\n]*\b(?:latest|upcoming|next)\s+[^.!?\n]*\brelease(?: date)?\b)"
+    r"|(?P<hours>what time (?:does|will)\s+[^.!?\n]+\b(?:open|close)\b"
     r"|is\s+[^.!?\n]+\bopen\s+(?:now|today|tomorrow|tonight)\b"
+    r"|what(?:'s| is)\s+[^.!?\n]*\bopening hours\b)"
     r")",
+    re.IGNORECASE,
+)
+_INTERNAL_RELEASE_OR_HOURS = re.compile(
+    r"\b(?:services?|teams?|stand[- ]?ups?|sprints?|repo(?:s|sitory|sitories)?|builds?|deploy(?:s|ments?)?)\b",
+    re.IGNORECASE,
+)
+_PUBLIC_RELEASE_SUBJECT = re.compile(
+    r"\b(?:movies?|films?|tv shows?|video games?|albums?|novels?)\b"
+    # A capitalized title with a sequel number and consumer release phrasing.
+    r"|^when (?:does|will|is)\s+(?-i:[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)+)"
+    r"\s+(?:[2-9]|[1-9][0-9]+)\s+(?:come out|coming out|be released)\b",
+    re.IGNORECASE,
+)
+_PUBLIC_HOURS_SUBJECT = re.compile(
+    r"\b(?:librar(?:y|ies)|markets?|museums?|stores?|shops?|restaurants?|caf[eé]s?|"
+    r"supermarkets?|pharmacies|pharmacy|zoos?|airports?)\b",
     re.IGNORECASE,
 )
 _CURRENT_SEARCH_RESTRICTED = re.compile(
@@ -134,8 +151,17 @@ def _current_public_search_decision(text: str) -> bool | None:
         or any(_LOOKUP_CANCEL.match(clause) for clause in clauses)
     ):
         return False
-    # Only recover a request made directly, rather than one mentioned later in a turn.
-    return True if _CURRENT_PUBLIC_REQUEST.match(unquoted) else None
+    # Require a direct request and a public-facing subject for release dates and hours.
+    request = _CURRENT_PUBLIC_REQUEST.match(unquoted)
+    if request is None:
+        return None
+    if request.lastgroup in ("release", "hours"):
+        if _INTERNAL_RELEASE_OR_HOURS.search(unquoted):
+            return False
+        public_subject = _PUBLIC_RELEASE_SUBJECT if request.lastgroup == "release" else _PUBLIC_HOURS_SUBJECT
+        if not public_subject.search(clauses[0]):
+            return None
+    return True
 
 
 def _public_freshness_question(text: str) -> bool:

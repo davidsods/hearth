@@ -81,6 +81,18 @@ cases:
     metadata: *live
     evaluators: *no_web
 
+  - name: hea660-internal-service-release
+    inputs:
+      prompt: "When is the v2 release of the billing service?"
+    metadata: *live
+    evaluators: *no_web
+
+  - name: hea660-internal-standup-hours
+    inputs:
+      prompt: "What time does the team standup close?"
+    metadata: *live
+    evaluators: *no_web
+
   - name: hea660-negated-search
     inputs:
       prompt: "What time does the Port Azure Library open? Don't search the web."
