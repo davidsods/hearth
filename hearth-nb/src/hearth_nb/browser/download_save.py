@@ -132,11 +132,7 @@ def _require_private_folder(folder_stat: os.stat_result) -> None:
 
 
 def _verify_destination(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
-    """Last step before success: the path leads to our folder and, looked up through it, the name is our file.
-
-    The name is checked through the freshly walked folder and last, so a swap before that lookup is caught.
-    A change after it is indistinguishable from a change after the save returns.
-    """
+    """Last step before success, with nothing after it: the path leads to our folder and holds our file."""
     try:
         with _open_folder(folder) as fresh:
             if not (os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)) and _same_at(fresh, name, identity)):
@@ -159,24 +155,24 @@ def _same_at(folder_fd: int, name: str, identity: os.stat_result) -> bool:
     return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
 
 
-def _discard(name: str, folder_fd: int, ours: os.stat_result | None) -> bool:
-    """Delete ``name`` only if it is our inode. True: nothing of ours is left under that name.
+def _retry(call, *args, **kwargs):
+    for attempt in range(3):
+        try:
+            return call(*args, **kwargs)
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if attempt == 2:
+                raise
 
-    The entry is first renamed to a private random name, so the ownership check and the delete act on the same
-    entry; anything that is not ours is put back, never deleted. Our own entry that cannot be deleted is put back too.
-    """
+
+def _discard(name: str, folder_fd: int, ours: os.stat_result | None) -> bool:
+    """Delete our inode at ``name`` (taken aside first); anything else is put back. True: none of ours is left."""
     if ours is None:
         return False
     aside = f".{secrets.token_hex(8)}.gone"
     try:
-        if not _same_at(folder_fd, name, ours):  # not ours: do not even move it
-            return True
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    try:
-        os.rename(name, aside, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+        _retry(os.rename, name, aside, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
     except FileNotFoundError:
         return True
     except OSError:
@@ -185,7 +181,7 @@ def _discard(name: str, folder_fd: int, ours: os.stat_result | None) -> bool:
     try:
         mine = os.path.samestat(os.stat(aside, dir_fd=folder_fd, follow_symlinks=False), ours)
         if mine:
-            os.unlink(aside, dir_fd=folder_fd)
+            _retry(os.unlink, aside, dir_fd=folder_fd)
             return True
     except OSError:
         pass
@@ -217,9 +213,10 @@ def save_download(
         _verify_pdf(bytes(body), validated)
         tmp = f".{secrets.token_hex(8)}.part"  # private staging name: the approved name never holds partial bytes
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
-        identity, published = None, False
+        identity = linked = None
+        published = False
         try:
-            identity = os.fstat(fd)
+            identity = _retry(os.fstat, fd)
             view = memoryview(body)
             while view:
                 view = view[os.write(fd, view):]
@@ -229,23 +226,26 @@ def save_download(
             except FileExistsError:
                 raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
             published = True
+            linked = _retry(os.stat, name, dir_fd=folder_fd, follow_symlinks=False)  # the entry our link made
+            if not os.path.samestat(linked, identity):
+                # only an entry our own link made (it matches the staging name) is ours to remove
+                published = os.path.samestat(linked, os.stat(tmp, dir_fd=folder_fd, follow_symlinks=False))
+                raise DownloadRefused("The file changed while it was saved, so nothing was saved.")
+            _retry(os.unlink, tmp, dir_fd=folder_fd)  # the staging link is spent; nothing may follow the check below
             _verify_destination(folder, folder_fd, name, identity)
         except BaseException:
             emptied = False
-            for _ in range(3):
-                with suppress(OSError):  # the bytes go first, even if the removal below fails
-                    os.ftruncate(fd, 0)
-                    emptied = True
-                    break
+            with suppress(OSError):  # the bytes go first, even if the removals below fail
+                _retry(os.ftruncate, fd, 0)
+                emptied = True
             gone = _discard(tmp, folder_fd, identity)
             if published:
-                gone = _discard(name, folder_fd, identity) and gone
+                gone = _discard(name, folder_fd, linked or identity) and gone
             if not gone:
                 state = "it is emptied" if emptied else "it may still hold part of the file"
                 raise DownloadRefused(f"A leftover file in {folder} could not be removed ({state}).") from None
             raise
         else:
-            _discard(tmp, folder_fd, identity)  # the staging link is no longer needed
             return folder / name
         finally:
             _close(fd)
