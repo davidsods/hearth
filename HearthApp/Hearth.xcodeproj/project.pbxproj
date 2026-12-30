@@ -35,6 +35,7 @@
 		E1000000000000000000002E /* InstallState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000035 /* InstallState.swift */; };
 		E1000000000000000000002F /* OnboardingDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000036 /* OnboardingDetection.swift */; };
 		E10000000000000000000039 /* TelegramTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000037 /* TelegramTokenStore.swift */; };
+		E72800000000000000000001 /* KeychainVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = E72800000000000000000002 /* KeychainVault.swift */; };
 		E10000000000000000000034 /* InstallStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000038 /* InstallStateTests.swift */; };
 		E1000000000000000000005A /* HearthStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000005C /* HearthStatus.swift */; };
 		E1000000000000000000005B /* HearthStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000005D /* HearthStatusTests.swift */; };
@@ -88,6 +89,7 @@
 		E10000000000000000000035 /* InstallState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallState.swift; sourceTree = "<group>"; };
 		E10000000000000000000036 /* OnboardingDetection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingDetection.swift; sourceTree = "<group>"; };
 		E10000000000000000000037 /* TelegramTokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramTokenStore.swift; sourceTree = "<group>"; };
+		E72800000000000000000002 /* KeychainVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainVault.swift; sourceTree = "<group>"; };
 		E10000000000000000000038 /* InstallStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallStateTests.swift; sourceTree = "<group>"; };
 		E1000000000000000000005C /* HearthStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthStatus.swift; sourceTree = "<group>"; };
 		E1000000000000000000005D /* HearthStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthStatusTests.swift; sourceTree = "<group>"; };
@@ -169,6 +171,7 @@
 				E10000000000000000000035 /* InstallState.swift */,
 				E10000000000000000000036 /* OnboardingDetection.swift */,
 				E10000000000000000000037 /* TelegramTokenStore.swift */,
+				E72800000000000000000002 /* KeychainVault.swift */,
 				E10000000000000000000018 /* OnboardingView.swift */,
 				E10000000000000000000019 /* StatusMenuView.swift */,
 				E1000000000000000000003A /* StatusMenuModel.swift */,
@@ -388,6 +391,7 @@
 				E1000000000000000000002E /* InstallState.swift in Sources */,
 				E1000000000000000000002F /* OnboardingDetection.swift in Sources */,
 				E10000000000000000000039 /* TelegramTokenStore.swift in Sources */,
+				E72800000000000000000001 /* KeychainVault.swift in Sources */,
 				E10000000000000000000008 /* OnboardingView.swift in Sources */,
 				E10000000000000000000009 /* StatusMenuView.swift in Sources */,
 				E1000000000000000000003B /* StatusMenuModel.swift in Sources */,
