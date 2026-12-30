@@ -21,6 +21,7 @@ struct MacWorkspace: View {
     static let windowID = "mac-workspace"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: flag) }
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
+    static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
 
     private enum Destination: Hashable { case chat(URL), connections, debug }
 
@@ -529,7 +530,7 @@ struct MacWorkspace: View {
                             Text("Choose New Chat to start a separate conversation.")
                                 .font(.callout)
                                 .fixedSize(horizontal: false, vertical: true)
-                        } else if chat.messages.isEmpty, store.checksEnabled {
+                        } else if chat.messages.isEmpty, chat.pendingMessage == nil, store.checksEnabled {
                             let question = "Why do leaves change color in autumn?"
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Ask a question without connecting an account.").font(.callout)
@@ -593,12 +594,23 @@ struct MacWorkspace: View {
                             }
                             .id(message.update ?? "message-\(offset)")
                         }
+                        if let pending = chat.pendingMessage {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("You").font(.callout.weight(.semibold))
+                                Text(verbatim: pending).textSelection(.enabled)
+                            }
+                            .accessibilityElement(children: .combine)
+                            Text("Replying…").font(.callout)
+                        }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
                     }
                     .padding(.vertical, 18)
                 }
                 .modifier(TranscriptResize(hasTarget: store.target != nil || jump != nil,
                                            count: chat.messages.count, isUpdate: chat.messages.last?.update != nil))
+                .onChange(of: chat.pendingMessage != nil) { _, pending in
+                    if pending { reader.scrollTo("latest", anchor: .bottom) }
+                }
                 .onChange(of: chat.messages.count, initial: true) { old, new in
                     guard jump == nil, store.target == nil else { return }
                     // Initial display and the user's own exchanges still reveal the latest turn.
@@ -679,7 +691,7 @@ struct MacWorkspace: View {
                         .help("Discard this reply and edit your message. The model may keep running.")
                         .accessibilityHint("Discards this reply and restores editing. The model may keep running.")
                     } else {
-                        Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
+                        Button(chat.sending && chat.pendingMessage == nil ? "Replying…" : "Send") { send(chat.id) }
                             .buttonStyle(.borderedProminent)
                             .tint(WorkspacePalette.cobalt)
                             .disabled(!chat.canSend)
@@ -806,6 +818,7 @@ struct MacWorkspace: View {
 // Deliberately small display grammar. Build only text, fonts and paragraph
 // attributes, never HTML, attachments, link actions or interpreted destinations.
 struct ReplyText: NSViewRepresentable {
+    private static let headingsFlag = "hearth.macChatMarkdownHeadings.enabled"
     let bodyText: NSAttributedString
     let spoken: String
 
@@ -822,28 +835,32 @@ struct ReplyText: NSViewRepresentable {
     }
 
     init?(_ message: FirstLocalChatMessage) {
-        guard message.role == "assistant",
-              message.content.contains(where: { "*_-+.)[`".contains($0) }) else { return nil }
+        guard message.role == "assistant" else { return nil }
+        let headingsEnabled = UserDefaults.standard.bool(forKey: Self.headingsFlag)
+        guard message.content.contains(where: { "*_-+.)[`".contains($0) || (headingsEnabled && "#~".contains($0)) })
+        else { return nil }
         let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let body = NSMutableAttributedString()
         var labels = [String]()
-        var code = false
+        var fence: String?
         var formatted = false
-        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let mono = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
-        let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        let bodyFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let mono = NSFont.monospacedSystemFont(ofSize: bodyFont.pointSize, weight: .regular)
         for line in lines {
-            if line.hasPrefix("```") {
+            let fenceMarker = fence ?? (headingsEnabled && line.hasPrefix("~~~") ? "~~~" : "```")
+            if line.hasPrefix(fenceMarker) {
                 let suffix = line.dropFirst(3)
-                guard code ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
+                guard fence != nil ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
                 else { return nil }
-                code.toggle()
+                fence = fence == nil ? fenceMarker : nil
                 formatted = true
                 continue
             }
+            let code = fence != nil
             if !labels.isEmpty { body.append(NSAttributedString(string: "\n")) }
             let start = body.length
             var text = line
+            var font = bodyFont
             var marker = ""
             if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
                 let prefix = text[..<token]
@@ -857,6 +874,17 @@ struct ReplyText: NSViewRepresentable {
                 if !marker.isEmpty {
                     text = text[text.index(after: token)...]
                     body.append(NSAttributedString(string: marker + "\t"))
+                    formatted = true
+                }
+            }
+            if headingsEnabled, !code, marker.isEmpty, text.first == "#" {
+                let hashes = text.prefix { $0 == "#" }
+                let remainder = text[hashes.endIndex...]
+                let heading = remainder.drop(while: \.isWhitespace)
+                if (1...3).contains(hashes.count), remainder.first?.isWhitespace == true, !heading.isEmpty {
+                    let sizeIncrease: [CGFloat] = [7, 4, 2]
+                    font = NSFont.boldSystemFont(ofSize: bodyFont.pointSize + sizeIncrease[hashes.count - 1])
+                    text = heading
                     formatted = true
                 }
             }
@@ -898,7 +926,14 @@ struct ReplyText: NSViewRepresentable {
                         append(plain, font)
                         break
                     }
-                    let face = first == "`" ? mono : bold ? NSFont.boldSystemFont(ofSize: font.pointSize) : italic
+                    let face: NSFont
+                    if first == "`" {
+                        face = NSFontManager.shared.convert(mono, toSize: font.pointSize)
+                    } else if bold {
+                        face = NSFont.boldSystemFont(ofSize: font.pointSize)
+                    } else {
+                        face = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                    }
                     append(rest[..<end.lowerBound], face)
                     text = rest[end.upperBound...]
                     formatted = true
@@ -916,7 +951,7 @@ struct ReplyText: NSViewRepresentable {
             let number = marker.isEmpty || marker == "•" ? "" : String(marker.dropLast()) + " "
             labels.append(number + body.mutableString.substring(from: contentStart))
         }
-        guard !code, formatted, body.length > 0 else { return nil }
+        guard fence == nil, formatted, body.length > 0 else { return nil }
         body.addAttribute(.foregroundColor, value: NSColor(WorkspacePalette.ink), range: NSRange(location: 0, length: body.length))
         bodyText = body
         spoken = labels.joined(separator: "\n")
@@ -1006,10 +1041,15 @@ struct ReplyText: NSViewRepresentable {
 
         var action: String? {
             switch self {
-            case .missing: "Install (about \(MacBrowserInstallation.downloadMB) MB)"
+            case .missing: "Install Hearth Browser"
             case .failed: "Retry"
             default: nil
             }
+        }
+
+        var downloadSize: String? {
+            guard self == .missing else { return nil }
+            return "Approximate download size: \(MacBrowserInstallation.downloadMB) MB"
         }
     }
 
@@ -1060,6 +1100,15 @@ private struct BrowserConnection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             LabeledContent("Hearth browser", value: installation.state.status)
+            if let size = installation.state.downloadSize {
+                Text(size)
+                    .foregroundStyle(.secondary)
+            }
+            if installation.state == .installing {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Installing Hearth Browser")
+            }
             if let action = installation.state.action {
                 Button(action) { Task { await installation.install() } }
             }
@@ -1109,9 +1158,7 @@ private struct WorkspaceConnections: View {
                             .foregroundStyle(.secondary)
                         Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
                         Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
-                        if TelegramConnection.enabled(in: support) {
-                            TelegramConnection(store: .init(support: support))
-                        }
+                        telegramSetup
                     }
                 }
             }
@@ -1181,6 +1228,15 @@ private struct WorkspaceConnections: View {
         }
     }
 
+    @ViewBuilder private var telegramSetup: some View {
+        if TelegramConnection.enabled(in: support) {
+            if UserDefaults.standard.bool(forKey: MacWorkspace.sleepNoticeFlag) {
+                Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")
+            }
+            TelegramConnection(store: .init(support: support))
+        }
+    }
+
     @ViewBuilder private var controls: some View {
         browserConnection
         picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
@@ -1208,7 +1264,7 @@ private struct WorkspaceConnections: View {
         }
         .disabled(clearingIndex)
         if let indexClearStatus { Text(indexClearStatus) }
-        if TelegramConnection.enabled(in: support) { TelegramConnection(store: .init(support: support)) }
+        telegramSetup
     }
 
     // Pressing Connect is the only path that asks macOS for notification permission.

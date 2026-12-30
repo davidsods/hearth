@@ -2,6 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/codesign-hearth-app.sh
+source "${SCRIPT_DIR}/codesign-hearth-app.sh"
 REPO="${HEARTH_REPO:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 BUNDLE_ID="com.hearth.app.sidebyside-test"
 DEFAULT_MODEL="qwen4:35b-a3b"
@@ -150,12 +152,31 @@ SHA="$(git -C "${REPO}" rev-parse --verify origin/main)"
 log "Commit ${SHA}"
 
 verify_isolation() {
-  local app="$1" what="$2" exe="$1/Contents/MacOS/Hearth"
-  [[ -f "${exe}" && -x "${exe}" ]] && grep -aq "${MARKER}" "${exe}" || die "${what} has no isolated test launcher; refusing"
+  local app="$1" what="$2" exe="$1/Contents/MacOS/Hearth" arch python
+  if [[ ! -f "${exe}" || ! -x "${exe}" ]] || ! grep -aq "${MARKER}" "${exe}"; then
+    die "${what} has no isolated test launcher; refusing"
+  fi
   [[ "$("${PLISTBUDDY}" -c "Print :HearthSideBySideTest" "${app}/Contents/Info.plist" 2>/dev/null || true)" == "true" ]] || die "${what} lacks the test identity key; refusing"
   [[ "$(bundle_id_of "${app}")" == "${BUNDLE_ID}" ]] || die "${what} bundle identifier is not ${BUNDLE_ID}; refusing"
   codesign -d --entitlements :- "${app}" 2>/dev/null | tr -d '[:space:]' | grep '<key>com.apple.security.app-sandbox</key><true/>' >/dev/null \
     || die "${what} is not signed with App Sandbox; refusing"
+  for arch in arm64 x86_64; do
+    python="$(hearth_test_engine_executable "${app}" "${arch}")" \
+      || die "${what} hearth-nb Python for ${arch} is missing or outside the bundle, or has the wrong executable type; refusing"
+    codesign --verify --strict --architecture "${arch}" "${python}" \
+      || die "${what} hearth-nb Python for ${arch} failed signature verification; refusing"
+    codesign -d --architecture "${arch}" --entitlements :- "${python}" 2>/dev/null | python3 -c '
+import plistlib, sys
+from xml.parsers.expat import ExpatError
+try:
+    entitlements = plistlib.loads(sys.stdin.buffer.read())
+except (ValueError, TypeError, ExpatError):
+    sys.exit(1)
+keys = {"com.apple.security.app-sandbox", "com.apple.security.inherit"}
+sys.exit(not (isinstance(entitlements, dict) and entitlements.keys() == keys
+              and all(value is True for value in entitlements.values())))
+' || die "${what} hearth-nb Python for ${arch} lacks sandbox inheritance entitlements; refusing"
+  done
   codesign --verify --deep --strict "${app}"
 }
 
@@ -166,8 +187,9 @@ revision_of() {
 model_of() { "${PLISTBUDDY}" -c "Print :HearthTestModel" "$1/Contents/Info.plist" 2>/dev/null || true; }
 
 if [[ "$(revision_of "${DEST}")" == "${SHA}" && "$(model_of "${DEST}")" == "${MODEL}" ]]; then
-  log "${APP_NAME} already at this commit; keeping the existing copy"
+  REUSE=true
 else
+  REUSE=false
   require_stopped
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/hearth-test-build.XXXXXX")"
   STAGE=""
@@ -239,6 +261,7 @@ else
 </plist>
 ENT
   HEARTH_CODE_SIGN_IDENTITY=- \
+  HEARTH_CODE_SIGN_TEST_ENGINE=1 \
   HEARTH_CODE_SIGN_ENTITLEMENTS="${WORK}/test.entitlements" \
     bash scripts/codesign-hearth-app.sh "${APP}"
   verify_isolation "${APP}" "built bundle"
@@ -270,6 +293,9 @@ fi
 got="$(revision_of "${DEST}")"
 [[ "${got}" == "${SHA}" ]] || die "installed source-revision.txt is '${got:-empty}', expected ${SHA}"
 verify_isolation "${DEST}" "installed ${APP_NAME}"
+if [[ "${REUSE}" == true ]]; then
+  log "${APP_NAME} already at this commit; keeping the existing copy"
+fi
 
 [[ "$(model_of "${DEST}")" == "${MODEL}" ]] || die "installed model is not ${MODEL}"
 [[ -z "${PREVIOUS:-}" ]] || rm -rf "${PREVIOUS}"
