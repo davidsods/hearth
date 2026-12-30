@@ -391,3 +391,82 @@ import Foundation
         subprocess.run([str(binary), operation, str(support), prompt, reply, *flags],
                        check=True, timeout=10, env=env)
     assert history.read_bytes() == original
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea713_mac_chat_displays_and_copies_markdown_headings(tmp_path):
+    dataset = ROOT / "evals/features/hea713-mac-chat-markdown-headings.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    driver = tmp_path / "HeadingJourney.swift"
+    driver.write_text(r"""
+import AppKit
+
+@main struct HeadingJourney {
+    @MainActor static func main() {
+        let args = CommandLine.arguments
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        let enabled = args[2] == "enabled"
+        let store = WorkspaceChats(support: support, runtime: .init(enabled: { false }))
+        store.load()
+        let chat = store.activeChats[0]
+        let mixed = chat.messages[1]
+        let alone = chat.messages[2]
+        let rendered = ReplyText(mixed)!.bodyText
+        let levels = ["Field notes", "Observations", "Measurements"]
+        let headings = zip(["# ", "## ", "###\t"], levels).map { $0.0 + $0.1 }
+        let markerText = headings.joined(separator: "\n") + "\n"
+        let expectedMixed = enabled ? args[3] : markerText + args[3].split(
+            separator: "\n", maxSplits: 3, omittingEmptySubsequences: false
+        )[3].replacingOccurrences(of: "# Another code comment", with: "~~~\n# Another code comment\n~~~")
+        precondition(rendered.string == expectedMixed, "Visible heading markers or literal text are wrong")
+
+        func font(at text: String) -> NSFont {
+            let range = (rendered.string as NSString).range(of: text)
+            precondition(range.location != NSNotFound, "Missing visible text: \(text)")
+            return rendered.attribute(.font, at: range.location, effectiveRange: nil) as! NSFont
+        }
+
+        let body = font(at: " and ")
+        let sizes = levels.map { font(at: $0).pointSize }
+        if enabled {
+            precondition(sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] > body.pointSize,
+                         "The three heading levels must have distinct sizes above body text")
+            precondition(ReplyText(alone)?.bodyText.string == args[4], "Heading-only reply lost formatting")
+            precondition(font(at: "# Another code comment").isFixedPitch)
+        } else {
+            precondition(sizes.allSatisfy { $0 == body.pointSize })
+            precondition((ReplyText(alone)?.bodyText.string ?? alone.content) == alone.content)
+        }
+        precondition(NSFontManager.shared.traits(of: font(at: "Bold")).contains(.boldFontMask))
+        precondition(NSFontManager.shared.traits(of: font(at: "italic")).contains(.italicFontMask))
+        precondition(font(at: "sample.").isFixedPitch && font(at: "## Code comment").isFixedPitch)
+
+        for (offset, message, expected) in [
+            (1, mixed, expectedMixed), (2, alone, enabled ? args[4] : alone.content)
+        ] {
+            var copied: String?
+            let didCopy = MacWorkspace.copyReply(message, at: offset, in: chat.id,
+                                                 selected: chat.id, chats: store.chats) {
+                copied = $0
+                return true
+            }
+            precondition(didCopy && copied == expected, "Copy reply returned incorrect plain text")
+        }
+    }
+}
+""")
+    binary = tmp_path / "HeadingJourney"
+    build_workspace(driver, binary, tmp_path / "modules")
+    history = tmp_path / "local-chat-v3.json"
+    history.write_text(json.dumps([
+        {"role": "user", "content": case["inputs"]["prompt"]},
+        {"role": "assistant", "content": metadata["mock_reply"]},
+        {"role": "assistant", "content": metadata["heading_only"]},
+    ]))
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path), TMPDIR=str(tmp_path))
+    for mode, flags in (("default", []), ("enabled", ["-" + metadata["flag"], "YES"])):
+        subprocess.run([
+            str(binary), str(tmp_path), mode, metadata["copied_text"], metadata["heading_text"], *flags,
+        ], check=True, timeout=10, env=env)
