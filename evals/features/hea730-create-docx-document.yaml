@@ -2,7 +2,10 @@
 name: hea730-create-docx-document
 cases:
   - name: hea730-formatted-word-draft
-    metadata: {source: HEA-730}
+    metadata:
+      source: HEA-730
+      expected_skip: true
+      expected_skip_reason: The chat eval runner expects a prompt. test_hea730_docx_render.py uses this fixture to render and inspect the Word bytes in CI.
     inputs:
       title: Lantern Workshop Plan
       format: docx
