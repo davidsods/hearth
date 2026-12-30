@@ -58,8 +58,7 @@ def chromium():
         unavailable("Chromium is not installed")
 
 
-@pytest.fixture
-def browser_flags(monkeypatch, chromium):
+def _enable_browser(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
     if sys.platform != "darwin":
@@ -73,7 +72,8 @@ def browser_flags(monkeypatch, chromium):
 
 
 @pytest.fixture
-def site(browser_flags):
+def site(monkeypatch, chromium):
+    _enable_browser(monkeypatch)
     hits: list[tuple[str, str]] = []
     cookies: list[str] = []
 
@@ -126,7 +126,7 @@ def test_read_request_sees_what_the_script_shows(site, path):
     assert NOT_LOADED_NOTE not in result
 
 
-def test_hea734_listing_fetches_price_after_url_update_and_blocks_cross_origin_redirect(browser_flags, monkeypatch):
+def test_hea734_listing_fetches_price_after_url_update_and_blocks_cross_origin_redirect(chromium, monkeypatch):
     from hearth_nb_dev.eval.browser_fixture import (
         apply_browser_eval_fixture,
         browser_benchmark_checks,
@@ -134,6 +134,7 @@ def test_hea734_listing_fetches_price_after_url_update_and_blocks_cross_origin_r
         clear_browser_eval_fixture,
     )
 
+    _enable_browser(monkeypatch)
     monkeypatch.setenv("HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED", "1")
     monkeypatch.delenv("HEARTH_NB_EGRESS_PROXY_PORT", raising=False)
     origin = "https://fernway-lighting.example"
