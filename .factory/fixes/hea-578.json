@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-30T03:12:38.953586+00:00",
   "base": "363a74da7eda0284f403d34f4ca29f4e5c00a871",
   "branch": "fix/hea-578",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4ef-adb7-7c21-8172-8170de73ee4a",
+    "head": null,
+    "start": "fee4011372ad9e0333548012d619d275a2ac8190"
+  },
   "done_when": "For accepted same-origin top-level HTTP redirects during takeover entry and manual control, identify credential query values that reappear in the destination path and mask their literal and percent-encoded forms through the shared log, trace, and reply redaction. Preserve the original URL for browser navigation and hand-back. Synthetic hea578- cases must exercise the production redirect policy and verify that the moved token is absent from formatted logs, stored traces, and replies, while a secret-free redirect path remains readable. Redirects outside browser takeover remain outside this slice. Idle timeout belongs to HEA-691. Keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/browser/route_policy.py, hearth-nb/src/hearth_nb/secret_redaction.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_takeover_fixture.py, hearth-nb/tests/test_hea424_browser_takeover.py, evals/features/hea578-takeover-token-mask-idle.yaml. Add a NEW eval case at evals/features/hea578-takeover-token-mask-idle.yaml naming HEA-578 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
