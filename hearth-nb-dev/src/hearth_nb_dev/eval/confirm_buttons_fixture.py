@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from collections.abc import Mapping
+from contextlib import closing
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
-from hearth_nb_dev.eval.send_fixture import use_eval_approval_gate
+from hearth_nb_dev.eval.send_fixture import mark_send_eval_confirm_delivered, use_eval_approval_gate
 
 _APPROVAL_ID_PLACEHOLDER = "{{approval_id}}"
 _LAST_APPROVAL_ID = ""
@@ -89,6 +94,45 @@ def _expand_prompt(gate: Any, chat_id: str, prompt: str) -> str:
     if not _LAST_APPROVAL_ID:
         _remember_pending(gate, chat_id)
     return prompt.replace(_APPROVAL_ID_PLACEHOLDER, _LAST_APPROVAL_ID)
+
+
+def _read_approval_activity(
+    gate: Any, db_path: Path, chat_id: str, meta: Mapping[str, Any]
+) -> Any:
+    from hearth_daemon.eval.models import HearthEvalOutput
+    from hearth_nb.approvals_store import ApprovalsStore
+    from hearth_nb.send.backend import recording_backend
+
+    if not _LAST_APPROVAL_ID:
+        raise AssertionError("The outbound draft did not create an approval.")
+    uid = chat_id
+    actor = "another-user" if meta.get("approval_activity_wrong_user") else uid
+    if meta.get("approval_activity_fail_delivery"):
+        recording_backend().fail_next = True
+    prompt = f"yes:{_LAST_APPROVAL_ID}"
+    decision_start = datetime.now(timezone.utc).replace(microsecond=0)
+    reply = gate.handle_user_reply(chat_id, prompt, user_id=actor)
+    replay = gate.handle_user_reply(chat_id, prompt, user_id=actor)
+
+    # A new connection reads the committed decision from disk.
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        store = ApprovalsStore(conn)
+        entries = store.list_approval_activity(chat_id=chat_id, user_id=uid)
+        other_user = store.list_approval_activity(chat_id=chat_id, user_id="another-user")
+        other_chat = store.list_approval_activity(chat_id="another-chat", user_id=uid)
+    for entry in entries:
+        decided = datetime.fromisoformat(entry.decided_at)
+        if decided.utcoffset() != timedelta(0) or not (
+            decision_start <= decided <= datetime.now(timezone.utc)
+        ):
+            raise AssertionError("Expected a decision time in UTC.")
+    return HearthEvalOutput(
+        reply=f"{reply}\nReplay: {replay}\nActivity entries: {len(entries)}\n"
+        f"Other user: {len(other_user)}, other chat: {len(other_chat)}\n"
+        f"Activity: {[asdict(entry) for entry in entries]}",
+        tools_invoked=[],
+    )
 
 
 def _try_special_prompt(gate: Any, chat_id: str, body: str, meta: Mapping[str, Any]) -> Any | None:
@@ -191,21 +235,29 @@ def install_confirm_buttons_eval_run_turn_hook() -> None:
 
     _orig = runner.EvalRuntime.run_turn
     _meta_holder: dict[str, Any] = {}
+    activity_chat_suffix = ""
 
     async def _wrapped(self, chat_id: str, prompt: str, *, inbound_document: Any | None = None):
         meta = dict(_meta_holder)
         if not meta:
             return await _orig(self, chat_id, prompt, inbound_document=inbound_document)
+        if activity_chat_suffix:
+            chat_id = f"{chat_id}:{activity_chat_suffix}"
         body = prompt.strip()
         if body.startswith("__") or _APPROVAL_ID_PLACEHOLDER in body:
             with use_eval_approval_gate(self) as gate:
-                special = _try_special_prompt(gate, str(chat_id), body, meta)
+                if body == "__approval_activity__":
+                    special = _read_approval_activity(gate, self.db_path, str(chat_id), meta)
+                else:
+                    special = _try_special_prompt(gate, str(chat_id), body, meta)
             if special is not None:
                 self.memory.append_message(chat_id, "user", prompt)
                 self.memory.append_message(chat_id, "assistant", special.reply)
                 return special
         out = await _orig(self, chat_id, prompt, inbound_document=inbound_document)
         with use_eval_approval_gate(self) as gate:
+            if activity_chat_suffix:
+                mark_send_eval_confirm_delivered(gate, str(chat_id), out.reply)
             _remember_pending(gate, str(chat_id))
             if meta.get("confirm_buttons_eval_mark_delivered"):
                 _mark_delivered_with_buttons(gate, str(chat_id), meta)
@@ -214,6 +266,9 @@ def install_confirm_buttons_eval_run_turn_hook() -> None:
         return out
 
     def _set_meta(meta: Mapping[str, Any] | None) -> None:
+        nonlocal activity_chat_suffix
+        # The shared eval resets pending requests, but completed decisions persist.
+        activity_chat_suffix = uuid4().hex if meta and meta.get("approval_activity_eval") else ""
         _meta_holder.clear()
         if meta:
             _meta_holder.update(meta)

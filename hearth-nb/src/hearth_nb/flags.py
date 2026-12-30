@@ -100,6 +100,13 @@ def _evaluate_kind(kind: FlagKind, name: str, *, default: bool) -> bool:
 
 
 _FLAG_SPECS: tuple[FlagSpec, ...] = (
+    FlagSpec(
+        "HEARTH_NB_APPROVAL_ACTIVITY_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-737",
+        description="Record one-time outbound message approval decisions.",
+    ),
     FlagSpec("HEARTH_FILE_COMPARE", FlagKind.OPT_IN_STRICT, False, "HEA-532"),
     FlagSpec("HEARTH_NB_APPLE_NOTES_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-112"),
     FlagSpec("HEARTH_NB_APPLE_NOTES_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-415"),

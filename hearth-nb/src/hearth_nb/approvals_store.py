@@ -16,6 +16,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
+from hearth_nb.flags import is_flag_enabled
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from hearth_nb.store.migrate import apply_migrations
 
@@ -231,6 +232,12 @@ class ApprovalRow:
     extra: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class ApprovalActivityEntry:
+    decided_at: str
+    summary: str
+
+
 def approval_deadline_elapsed(row: ApprovalRow) -> bool:
     if row.tool in BROWSER_APPROVAL_TOOLS:
         return _browser_now() >= _parse_iso(row.expires_at)
@@ -428,6 +435,7 @@ class ApprovalsStore:
             ttl = BROWSER_ARCHIVE_TTL_SECONDS
         token = approval_id or secrets.token_urlsafe(24)
         extra_body = dict(extra or {})
+        extra_body.pop("send_approved_at", None)
         extra_body.setdefault("confirm_shown", False)
         if tool == "send_outbound_message":
             extra_body[_SEND_APPROVAL_TTL_KEY] = ttl_seconds
@@ -551,6 +559,22 @@ class ApprovalsStore:
 
     def has_pending(self, chat_id: str) -> bool:
         return self.get_pending_for_chat(chat_id) is not None
+
+    def list_approval_activity(
+        self, *, chat_id: str, user_id: str
+    ) -> list[ApprovalActivityEntry]:
+        """Read recorded decisions for this requester in this chat."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT json_extract(extra_json, '$.send_approved_at') AS decided_at "
+                "FROM approvals WHERE chat_id=? AND user_id=? AND tool='send_outbound_message' "
+                "AND decided_at IS NOT NULL ORDER BY decided_at DESC, id DESC",
+                (str(chat_id), str(user_id)),
+            ).fetchall()
+        return [
+            ApprovalActivityEntry(row["decided_at"], "Approved sending a message once")
+            for row in rows
+        ]
 
     def latest_run_shortcut_id(self, chat_id: str) -> str | None:
         """Most recent ``run_shortcut`` row for a chat (any status), for eval id tracking."""
@@ -721,9 +745,18 @@ class ApprovalsStore:
                 return "gone", row
             if row.tool == "send_outbound_message" and not send_executor_available:
                 return "send_unavailable", row
+            decided_at = None
+            if row.tool == "send_outbound_message" and is_flag_enabled(
+                "HEARTH_NB_APPROVAL_ACTIVITY_ENABLED"
+            ):
+                decided_at = _iso(_utc_now())
             cur = self._conn.execute(
-                "UPDATE approvals SET status=? WHERE id=? AND status=?",
-                (ApprovalStatus.APPROVED.value, row.id, ApprovalStatus.PENDING.value),
+                "UPDATE approvals SET status=?, extra_json=CASE WHEN ? IS NULL THEN extra_json "
+                "ELSE json_set(extra_json, '$.send_approved_at', ?) END WHERE id=? AND status=?",
+                (
+                    ApprovalStatus.APPROVED.value, decided_at, decided_at, row.id,
+                    ApprovalStatus.PENDING.value,
+                ),
             )
             if cur.rowcount != 1:
                 self._conn.commit()
