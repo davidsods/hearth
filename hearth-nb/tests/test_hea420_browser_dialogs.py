@@ -23,18 +23,18 @@ _DATASET = Path(__file__).resolve().parents[2] / "evals/features/hea420-browser-
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Hearth's Playwright backend only runs on macOS")
 def test_page_open_confirm_dismisses_and_asks_how_to_proceed(monkeypatch):
-    from playwright.async_api import BrowserContext
+    playwright = pytest.importorskip("playwright.async_api")
 
     case, = yaml.safe_load(_DATASET.read_text())["cases"]
     messages = []
-    new_page = BrowserContext.new_page
+    new_page = playwright.BrowserContext.new_page
 
     async def observe_script(context):
         page = await new_page(context)
         page.on("console", lambda message: messages.append(message.text))
         return page
 
-    monkeypatch.setattr(BrowserContext, "new_page", observe_script)
+    monkeypatch.setattr(playwright.BrowserContext, "new_page", observe_script)
 
     # Simulate a model that would claim success even after the tool reports a stop.
     async def run_case():
