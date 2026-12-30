@@ -1013,6 +1013,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
         text = str(exc).lower()
         return "target closed" in text or "has been closed" in text
 
+    def _confirm_handoff_enabled(self) -> bool:
+        return nb_browser_confirm_handoff_enabled() and not (
+            self.signed_in_profile or self.takeover or self.render or self._inert
+        )
+
     async def _goto_with_recovery(self, url: str) -> Any:
         assert self._context is not None
         last_exc: BaseException | None = None
@@ -1030,7 +1035,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 )
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
-                if self._scope and self._scope.handoff:
+                if self._scope and self._scope.handoff and self._confirm_handoff_enabled():
                     raise
                 if _navigation_timeout(exc) and timeout == _NAV_TIMEOUT_MS and self._scope and self._scope.allow_retry(url):
                     timeout = _NAV_RETRY_TIMEOUT_MS
@@ -1055,9 +1060,6 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
         async def on_dialog(dialog: Any) -> None:
             # A listener replaces Playwright's defaults for every dialog type.
-            if dialog.type == "beforeunload":
-                await dialog.accept()
-                return
             try:
                 if dialog.type == "confirm" and dialog.page is self._page and not scope.handoff:
                     text = " ".join(sanitize_browser_text(scope.mask_filled(dialog.message)).split())
@@ -1090,10 +1092,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return state
             if boot:
                 return boot
-            if (
-                nb_browser_confirm_handoff_enabled()
-                and not (self.signed_in_profile or self.takeover or self.render or self._inert)
-            ):
+            if self._confirm_handoff_enabled():
                 dialog_context = self._context
                 dialog_context.on("dialog", on_dialog)
             for hop in range(MAX_REDIRECT_HOPS + 1):
@@ -1171,9 +1170,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 title = " ".join(str(await self._page.title() or "").split())[:_MAX_TITLE_CHARS] or None
             except Exception:  # noqa: BLE001
                 title = None
+            if scope.handoff:
+                return scope.handoff
             if full_text and scope.actions_enabled:
                 full_text = await self._with_collapsed_text(full_text)
-            if scope.handoff:
+            if dialog_context is not None and scope.handoff:
                 return scope.handoff
             self.page = BrowserPageState(
                 url=final_url, html=html, text=text, links=links, title=title, full_text=full_text[:MAX_FULL_TEXT_CHARS],
@@ -1181,7 +1182,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             success = True
             return self.page
         except Exception as exc:  # noqa: BLE001
-            if scope.handoff:
+            if dialog_context is not None and scope.handoff:
                 return scope.handoff
             if _navigation_timeout(exc):
                 scope.open_failure = PAGE_TIMEOUT
