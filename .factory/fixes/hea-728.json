@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T01:36:10.366394+00:00",
+  "base": "9fcebbbead8ef7e25b5f706b1bee8dadce214d68",
+  "branch": "fix/hea-728",
+  "done_when": "Hearth builds an internal Swift vault with add, read, and delete operations for a single login at a time. It stores the login payload only in an app-private, device-only, non-synchronizing macOS data-protection Keychain item. Each read uses a fresh Touch ID context and an item-level biometric restriction. Cancellation, unavailable Touch ID, and missing signing entitlements fail closed. Deletion removes the exact item without retrieving its payload. The vault has no UI or agent entry point and writes no credentials to logs, files, chat, or conversational memory. Focused pytest runs synthetic Swift checks for Keychain query settings, denied reads, deletion, and secret-free errors. The new eval checks that a synthetic chat request cannot invoke vault operations. Remaining ticket work includes signed-app provisioning and live Touch ID verification, local save/view/delete UI, uninstall cleanup, and any daemon or browser integration for sending a login only to its approved destination after explicit approval. Change only: HearthApp/Hearth/KeychainVault.swift, HearthApp/Hearth.xcodeproj/project.pbxproj, HearthApp/Verification/KeychainVaultChecks.swift, tests/test_hea728_local_password_store.py, evals/features/hea728-local-password-store.yaml. Add a NEW eval case at evals/features/hea728-local-password-store.yaml naming HEA-728 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T01:36:10.351645+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-728 slice: Passwords: Hearth's own encrypted local password store backed by macOS Keychain and Touch ID"
+}
