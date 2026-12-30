@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-30T02:47:54.768768+00:00",
   "base": "2cdc7134e43cc19bd22834f15a1d087c221c4d73",
   "branch": "fix/hea-446",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4d9-1630-7852-9846-9da6758445c0",
+    "head": null,
+    "start": "7c17d3c277394215245db216856ae5b574b0f0c1"
+  },
   "done_when": "Record the HEA-336 and HEA-414 eval results on current main with all three scheduling and watch flags unset in the launch environment. Record any flags injected by the eval harness so those passes are distinguishable from proof of the product defaults. Add a synthetic readiness case for the weekday calendar briefing and evening price watch with the existing flags explicitly enabled in the test environment. Extend the page-watch pytest coverage to prove that a missed check after simulated sleep produces one read and one notification to the owning chat, repeated ticks produce no duplicate, and explicitly disabling each flag blocks scheduled watch creation. Use the existing scheduled-service and runner tests to verify one catch-up run and no unattended browser action, external send, or user-data write. Run the evals with local qwen4:35b-a3b, synthetic fixtures, and live search disabled. The production default flip is a separate slice gated on passing evidence. Change only: hearth-nb/tests/test_hea414_scheduled_page_watch.py, evals/features/hea446-scheduled-tasks-readiness.yaml. Add a NEW eval case at evals/features/hea446-scheduled-tasks-readiness.yaml naming HEA-446 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
