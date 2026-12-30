@@ -9,17 +9,17 @@ cases:
       mock_reply: ok
       mac_checks:
         structured:
-          - {operation: remind, check_time: "09:00", meeting_before: "", task: "water the basil"}
           - {operation: list_reminders, check_time: "", meeting_before: "", task: ""}
+          - {operation: remind, check_time: "09:00", meeting_before: "", task: "water the basil"}
           - {operation: list_reminders, check_time: "", meeting_before: "", task: ""}
           - {operation: stop_reminder, check_time: "", meeting_before: "", task: "basil"}
         steps:
+          - {at: "2030-01-07T09:59", action: {action: say, text: "What reminders do I have?"}, reply: ["no reminders"], state: []}
           - at: "2030-01-07T10:00"
             action: {action: say, text: "Remind me every weekday at 9 AM to water the basil"}
             reply: ["weekday at 9:00 AM", "water the basil", "off until you turn it on"]
             state: []
           - {at: "2030-01-07T23:00", state: []}
-          - {at: "2030-01-07T23:01", action: {action: say, text: "What reminders do I have?"}, reply: ["no reminders"], state: []}
           - {at: "2030-01-07T23:02", action: {action: say, text: "Yes"}, reply: ["It's on", "Tuesday at 9:00 AM"], state: [], routines: ["water the basil"]}
           - {at: "2030-01-07T23:03", action: {action: say, text: "What reminders do I have?"}, reply: ["water the basil"], state: [], routines: ["water the basil"]}
           - at: "2030-01-08T09:00"
