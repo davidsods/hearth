@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T04:36:19.634834+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T04:36:31.719283+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "b9572a1cea5d265bff0ee733d623ef9aca21a9fa",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-700 slice: Test that the Hearth test-app installer never downloads a failed build"
+  "why": "HEA-700 slice: Test that the Hearth test-app installer never downloads a failed build",
+  "worker": "codex"
 }
