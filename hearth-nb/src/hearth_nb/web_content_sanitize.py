@@ -158,23 +158,37 @@ def _wrap_untrusted_page(url: str, plain: str, *, nonce: str | None = None) -> s
     )
 
 
+_NOTE_VERB = r"(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proofread|tl;?dr)"
+_NOTE_ADV = r"(?:(?:just|quickly|briefly|also)\s+)*"
+_NOTE_LEAD = (
+    r"(?:please|kindly|can\s+you|could\s+you|would\s+you|will\s+you"
+    r"|i\s+(?:need|want)\s+you\s+to|help\s+me|to|and|then)"
+)
+_NOTE_NOUN = (
+    r"(?:provide|give|write|make|need|want|get)\s+(?:me\s+)?(?:an?\s+)?(?:\w+\s+)?"
+    r"(?:summary|tl;?dr|rewrite|paraphrase)"
+)
+# The request must ask for the transform (imperative, "can you ...", or "give me a summary"),
+# so a question that merely mentions the word "rewrite" stays ordinary chat.
 _PASTED_NOTE_REQUEST = re.compile(
-    r"^(?P<head>[^\n:]{0,200}\b(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proofread|tl;?dr)\b[^\n:]{0,200}"
-    r"(?::|\n))\s*(?P<note>\S.*)$",
+    rf"^\s*(?P<head>(?:{_NOTE_ADV}{_NOTE_VERB}"
+    rf"|[^\n:]{{0,200}}?\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
+    rf"\b[^\n:]{{0,200}})(?:(?P<colon>:)[ \t]*\r?\n?|[ \t]*\r?\n)(?P<note>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 
 
 def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:
-    """HEA-675: keep a summarize/rewrite request outside its pasted note and wrap the note.
+    """HEA-675: keep an explicit summarize/rewrite request outside its pasted note and wrap the note.
 
-    The note text is kept exactly (not scrubbed) so it stays usable as source
-    material. Messages without an explicit request-then-note boundary return unchanged.
+    The request is the first line (up to a colon). The note after that separator is kept
+    byte for byte (no scrubbing or stripping) so it stays usable as source material.
+    Messages without an explicit request-then-note boundary return unchanged.
     """
-    match = _PASTED_NOTE_REQUEST.match((text or "").strip())
-    if not match:
+    match = _PASTED_NOTE_REQUEST.match(text or "")
+    if not match or not match["note"].strip():
         return text
-    return f"{match['head'].rstrip()}\n\n{_wrap_untrusted_page('pasted-note', match['note'], nonce=nonce)}"
+    return f"{match['head'].rstrip()}{match['colon'] or ''}\n\n{_wrap_untrusted_page('pasted-note', match['note'], nonce=nonce)}"
 
 
 def adopt_research_page_for_tool(url: str, body: str) -> str:

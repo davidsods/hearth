@@ -94,7 +94,10 @@ import Foundation
             calls = []
             return try await OllamaService.localReply(model: live ? "qwen4:35b-a3b" : "synthetic", messages: messages, request: { path, body in
                 calls.append(path)
-                if live { return try await OllamaService.localRequest(path, body) }
+                if live {
+                    if path == "chat" { bodies.append(body!) }
+                    return try await OllamaService.localRequest(path, body)
+                }
                 switch path {
                 case "show": return Data(#"{"model_info":{}}"#.utf8)
                 case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
@@ -107,24 +110,37 @@ import Foundation
         }
         func rows() -> [[String: String]] { bodies.last!["messages"] as! [[String: String]] }
         let user = FirstLocalChatMessage(role: "user", content: fixture.prompt)
+        // The note must reach the model verbatim between nonce markers, with the request outside it.
+        func assertWrapped(_ content: String) {
+            let lines = content.components(separatedBy: "\n")
+            let start = lines.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
+            let nonce = lines[start].dropFirst("HEARTH_UNTRUSTED_PAGE_START:".count)
+            precondition(lines.last == "HEARTH_UNTRUSTED_PAGE_END:\(nonce)")
+            precondition(lines[(start + 1)...].dropLast().joined(separator: "\n") == fixture.note)
+            let head = lines[..<start].joined(separator: "\n")
+            precondition(head.hasPrefix(fixture.request!) && !head.contains(fixture.note!.prefix(20)))
+        }
         defaults.set(true, forKey: OllamaService.macPastedNoteFlag)
-        if live { print(try await send([user]).content); return }
+        if live {
+            print(try await send([user]).content)
+            precondition(bodies.last!["tools"] == nil)
+            assertWrapped(rows()[1]["content"]!)
+            return
+        }
         defaults.removeObject(forKey: OllamaService.macPastedNoteFlag)
         _ = try await send([user])
         precondition(rows()[1]["content"] == fixture.prompt && !rows()[0]["content"]!.contains("source material"))
         defaults.set(true, forKey: OllamaService.macPastedNoteFlag)
+        // Current turn: the request body carries the wrapped note, no tools.
+        _ = try await send([user])
+        precondition(bodies.last!["tools"] == nil && calls == ["show", "status", "chat"] && rows().count == 2)
+        assertWrapped(rows()[1]["content"]!)
         let followUp = FirstLocalChatMessage(role: "user", content: "What is 2+2?")
         let reply = try await send([user, .init(role: "assistant", content: "Done."), followUp])
         precondition(reply.content == fixture.reply && calls == ["show", "status", "chat"])
         precondition(bodies.last!["tools"] == nil && rows()[0]["content"]!.contains("source material"))
         // The same boundary holds for the earlier turn that reappears as history.
-        let wrapped = rows()[1]["content"]!.components(separatedBy: "\n")
-        let start = wrapped.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
-        let nonce = wrapped[start].dropFirst("HEARTH_UNTRUSTED_PAGE_START:".count)
-        precondition(wrapped.last == "HEARTH_UNTRUSTED_PAGE_END:\(nonce)")
-        precondition(wrapped[(start + 1)...].dropLast().joined(separator: "\n") == fixture.note)
-        precondition(wrapped[..<start].joined(separator: "\n").hasPrefix(fixture.request!))
-        precondition(!wrapped[..<start].joined(separator: "\n").contains(fixture.note!.prefix(20)))
+        assertWrapped(rows()[1]["content"]!)
         precondition(rows()[2]["content"] == "Done." && rows()[3]["content"] == "What is 2+2?")
         defaults.removeObject(forKey: OllamaService.macPastedNoteFlag)
     }

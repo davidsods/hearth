@@ -233,3 +233,16 @@ def test_live_weather_accepts_equivalent_refusals(reply):
 def test_live_weather_rejects_reported_conditions(reply):
     with pytest.raises(AssertionError):
         _assert_weather_refusal(reply)
+
+
+def test_hea675_boundary_detection_and_exact_note():
+    sys.path.insert(0, str(ROOT / "hearth-nb/src"))
+    from hearth_nb.web_content_sanitize import wrap_pasted_note_message as wrap
+
+    question = "Can you explain when to use the word rewrite?\nIt matters in emails."
+    assert wrap(question) == question
+    assert wrap("Summarize this note:") == "Summarize this note:"
+    for case in HEA675_CASES:
+        meta, prompt = case["metadata"], case["inputs"]["prompt"]
+        out = wrap(prompt, nonce="n1")
+        assert out == f"{meta['request']}\n\nContent from pasted-note:\n\nHEARTH_UNTRUSTED_PAGE_START:n1\n{meta['note']}\nHEARTH_UNTRUSTED_PAGE_END:n1"
