@@ -184,6 +184,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-176",
     ),
     FlagSpec(
+        "HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-725",
+        description="Record page-fetch request metadata in the configured local egress log.",
+    ),
+    FlagSpec(
         "HEARTH_NB_EVERYDAY_ENABLED",
         FlagKind.OPT_IN_STRICT,
         False,
