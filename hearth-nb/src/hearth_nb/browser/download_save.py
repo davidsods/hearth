@@ -148,32 +148,27 @@ def _verify_pdf(body: bytes, plan: DownloadPlan) -> None:
     raise DownloadRefused("The file is not a readable PDF, so nothing was saved.")
 
 
-def _drop(name: str, folder_fd: int, identity: os.stat_result | None) -> bool:
-    """Remove ``name`` if it is our file (no identity: just created by us). True: nothing of ours is left there.
+def _same_at(folder_fd: int, name: str, identity: os.stat_result) -> bool:
+    return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
 
-    The entry is moved aside first and checked there, so a file swapped in by someone else is put back, never deleted.
+
+def _remove(name: str, folder_fd: int, identity: os.stat_result | None) -> bool:
+    """Unlink ``name``. True: nothing of ours is left there.
+
+    The staging name is random and unguessable (no identity needed). The final name is only removed while it is
+    still our file; if it is someone else's by then, it is left alone.
     """
-    aside = f".{secrets.token_hex(16)}.gone"
     for _ in range(3):
         try:
-            os.rename(name, aside, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+            if identity is not None and not _same_at(folder_fd, name, identity):
+                return True
+            os.unlink(name, dir_fd=folder_fd)
+            return True
         except FileNotFoundError:
             return True
         except OSError:
             continue
-        try:
-            if identity is None or os.path.samestat(os.stat(aside, dir_fd=folder_fd, follow_symlinks=False), identity):
-                os.unlink(aside, dir_fd=folder_fd)
-            else:
-                os.rename(aside, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-        except OSError:
-            return False
-        return True
     return False
-
-
-def _same_at(folder_fd: int, name: str, identity: os.stat_result) -> bool:
-    return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
 
 
 def save_download(
@@ -196,29 +191,37 @@ def save_download(
             if len(body) > validated.size:
                 raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
         _verify_pdf(bytes(body), validated)
-        try:  # O_EXCL never overwrites; mode 000 keeps the name unreadable until the bytes are verified and written
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0, dir_fd=folder_fd)
-        except FileExistsError:
-            raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-        identity = None
+        staging = f".{secrets.token_hex(16)}.part"  # the final name does not exist until all bytes are written
+        fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
+        identity, published, emptied = None, False, False
         try:
+            os.fchmod(fd, 0o600)
             identity = os.fstat(fd)
             view = memoryview(body)
             while view:
                 view = view[os.write(fd, view):]
             os.fsync(fd)
+            _verify_destination(folder, folder_fd)
+            try:  # a hard link never replaces an existing entry
+                os.link(staging, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+            except FileExistsError:
+                raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
+            published = True
             if not _same_at(folder_fd, name, identity):
                 raise DownloadRefused("The saved file changed, so nothing was saved.")
-            os.fchmod(fd, 0o600)  # publish through the descriptor, so only our own file can be published
-            if not _same_at(folder_fd, name, identity):
-                raise DownloadRefused("The saved file changed, so nothing was saved.")
-            _verify_destination(folder, folder_fd)  # last: a folder swapped after the other checks is caught here
+            os.unlink(staging, dir_fd=folder_fd)
+            _verify_destination(folder, folder_fd)  # last: a folder swapped since the first check is caught here
             return folder / name
         except BaseException:
             with suppress(OSError):  # the bytes go even if the removal below fails
                 os.ftruncate(fd, 0)
-            if not _drop(name, folder_fd, identity):
-                raise DownloadRefused(f"A leftover file in {folder} could not be removed (it is emptied).") from None
+                emptied = True
+            stuck = not _remove(staging, folder_fd, None)
+            if published and identity is not None:
+                stuck = not _remove(name, folder_fd, identity) or stuck
+            if stuck:
+                state = "it is emptied" if emptied else "it may still hold part of the file"
+                raise DownloadRefused(f"A leftover file in {folder} could not be removed ({state}).") from None
             raise
         finally:
             _close(fd)
