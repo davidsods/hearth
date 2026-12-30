@@ -1,4 +1,4 @@
-"""Replay native Mac actions with a synthetic Calendar."""
+"""Replay Mac helper actions with synthetic sources and a fixed clock."""
 
 import asyncio
 import json
@@ -14,6 +14,45 @@ from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo("America/New_York")
 CHAT = "synthetic-chat"
+
+
+async def _replay_ideas(script, data_dir, settings):
+    from hearth_nb import calendar_read, mac_checks
+    from hearth_nb.mail import runtime as mail
+    from hearth_nb.settings import get_settings
+
+    now = datetime.fromisoformat(script["at"]).replace(tzinfo=ZONE)
+    events = []
+    for days, title in enumerate(script["meetings"], 1):
+        start = now + timedelta(days=days)
+        events.append(calendar_read.CalendarEvent(title, start, start + timedelta(minutes=30)))
+    rows = tuple(mail.MailMessageRow(str(i), "Test Sender", subject, now.isoformat(), mailbox=mailbox)
+                 for i, (subject, mailbox) in enumerate(script["mail"].items(), 1))
+    scopes = {"calendar": {"id": "synthetic"}, "email": {"account": "test", "path": ["Projects"]}}
+    (data_dir / "connection-scopes.json").write_text(json.dumps(scopes))
+
+    before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+    calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend(events))
+    mail.set_mail_backend_for_tests(mail.FakeMailBackend(rows))
+    try:
+        with (
+            patch.dict(os.environ, {"HEARTH_DATA_DIR": str(data_dir), "HEARTH_NB_CONNECTION_SCOPES": "1",
+                                    "HEARTH_NB_DAY_ONE_IDEAS_ENABLED": "1"}),
+            patch.object(mac_checks, "clock", now.timestamp),
+            patch.object(mac_checks, "local_zone", lambda: ZONE),
+        ):
+            get_settings.cache_clear()
+            result = await mac_checks.handle(settings, {"action": "day_one_ideas"})
+    finally:
+        calendar_read.set_calendar_backend_for_tests(None)
+        mail.reset_mail_backend_for_tests()
+        get_settings.cache_clear()
+    ideas = result["ideas"]
+    assert 3 <= len(ideas) <= 5 and all(idea["text"] and idea["draft"] for idea in ideas), ideas
+    for text, draft in script["expected"].items():
+        assert any(text in idea["text"] and draft in idea["draft"] for idea in ideas), ideas
+    assert all(text not in json.dumps(ideas) for text in script["never_shown"]), ideas
+    assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
 
 
 async def _replay_starter_preview(data_dir, script):
@@ -84,6 +123,15 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
         return
 
     script = metadata.get("mac_checks")
+    if ideas := metadata.get("mac_day_one_ideas"):
+        data_dir = work_dir / "nb-mac-ideas"
+        data_dir.mkdir(parents=True, exist_ok=True)
+
+        async def replay(settings):
+            await _replay_ideas(ideas, data_dir, replace(settings, data_dir=data_dir))
+
+        yield replay
+        return
     if not script:
         yield None
         return
