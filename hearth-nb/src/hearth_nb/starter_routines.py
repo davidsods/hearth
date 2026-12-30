@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hearth_nb import calendar_read, day_one_ideas, research_ollama, scheduled_tasks as st, triggers
+from hearth_nb import calendar_read, connection_scopes, day_one_ideas, research_ollama, scheduled_tasks as st, triggers
 from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.scheduled_tasks import routines
@@ -254,10 +254,10 @@ def _repeating_meeting(events: Any) -> str:
     return next((title for (title, _), dates in seen.items() if len(dates) > 1), "")
 
 
-def _headers() -> Any:
+def _headers(mailbox: str = "INBOX") -> Any:
     from hearth_nb.mail import runtime as mail
 
-    return mail.list_recent_mail(limit=100, mailbox="INBOX", since_hours=14 * 24)
+    return mail.list_recent_mail(limit=100, mailbox=mailbox, since_hours=14 * 24)
 
 
 def _frequent_people(rows: Any) -> list[tuple[str, int]]:
@@ -272,18 +272,36 @@ def _frequent_people(rows: Any) -> list[tuple[str, int]]:
     return [(name, count) for name, count in counts.most_common(2) if count > 1]
 
 
+async def mac_preview() -> str:
+    """Render ideas without entering the offer, approval, or scheduling flow."""
+    proposals, _ = await _build(None, "", [])
+    return "\n".join(f"• {p.text}.{f' {p.why}' if p.why else ''}" for p in proposals)
+
+
 async def _build(ctx: Any, said_start: str, watch: list[str]) -> tuple[list[Proposal], list[str]]:
     """Proposals in order of usefulness, and the things the user named that Hearth can't watch."""
     from hearth_nb.scheduled_tasks.access import open_store
 
+    preview = ctx is None
     tz = default_user_timezone()
-    now, start = datetime.fromtimestamp(clock(), ZoneInfo(tz)), _start_time(ctx, said_start)
+    now = datetime.fromtimestamp(clock(), ZoneInfo(tz))
+    start = _DEFAULT_TIME if preview else _start_time(ctx, said_start)
     hour, minute = map(int, start.split(":"))
-    can_trigger, can_schedule = triggers.running(), st.scheduled_tasks_enabled() and st.runner_ready()
-    calendar_on, mail_on = triggers._source_problem("meeting") is None, triggers._source_problem("mail") is None
+    mailbox = "INBOX"
+    if preview:
+        calendar_on = isinstance(connection_scopes.selection("calendar"), dict)
+        email = connection_scopes.selection("email")
+        path = email.get("path") if isinstance(email, dict) else None
+        mail_on = isinstance(path, list) and bool(path) and all(isinstance(part, str) and part for part in path)
+        mailbox = path[-1] if mail_on else ""
+        can_trigger = can_schedule = True  # Ideas are independent of the background runner.
+    else:
+        can_trigger, can_schedule = triggers.running(), st.scheduled_tasks_enabled() and st.runner_ready()
+        calendar_on, mail_on = triggers._source_problem("meeting") is None, triggers._source_problem("mail") is None
     calendar, headers, snapshot = await asyncio.gather(*(
         day_one_ideas._read(reader, *args) if on else asyncio.sleep(0)
-        for on, reader, args in ((calendar_on, _events, (now,)), (mail_on, _headers, ()), (mail_on, day_one_ideas._mail_snapshot, ()))))
+        for on, reader, args in ((calendar_on, _events, (now,)), (mail_on, _headers, (mailbox,)),
+                                 (mail_on and not preview, day_one_ideas._mail_snapshot, ()))))
     calendar_on = calendar is not None and calendar.permission == "granted"
     mail_on = headers is not None and headers.permission == "granted"
 
@@ -296,11 +314,11 @@ async def _build(ctx: Any, said_start: str, watch: list[str]) -> tuple[list[Prop
         else:
             unread.append(item)
     yours = "That's when you start your day." if said_start else ""
-    if _briefing_service(ctx) is not None:
+    if not preview and _briefing_service(ctx) is not None:
         found.append(Proposal(f"Send your daily briefing every day at {_clock(hour, minute)}", yours, briefing=(hour, minute)))
     elif can_schedule and calendar_on:
         found.append(Proposal(f"Tell you what's on your calendar every day at {_clock(hour, minute)}", yours,
-                              job=_job(ctx, "tell me what's on my calendar today", start, [], tz)))
+                              job=None if preview else _job(ctx, "tell me what's on my calendar today", start, [], tz)))
     title = _repeating_meeting(calendar.events) if calendar_on else ""
     if can_trigger and title:
         trigger = Trigger("meeting", topic=title, minutes=20)
@@ -318,11 +336,14 @@ async def _build(ctx: Any, said_start: str, watch: list[str]) -> tuple[list[Prop
     spare = []
     if can_schedule and calendar_on:
         spare.append(Proposal("Tell you what's on your calendar tomorrow, every day at 6:00 PM",
-                              job=_job(ctx, "tell me what's on my calendar tomorrow", "18:00", [], tz)))
+                              job=None if preview else _job(ctx, "tell me what's on my calendar tomorrow", "18:00", [], tz)))
     if can_trigger and mail_on:
         spare.append(Proposal((t := Trigger("mail", topic="bill")).describe(), trigger=t))
     if can_trigger and calendar_on and not title:
         spare.append(Proposal((t := Trigger("meeting", minutes=20)).describe(), trigger=t))
+
+    if preview:
+        return (found + spare[:max(0, _FEWEST - len(found))])[:_MOST], unread
 
     chat = str(ctx.chat_id)
     have = {triggers._identity(t) for t in triggers.TriggerStore(ctx.settings.data_dir).list(chat)} if can_trigger else set()

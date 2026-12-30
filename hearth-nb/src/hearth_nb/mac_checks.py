@@ -210,6 +210,14 @@ async def handle(settings: Any, payload: dict) -> dict:
     confirmation can reach the in-memory proposal.
     """
     action, chat = str(payload["action"]), payload["chat"]
+    if action == "starter_preview":
+        from hearth_nb.starter_routines import mac_preview
+
+        if (not isinstance(chat, str) or not chat.strip() or not connection_scopes.enabled()
+                or connection_scopes.selection("starterPreviewChat") != chat):
+            return {"reply": ""}
+        return {"reply": await mac_preview()}
+
     now = datetime.fromtimestamp(clock(), local_zone())
     if action in ("review_first_calendar", "confirm_calendar_memory"):
         from hearth_nb.memory import bootstrap

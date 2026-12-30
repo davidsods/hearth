@@ -28,6 +28,10 @@ struct MacWorkspace: View {
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
     static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
 
+    @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = false
+    @State private var connectionOrigin: URL?
+    @State private var starterPreview: (chat: URL, text: String)?
+
     private enum Destination: Hashable { case chat(URL), connections, debug }
 
     @State private var locked = AppLock.requiredAtLaunch
@@ -115,7 +119,7 @@ struct MacWorkspace: View {
             }
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
-            navigation?.consume(request) { destination = .connections }
+            navigation?.consume(request) { openConnections() }
         }
         .alert(WorkspaceChats.ArchiveActiveCheckPrompt.title, isPresented: Binding(
             get: { archivePrompt != nil },
@@ -432,7 +436,8 @@ struct MacWorkspace: View {
         let selected = destination == target
         let name = position?.spokenTitle(title) ?? title
         return Button {
-            destination = target
+            if target == .connections { openConnections() }
+            else { destination = target }
         } label: {
             HStack(spacing: 6) {
                 Label(title, systemImage: working ? "hourglass" : draft ? "pencil" : icon)
@@ -461,7 +466,11 @@ struct MacWorkspace: View {
         case let .chat(id):
             if let chat = store.chats.first(where: { $0.id == id }) { conversation(chat) }
         case .connections:
-            WorkspaceConnections(support: store.support, status: connectionStatus)
+            let origin = starterPreviewEnabled && store.checksEnabled ? connectionOrigin : nil
+            WorkspaceConnections(support: store.support, status: connectionStatus,
+                                 starterPreviewChat: origin.map(starterChatKey)) {
+                if let origin { loadStarterPreview(in: origin) }
+            }
         case .debug:
             #if DEBUG
             MacDebug(support: store.support, status: connectionStatus)
@@ -621,6 +630,16 @@ struct MacWorkspace: View {
                             }
                             .id(message.update ?? "message-\(offset)")
                         }
+                        if starterPreviewEnabled, let preview = starterPreview, preview.chat == chat.id {
+                            GroupBox("Starter checks you could try") {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(verbatim: preview.text)
+                                    Text("Nothing is turned on.").font(.callout)
+                                    Button("Skip suggestions") { starterPreview = nil }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
                         if let pending = chat.pendingMessage {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text("You").font(.callout.weight(.semibold))
@@ -644,6 +663,9 @@ struct MacWorkspace: View {
                     if old == new || chat.messages.last?.update == nil {
                         reader.scrollTo("latest", anchor: .bottom)
                     }
+                }
+                .onChange(of: starterPreview?.chat) { _, origin in
+                    if origin == chat.id { reader.scrollTo("latest", anchor: .bottom) }
                 }
                 .background {
                     GeometryReader { viewport in
@@ -821,6 +843,31 @@ struct MacWorkspace: View {
             case .connected:
                 "Updates go to this chat. macOS may notify you only when Hearth is in the background."
             }
+        }
+    }
+
+    private func openConnections() {
+        if case let .chat(id) = destination,
+           store.activeChats.contains(where: { $0.id == id && $0.readable }) {
+            connectionOrigin = id
+        } else if destination != .connections {
+            connectionOrigin = nil
+        }
+        destination = .connections
+    }
+
+    private func starterChatKey(_ id: URL) -> String {
+        id == store.support ? "first" : id.lastPathComponent
+    }
+
+    private func loadStarterPreview(in chat: URL) {
+        let scopes = ConnectionScopes.load(in: store.support)
+        Task {
+            let payload = ["chat": starterChatKey(chat), "action": "starter_preview"]
+            guard let text = try? await DaemonManager.shared.macCheck(payload), !text.isEmpty else { return }
+            let current = ConnectionScopes.load(in: store.support)
+            guard scopes.calendar == current.calendar, scopes.email == current.email else { return }
+            starterPreview = (chat, text)
         }
     }
 
@@ -1147,6 +1194,8 @@ private struct BrowserConnection: View {
 private struct WorkspaceConnections: View {
     let support: URL
     let status: FirstLaunchFlow.Permission
+    let starterPreviewChat: String?
+    let onStarterConnection: () -> Void
     @State private var scopes = ConnectionScopes()
     @State private var outcomes: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var catalog = (calendars: [ConnectionScopes.Calendar](), mailboxes: [ConnectionScopes.Mailbox]())
@@ -1362,14 +1411,16 @@ private struct WorkspaceConnections: View {
         let value = ConnectionScopes.message(selected: selected != nil, present: selected.map(choices.contains) ?? false, permission: permission)
         return Menu("\(source.title) · \(value)") {
             if let selected { Text(label(selected)) }
-            ForEach(choices, id: \.self) { choice in Button(label(choice)) { save { $0[keyPath: key] = choice } } }
+            ForEach(choices, id: \.self) { choice in
+                Button(label(choice)) { save(offerStarter: permission == .connected) { $0[keyPath: key] = choice } }
+            }
             if selected != nil { Button("Disconnect") { save { $0[keyPath: key] = nil } } }
             Button("Check Access") { Task { await refresh(source) } }
             if permission != .connected { Link("Open System Settings", destination: source.settingsURL) }
         }
     }
     @discardableResult
-    private func save(_ change: (inout ConnectionScopes) -> Void) -> Bool {
+    private func save(offerStarter: Bool = false, _ change: (inout ConnectionScopes) -> Void) -> Bool {
         // Another Connections pane may have saved while this one was open, so apply the change to what is on disk now,
         // whatever the flag says. Only a missing file means no saved choices yet. Any other read or decode failure leaves the file alone.
         var next: ConnectionScopes
@@ -1381,8 +1432,20 @@ private struct WorkspaceConnections: View {
             self.error = "Hearth couldn’t save the connection change."
             return false
         }
+        let previous = next
         change(&next)
-        do { try next.save(in: support); scopes = next; error = nil; connectFlight.saveError = nil; return true }
+        let starterChat = offerStarter && previous.starterPreviewChat == nil &&
+            ((previous.calendar == nil && next.calendar != nil) || (previous.email == nil && next.email != nil))
+            ? starterPreviewChat : nil
+        if let starterChat { next.starterPreviewChat = starterChat }
+        do {
+            try next.save(in: support)
+            scopes = next
+            error = nil
+            connectFlight.saveError = nil
+            if starterChat != nil { onStarterConnection() }
+            return true
+        }
         catch { self.error = "Hearth couldn’t save the connection change."; return false }
     }
     private func refresh(_ request: FirstLaunchConnection? = nil) async {
@@ -1429,6 +1492,7 @@ struct ConnectionScopes: Codable {
     var email: Mailbox?
     var folders: [Folder] = []
     var notifications = false
+    var starterPreviewChat: String?
     static func file(in support: URL) -> URL { support.appendingPathComponent("data/connection-scopes.json") }
     static func load(in support: URL) -> Self {
         (try? JSONDecoder().decode(Self.self, from: Data(contentsOf: file(in: support)))) ?? Self()
