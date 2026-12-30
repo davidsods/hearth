@@ -88,6 +88,7 @@ _LOCAL_DECISION = re.compile(r"(confirm|cancel) spreadsheet(?:\s+(.*))?$", re.IG
 _LOCAL_TTL_SECONDS = 15 * 60
 _LOCAL_IDENTITY_REQUIRED = "Local spreadsheet saves require a verified private Telegram message."
 _LOCAL_NO_MATCH = "That code does not match a pending spreadsheet save. Request a new preview if needed."
+_LOCAL_DOCUMENTS_REQUIRED = "I couldn't save the spreadsheet. The Documents folder must already exist."
 
 
 @dataclass(frozen=True)
@@ -118,7 +119,7 @@ def _local_budget_spec(rows_text: str) -> Spec:
 def _publish_local_budget(pending: _LocalSave) -> tuple[str, bool]:
     destination = pending.path
     try:
-        with TemporaryDirectory(prefix=".spreadsheet-", dir=destination.parent) as staging_dir:
+        with TemporaryDirectory(prefix=".spreadsheet-") as staging_dir:
             staged = Path(staging_dir) / destination.name
             write_xlsx(pending.spec, staged)
             # A hard link publishes the complete workbook and fails if the name is taken.
@@ -126,7 +127,7 @@ def _publish_local_budget(pending: _LocalSave) -> tuple[str, bool]:
     except FileExistsError:
         return f"{destination.as_posix()} already exists. I left it unchanged.", False
     except FileNotFoundError:
-        return "I couldn't save the spreadsheet. The Documents folder must already exist.", False
+        return _LOCAL_DOCUMENTS_REQUIRED, False
     except (OSError, ValueError) as exc:
         logger.warning("local spreadsheet save failed error_type=%s", type(exc).__name__)
         return FAILED, False
@@ -160,7 +161,9 @@ def _local_budget_turn(
         else:
             try:
                 spec = _local_budget_spec(rows_text)
-                path = (Path.home() / "Documents").resolve() / "Budget.xlsx"
+                documents = (Path.home() / "Documents").resolve()
+                if not documents.is_dir():
+                    return _LOCAL_DOCUMENTS_REQUIRED, False
             except ValueError:
                 guidance = (
                     "Type each budget item and its dollar amount in the request. "
@@ -169,6 +172,7 @@ def _local_budget_turn(
                 return guidance, False
             except (OSError, RuntimeError):
                 return "I couldn't locate the Documents folder.", False
+            path = documents / "Budget.xlsx"
             pending = _LocalSave(secrets.token_hex(8), path, spec, now + _LOCAL_TTL_SECONDS)
             _LOCAL_PENDING[key] = pending
             preview = (

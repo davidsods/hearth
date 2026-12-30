@@ -566,7 +566,9 @@ def test_edit_without_a_sheet_falls_through(tmp_path: Path, flag_on: None) -> No
     assert _run(tmp_path, "add totals") is None
 
 
-@pytest.mark.parametrize("outcome", ["save", "cancel", "collision"])
+@pytest.mark.parametrize(
+    "outcome", ["save", "cancel", "collision", "expired", "missing-directory", "not-a-directory"],
+)
 def test_hea732_local_budget_requires_one_verified_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag_on: None, outcome: str,
 ) -> None:
@@ -576,7 +578,11 @@ def test_hea732_local_budget_requires_one_verified_confirmation(
 
     home = tmp_path / "home"
     documents = home / "Documents"
-    documents.mkdir(parents=True)
+    home.mkdir()
+    if outcome == "not-a-directory":
+        documents.touch()
+    elif outcome != "missing-directory":
+        documents.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     data = tmp_path / "data"
@@ -587,7 +593,15 @@ def test_hea732_local_budget_requires_one_verified_confirmation(
         data_dir=data, intent_router_mode="off", tracing_enabled=False,
     )
     deliveries: list[str] = []
+    staged: list[Path] = []
     message_id = 0
+
+    def record_write(spec: Spec, path: Path) -> None:
+        assert not path.is_relative_to(documents)
+        staged.append(path)
+        write_xlsx(spec, path)
+
+    monkeypatch.setattr(turn, "write_xlsx", record_write)
 
     def say(message: str, *, sender: str = "42", room: str = "42", verified: bool = True) -> str:
         nonlocal message_id
@@ -602,10 +616,17 @@ def test_hea732_local_budget_requires_one_verified_confirmation(
         assert not (data / "files").exists()
         assert not list(home.rglob("*.xlsx"))
         assert not list(tmp_path.rglob(".spreadsheet-*"))
+        assert not staged
         assert not deliveries
 
     request = "Make a budget XLSX and save it locally: Rent $1200, Groceries $85.50"
     preview = say(request)
+    if outcome in {"missing-directory", "not-a-directory"}:
+        assert "The Documents folder must already exist" in preview
+        assert "confirm spreadsheet" not in preview
+        assert (data, "42", "42") not in turn._LOCAL_PENDING
+        assert_no_spreadsheet_state()
+        return
     destination = documents / "Budget.xlsx"
     assert destination.as_posix() in preview
     token = re.search(r"confirm spreadsheet ([0-9a-f]+)", preview)
@@ -623,9 +644,13 @@ def test_hea732_local_budget_requires_one_verified_confirmation(
         wrong_chat = say(confirmation, sender="43", room="43")
         assert "does not match" in wrong_chat
         assert_no_spreadsheet_state()
-    elif outcome == "cancel":
-        cancelled = say(confirmation.replace("confirm", "cancel", 1))
-        assert "Cancelled" in cancelled
+    elif outcome in {"cancel", "expired"}:
+        if outcome == "cancel":
+            cancelled = say(confirmation.replace("confirm", "cancel", 1))
+            assert "Cancelled" in cancelled
+        else:
+            expired_at = turn._LOCAL_PENDING[data, "42", "42"].expires_at
+            monkeypatch.setattr(turn, "time", SimpleNamespace(monotonic=lambda: expired_at))
         assert_no_spreadsheet_state()
         assert "does not match" in say(confirmation)
         assert_no_spreadsheet_state()
@@ -655,5 +680,7 @@ def test_hea732_local_budget_requires_one_verified_confirmation(
     assert "does not match" in say(confirmation)
     assert destination.read_bytes() == original
     assert list(documents.iterdir()) == [destination]
+    assert len(staged) == 1
+    assert not staged[0].parent.exists()
     assert not (data / "files").exists()
     assert not deliveries
