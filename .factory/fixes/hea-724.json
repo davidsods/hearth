@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T01:03:50.085793+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:04:09.324874+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "8a06bbdd2533cb45c479066de4d6d54f3d33059e",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-724 slice: Security: Touch ID and passcode app lock for the Hearth Mac app"
+  "why": "HEA-724 slice: Security: Touch ID and passcode app lock for the Hearth Mac app",
+  "worker": "codex"
 }
