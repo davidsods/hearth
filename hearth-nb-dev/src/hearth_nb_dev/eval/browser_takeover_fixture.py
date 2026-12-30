@@ -5,16 +5,17 @@ from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb import app, tracing
-from hearth_nb.browser.backend import FakeBrowserBackend
+from hearth_nb.browser.backend import FakeBrowserBackend, PlaywrightBrowserBackend
 from hearth_nb.browser.route_policy import dispatch_takeover_route
 from hearth_nb.browser.scope import navigation_url
+from hearth_nb.browser.takeover import handle_takeover_reply
 from hearth_nb.channels.telegram import _SecretLogFilter
 from hearth_nb.integrity_hook import classify_tool_result
 from hearth_nb.intent_router import TurnIntent, build_turn_route
@@ -84,16 +85,86 @@ class TakeoverBrowserFixture(FakeBrowserBackend):
         await super().close()
 
 
+class _PartialFormSetup:
+    """Playwright edge for an already open, synthetic signed-in context."""
+
+    error = "Synthetic Chromium error with private form details"
+
+    def __init__(self, start):
+        self.browser = PlaywrightBrowserBackend(signed_in=True, takeover=True)
+        self.cdp = SimpleNamespace(send=AsyncMock(side_effect=self.send), on=Mock(), remove_listener=Mock())
+        self.page = SimpleNamespace(
+            url="about:blank", on=Mock(), goto=AsyncMock(side_effect=self.goto), bring_to_front=AsyncMock(),
+        )
+        self.page.main_frame = SimpleNamespace(page=self.page)
+        self.post = SimpleNamespace(fetch=AsyncMock(), continue_=AsyncMock(), abort=AsyncMock(), fulfill=AsyncMock())
+        self.request = SimpleNamespace(
+            url=start, method="POST", resource_type="document", frame=self.page.main_frame,
+            is_navigation_request=lambda: True,
+        )
+        self.context = SimpleNamespace(
+            route=AsyncMock(), route_web_socket=AsyncMock(), new_page=AsyncMock(return_value=self.page),
+            new_cdp_session=AsyncMock(return_value=self.cdp), close=AsyncMock(side_effect=self.close),
+        )
+        self.browser._context = self.context
+        self.manual_at_close = None
+
+    async def goto(self, url, **_):
+        self.page.url = url
+        return SimpleNamespace(status=401)
+
+    async def send(self, command, params=None):
+        if command == "Browser.getWindowForTarget":
+            return {"windowId": 1}
+        if command == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "main"}}}
+        if command == "Page.addScriptToEvaluateOnNewDocument":
+            return {"identifier": "form-script"}
+        if command == "Fetch.enable":
+            raise RuntimeError(self.error)
+        return {}
+
+    async def close(self):
+        # A POST already queued at Chromium's route boundary must stay local during shutdown.
+        self.manual_at_close = self.browser.manual_control
+        _, route_request = self.context.route.await_args.args
+        await route_request(self.post, self.request)
+
+    def assert_stopped(self):
+        commands = [entry.args[0] for entry in self.cdp.send.await_args_list]
+        assert commands.index("Runtime.addBinding") < commands.index("Page.addScriptToEvaluateOnNewDocument")
+        assert commands.index("Page.addScriptToEvaluateOnNewDocument") < commands.index("Fetch.enable")
+        assert call("Emulation.setScriptExecutionDisabled", {"value": False}) not in self.cdp.send.await_args_list
+        assert call("Browser.setWindowBounds", {"windowId": 1, "bounds": {"windowState": "normal"}}) not in (
+            self.cdp.send.await_args_list
+        )
+        visits = [entry.args[0] for entry in self.page.goto.await_args_list]
+        assert visits == [self.request.url, "about:blank"], visits
+        self.page.bring_to_front.assert_not_awaited()
+        self.context.close.assert_awaited_once()
+        assert self.manual_at_close is False
+        assert not self.browser.manual_control
+        self.post.fetch.assert_not_awaited()
+        self.post.continue_.assert_not_awaited()
+        assert self.post.abort.await_count or self.post.fulfill.await_args.kwargs["status"] == 403
+
+
 async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dict) -> str:
     start, after = fixture["start_url"], fixture["resume_url"]
     next_step = fixture["next_step"]
-    browser = TakeoverBrowserFixture(fixture["pages"], "" if fixture.get("in_place_sign_in") else after)
-    browser.redirects = fixture.get("redirects", {})
+    failure = _PartialFormSetup(start) if fixture.get("fail_fetch_enable") else None
+    redirects = fixture.get("redirects", {})
+    browser = failure.browser if failure else TakeoverBrowserFixture(
+        fixture["pages"], "" if fixture.get("in_place_sign_in") else after,
+    )
+    if isinstance(browser, TakeoverBrowserFixture):
+        browser.redirects = redirects
     settings = app.HearthSettings("http://127.0.0.1:1/v1", "fixture", 4096, "", "5m", False, None, data_dir)
     route = build_turn_route(prompt, TurnIntent.WEB_RESEARCH)
     if "tool_allowlist" in fixture:
         route = replace(route, tool_allowlist=frozenset(fixture["tool_allowlist"]))
-    opts = dict(settings=settings, chat_id="hea424", user_id="fixture-owner", turn_route=route)
+    opts = dict(settings=settings, chat_id="hea424", user_id="fixture-owner", turn_route=route,
+                trace_channel="hearth-nb")
     replies = []
     password, code = uuid4().hex, uuid4().hex
     responses = [LLMResponse(None, [ToolCallRequest("open", "browser_open", {"url": start})],
@@ -103,7 +174,7 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
                                      finish_reason="tool_calls"))
     model_calls_before_pause = len(responses)
     output = "The dashboard shows " + next_step + "."
-    if browser.redirects:
+    if redirects:
         output += " " + " ".join(fixture["reported_paths"])
     responses.append(LLMResponse(output))
     provider = AsyncMock(side_effect=responses)
@@ -116,6 +187,14 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
     ):
         try:
             replies.append(await app.chat(prompt, **opts))
+            if failure:
+                failure.assert_stopped()
+                assert failure.error not in replies[0]
+                assert await handle_takeover_reply(
+                    settings, None, opts["trace_channel"], opts["chat_id"], opts["user_id"], "done, continue", typed=True,
+                ) is None
+                forwarded = failure.post.fetch.await_count + failure.post.continue_.await_count
+                return f"{replies[0]}\nForm POSTs forwarded: {forwarded}"
             if not fixture.get("enabled", True):
                 assert browser.events == [("open", start), ("close",)]
                 assert provider.await_count == 1

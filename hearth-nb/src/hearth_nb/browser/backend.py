@@ -544,6 +544,10 @@ _TABLE_CSV_DOM = """(() => {
 })()"""
 
 
+class TakeoverFormSetupError(RuntimeError):
+    """The browser could not finish installing form submission protection."""
+
+
 class PlaywrightBrowserBackend(BrowserBackend):
     async def perform_form_action(self, scope, kind, args) -> str:
         from hearth_nb.browser.form_controls import perform_form_control
@@ -682,9 +686,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             await self._page.goto("about:blank", wait_until="commit", timeout=_NAV_TIMEOUT_MS)
             self._manual_origin = urlsplit(canonical).netloc
             form_post = TakeoverFormPost(self._page_cdp)
-            with suppress(Exception):  # If isolated-world support is unavailable, keep GET-only take-over.
+            try:
                 await form_post.install()
-                self._manual_form_post = form_post
+            except Exception:
+                raise TakeoverFormSetupError from None
+            self._manual_form_post = form_post
             await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": False})
             for _ in range(MAX_REDIRECT_HOPS + 1):
                 self._manual_entry_url = navigation_url(canonical)
@@ -698,6 +704,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return True
         except BaseException:
             self._manual_origin = ""
+            self.manual_control = False
             await self.close()
             raise
         finally:
