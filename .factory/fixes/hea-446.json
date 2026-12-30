@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T02:47:54.747819+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T02:48:09.024840+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "6ab1f4a12b38bdf1666cbc0dab7cbca711c832c8",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-446 slice: Scheduled tasks and page watches: turn them on by default once they run reliably and safely"
+  "why": "HEA-446 slice: Scheduled tasks and page watches: turn them on by default once they run reliably and safely",
+  "worker": "codex"
 }
