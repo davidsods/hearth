@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-689 slice: Mac chat: permanently delete a conversation after confirming",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-30T03:54:59.221547+00:00",
+    "question": "Question:  \nMay I add `hearth-nb/src/hearth_nb/__main__.py` to the approved scope so Delete Chat works while scheduled checks are disabled?",
+    "wait_id": "64b786b6-3f27-40dd-a56d-e68db34a8ff7"
+  }
 }
