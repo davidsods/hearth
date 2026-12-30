@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -108,6 +109,19 @@ def parse_list_reminder_request(text: str) -> bool:
     return _LIST_ONLY.match(text or "") is not None
 
 
+def _lists_apple_reminders(text: str) -> bool:
+    from hearth_nb import connection_scopes
+    from hearth_nb.apple_reminders import nb_apple_reminders_enabled
+    from hearth_nb.reminders.runtime import nb_reminders_enabled
+
+    return (
+        parse_list_reminder_request(text)
+        and not nb_reminders_enabled()
+        and nb_apple_reminders_enabled()
+        and connection_scopes.enabled()
+    )
+
+
 def parse_cancel_reminder_request(text: str) -> str | None:
     """Return a text match for a single-clause cancel request, else ``None``."""
     if _BLOCKED.search(text or ""):
@@ -189,7 +203,7 @@ class ReminderEarlyHandler:
     def match(self, ctx: TurnContext) -> bool:
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
-        return follow_through.enabled() or self._matches_reminder(ctx)
+        return follow_through.enabled() or _lists_apple_reminders(ctx.user_text) or self._matches_reminder(ctx)
 
     @staticmethod
     def _matches_reminder(ctx: TurnContext) -> bool:
@@ -219,10 +233,23 @@ class ReminderEarlyHandler:
 
         if (reply := follow_through.reply_for_turn(ctx)) is not None:
             return HandlerResult(reply=reply, remember_history=False)
+
+        text = ctx.user_text or ""
+        if _lists_apple_reminders(text):
+            from hearth_nb.apple_reminders import EventKitAppleRemindersBackend
+
+            if ctx.trace_channel == "telegram" and not re.fullmatch(r"[1-9][0-9]*", ctx.chat_id):
+                return HandlerResult(reply="Ask in a private chat to see your Apple Reminders.")
+            titles = await asyncio.to_thread(EventKitAppleRemindersBackend().list_open_titles)
+            if isinstance(titles, str):
+                return HandlerResult(reply=titles)
+            if not titles:
+                return HandlerResult(reply="You have no open Apple Reminders.")
+            return HandlerResult(reply="Your open Apple Reminders:\n" + "\n".join(f"- {title}" for title in titles))
+
         if follow_through.enabled() and not self._matches_reminder(ctx):
             return None
 
-        text = ctx.user_text or ""
         svc = get_reminder_service(ctx.settings)
         if svc is None:
             return None

@@ -10,9 +10,11 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
+from hearth_nb import connection_scopes
 from hearth_nb.apple_reminders_idempotency import (
     AppleReminderWriteIdempotency,
     abandon_apple_reminder_approval,
@@ -45,6 +47,9 @@ _MSG_ASK_BACKEND = (
     "Say which one and repeat the reminder."
 )
 _EK_REMINDER_ENTITY = 1
+_EK_FULL_READ_ACCESS = 3
+_REMINDER_FETCH_TIMEOUT_SECONDS = 5
+_MSG_READ_FAILED = "I couldn't read Apple Reminders. Try again later."
 _APPLE_NAMED = re.compile(
     r"\b(?:apple\s+reminders?|reminders?\s+app|macos\s+reminders?|in\s+apple)\b",
     re.I,
@@ -402,6 +407,36 @@ class FakeAppleRemindersBackend:
 
 
 class EventKitAppleRemindersBackend:
+    def list_open_titles(self) -> list[str] | str:
+        if not connection_scopes.reminders_connected():
+            return connection_scopes.denied(connection_scopes.REMINDERS_MISSING)
+        try:
+            import EventKit  # type: ignore[import-not-found] # macOS-only PyObjC framework
+
+            status = EventKit.EKEventStore.authorizationStatusForEntityType_(_EK_REMINDER_ENTITY)
+            if status != _EK_FULL_READ_ACCESS:
+                return _MSG_PERMISSION
+            store = EventKit.EKEventStore.alloc().init()
+            predicate = store.predicateForIncompleteRemindersWithDueDateStarting_ending_calendars_(None, None, None)
+            finished = Event()
+            reminders = None
+
+            def receive(items: Any) -> None:
+                nonlocal reminders
+                reminders = items
+                finished.set()
+
+            request = store.fetchRemindersMatchingPredicate_completion_(predicate, receive)
+            if not finished.wait(_REMINDER_FETCH_TIMEOUT_SECONDS):
+                store.cancelFetchRequest_(request)
+                return _MSG_READ_FAILED
+            if reminders is None:
+                return _MSG_READ_FAILED
+            return [str(item.title() or "Untitled reminder") for item in reminders]
+        except Exception:
+            logger.warning("Apple Reminders read failed")
+            return _MSG_READ_FAILED
+
     def permission(self) -> str:
         if sys.platform != "darwin":
             return "unavailable"

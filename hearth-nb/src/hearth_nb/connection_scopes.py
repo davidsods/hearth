@@ -9,6 +9,7 @@ from hearth_nb.settings import get_settings
 from hearth_nb.store.db import resolve_hearth_db_path
 FILE_DENIED = "I can't read that file. Select an available folder in Connections."
 MAIL_MISSING = "I can't find the selected account and mailbox. Choose a mailbox in Connections."
+REMINDERS_MISSING = "Connect Apple Reminders in Connections, then ask again."
 paused: ContextVar[list[str] | None] = ContextVar("scoped_check_denials", default=None)
 def enabled() -> bool:
     return flag_env_value("HEARTH_NB_CONNECTION_SCOPES")
@@ -31,6 +32,10 @@ def calendar_identifier() -> str | None:
     choice = selection("calendar")
     identifier = choice.get("id") if isinstance(choice, dict) else None
     return identifier if isinstance(identifier, str) and identifier.strip() else None
+
+
+def reminders_connected() -> bool:
+    return selection("reminders") is True
 
 
 def denied(reason: str) -> str:
