@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T03:57:10.099571+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:57:20.184643+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "fa86d1eca9d0e3710f7374aeb98538f43c373212",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-644 slice: P2: HEA-581 follow-up: unquoted decision-matrix field with a contraction (\"isn't working\") is read as a title"
+  "why": "HEA-644 slice: P2: HEA-581 follow-up: unquoted decision-matrix field with a contraction (\"isn't working\") is read as a title",
+  "worker": "codex"
 }
