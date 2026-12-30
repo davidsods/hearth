@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T00:24:37.479904+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:24:50.707994+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "e47126a8595796e662c7ef6d656cff82c4fdcff9",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-723 slice: Security: encrypt Hearth's local database, memory, and chat transcripts at rest"
+  "why": "HEA-723 slice: Security: encrypt Hearth's local database, memory, and chat transcripts at rest",
+  "worker": "codex"
 }
