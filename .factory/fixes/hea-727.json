@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T01:06:06.549072+00:00",
+  "base": "9bfa8c141291e8914a1b0c4039abd6ea24d7c2a4",
+  "branch": "fix/hea-727",
+  "done_when": "Build an internal bridge that uses Hearth\u2019s persisted approval gate and an injected synthetic CLI adapter. The approval prompt names the site and account. Only a delivered, explicit approval bound to that request and sender can invoke the adapter, once. Denial, a bare yes, a wrong sender, and replay leave the adapter untouched. A missing CLI produces plain-language installation and setup guidance. The executor discards credential output at the adapter boundary and returns fixed status text. The YAML-driven pytest covers these paths and checks that a synthetic secret stays out of the approval record, returned text, and captured logs. This slice stays outside chat and tool registration. Live 1Password CLI or KeePassXC wiring, default-off registration, a private credential consumer, and end-to-end checks for transcripts, egress audit records, and memory remain. Change only: hearth-nb/src/hearth_nb/tools/password_manager.py, hearth-nb/src/hearth_nb/approvals.py, hearth-nb/src/hearth_nb/approvals_store.py, hearth-nb/tests/test_hea727_password_manager.py, evals/features/hea727-password-manager-bridge.yaml. Add a NEW eval case at evals/features/hea727-password-manager-bridge.yaml naming HEA-727 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T01:06:06.530526+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-727 slice: Passwords: read-only password manager integration (1Password CLI / KeePassXC) with explicit approval"
+}
