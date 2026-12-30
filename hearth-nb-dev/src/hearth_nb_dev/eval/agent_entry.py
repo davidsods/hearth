@@ -213,11 +213,17 @@ def _eval_case_name_and_meta() -> tuple[str, dict[str, Any]]:
 
 
 async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: str, meta: Mapping[str, Any]) -> str:
-    """HEA-693: the real Mac entry of ``chat``. A seeded approval must survive a typed reply unchanged."""
+    """Run the trusted Mac chat entry with synthetic desktop or Mail data."""
     from unittest import mock
 
     import httpx
     from hearth_nb.app import chat
+
+    if "mac_app_fixture" in meta:
+        from hearth_nb.tools import mac_app_control
+
+        with mock.patch.object(mac_app_control, "read_frontmost_app", return_value=meta["mac_app_fixture"]):
+            return await chat(prompt, settings=nb_settings, chat_id=chat_id, trace_channel="mac")
 
     # One approval under the Mac chat's own ID and one under the same raw ID (a Telegram chat).
     seeded: dict[str, Any] = {}
