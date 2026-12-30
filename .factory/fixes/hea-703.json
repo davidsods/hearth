@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T02:27:14.112704+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T02:27:25.386581+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "badcf1956bb208824b54e7e4312d1c8955950ff8",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-703 slice: Test-copy switch that turns finished features on"
+  "why": "HEA-703 slice: Test-copy switch that turns finished features on",
+  "worker": "codex"
 }
