@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T04:14:28.219107+00:00",
+  "base": "0d187b7f8fd944402125d941885bdbfe339957a6",
+  "branch": "fix/hea-737",
+  "done_when": "Behind a default-off flag, a successful one-time approval claim for an outbound message records its decision time atomically with the existing SQLite status update. A read-only store query scoped to the requesting user and chat returns a plain-language entry such as \u201cApproved sending a message once\u201d without exposing the recipient, message body, or action arguments. The entry survives restart and distinguishes approval from delivery. The synthetic eval verifies one entry after a valid approval and replay, and zero entries for expired requests, mismatched users, or a disabled flag. Regenerate docs/flags.md with scripts/gen-flags-table.py. Remaining ticket work includes denial logging, coverage of other actions, granular approval choices, purchase enforcement, the Hearth.app Activity & Permissions view, and revocation that takes effect on the next action. Change only: hearth-nb/src/hearth_nb/approvals_store.py, hearth-nb/src/hearth_nb/flags.py, hearth-nb-dev/src/hearth_nb_dev/eval/confirm_buttons_fixture.py, evals/features/hea737-granular-approvals-activity-log.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea737-granular-approvals-activity-log.yaml naming HEA-737 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T04:14:28.164339+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-737 slice: Acting for the user: Muse-style granular approvals and revocable permissions activity log"
+}
