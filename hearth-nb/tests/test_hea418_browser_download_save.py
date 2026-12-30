@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 import stat
+from contextlib import contextmanager
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -323,7 +324,7 @@ def test_failed_staging_fstat_leaves_no_file(tmp_path, monkeypatch):
     assert save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path).read_bytes() == PDF
 
 
-def test_publication_is_the_last_fallible_operation(tmp_path, monkeypatch):
+def test_metadata_failure_after_publication_refuses_without_rolling_back(tmp_path, monkeypatch):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     publish = download_save._publish
 
@@ -334,7 +335,9 @@ def test_publication_is_the_last_fallible_operation(tmp_path, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(download_save, "_publish", publish_then_fail_metadata)
-        saved = save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+        with pytest.raises(DownloadRefused, match="could not confirm"):
+            save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    saved = tmp_path / "downloads" / plan.filename
     assert saved.read_bytes() == PDF
     assert [p.name for p in saved.parent.iterdir()] == [plan.filename]
 
@@ -512,6 +515,41 @@ def test_folder_opened_during_final_walk_must_still_be_private(tmp_path, monkeyp
     with pytest.raises(DownloadRefused, match="folder changed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+    assert list(folder.iterdir()) == []
+
+
+def test_folder_swapped_after_verification_is_never_written(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, moved = tmp_path / "downloads", tmp_path / "moved"
+    verify = download_save._verify_destination
+
+    @contextmanager
+    def verify_then_swap(*args):
+        with verify(*args) as fd:
+            folder.rename(moved)
+            folder.mkdir(mode=0o700)
+            yield fd
+
+    monkeypatch.setattr(download_save, "_verify_destination", verify_then_swap)
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert list(moved.iterdir()) == [] and list(folder.iterdir()) == []
+
+
+def test_folder_swapped_at_publication_is_not_reported_as_saved(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, moved = tmp_path / "downloads", tmp_path / "moved"
+    publish = download_save._publish
+
+    def publish_then_swap(*args):
+        publish(*args)
+        folder.rename(moved)
+        folder.mkdir(mode=0o700)
+
+    monkeypatch.setattr(download_save, "_publish", publish_then_swap)
+    with pytest.raises(DownloadRefused, match="could not confirm"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert (moved / plan.filename).read_bytes() == PDF
     assert list(folder.iterdir()) == []
 
 

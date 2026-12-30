@@ -137,19 +137,24 @@ def _require_private_folder(folder_stat: os.stat_result) -> None:
         raise DownloadRefused("The downloads folder must be private to Hearth to save this file.")
 
 
-def _verify_destination(folder: Path, identity: os.stat_result) -> None:
-    try:
-        with _open_folder(folder) as fresh:
-            same_folder = os.path.samestat(os.fstat(fresh), identity)
-        if same_folder:
-            # The folder could have moved or changed mode during the walk.
-            current = folder.lstat()
-            if os.path.samestat(current, identity):
-                _require_private_folder(current)
-                return
-    except (DownloadRefused, OSError) as exc:
-        raise DownloadRefused("The downloads folder changed, so nothing was saved.") from exc
-    raise DownloadRefused("The downloads folder changed, so nothing was saved.")
+def _require_current_folder(folder: Path, identity: os.stat_result) -> None:
+    current = folder.lstat()
+    if not os.path.samestat(current, identity):
+        raise DownloadRefused("The downloads folder changed, so nothing was saved.")
+    _require_private_folder(current)
+
+
+@contextmanager
+def _verify_destination(folder: Path, identity: os.stat_result) -> Iterator[int]:
+    with ExitStack() as cleanup:
+        try:
+            fresh = cleanup.enter_context(_open_folder(folder))
+            if not os.path.samestat(os.fstat(fresh), identity):
+                raise DownloadRefused("The downloads folder moved.")
+            _require_current_folder(folder, identity)
+        except (DownloadRefused, OSError) as exc:
+            raise DownloadRefused("The downloads folder changed, so nothing was saved.") from exc
+        yield fresh
 
 
 def _verify_pdf(body: bytes, plan: DownloadPlan) -> None:
@@ -183,10 +188,13 @@ def _stage(folder_fd: int) -> Iterator[int]:
         raise DownloadRefused("This system cannot safely save the download.")
 
 
-def _publish(fd: int, folder_fd: int, name: str) -> None:
+def _publish(fd: int, folder: Path, folder_fd: int, name: str) -> None:
     """Commit the verified descriptor atomically, with no replacement or rollback."""
+    _require_current_folder(folder, os.fstat(folder_fd))
     if sys.platform == "darwin":
         clone = ctypes.CDLL(None, use_errno=True).fclonefileat
+        clone.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+        clone.restype = ctypes.c_int
         if clone(fd, folder_fd, os.fsencode(name), 0):
             error = ctypes.get_errno()
             raise OSError(error, os.strerror(error), name)
@@ -218,7 +226,8 @@ def save_download(
                 body += view
         _verify_pdf(bytes(body), validated)
         with _stage(folder_fd) as fd:
-            if os.fstat(fd).st_nlink != 0:
+            staged = os.fstat(fd)
+            if staged.st_nlink != 0:
                 raise DownloadRefused("The temporary file could not be secured, so nothing was saved.")
             os.fchmod(fd, 0o600)
             view = memoryview(body)
@@ -230,9 +239,27 @@ def save_download(
             os.fsync(fd)
             if hashlib.sha256(os.pread(fd, validated.size + 1, 0)).digest() != validated.payload_sha256:
                 raise DownloadRefused("The file changed while it was saved, so nothing was saved.")
-            _verify_destination(folder, folder_identity)
+            with _verify_destination(folder, folder_identity) as fresh:
+                try:
+                    _publish(fd, folder, fresh, name)
+                except FileExistsError:
+                    raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
             try:
-                _publish(fd, folder_fd, name)
-            except FileExistsError:
-                raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
+                with _verify_destination(folder, folder_identity) as fresh, ExitStack() as cleanup:
+                    saved_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fresh)
+                    cleanup.callback(_close, saved_fd)
+                    saved = os.fstat(saved_fd)
+                    if not stat.S_ISREG(saved.st_mode) or saved.st_size != validated.size:
+                        raise DownloadRefused("The saved file changed.")
+                    # APFS cloning creates a new inode, so verify its bytes.
+                    if sys.platform == "darwin":
+                        if hashlib.sha256(os.pread(saved_fd, validated.size + 1, 0)).digest() != validated.payload_sha256:
+                            raise DownloadRefused("The saved file changed.")
+                    elif not os.path.samestat(saved, staged):
+                        raise DownloadRefused("The saved file changed.")
+                    if not os.path.samestat(os.stat(name, dir_fd=fresh, follow_symlinks=False), saved):
+                        raise DownloadRefused("The saved file moved.")
+                    _require_current_folder(folder, folder_identity)
+            except (DownloadRefused, OSError) as exc:
+                raise DownloadRefused("Hearth could not confirm the PDF at the approved path.") from exc
     return folder / name
