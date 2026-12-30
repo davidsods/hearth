@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-30T01:41:41.625760+00:00",
   "base": "6424493afb0cc0761747993d46579e451376f76a",
   "branch": "fix/hea-731",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c49c-749e-7861-8570-34617b77549d",
+    "head": null,
+    "start": "f74435e6ae5d224ce7ea054ac54807b5ce0dff9d"
+  },
   "done_when": "The backend accepts a structured title and bullet outline plus an existing folder supplied by trusted caller code. It uses Hearth's approval gate to show the exact destination and bind the outline and destination to the requesting user and chat. Only the approval executor creates the deck. It rechecks folder scope, saves a valid.pptx with a title slide and bullet slides, and reports a collision without replacing an existing file. The synthetic eval drives the backend and approval gate, verifies that a pending or declined request leaves the output folder untouched, and reopens the approved deck to check its slide content. Focused pytest also verifies that out-of-scope destinations are refused and that a file created at the destination after the prompt is preserved. The remaining ticket work is to expose the backend behind a default-off flag, wire it into normal chat and approval delivery, derive outlines from conversation or connected information, and verify that flow end to end. Change only: hearth-nb/src/hearth_nb/tools/office_slides.py, hearth-nb/tests/test_hea731_office_slides.py, hearth-nb-dev/src/hearth_nb_dev/eval/office_slides_fixture.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, evals/features/hea731-create-pptx-presentation.yaml. Add a NEW eval case at evals/features/hea731-create-pptx-presentation.yaml naming HEA-731 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
