@@ -19,6 +19,10 @@ private struct Fixture: Decodable {
 
     @MainActor private static func runChecks() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments[0] == "sidebar-icon" {
+            checkSidebarIcon(arguments)
+            return
+        }
         if arguments[0] == "recovery" {
             try await checkRecovery(arguments)
             return
@@ -74,6 +78,91 @@ private struct Fixture: Decodable {
             precondition(!chat.readable && chat.error != nil && !store.chats[0].canSend)
         default:
             fatalError("Unknown check")
+        }
+    }
+
+    @MainActor private static func checkSidebarIcon(_ arguments: [String]) {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let flag = arguments[2]
+        let title = arguments[3]
+        let side = Int(arguments[4])!
+        let scale = Int(arguments[5])!
+        let app = NSApplication.shared
+        // Ask AppKit to materialize SwiftUI's accessibility nodes for this isolated process.
+        app.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let store = WorkspaceChats(support: support, reply: { _ in
+            fatalError("Rendering the sidebar must not send a chat")
+        }, runtime: .init(enabled: { false }))
+
+        func render(checkPixels: (NSBitmapImageRep) -> Void) {
+            let workspace = MacWorkspace(store: store).frame(width: 660, height: 420)
+            let renderer = ImageRenderer(content: workspace)
+            renderer.scale = CGFloat(scale)
+            checkPixels(NSBitmapImageRep(cgImage: renderer.cgImage!))
+
+            let host = NSHostingView(rootView: workspace)
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: 0, width: 660, height: 420),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.orderOut(nil) }
+            window.display()
+            host.layoutSubtreeIfNeeded()
+
+            // SwiftUI's accessibility nodes expose AppKit selectors without formal protocol conformance.
+            func attribute(_ node: NSObject, _ selector: String) -> Any? {
+                let method = NSSelectorFromString(selector)
+                guard node.responds(to: method) else { return nil }
+                return node.perform(method)?.takeUnretainedValue()
+            }
+            func descendants(_ node: NSObject) -> [NSObject] {
+                let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+                return [node] + children.flatMap(descendants)
+            }
+            guard let sidebar = descendants(host).first(where: {
+                attribute($0, "accessibilityIdentifier") as? String == "workspace-sidebar"
+            }) else {
+                preconditionFailure("The accessibility tree must contain the chat sidebar")
+            }
+            let elements = descendants(sidebar)
+            let header = elements.filter {
+                attribute($0, "accessibilityLabel") as? String == title ||
+                    attribute($0, "accessibilityValue") as? String == title
+            }
+            precondition(header.count == 1, "VoiceOver must expose Hearth once")
+            precondition(!elements.contains { attribute($0, "accessibilityRole") as? String == "AXImage" },
+                         "The sidebar mark must be decorative")
+        }
+
+        precondition(UserDefaults.standard.object(forKey: flag) == nil, "Use a fresh defaults profile")
+        // Sample the icon column within the header, away from its text and the New Chat row.
+        let inset = 14 * scale
+        let headerRows = (14 * scale)..<(40 * scale)
+        let iconColumns = inset..<(inset + side * scale)
+        var blankHeader: NSBitmapImageRep?
+        render { off in
+            let background = off.colorAt(x: inset - 1, y: headerRows.lowerBound)
+            precondition(headerRows.allSatisfy { y in
+                iconColumns.allSatisfy { x in off.colorAt(x: x, y: y) == background }
+            }, "The default sidebar header must reserve a blank icon slot")
+            blankHeader = off
+        }
+
+        UserDefaults.standard.register(defaults: [flag: true])
+        render { on in
+            let off = blankHeader!
+            var changedRows = Set<Int>()
+            var colors = Set<NSColor>()
+            for y in headerRows {
+                for x in 0..<(206 * scale) where on.colorAt(x: x, y: y) != off.colorAt(x: x, y: y) {
+                    precondition(iconColumns.contains(x), "The title and surrounding header must stay in place")
+                    changedRows.insert(y)
+                    colors.insert(on.colorAt(x: x, y: y)!)
+                }
+            }
+            precondition(colors.count > 16 && changedRows.count <= side * scale &&
+                         changedRows.count >= side * scale / 2,
+                         "The bundled multicolor icon must render inside the 15-point slot at 2x")
         }
     }
 
