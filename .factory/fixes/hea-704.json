@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T02:57:48.927834+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T02:58:02.716921+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "0be354d004341e07d0cc3e078400af49bdb8e482",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-704 slice: Synthetic sample data for personal sources in the test copy"
+  "why": "HEA-704 slice: Synthetic sample data for personal sources in the test copy",
+  "worker": "codex"
 }
