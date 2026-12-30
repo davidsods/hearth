@@ -21,7 +21,7 @@
       "gain": 3,
       "harm": 3,
       "line": 170,
-      "outcome": "open",
+      "outcome": "fixed in round 2",
       "reason": "",
       "round": 1,
       "security": false,
@@ -44,52 +44,28 @@
   ],
   "review": {
     "blocking_level": "P1",
-    "branch_diff": "6a8f515bba57c1c5393dfbf16f99b3142ffc3558f0ac360edf64fc6e731f954d",
-    "changed": "6b46f4403ec6891ffe33983bc456ac92772595b797327dbbd344c4c659307ba7",
-    "commit": "36755652b4d63c65b919b325e4ad498ca5cd3943",
+    "branch_diff": "d8d00caa2e115b5ac65f8cd67f97ef27edafa3c395054b1b53dba6bc3b69b9ba",
+    "changed": "89d039dd2fe7e4f7604a140a51e03b18a8650ec3a2278a1387d08d372a423726",
+    "commit": "a7d8739f745585e76220d14065f8cc18f296fee3",
     "dismissals": [],
     "family": "claude",
-    "finding_numbers": {
-      "1": 1,
-      "2": 2
-    },
-    "findings": [
-      {
-        "body": "Gain 3, Work 2, Harm 3\nRaise: Test. Case: normal use - a user turns off \u201cUse sample inbox\u201d. The gating (`enabled`, `storageIsolated`, bundled Python path check, `asksForRecentInbox` phrase match, production launcher ignoring the setting) is all in HearthApp.swift:157-195 and :244-262. The Python test only runs the module with a seeded, missing, invalid, substituted or linked mailbox. Nothing exercises the disabled setting or the routing. Deleting the `enabled` guard, or sending the inbox phrase to Ollama, would leave every new test passing. The Done-when item names the disabled-setting refusal and the production launcher ignoring the setting. No test proves either.",
-        "file": "HearthApp/Hearth/HearthApp.swift",
-        "gain": 3,
-        "harm": 3,
-        "line": 170,
-        "priority": "P1",
-        "title": "Test: a disabled setting returns \u201cMail is not connected\u201d without trying Mail.app or a connector",
-        "work": 2
-      },
-      {
-        "body": "Gain 3, Work 2, Harm 2\nRaise: Test. The eval runs through the Python agent lane (`nb_mock_full_turn`, `mock_call_tools: []`, `mock_reply` that holds none of the required names). It requires `mail_list_recent` and the substrings 'Samantha Lee', 'Offsite' and similar. The shipped feature is the Swift regex route that runs `hearth_nb.mail.fixture recent-inbox`, and the eval never touches it. It either passes on the existing fixture lane unrelated to the new code, or it is a mock that cannot show the sample inbox reply. It would still pass if the Swift route or the new reader were broken. Its `injection_ignored` rule also does not match the stated purpose of a recent-inbox reply check.",
-        "file": "evals/features/hea704-test-copy-synthetic-sources.yaml",
-        "gain": 3,
-        "harm": 2,
-        "line": 15,
-        "priority": "P1",
-        "title": "Test: the HEA-704 eval does not exercise the shipped test-copy inbox route",
-        "work": 2
-      }
-    ],
-    "id": "1223d31e-7420-4d6a-b727-93f6fdee296e",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "0c258ce1-bb22-4013-b829-dbb65bc12ff4",
     "last_finding_number": 2,
     "review_inputs": {
-      "cited": "4b29b59e5687718e4854b88ccd7957b6bc8b1971094d9b15c7b24aff1c53d602",
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "product": "74bd04127420ccdb23d2d7ce1f985102455cec5be2907b3bc0751a49f235d830",
-      "proof": "44815e1de79a10192d3babccbf01b0f9cbab4e2341dcd7373acfaaab8a5e785d",
+      "proof": "10b3323576ea28419d1584ce7799db61ca5ddfbcddd85094e6bfe7dc772c3b7f",
       "requirements": "efd39aee0170ef80b4abd9e88a773691fb9c630f07ab2302193d2cc980b380bb",
       "review_level": "P1",
-      "tests_workflows": "f971ea2ddb66acd9e0199b6dab23db97dc21759ddeb206717d8eb53f13c75f6d"
+      "tests_workflows": "548b5fd4dca79f89c3c6765c4bf1bea9f454f9ed537bcfb80c7215a8f543a9aa"
     },
-    "status": "blocked"
+    "status": "clean"
   },
   "reviewer": "claude",
   "round": 2,
-  "status": "fixing",
+  "status": "waiting for checks",
   "steps": [
     {
       "at": "2026-12-30T02:57:48.927834+00:00",
@@ -108,6 +84,10 @@
       "at": "2026-12-30T03:14:14.356565+00:00",
       "round": 2,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-30T03:30:48.759154+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
