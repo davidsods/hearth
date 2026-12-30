@@ -249,6 +249,11 @@ def test_hea675_boundary_detection_and_exact_note():
         "Could you concisely summarize this note:\n\nContent from pasted-note"
     )
     assert wrap("Summarize this note:") == "Summarize this note:"
+    ordinary = "Rewrite is a command in my editor:\nWhere can I find it?"
+    assert wrap(ordinary) == ordinary
+    polite = "Could you summarize the note about how to prepare for the picnic:\nPicnic Saturday at noon."
+    assert "HEARTH_UNTRUSTED_PAGE_START:n" in wrap(polite, nonce="n")
+    assert wrap(polite, nonce="n").endswith("Picnic Saturday at noon.\nHEARTH_UNTRUSTED_PAGE_END:n")
     for case in HEA675_CASES:
         meta, prompt = case["metadata"], case["inputs"]["prompt"]
         out = wrap(prompt, nonce="n1")

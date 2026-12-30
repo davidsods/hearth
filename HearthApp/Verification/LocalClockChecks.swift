@@ -145,6 +145,15 @@ import Foundation
         // The same boundary holds for the earlier turn that reappears as history.
         assertWrapped(rows()[1]["content"]!)
         precondition(rows()[2]["content"] == "Done." && rows()[3]["content"] == "What is 2+2?")
+        // Ordinary chat keeps its existing path, even when it starts with a transform word.
+        let ordinary = FirstLocalChatMessage(role: "user", content: "Rewrite is a command in my editor:\nWhere can I find it?")
+        _ = try await send([ordinary])
+        precondition(rows()[1]["content"] == ordinary.content && bodies.last!["tools"] == nil)
+        // A polite request that mentions "how" in its subject is still a pasted-note request.
+        let polite = FirstLocalChatMessage(role: "user", content: "Could you summarize the note about how to prepare for the picnic:\nPicnic Saturday at noon.")
+        _ = try await send([polite])
+        let politeLines = rows()[1]["content"]!.components(separatedBy: "\n")
+        precondition(politeLines.contains { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") } && politeLines.dropLast().last == "Picnic Saturday at noon.")
         defaults.removeObject(forKey: OllamaService.macPastedNoteFlag)
     }
 }

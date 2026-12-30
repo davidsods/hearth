@@ -168,11 +168,17 @@ _NOTE_NOUN = (
     r"(?:provide|give|write|make|need|want|get)\s+(?:me\s+)?(?:an?\s+)?(?:\w+\s+)?"
     r"(?:summary|tl;?dr|rewrite|paraphrase)"
 )
+# "Rewrite is a command ..." names the word; it does not ask for the transform.
+_NOTE_NOT_SUBJECT = (
+    r"(?!\s+(?:is|are|was|were|means|does|did|has|had|will|would|can|could|should"
+    r"|command|function|option|button|tool|feature)\b)"
+)
 # The request must ask for the transform (imperative, "can you ...", or "give me a summary"),
-# so a question that merely mentions the word "rewrite" stays ordinary chat.
+# so a question that merely mentions the word "rewrite" stays ordinary chat. Question words
+# only count before the request verb, so "summarize the note about how to ..." still matches.
 _PASTED_NOTE_REQUEST = re.compile(
-    rf"^\s*(?P<head>(?:{_NOTE_ADV}{_NOTE_VERB}"
-    rf"|(?![^\n:]*\b(?:how|why|explain|teach|learn\w*)\b)[^\n:]{{0,200}}?\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
+    rf"^\s*(?P<head>(?:{_NOTE_ADV}{_NOTE_VERB}{_NOTE_NOT_SUBJECT}"
+    rf"|(?:(?!\b(?:how|why|explain|teach|learn\w*)\b)[^\n:]){{0,200}}?\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
     rf"\b[^\n:]{{0,200}})(?:(?P<colon>:)[ \t]*\r?\n?|[ \t]*\r?\n)(?P<note>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
