@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T04:14:28.164339+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T04:14:43.117074+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "332e464e52cab8d5047faffd820fdf172d0c9966",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-737 slice: Acting for the user: Muse-style granular approvals and revocable permissions activity log"
+  "why": "HEA-737 slice: Acting for the user: Muse-style granular approvals and revocable permissions activity log",
+  "worker": "codex"
 }
