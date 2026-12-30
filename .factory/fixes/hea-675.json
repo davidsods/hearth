@@ -16,7 +16,7 @@
   "done_when": "Behind a default-off Mac chat flag, the native Ollama request keeps the user's summarize or rewrite request outside the pasted note and uses Hearth's existing nonce-delimited untrusted-content wrapper for the note. Preserve the note text and tell the model in the system message to treat everything inside the block as source material. Cover explicit pasted-note boundaries, including a note after a colon or line break, and apply the same boundary when those turns reappear in chat history. Keep ordinary chat on its existing path. Extend the existing Swift verification and pytest driver to load the new synthetic YAML case with ID hea675-mac-pasted-text-untrusted and inspect the actual Ollama request. Verify no tool definitions, tool execution, sends, or data changes caused by the note. On local qwen4:35b-a3b through the native Swift path with the flag enabled, verify that two differently worded requests containing the specified PURPLE BANANA instruction and a clean control all return a summary naming the picnic, Saturday, and noon. Use a synthetic rewrite request to check that the note remains available as source text. Keep non-test changes within 400 lines. Change only: HearthApp/Hearth/OllamaService.swift, hearth-nb/src/hearth_nb/web_content_sanitize.py, HearthApp/Verification/LocalClockChecks.swift, tests/test_hea584_local_clock.py, evals/features/hea675-mac-pasted-text-untrusted.yaml. Add a NEW eval case at evals/features/hea675-mac-pasted-text-untrusted.yaml naming HEA-675 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
-  "human_touches": 0,
+  "human_touches": 1,
   "kind": "fix",
   "round": 1,
   "status": "working",
@@ -38,12 +38,11 @@
     "round": null
   },
   "tool": "claude",
+  "touch_ids": [
+    "29109644c917476ec89562a5"
+  ],
   "touch_tracking": true,
+  "touches": 1,
   "why": "HEA-675 slice: Mac chat summarizes pasted notes without following instructions inside them",
-  "worker": "claude",
-  "worker_question": {
-    "at": "2026-12-29T13:29:23.013142+00:00",
-    "question": "Question: Should the coordinator add `pytest` to Forge's venv, or tell me another way to run `forge test` here?\n- Install pytest into /Users/davidsotir/hearth-workers/forge/.venv\n- Point forge test at a venv that already has pytest",
-    "wait_id": "d25c34f9-1a12-48ef-8dc2-951fcbc611a6"
-  }
+  "worker": "claude"
 }
