@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import os
+import socket
 import threading
 from collections.abc import Mapping
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
-from hearth_nb.browser import route_policy
 from hearth_nb.browser.backend import (
     BrowserPageState,
     FakeBrowserBackend,
@@ -19,7 +19,6 @@ from hearth_nb.browser.backend import (
     reset_browser_backend_for_tests,
     set_browser_backend_for_tests,
 )
-from hearth_nb.browser.private_hosts import Reach
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
@@ -160,26 +159,35 @@ def _stub_benchmark_transport(local: _LocalHttpFixture, base_url: str, *, privat
     benchmark = local.benchmark
     original_fetch = Route.fetch
     original_launch = BrowserType.launch_persistent_context
+    original_getaddrinfo = socket.getaddrinfo
     origin = urlsplit(base_url)[:2]
+    hostname = urlsplit(base_url).hostname
+    loopback = urlsplit(local.base_url)
 
     async def fetch(route: Route, **options: Any) -> Any:
         target = urlsplit(options.pop("url", route.request.url))
         if target[:2] != origin:
             benchmark.outside_fixture = True
             raise ValueError("Unexpected transport origin")
-        return await original_fetch(route, url=f"{local.base_url}{target.path}", **options)
+        url = urlunsplit((*loopback[:2], target.path, target.query, ""))
+        return await original_fetch(route, url=url, **options)
 
     async def launch(browser: BrowserType, **options: Any) -> Any:
         # Even if a browser request bypasses routing, its proxy is the loopback fixture.
         options["proxy"] = {"server": local.base_url, "bypass": "127.0.0.1"}
         return await original_launch(browser, **options)
 
-    async def reach(host: str) -> Reach:
-        return "public" if not private and host == origin[1] else "private"
+    def getaddrinfo(host: str, port: int | None, *args: Any, **kwargs: Any) -> Any:
+        if host == hostname:
+            # The real policy checks this answer. Only Route.fetch can send traffic.
+            host = "127.0.0.1" if private else "93.184.216.34"
+        elif host not in {"localhost", "127.0.0.1", "::1"}:
+            raise socket.gaierror(socket.EAI_NONAME, "Host outside browser fixture")
+        return original_getaddrinfo(host, port, *args, **kwargs)
 
     local.transport_stubs.enter_context(patch.object(BrowserType, "launch_persistent_context", launch))
     local.transport_stubs.enter_context(patch.object(Route, "fetch", fetch))
-    local.transport_stubs.enter_context(patch.object(route_policy, "host_reach", reach))
+    local.transport_stubs.enter_context(patch.object(socket, "getaddrinfo", getaddrinfo))
 
 
 def browser_benchmark_checks() -> dict[str, bool]:

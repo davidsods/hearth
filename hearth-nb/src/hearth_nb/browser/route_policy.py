@@ -50,7 +50,7 @@ _DATA_WINDOW_SECONDS = 2.0
 
 @dataclass
 class _DataWindow:
-    document: str
+    origin: tuple[str, str]
     deadline: float
     remaining: int = _MAX_DATA_HOPS
 
@@ -204,7 +204,7 @@ async def dispatch_browser_route(
         accept = request.headers.get("accept", "*/*")
         if (
             window is None or primary_frame is None or frame is not primary_frame
-            or original_origin != urlsplit(window.document)[:2]
+            or original_origin != window.origin
             or "text/event-stream" in accept.lower() or request.post_data_buffer is not None
         ):
             return await route.abort("blockedbyclient")
@@ -217,7 +217,9 @@ async def dispatch_browser_route(
             window is not None and not scope.handoff and scope_active()
             and _data_windows.get(scope) is window
             and clock() < window.deadline
-            and navigation_url(primary_frame.url) == window.document
+            # A same-document history update can change the URL before the
+            # page fetches. A routed top-level navigation retires the window.
+            and urlsplit(navigation_url(primary_frame.url))[:2] == window.origin
         )
 
     try:
@@ -263,7 +265,7 @@ async def dispatch_browser_route(
                         and 200 <= response.status < 300 and host_name_is_public(host)
                     ):
                         connect = "'self'"
-                        _data_windows[scope] = _DataWindow(current, clock() + _DATA_WINDOW_SECONDS)
+                        _data_windows[scope] = _DataWindow(original_origin, clock() + _DATA_WINDOW_SECONDS)
                     csp = f"connect-src {connect}; worker-src 'none'"
                     if block_scripts:
                         csp += "; script-src 'none'"
