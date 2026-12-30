@@ -1,0 +1,118 @@
+{
+  "accounting_since": "2026-12-30T01:54:14.007288+00:00",
+  "base": "58ee77c59cc5e5521c2a6e8672860e28fdadd44a",
+  "branch": "fix/hea-735",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4a7-f07f-7221-a4df-ba0d95056d74",
+    "head": null,
+    "start": "8e94c18d1cd67e8fe858d48f0427179319e14aa9"
+  },
+  "done_when": "Behind a separate default-off PDF opt-in, saving or archiving the current page, receipt, or confirmation as a PDF previews the exact destination in Hearth's existing per-chat archive folder. Only an explicit approval tied to that delivered prompt and its original requester and chat can render and save the PDF. Render the existing sanitized capture as escaped, static content in isolated headless Chromium with network access blocked. Return PDF bytes in memory and publish them through the existing symlink-safe, no-overwrite writer. Cancellation, denial, an out-of-folder destination, or a rendering failure leaves no archive or staged file. The synthetic eval checks the destination, approval, cancellation, and path rejection with a hermetic renderer fixture. Focused pytest also verifies that installed Chromium produces a parseable, non-empty PDF containing the synthetic receipt text. This covers all three acceptance criteria using the existing archive folder. Change only: hearth-nb/src/hearth_nb/page_save.py, hearth-nb-dev/src/hearth_nb_dev/eval/page_save_fixture.py, hearth-nb/tests/test_hea735_browser_archive_page_pdf.py, evals/features/hea735-browser-archive-page-pdf.yaml. Add a NEW eval case at evals/features/hea735-browser-archive-page-pdf.yaml naming HEA-735 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "register_archive_executor.save() in hearth-nb/src/hearth_nb/page_save.py",
+      "file": "hearth-nb/src/hearth_nb/page_save.py",
+      "gain": 2,
+      "harm": 2,
+      "line": 285,
+      "outcome": "lived with",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "PDF render blocks the chat event loop for up to 20s",
+      "work": 2
+    },
+    {
+      "area": "_is_archive_request() in hearth-nb/src/hearth_nb/page_save.py",
+      "file": "hearth-nb/src/hearth_nb/page_save.py",
+      "gain": 2,
+      "harm": 2,
+      "line": 388,
+      "outcome": "lived with",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "PDF phrases are intercepted even when the PDF opt-in is off",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "28ef5667fc01c9ec9b3080121df01fec66c7719ef8bf01db69b91e448b5b88b3",
+    "changed": "021059bfb95a55103b35f6db5e946bd9ed2ed7c1a0297d2c73a1fe8f9a499484",
+    "commit": "101badc152ac80f8ffb5b33d0068b1ac7bc87ff0",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2
+    },
+    "findings": [
+      {
+        "body": "Gain 2, Work 2, Harm 2\nRaise: hearth-nb/src/hearth_nb/page_save.py:285. The approval executor is synchronous. It starts a worker thread, then calls `.result()` right away. When the executor runs inside the chat event loop, as the comment says, the loop thread stays blocked for the whole Chromium launch and render. The timeout is 20s, so a slow or hung Chromium stalls every other chat and Telegram handler in the process. Case: normal use - approving a PDF archive while other chats are active. Adds work: run the render off the loop; F 2 x H 2 = 4; 2 x C 2 = 4.",
+        "file": "hearth-nb/src/hearth_nb/page_save.py",
+        "gain": 2,
+        "harm": 2,
+        "line": 285,
+        "priority": "P3",
+        "title": "PDF render blocks the chat event loop for up to 20s",
+        "work": 2
+      },
+      {
+        "body": "Gain 2, Work 1, Harm 2\nRaise: hearth-nb/src/hearth_nb/page_save.py:388. `_is_archive_request` matches the PDF phrase without checking either flag. `should_run` then returns True and `_propose_archive` replies \"PDF browser archiving is disabled.\" This happens for users who left the default-off flags unset, and also when no browser page was read, for example \"save this as a PDF\" about some other content. Those messages used to reach the model or other handlers. The new feature changes behaviour for users who did not opt in. Case: normal use - a default install where someone asks to save something as a PDF. Fix: include `_archive_enabled(PDF_ARCHIVE_FLAG)` in the PDF branch.",
+        "file": "hearth-nb/src/hearth_nb/page_save.py",
+        "gain": 2,
+        "harm": 2,
+        "line": 388,
+        "priority": "P3",
+        "title": "PDF phrases are intercepted even when the PDF opt-in is off",
+        "work": 1
+      }
+    ],
+    "id": "cfdb0fc0-e563-401b-9548-8e9b75bdc661",
+    "last_finding_number": 2,
+    "review_inputs": {
+      "cited": "21b677683a9ea047404e7910c2120e663e2d3069008b86035464a414c96a80fd",
+      "product": "018af6f90804eddba2550207566015c0d8925c1ab42bf16f2d271e20c69e80bc",
+      "proof": "c3a86c92e9b2a2db6c4014b21fd3e215da813060206c0b08502ecdeed0ba9461",
+      "requirements": "1fb8d6c53f1c93d8bd74f4e0e09856cfd7df4d5534e089ff5882e2dddbe3bfd5",
+      "review_level": "P1",
+      "tests_workflows": "c8cdf601f81cf02975432093c4f0224ca827b25b5c8034a5fb5d0ef1e7dc7357"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T01:54:13.975824+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:54:28.312514+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T02:04:04.111249+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "abcac001fcb4186c463388c99fb8670419696341",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-735 slice: Browser: archive a web page or receipt as a clean local PDF after confirmation (HEA-539 follow-up)",
+  "worker": "codex"
+}

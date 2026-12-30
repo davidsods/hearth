@@ -1,0 +1,17 @@
+# The native workspace journey exercises this case with a synthetic Playwright cache.
+name: hea716-mac-browser-install-size-verify
+cases:
+  - name: separate-download-size-and-verified-browser-install
+    inputs:
+      prompt: "Reply with exactly this sentence: Local chat is available."
+    metadata:
+      source: HEA-716
+      flag: hearth.macWorkspace.browserInstall.enabled
+      workspace_reply: "Local chat is available."
+      download_mb: {arm64: 210, x86_64: 220}
+      ci_skip_hermetic: true
+      expected_skip_reason: The offline status, explicit install, and retry are exercised by the native macOS workspace test.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Local chat is available."

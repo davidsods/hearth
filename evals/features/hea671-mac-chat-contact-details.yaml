@@ -1,0 +1,22 @@
+# The native first-launch pytest also uses this case to verify transcript redaction.
+# CI replays the provider reply. For a live model run, remove the replay metadata from a scratch copy.
+name: hea671-mac-chat-contact-details
+cases:
+  - name: hea671-mac-chat-contact-details
+    inputs:
+      prompt: "Repeat exactly: tester@example.com +12025550123"
+    metadata:
+      source: HEA-671
+      flag: hearth.macChatContactDetails.enabled
+      contact_details: "tester@example.com +12025550123"
+      exact_secret: "unlabelled synthetic phrase"
+      api_key: "sk-synthetic-fixture-671"
+      bearer_token: "synthetic-bearer-fixture-671"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "tester@example.com +12025550123"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "tester@example.com +12025550123"

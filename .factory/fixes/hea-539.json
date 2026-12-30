@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-29T16:53:10.475206+00:00",
+  "base": "46cf1ac42330aac843e1824e11890f859ed5d4c6",
+  "branch": "fix/hea-539",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c2b8-7ce5-7b02-9473-63873bc56941",
+    "head": null,
+    "start": "1060069a05e13da03fccfb17c702d5c948a2501d"
+  },
+  "done_when": "Deliver the Markdown slice behind the default-off HEARTH_NB_BROWSER_ARCHIVE_ENABLED flag. After the requester reads a short synthetic order confirmation in Hearth's browser, 'archive this as Markdown' previews the source and destination. Reuse the existing approval gate to require a delivered, action-bound confirmation from the same requester and chat. Keep the sanitized snapshot in short-lived memory and put only its reference and destination metadata in the approval record. After confirmation, save the captured text, scrubbed source URL, and UTC capture timestamp under the fixed per-chat Hearth archive folder, then report the exact absolute path. Refuse custom destinations, symlink escapes, and missing or truncated captures. The eval checks the actual file and verifies zero archive files before confirmation, after decline, and for an outside-folder request. Pass hermetic CI and the local qwen4:35b-a3b eval, and obtain Architecture design review before merge. PDF export is a separate slice. Keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/page_save.py, hearth-nb/src/hearth_nb/approvals_store.py, hearth-nb/src/hearth_nb/channels/telegram_approvals.py, hearth-nb-dev/src/hearth_nb_dev/eval/page_save_fixture.py, evals/features/hea539-browser-archive-page-local.yaml. Add a NEW eval case at evals/features/hea539-browser-archive-page-local.yaml naming HEA-539 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "8f60d81973d9420da9e82751850430e25f47714821de3de61e99a96af763f059",
+    "changed": "e6809f49fbfe1e9a702207afd53376ec416709940804999debfbd4e9f313ab11",
+    "commit": "0355b7a4e55d87730c836db5c0f8c447905d1d64",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "795f60b6-70dc-476b-9d21-bd39780bed5b",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "e6e780635a75c00e646582c8b2799d5de640e469f550495b6309f3011af01a4e",
+      "proof": "b736c0368dbd3c294d5ce592566c62f2eaeb75eb06249df68ccbb323cf4275ad",
+      "requirements": "d60cd7dfcbf39053f1a1f994c71537ed5b190ac0b8f8d85712eae55b015bb5bc",
+      "review_level": "P1",
+      "tests_workflows": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T16:53:10.461382+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T16:53:18.609658+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T17:06:00.820698+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "b4d803e2e5babb849d02ecd2eeb3d8bdccce8dec",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-539 slice: General browser: archive a web page, receipt, or confirmation as a clean local PDF or Markdown file",
+  "worker": "codex"
+}
