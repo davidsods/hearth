@@ -14,9 +14,59 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [
+    {
+      "area": "evals/features/hea446-scheduled-tasks-readiness.yaml",
+      "file": "evals/features/hea446-scheduled-tasks-readiness.yaml",
+      "gain": 4,
+      "harm": 2,
+      "line": 1,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Record the HEA-336 and HEA-414 eval results on current main with all three scheduling and watch flags unset",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "3f93649cd252f7990a58d92961840d3f71798c9720704e2c5dec3b006217ae53",
+    "changed": "3106387381e0a6c91d686500fd3c2f4eed6ba8f3353ad89026429683ba0d48fe",
+    "commit": "762beb95ad1d11abc1deebb8b3e5af41ceb1a51e",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 4, Work 1, Harm 2\nRaise: Not done. The diff has two functional changes: a new readiness yaml and an extended pytest. Neither records the HEA-336 and HEA-414 eval results with the flags unset in the launch environment. Nothing records which flags the eval harness injects, so a harness pass can't be told apart from proof of the product defaults. The yaml header comment and the case metadata cover only the explicit opt-in cases. The proof list marks this check `not checked`, and no result artifact is on the branch. The Done-when line also asks for the evals to run with qwen4:35b-a3b, synthetic fixtures and live search disabled, and nothing here shows that run.\nCase: normal use - a reviewer or the later default-flip slice looks for the baseline evidence and finds none. The flip's gating evidence is then missing.",
+        "file": "evals/features/hea446-scheduled-tasks-readiness.yaml",
+        "gain": 4,
+        "harm": 2,
+        "line": 1,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Record the HEA-336 and HEA-414 eval results on current main with all three scheduling and watch flags unset",
+        "work": 1
+      }
+    ],
+    "id": "e3f9a5af-fcc3-4dfd-9ae3-c0f4a80aaefe",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "caf226b1a626833b6c55935e01877bc32a4ba69a39dbd3f2cdeab21f50d2b562",
+      "product": "45a4a90ee2aa3d1b1b85ae3d03da81809cb8be0545a3b9d9497b102d80f6d64d",
+      "proof": "8ed0abfce11ac4653fda10d9ad800f6c4ae48b64aace60468b114925cd163371",
+      "requirements": "fbe66ab35db352be7ff649d0b8805d03eaec5b0e9577bdc9fb61555ea1fbc468",
+      "review_level": "P1",
+      "tests_workflows": "2475f44213b1d0ad666fb9972461c8ca3470497017e4d3c351548c8c366775ce"
+    },
+    "status": "blocked"
+  },
   "reviewer": "claude",
   "round": 1,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-30T02:47:54.747819+00:00",
@@ -26,6 +76,10 @@
       "at": "2026-12-30T02:48:09.024840+00:00",
       "round": 1,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-30T02:55:45.418534+00:00",
+      "step": "review"
     }
   ],
   "stuck": {

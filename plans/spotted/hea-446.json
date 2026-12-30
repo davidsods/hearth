@@ -1,0 +1,15 @@
+{
+  "items": [
+    {
+      "key": "bug\tevals/features/hea446-scheduled-tasks-readiness.yaml\tNot done: Record the HEA-336 and HEA-414 eval results on current main with all three scheduling and watch flags unset\thea-446",
+      "kind": "bug",
+      "path": "evals/features/hea446-scheduled-tasks-readiness.yaml",
+      "line": 1,
+      "text": "Not done: Record the HEA-336 and HEA-414 eval results on current main with all three scheduling and watch flags unset",
+      "from": "blocking",
+      "item": "hea-446",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
