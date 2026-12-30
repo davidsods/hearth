@@ -153,29 +153,17 @@ def _is_entry(folder_fd: int, name: str, identity: os.stat_result) -> bool:
     return found is not None and os.path.samestat(identity, found)
 
 
-def _discard(folder_fd: int, name: str, identity: os.stat_result) -> bool:
-    """Remove our own file; True once ``name`` no longer holds it. Entries we do not own are kept.
-
-    The entry is first renamed to a private name, so the ownership check and the unlink act on the same
-    object even if something replaces ``name`` meanwhile; a foreign entry is put back without overwriting.
-    """
-    held = f".discard-{secrets.token_hex(16)}"
+def _remove_if_ours(folder_fd: int, name: str, identity: os.stat_result | None) -> bool:
+    """Unlink ``name`` only while it is still the entry seen earlier; True once nothing of ours is left there."""
     try:
-        os.rename(name, held, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+        found = _lstat(folder_fd, name)
+        if found is None or identity is None or not os.path.samestat(identity, found):
+            return found is None
+        os.unlink(name, dir_fd=folder_fd)
     except FileNotFoundError:
-        return True
+        pass
     except OSError:
         return False
-    try:
-        if _is_entry(folder_fd, held, identity):
-            os.unlink(held, dir_fd=folder_fd)
-        else:
-            os.link(held, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-            os.unlink(held, dir_fd=folder_fd)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return not _is_entry(folder_fd, held, identity)
     return True
 
 
@@ -207,44 +195,44 @@ def save_download(
         temp_name = f".download-{secrets.token_hex(16)}.part"
         fd = os.open(temp_name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
         cleanup.callback(_close, fd)
+        # An fstat failure here leaves only an empty random-named .part file; we cannot prove ownership of
+        # the name without it, so we never unlink a name we cannot verify.
+        identity = os.fstat(fd)
+        published: os.stat_result | None = None
         try:
-            identity = os.fstat(fd)
-        except OSError:
-            with suppress(OSError):
-                os.unlink(temp_name, dir_fd=folder_fd)  # created a moment ago under a random name
-            raise
-        cleanup.callback(_discard, folder_fd, temp_name, identity)
-        out = os.fdopen(fd, "w+b", closefd=False)
-        cleanup.callback(_close, out)
-        written = 0
-        for chunk in chunks:
-            payload = memoryview(chunk).cast("B")
-            written += len(payload)
-            if written > validated.size:
-                raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
-            out.write(payload)
-        out.flush()
-        _verify_pdf(out, validated, written)
-        os.fsync(fd)
-        _verify_destination(folder, folder_fd)
-        if not _is_entry(folder_fd, temp_name, identity):
-            raise DownloadRefused("The temporary file changed, so nothing was saved.")
-        try:
-            os.link(temp_name, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-        except FileExistsError:
-            raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
-        # The exclusive link just created the final name, so what it and the temporary name now share is ours.
-        final_stat, temp_stat = _lstat(folder_fd, validated.filename), _lstat(folder_fd, temp_name)
-        linked = final_stat if final_stat and temp_stat and os.path.samestat(final_stat, temp_stat) else None
-        try:
+            out = os.fdopen(fd, "w+b", closefd=False)
+            cleanup.callback(_close, out)
+            written = 0
+            for chunk in chunks:
+                payload = memoryview(chunk).cast("B")
+                written += len(payload)
+                if written > validated.size:
+                    raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
+                out.write(payload)
+            out.flush()
+            _verify_pdf(out, validated, written)
+            os.fsync(fd)
             _verify_destination(folder, folder_fd)
-            if linked is None or not os.path.samestat(linked, identity):
+            if not _is_entry(folder_fd, temp_name, identity):
+                raise DownloadRefused("The temporary file changed, so nothing was saved.")
+            try:
+                os.link(temp_name, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd,
+                        follow_symlinks=False)
+            except FileExistsError:
+                raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
+            published = _lstat(folder_fd, validated.filename)
+            _verify_destination(folder, folder_fd)
+            if published is None or not os.path.samestat(published, identity):
                 raise DownloadRefused("The saved file changed before the save finished.")
-            if not _discard(folder_fd, temp_name, identity):
+            if not _remove_if_ours(folder_fd, temp_name, identity):
                 raise DownloadRefused("The temporary file could not be removed, so nothing was saved.")
-        except (DownloadRefused, OSError):
-            if linked is not None:
-                _discard(folder_fd, validated.filename, linked)
-                _discard(folder_fd, temp_name, linked)
+            return folder / validated.filename
+        except BaseException:
+            # Undo only what this save created. The bytes are emptied through our own descriptor first,
+            # so none survive even if a name cannot be unlinked.
+            _remove_if_ours(folder_fd, validated.filename, published)
+            with suppress(OSError):
+                os.ftruncate(fd, 0)
+            _remove_if_ours(folder_fd, temp_name, identity)
+            _remove_if_ours(folder_fd, temp_name, published)  # a substituted entry our link published
             raise
-        return folder / validated.filename
