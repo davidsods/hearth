@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T01:36:10.351645+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:36:27.952705+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "bae7b3ba026404b54c12c13050b8e70f4c48f2a5",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-728 slice: Passwords: Hearth's own encrypted local password store backed by macOS Keychain and Touch ID"
+  "why": "HEA-728 slice: Passwords: Hearth's own encrypted local password store backed by macOS Keychain and Touch ID",
+  "worker": "codex"
 }
