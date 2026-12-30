@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T02:57:48.949342+00:00",
+  "base": "5db4a2e7e4189128d04ab5168bd9e7dd2174b6ff",
+  "branch": "fix/hea-704",
+  "done_when": "After HEA-702 merges, package the existing synthetic mailbox at evals/fixtures/mail/hea99-mailbox.json into Hearth Test before signing. Seed it once into the app's verified sandbox container. Add a test-copy-only runtime setting that routes recent inbox questions to the existing fixture reader through the signed, sandbox-inheriting bundled Python. Use a fixed container-relative mailbox path and expose only the read operation. A disabled setting or a missing, invalid, or out-of-container mailbox returns \u201cMail is not connected\u201d without trying Mail.app, account tokens, or a connector. The production launcher ignores the setting and production Mail behavior stays unchanged. Add a synthetic-only eval for a recent inbox reply and focused coverage for fixture selection, isolation, and the unavailable reply. Keep non-test changes within 400 lines and require Forge safety review before merge. Broader Mail queries, Calendar, Contacts, Apple Notes, Reminders, and files remain for later slices. Change only: scripts/install-side-by-side-test-app.sh, HearthApp/Hearth/HearthApp.swift, hearth-nb/src/hearth_nb/mail/fixture.py, hearth-nb/tests/test_test_copy_synthetic_sources.py, evals/features/hea704-test-copy-synthetic-sources.yaml. Add a NEW eval case at evals/features/hea704-test-copy-synthetic-sources.yaml naming HEA-704 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T02:57:48.927834+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-704 slice: Synthetic sample data for personal sources in the test copy"
+}
