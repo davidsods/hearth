@@ -149,6 +149,26 @@ def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
     raise DownloadRefused("The file is not a readable PDF, so nothing was saved.")
 
 
+def _discard(name: str, folder_fd: int, identity: os.stat_result | None) -> bool:
+    """Remove ``name`` (only if it is still our file, when ``identity`` is known); try a few times."""
+    for _ in range(3):
+        try:
+            if identity is None or os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
+                os.unlink(name, dir_fd=folder_fd)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def _verify_published(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
+    _verify_destination(folder, folder_fd)
+    if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
+        raise DownloadRefused("The saved file changed, so nothing was saved.")
+
+
 def save_download(
     plan: DownloadPlan, approvals: DownloadApprovals, token: str, chunks: Iterable[bytes], *, data_dir: Path,
 ) -> Path:
@@ -162,10 +182,11 @@ def save_download(
     folder = Path(validated.folder)
     with _open_folder(folder, create=True) as folder_fd, ExitStack() as cleanup:
         _require_private_folder(os.fstat(folder_fd))
-        name, stage, published, fd = validated.filename, f".{secrets.token_hex(16)}.part", False, None
-        out = None
+        name, stage, published, created, fd = validated.filename, f".{secrets.token_hex(16)}.part", False, False, None
+        identity = out = None
         try:  # bytes live under a private random name; the final name appears only once verified
             fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
+            created = True  # only now is the staging name ours to remove
             cleanup.callback(_close, fd)
             identity = os.fstat(fd)
             out = os.fdopen(fd, "w+b", closefd=False)
@@ -185,17 +206,20 @@ def save_download(
                 os.link(stage, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
             except FileExistsError:
                 raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-            published = True
-            if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
-                raise DownloadRefused("The saved file changed, so nothing was saved.")
+            published = True  # from here any failure removes the final name again
+            _verify_published(folder, folder_fd, name, identity)
+            if not _discard(stage, folder_fd, identity):
+                raise DownloadRefused("The save could not be finished cleanly, so nothing was saved.")
             return folder / name
         except BaseException:
+            if published:
+                _discard(name, folder_fd, None)
             if out is not None:
                 _close(out)  # flush buffered bytes now so the truncation below is final
-            if fd is not None and not published:
+            if fd is not None:
                 with suppress(OSError):  # a failed removal below must not leave bytes behind
                     os.ftruncate(fd, 0)
             raise
         finally:
-            with suppress(OSError):
-                os.unlink(stage, dir_fd=folder_fd)
+            if created:
+                _discard(stage, folder_fd, identity)
