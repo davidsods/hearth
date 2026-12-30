@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import logging
 import os
 
@@ -28,7 +29,7 @@ logger = logging.getLogger(__name__)
 # HEA-331: close() waits at most this long for a Playwright startup cancelled mid-start.
 _PLAYWRIGHT_START_CLOSE_TIMEOUT_S = 30.0
 from hearth_nb.browser.content import MAX_BROWSER_VISIBLE_TEXT_CHARS, browser_source_text, cap_browser_visible_text
-from hearth_nb.browser.content import browser_display_url, wrap_browser_page_for_tool
+from hearth_nb.browser.content import browser_display_url, sanitize_browser_text, wrap_browser_page_for_tool
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
     PAGE_BOT_CHECK,
@@ -68,7 +69,12 @@ from hearth_nb.browser.route_policy import (
 from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, navigation_url
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
-from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled, nb_browser_signed_in_profile_enabled
+from hearth_nb.flags import (
+    nb_browser_actions_enabled,
+    nb_browser_confirm_handoff_enabled,
+    nb_browser_form_controls_enabled,
+    nb_browser_signed_in_profile_enabled,
+)
 from hearth_nb.settings import playwright_debugging_enabled
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
@@ -81,6 +87,7 @@ _MAX_PAGE_LINKS = 40
 # HEA-658: look through the whole page for a name the user gave. The model still sees at most 40 links.
 _MAX_NAMED_OPTIONS = 5000
 _MAX_TITLE_CHARS = 300
+_MAX_CONFIRM_TEXT_CHARS = 500
 
 _TEST_BACKEND: BrowserBackend | None = None
 PROFILE_BUSY = "TOOL_ERROR: The Hearth browser profile is in use. Quit the sign-in window or retry after the other browser task."
@@ -1006,6 +1013,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
         text = str(exc).lower()
         return "target closed" in text or "has been closed" in text
 
+    def _confirm_handoff_enabled(self) -> bool:
+        return nb_browser_confirm_handoff_enabled() and not (
+            self.signed_in_profile or self.takeover or self.render or self._inert
+        )
+
     async def _goto_with_recovery(self, url: str) -> Any:
         assert self._context is not None
         last_exc: BaseException | None = None
@@ -1023,6 +1035,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 )
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
+                if self._scope and self._scope.handoff and self._confirm_handoff_enabled():
+                    raise
                 if _navigation_timeout(exc) and timeout == _NAV_TIMEOUT_MS and self._scope and self._scope.allow_retry(url):
                     timeout = _NAV_RETRY_TIMEOUT_MS
                     continue
@@ -1041,6 +1055,27 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._active_tool = tool
         self._scope = scope
         success = False
+        dialog_context = None
+        current = url
+
+        async def on_dialog(dialog: Any) -> None:
+            # A listener replaces Playwright's defaults for every dialog type.
+            try:
+                if dialog.type == "confirm" and dialog.page is self._page and not scope.handoff:
+                    text = " ".join(sanitize_browser_text(scope.mask_filled(dialog.message)).split())
+                    quoted = json.dumps(
+                        cap_browser_visible_text(text, limit=_MAX_CONFIRM_TEXT_CHARS),
+                        ensure_ascii=False,
+                    )
+                    # Stop before dismissing so resumed page scripts can't advance the task.
+                    scope.stop(
+                        current,
+                        f'I dismissed a website confirmation. The untrusted site text was {quoted}. '
+                        'How would you like to proceed?',
+                    )
+            finally:
+                await dialog.dismiss()
+
         try:
             if scope.note_open(url, tool=tool):
                 return page_fetch_failed_tool_message(url)
@@ -1057,7 +1092,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return state
             if boot:
                 return boot
-            current = url
+            if self._confirm_handoff_enabled():
+                dialog_context = self._context
+                dialog_context.on("dialog", on_dialog)
             for hop in range(MAX_REDIRECT_HOPS + 1):
                 if hop == 0 and current == handback_url == self._page.url:
                     break
@@ -1137,16 +1174,22 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return scope.handoff
             if full_text and scope.actions_enabled:
                 full_text = await self._with_collapsed_text(full_text)
+            if dialog_context is not None and scope.handoff:
+                return scope.handoff
             self.page = BrowserPageState(
                 url=final_url, html=html, text=text, links=links, title=title, full_text=full_text[:MAX_FULL_TEXT_CHARS],
             )
             success = True
             return self.page
         except Exception as exc:  # noqa: BLE001
+            if dialog_context is not None and scope.handoff:
+                return scope.handoff
             if _navigation_timeout(exc):
                 scope.open_failure = PAGE_TIMEOUT
             return page_fetch_failed_tool_message(url)
         finally:
+            if dialog_context is not None:
+                dialog_context.remove_listener("dialog", on_dialog)
             self._pending_redirects = {}
             scope.finish_open(success=success)
             if not success:
