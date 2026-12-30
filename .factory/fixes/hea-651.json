@@ -14,9 +14,31 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "871f396a5994bea688405d71fd4663104152742f3a568ae71d158b49b44ca3ac",
+    "changed": "4146fde0ff96d2f8992e14b0694d9942a63f295d5e46f386c20b014707be624b",
+    "commit": "6c18ca8d6f7206bbbdf4e18d3dc46bf8a684ec11",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "4add36d2-02ef-4d8b-87de-fc1105f344ee",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "fd064be3d38728c0bbfe478874661ec5aa56f30d813a2dd3e1782380abb79172",
+      "proof": "38f1ab95bc6facf165f39606448392e9178b53b464cd8d027935c97036bfdf62",
+      "requirements": "5be201bfb0405f1e48d364788a23c8162f9dd33ae1d311e98a522b587dd71f2b",
+      "review_level": "P1",
+      "tests_workflows": "9edf37cdffa17832a4af2d2b7f4609a21f323d3fba52ef77d0fc216e90cacb4f"
+    },
+    "status": "clean"
+  },
   "reviewer": "claude",
   "round": 2,
-  "status": "working",
+  "status": "waiting for checks",
   "steps": [
     {
       "at": "2026-12-29T16:19:31.475242+00:00",
@@ -31,6 +53,10 @@
       "at": "2026-12-30T02:35:06.323315+00:00",
       "round": 2,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-30T02:46:47.402850+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
