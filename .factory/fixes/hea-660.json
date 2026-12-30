@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T01:48:11.207037+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:48:29.680708+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "bd2218b2be7cb6301a7b133290f3a0ab3fd37e7a",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-660 slice: Questions that need current information are sometimes routed to the no-tools path, so Hearth can't search"
+  "why": "HEA-660 slice: Questions that need current information are sometimes routed to the no-tools path, so Hearth can't search",
+  "worker": "codex"
 }
