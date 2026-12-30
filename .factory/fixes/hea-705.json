@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T00:02:03.258852+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:02:16.145722+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "1d0d7447ccdeda2b20903b9b5a7ecf8a9b766008",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-705 slice: Change the default-off rule for new features"
+  "why": "HEA-705 slice: Change the default-off rule for new features",
+  "worker": "codex"
 }
