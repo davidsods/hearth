@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T00:29:42.343289+00:00",
+  "base": "107e7d43ba97023efa2267968bc604bc548debc1",
+  "branch": "fix/hea-736",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c45a-76c2-77c2-9fd3-2fcc93f1c5a4",
+    "head": null,
+    "start": "3f3cd10845010b03796909bdf3b121e090db6a7c"
+  },
+  "done_when": "Behind the existing default-off memory learning flag, the chat-to-memory path rejects password, card, account-number, and government-ID disclosures in code. Check the source message before calling the classifier and check the proposed key and value before staging a memory. Cover labeled short account numbers and alphanumeric IDs, including messages that also contain an ordinary preference. Synthetic evals and focused tests show that blocked disclosures create no offer or preference row even after a yes reply, and that an ordinary preference still follows the existing confirmation flow. Remaining work includes automatic saving from Mac chat, the viewable and deletable Memory list, default-off sensitive-topic settings, equivalent protection on other memory write paths, and the disconnect keep-or-remove choice. Change only: hearth-nb/src/hearth_nb/memory_learn.py, hearth-nb/tests/test_hea430_memory_learn.py, evals/features/hea736-mac-viewable-memory-rules.yaml. Add a NEW eval case at evals/features/hea736-mac-viewable-memory-rules.yaml naming HEA-736 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "e0cc65dbabe9ec287f95e0f3af1c287ca0e5fb9ee9c114a056e68083c8609f91",
+    "changed": "51c3d56f53deb037e2f9b4698285dff6d5aa5226752500f8a68e32dec8a680be",
+    "commit": "e3a54645631a31a19a8349b17ef9ffb9c2c18a97",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "43ea1830-c265-4480-b69a-3a6be7c567cf",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "b6d955e0c089b144ad1ec344da751330c2ebe9218df3cdcc4fcc74315e744e4e",
+      "proof": "ae7bec70b044f94852319c191789ebee6aad898b79f995cfaccb3c52673cfcbb",
+      "requirements": "bac540a084f562cf1572860756542d00bfc2a0963170244e80f3326a1489ee50",
+      "review_level": "P1",
+      "tests_workflows": "48b9ca98cf60390c3a911946415f780a43a75fbd088455f2c4a7b318d399ac87"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T00:29:42.327536+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:29:50.903635+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T00:35:38.297665+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "4ecf6f3c730181a9344de38b3262c28ba3120665",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-736 slice: Mac app: viewable memory with automatic saving, sensitive-topic toggles, and disconnect prompt",
+  "worker": "codex"
+}

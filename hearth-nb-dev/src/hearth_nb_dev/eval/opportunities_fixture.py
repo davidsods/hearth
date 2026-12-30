@@ -1,9 +1,12 @@
 """Replay idle searches over a synthetic calendar and notes, with suggestions, answers and a fake clock (HEA-503)."""
 
+import json
 import os
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -13,20 +16,13 @@ ZONE = ZoneInfo("America/New_York")
 
 @contextmanager
 def use_opportunities_eval_fixture(metadata, work_dir):
+    mac_script = metadata.get("mac_idle_opportunities")
     script = metadata.get("opportunities")
-    if not script:
+    if not mac_script and not script:
         yield None
         return
 
-    from hearth_nb import calendar_read, nudges, opportunities
-    from hearth_nb.app import chat
-    from hearth_nb.document_memory import hearth_db_store
-    from hearth_nb.mail import runtime as mail
-    from hearth_nb.notebook.store import save_note
-    from hearth_nb.quiet_hours import QuietStore
-    from hearth_nb.reminders import runtime as reminders
-
-    now, sent, responses = [0.0], [], deque(script.get("structured", ()))
+    from hearth_nb import calendar_read, opportunities
 
     def moment(text):
         return datetime.fromisoformat(text).replace(tzinfo=ZONE)
@@ -35,6 +31,49 @@ def use_opportunities_eval_fixture(metadata, work_dir):
         start = moment(row["start"])
         return calendar_read.CalendarEvent(row["title"], start, start + timedelta(minutes=row.get("minutes", 60)),
                                            location=row.get("location"), attendees=tuple(row.get("attendees", ())))
+
+    if mac_script:
+        async def replay_mac(_settings, _gate, _chat_id):
+            from hearth_nb.settings import reload_settings
+
+            backend = calendar_read.FakeCalendarBackend([event(row) for row in mac_script["calendar"]])
+            model = AssertionError("Mac idle candidates must not call a model")
+            try:
+                with TemporaryDirectory(dir=work_dir) as folder, patch.dict(os.environ, {
+                    "HEARTH_DATA_DIR": folder,
+                    "HEARTH_HEARTH_DB": str(Path(folder) / "hearth.db"),
+                    "HEARTH_NB_CONNECTION_SCOPES": "1",
+                }), patch("hearth_nb.research_ollama.ollama_json_chat", side_effect=model) as ask:
+                    selection = Path(folder) / "connection-scopes.json"
+                    selection.write_text(json.dumps({"calendar": {"id": "work", "label": "Work"}}))
+                    calendar_read.set_calendar_backend_for_tests(backend)
+                    try:
+                        reload_settings()
+                        for turn in mac_script["turns"]:
+                            candidate = opportunities.mac_idle_candidate(moment(turn["at"]), quiet_windows=mac_script["quiet"])
+                            if expected := turn.get("candidate"):
+                                assert candidate is not None and expected in candidate.line, candidate
+                            else:
+                                assert candidate is None, candidate
+                        ask.assert_not_called()
+                        assert list(Path(folder).iterdir()) == [selection]
+                    finally:
+                        calendar_read.reset_calendar_backend_for_tests()
+            finally:
+                reload_settings()
+
+        yield replay_mac
+        return
+
+    from hearth_nb import nudges
+    from hearth_nb.app import chat
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.mail import runtime as mail
+    from hearth_nb.notebook.store import save_note
+    from hearth_nb.quiet_hours import QuietStore
+    from hearth_nb.reminders import runtime as reminders
+
+    now, sent, responses = [0.0], [], deque(script.get("structured", ()))
 
     async def respond(settings, *, model_cls, **kwargs):
         """Numbers to keep, or for the notes, numbers of open promises."""
