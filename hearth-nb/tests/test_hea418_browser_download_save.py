@@ -376,7 +376,55 @@ def test_vanished_staging_entry_after_substitution_leaves_nothing_published(tmp_
     monkeypatch.setattr(os, "link", swap_link_and_remove)
     with pytest.raises(DownloadRefused, match="changed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
-    assert list(folder.iterdir()) == []
+    # The linked entry cannot be told from an unrelated file once staging is gone, so it is never deleted.
+    assert [p.read_bytes() for p in folder.iterdir()] in ([], [OTHER_PDF])
+
+
+def test_replacement_right_after_link_is_never_deleted(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, link, real_stat, seen = tmp_path / "downloads", os.link, os.stat, []
+
+    def link_then_replace(*args, **kwargs):
+        link(*args, **kwargs)
+        (folder / plan.filename).unlink()
+        (folder / plan.filename).write_bytes(b"keep")
+        seen.append(1)
+
+    monkeypatch.setattr(os, "link", link_then_replace)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert (folder / plan.filename).read_bytes() == b"keep"
+    assert [p.name for p in folder.iterdir()] == [plan.filename]
+
+
+def test_replacement_just_before_staging_removal_is_never_deleted(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_rename, swapped = tmp_path / "downloads", os.rename, []
+
+    def swap_then_rename(src, dst, **kwargs):
+        if str(src).startswith(".download-") and not swapped:
+            swapped.append(1)
+            (folder / src).unlink()
+            (folder / src).write_bytes(b"keep")
+        return real_rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "rename", swap_then_rename)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert b"keep" in [p.read_bytes() for p in folder.iterdir()]
+
+
+def test_oversize_with_failing_staging_unlink_leaves_no_bytes(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+
+    def unlink_fails(*args, **kwargs):
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, "unlink", unlink_fails)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF, b"x"], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert [p for p in (tmp_path / "downloads").iterdir() if p.stat().st_size] == []
 
 
 def test_lookup_error_right_after_publication_rolls_back(tmp_path, monkeypatch):
@@ -399,7 +447,7 @@ def test_lookup_error_right_after_publication_rolls_back(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="injected"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
-    assert [p for p in (tmp_path / "downloads").iterdir() if p.stat().st_size] == []
+    assert list((tmp_path / "downloads").iterdir()) == []
 
 
 def test_descriptor_close_failure_after_publication_does_not_fail_the_save(tmp_path, monkeypatch):
@@ -438,7 +486,7 @@ def test_setup_failure_never_removes_replaced_part_entry(tmp_path, monkeypatch):
     assert leftover.is_symlink()
 
 
-@pytest.mark.parametrize("target", ["fdopen"])
+@pytest.mark.parametrize("target", ["fdopen", "fstat"])
 def test_setup_failure_leaves_no_part_file_and_spends_approval(tmp_path, monkeypatch, target):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     token = approvals.issue(plan)
