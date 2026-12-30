@@ -629,3 +629,16 @@ def test_affirmative_unquoted_field_with_is_not_in_title_is_read(setup, monkeypa
     read.assert_called_once()
     assert read.call_args.args[0] == "note"
     assert read.call_args.args[1].rstrip(".") == "What Is Not Working"
+
+
+def test_hea644_contracted_field_exclusion_skips_local_lookup(setup, monkeypatch):
+    _, chat, extractor = setup
+    scan = Mock(wraps=apple_notes.scan_apple_notes)
+    monkeypatch.setattr(apple_notes, "scan_apple_notes", scan)
+
+    reply = chat(f"{REQUEST}\nNote: Studio trials isn't working")
+
+    scan.assert_not_called()
+    assert list(json.loads(extractor.await_args.kwargs["user"])) == ["0"]
+    assert "What positive weights should I use for Travel, Space?" in reply
+    assert "Source gaps" not in reply
