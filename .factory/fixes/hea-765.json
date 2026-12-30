@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T06:27:16.448993+00:00",
+  "base": "389aa036f792d6d7c6baf74dc014695866d8aef9",
+  "branch": "fix/hea-765",
+  "done_when": "Ship the Apple Reminders listing slice behind the existing default-off Connections scope flag and Apple Reminders flag. With Apple Reminders selected as the backend, run \u201cwhat's on my reminders?\u201d through the normal reminder handler. Missing, malformed, or revoked Connections state returns a plain \u201cConnect Apple Reminders in Connections, then ask again.\u201d hint with zero EventKit calls. After the fixture saves a synthetic Reminders connection, the same request returns synthetic open reminders through a stubbed EventKit boundary. Read the saved connection afresh on each request and require macOS read authorization before fetching. Preserve Hearth's own reminder listing and existing add and approval behavior. Extend the existing connection-scope eval fixture to exercise both states with synthetic data and pass the new hea765- case 5/5. The path is deterministic. Use local qwen4:35b-a3b if a verification run invokes a model. Complete Forge safety review before merge and keep non-test changes within 400 lines. Remaining for HEA-765 are Photos library search with the same gate, a direct-attachment regression check, and gating the list-name lookup used during Apple Reminders add preparation. Connections UI remains out of scope. Change only: hearth-nb/src/hearth_nb/connection_scopes.py, hearth-nb/src/hearth_nb/apple_reminders.py, hearth-nb/src/hearth_nb/turn/handlers/reminder_early.py, hearth-nb-dev/src/hearth_nb_dev/eval/connection_scope_fixture.py, evals/features/hea765-connect-before-read-reminders-photos.yaml. Add a NEW eval case at evals/features/hea765-connect-before-read-reminders-photos.yaml naming HEA-765 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T06:27:16.433930+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-765 slice: Connections: connect-before-read for Apple Reminders and the Photos library"
+}
