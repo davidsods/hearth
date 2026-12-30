@@ -40,10 +40,6 @@ class DownloadPlan:
     payload_sha256: bytes
 
 
-def downloads_folder(data_dir: Path) -> Path:
-    return Path(data_dir).absolute() / DOWNLOADS_DIRNAME
-
-
 def sanitize_pdf_name(raw: str) -> str:
     """Return a plain ``name.pdf``; refuse anything that is not a PDF name."""
     name = unicodedata.normalize("NFKC", str(raw or "")).replace("\\", "/").rsplit("/", 1)[-1].strip()
@@ -68,7 +64,8 @@ def prepare_download_plan(
         raise DownloadRefused(f"That file is larger than the {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MB limit.")
     if type(payload_sha256) is not bytes or len(payload_sha256) != hashlib.sha256().digest_size:
         raise DownloadRefused("The file cannot be verified, so it cannot be saved.")
-    return DownloadPlan(sanitize_pdf_name(filename), _PDF_TYPE, size, str(downloads_folder(data_dir)), payload_sha256)
+    folder = str(Path(data_dir).absolute() / DOWNLOADS_DIRNAME)
+    return DownloadPlan(sanitize_pdf_name(filename), _PDF_TYPE, size, folder, payload_sha256)
 
 
 def render_preview(plan: DownloadPlan) -> str:
@@ -100,7 +97,6 @@ class DownloadApprovals:
 
 
 def _close(handle: int | BinaryIO) -> None:
-    """Close quietly: a close error after publication must not turn a finished save into a failure."""
     with suppress(OSError):
         os.close(handle) if isinstance(handle, int) else handle.close()
 
@@ -148,29 +144,40 @@ def _lstat(folder_fd: int, name: str) -> os.stat_result | None:
     return None
 
 
-def _remove_if_ours(folder_fd: int, name: str, *ours: os.stat_result | None, force: bool = False) -> bool:
-    """Remove ``name`` only if it is one of ``ours``, checked after renaming it aside so check and unlink hit
-    the same object; anything else is renamed back untouched. True once nothing of ours is left there."""
+def _restore(folder_fd: int, hold: str, name: str) -> None:
+    """Put ``hold`` back at ``name`` without overwriting anything newer."""
+    with suppress(OSError):  # on failure (e.g. a directory) the entry stays under its hidden name
+        os.link(hold, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+        os.unlink(hold, dir_fd=folder_fd)
+
+
+def _claim(folder_fd: int, name: str, ours: os.stat_result) -> str | None:
+    """Move ``name`` to a secret name; keep it only if it is ``ours``, else link it back without overwriting."""
     hold = f".discard-{secrets.token_hex(16)}.part"
+    kwargs = {"src_dir_fd": folder_fd, "dst_dir_fd": folder_fd}
     try:
-        os.rename(name, hold, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-    except FileNotFoundError:
-        return True
+        os.rename(name, hold, **kwargs)
     except OSError:
-        return False
+        return None
+    with suppress(OSError):
+        if os.path.samestat(ours, os.stat(hold, dir_fd=folder_fd, follow_symlinks=False)):
+            return hold
+    _restore(folder_fd, hold, name)
+    return None
+
+
+def _remove_if_ours(folder_fd: int, name: str, ours: os.stat_result) -> bool:
+    """True unless an entry of ours is still left at ``name``."""
+    hold = _claim(folder_fd, name, ours)
     try:
-        found = _lstat(folder_fd, hold)
-        removed = found is None or force or any(s is not None and os.path.samestat(s, found) for s in ours)
-        if removed:
+        if hold is not None:
             os.unlink(hold, dir_fd=folder_fd)
     except FileNotFoundError:
-        removed = True
+        pass
     except OSError:
-        removed = False
-    if not removed and _lstat(folder_fd, name) is None:  # put it back only if the name is still free
-        with suppress(OSError):
-            os.rename(hold, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-    return removed
+        _restore(folder_fd, hold, name)
+        return False
+    return True
 
 
 def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
@@ -200,11 +207,9 @@ def save_download(
         temp_name = f".download-{secrets.token_hex(16)}.part"
         fd = os.open(temp_name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
         cleanup.callback(_close, fd)
-        identity: os.stat_result | None = None
-        published: os.stat_result | None = None
-        out, linked = None, False
+        identity, staged, out = None, temp_name, None
         try:
-            identity = os.fstat(fd)
+            identity = os.stat(fd)
             out = os.fdopen(fd, "w+b", closefd=False)
             cleanup.callback(_close, out)
             written = 0
@@ -218,33 +223,30 @@ def save_download(
             _verify_pdf(out, validated, written)
             os.fsync(fd)
             _verify_destination(folder, folder_fd)
-            staged = _lstat(folder_fd, temp_name)
-            if staged is None or not os.path.samestat(identity, staged):
+            # Publish from a secret name that was checked to be our file, so the link cannot publish a swap.
+            held = _claim(folder_fd, temp_name, identity)
+            if held is None:
                 raise DownloadRefused("The temporary file changed, so nothing was saved.")
+            staged = held
             try:
-                os.link(temp_name, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd,
+                os.link(staged, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd,
                         follow_symlinks=False)
             except FileExistsError:
                 raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
-            linked = True
-            # Record only entries our link can have made; a later unrelated replacement is never ours.
-            found, staged = _lstat(folder_fd, validated.filename), _lstat(folder_fd, temp_name)
-            if found is not None and any(s is not None and os.path.samestat(found, s) for s in (identity, staged)):
-                published = found
+            found = _lstat(folder_fd, validated.filename)
+            if found is None or not os.path.samestat(found, identity):  # our link just made this name
+                found is None or _remove_if_ours(folder_fd, validated.filename, found)
+                raise DownloadRefused("The temporary file changed, so nothing was saved.")
             _verify_destination(folder, folder_fd)
-            if published is None or not os.path.samestat(published, identity):
-                raise DownloadRefused("The saved file changed before the save finished.")
-            if not _remove_if_ours(folder_fd, temp_name, identity):
+            if not _remove_if_ours(folder_fd, staged, identity):
                 raise DownloadRefused("The temporary file could not be removed, so nothing was saved.")
             return folder / validated.filename
         except BaseException:
-            # Undo only what we created: drop buffered bytes, then empty the file so none survive a failed unlink.
             if out is not None:
                 _close(out)
             with suppress(OSError):
                 os.ftruncate(fd, 0)
-            if identity is None:  # fstat failed: the random O_EXCL name is ours
-                _remove_if_ours(folder_fd, temp_name, None, force=True)
-            for name in (temp_name, validated.filename) if linked else (temp_name,):
-                _remove_if_ours(folder_fd, name, identity, published)
+            if identity is not None:  # without an identity nothing can be proven ours, so only the bytes go
+                for name in (staged, validated.filename):
+                    _remove_if_ours(folder_fd, name, identity)
             raise

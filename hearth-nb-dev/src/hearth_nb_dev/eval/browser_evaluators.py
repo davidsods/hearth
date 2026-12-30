@@ -154,35 +154,37 @@ class BrowserDownloadSaveCheck(Evaluator):
 
             offer, approvals = plan(), DownloadApprovals()
             token = approvals.issue(offer)
+
+            def save(o, body, tok=None):
+                return save_download(o, approvals, tok or approvals.issue(o), body, data_dir=data)
+
             if self.scenario == "declined":
                 approvals.decline(token)
                 return {
                     "preview_names_file": "Trip Notes.pdf" in render_preview(offer),
                     "nothing_created": not folder.exists(),
-                    "declined_yes_refused": refused(lambda: save_download(offer, approvals, token, [pdf], data_dir=data)),
+                    "declined_yes_refused": refused(lambda: save(offer, [pdf], token)),
                     "still_nothing_created": not folder.exists(),
                 }
             if self.scenario == "approved":
-                saved = save_download(offer, approvals, token, [pdf[:3], pdf[3:]], data_dir=data)
+                saved = save(offer, [pdf[:3], pdf[3:]], token)
                 return {
                     "saved_exact_bytes": saved.read_bytes() == pdf and saved.parent == folder,
                     "folder_private": (folder.stat().st_mode & 0o777) == 0o700,
                     "only_one_file": [p.name for p in folder.iterdir()] == ["Trip Notes.pdf"],
                 }
             if self.scenario == "replay":
-                saved = save_download(offer, approvals, token, [pdf], data_dir=data)
-                saved.unlink()
+                save(offer, [pdf], token).unlink()
                 other_pdf = make_pdf(200)
                 other = plan(body=other_pdf)
                 return {
-                    "replay_refused": refused(lambda: save_download(offer, approvals, token, [pdf], data_dir=data)),
+                    "replay_refused": refused(lambda: save(offer, [pdf], token)),
                     "other_plan_refused": refused(lambda: save_download(
                         plan("Other.pdf"), approvals, approvals.issue(offer), [pdf], data_dir=data)),
                     "matching_preview_refused": render_preview(other) == render_preview(offer) and refused(
                         lambda: save_download(other, approvals, approvals.issue(offer), [other_pdf], data_dir=data)
                     ),
-                    "substituted_pdf_refused": refused(lambda: save_download(
-                        offer, approvals, approvals.issue(offer), [other_pdf], data_dir=data)),
+                    "substituted_pdf_refused": refused(lambda: save(offer, [other_pdf])),
                     "no_second_file": not any(folder.iterdir()),
                 }
             if self.scenario == "unsafe_name":
@@ -194,17 +196,12 @@ class BrowserDownloadSaveCheck(Evaluator):
                     "nothing_created": not folder.exists(),
                 }
             if self.scenario == "risky_type":
-                fake_pdf = b"MZ" + b"x" * (len(pdf) - 2)
-                truncated_pdf = b"%PDF-"
-                fake_offer, truncated_offer = plan(body=fake_pdf), plan(body=truncated_pdf)
+                fake_pdf, truncated_pdf = b"MZ" + b"x" * (len(pdf) - 2), b"%PDF-"
                 return {
                     "html_refused": refused(lambda: plan(kind="text/html")),
                     "exe_name_refused": refused(lambda: plan("setup.pdf.exe")),
-                    "fake_pdf_body_refused": refused(
-                        lambda: save_download(fake_offer, approvals, approvals.issue(fake_offer), [fake_pdf], data_dir=data)
-                    ),
-                    "truncated_pdf_refused": refused(lambda: save_download(
-                        truncated_offer, approvals, approvals.issue(truncated_offer), [truncated_pdf], data_dir=data)),
+                    "fake_pdf_body_refused": refused(lambda: save(plan(body=fake_pdf), [fake_pdf])),
+                    "truncated_pdf_refused": refused(lambda: save(plan(body=truncated_pdf), [truncated_pdf])),
                     "no_partial_file": not folder.exists() or not any(folder.iterdir()),
                 }
             if self.scenario != "oversize":
@@ -212,7 +209,7 @@ class BrowserDownloadSaveCheck(Evaluator):
             return {
                 "too_big_offer_refused": refused(lambda: plan(size=MAX_DOWNLOAD_BYTES + 1)),
                 "unknown_size_refused": refused(lambda: plan(size=0)),
-                "stream_past_size_refused": refused(lambda: save_download(offer, approvals, token, [pdf, b"x"], data_dir=data)),
+                "stream_past_size_refused": refused(lambda: save(offer, [pdf, b"x"], token)),
                 "no_partial_file": not any(folder.iterdir()),
             }
 
