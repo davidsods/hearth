@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-731 slice: Presentations: create formatted slide decks (.pptx) locally using python-pptx (MIT)",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-30T01:43:43.513012+00:00",
+    "question": "Question:\nMay I replace the standalone eval fixture file in the approved scope with `hearth-nb/src/hearth_nb/approvals_store.py` so the presentation action can use persisted approvals?",
+    "wait_id": "69d9cd72-55da-4537-af8e-8b2a9bd3d7ac"
+  }
 }
