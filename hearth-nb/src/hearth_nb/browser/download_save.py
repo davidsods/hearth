@@ -132,13 +132,15 @@ def _require_private_folder(folder_stat: os.stat_result) -> None:
 
 
 def _verify_destination(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
-    """Last step before success, with nothing after it: the path leads to our folder and holds our file."""
+    """Last step before success, nothing after it: the path itself leads to our folder and holds our file."""
     try:
         with _open_folder(folder) as fresh:
-            if not (os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)) and _same_at(fresh, name, identity)):
-                raise DownloadRefused("changed")
+            ok = os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)) and _same_at(fresh, name, identity)
+        ok = ok and _same_at(None, str(folder / name), identity)  # a plain path lookup, after every descriptor
     except (DownloadRefused, OSError):
-        raise DownloadRefused("The downloads folder changed, so nothing was saved.") from None
+        ok = False
+    if not ok:
+        raise DownloadRefused("The downloads folder changed, so nothing was saved.")
     _require_private_folder(os.fstat(folder_fd))
 
 
@@ -151,7 +153,7 @@ def _verify_pdf(body: bytes, plan: DownloadPlan) -> None:
     raise DownloadRefused("The file is not a readable PDF, so nothing was saved.")
 
 
-def _same_at(folder_fd: int, name: str, identity: os.stat_result) -> bool:
+def _same_at(folder_fd: int | None, name: str, identity: os.stat_result) -> bool:
     return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
 
 
@@ -166,22 +168,40 @@ def _retry(call, *args, **kwargs):
                 raise
 
 
-def _roll_back(fd: int, name: str, folder_fd: int, identity: os.stat_result | None) -> str | None:
-    """Empty our file, then unlink the name unless it now belongs to someone else. Returns a leftover note."""
+def _remove_ours(folder_fd: int, name: str, identity: os.stat_result | None) -> bool:
+    """Unlink ``name`` only if it is provably our file. True when nothing of ours is left under that name."""
+    if identity is None:
+        return False  # ownership unknown: never delete
+    try:
+        if not _retry(_same_at, folder_fd, name, identity):
+            return True
+        side = f".gone-{secrets.token_hex(8)}"  # move aside first: the final check is on what we hold, not a name
+        _retry(os.rename, name, side, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        if _retry(_same_at, folder_fd, side, identity):
+            _retry(os.unlink, side, dir_fd=folder_fd)
+            return True
+    except OSError:
+        return False
+    with suppress(OSError):  # swapped in between check and move: put it back, never overwriting
+        os.link(side, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+        os.unlink(side, dir_fd=folder_fd)
+    return True
+
+
+def _roll_back(fd: int, folder_fd: int, identity: os.stat_result | None, names: Iterable[str]) -> str | None:
+    """Empty our file, then remove each of its names. Returns a leftover note."""
     emptied = False
     with suppress(OSError):  # the bytes go first, even if the removal below fails
         _retry(os.ftruncate, fd, 0)
         emptied = True
-    try:
-        with suppress(OSError):  # a name whose owner cannot be checked still counts as ours: we created it
-            if identity is not None and not _same_at(folder_fd, name, identity):
-                return None
-        _retry(os.unlink, name, dir_fd=folder_fd)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return "it is emptied" if emptied else "it may still hold part of the file"
-    return None
+    if all([_remove_ours(folder_fd, n, identity) for n in names]):
+        return None
+    return "it is emptied" if emptied else "it may still hold part of the file"
 
 
 def save_download(
@@ -204,11 +224,9 @@ def save_download(
             if len(body) > validated.size:
                 raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
         _verify_pdf(bytes(body), validated)
-        try:  # O_EXCL: the name is created here or not at all, so an existing file is never touched
-            fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
-        except FileExistsError:
-            raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-        identity = None
+        part = f".part-{secrets.token_hex(8)}"  # the approved name only ever appears holding the whole, checked file
+        fd = os.open(part, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
+        identity, names = None, [part]
         try:
             identity = _retry(os.fstat, fd)
             view = memoryview(body)
@@ -217,9 +235,16 @@ def save_download(
             os.fsync(fd)
             if hashlib.sha256(os.pread(fd, validated.size + 1, 0)).digest() != validated.payload_sha256:
                 raise DownloadRefused("The file changed while it was saved, so nothing was saved.")
+            try:  # a link never replaces: an existing file is never touched
+                os.link(part, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+            except FileExistsError:
+                raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
+            names.append(name)
+            if _remove_ours(folder_fd, part, identity):
+                names.remove(part)
             _verify_destination(folder, folder_fd, name, identity)  # last: nothing may follow it
         except BaseException:
-            leftover = _roll_back(fd, name, folder_fd, identity)
+            leftover = _roll_back(fd, folder_fd, identity, names)
             if leftover:
                 raise DownloadRefused(f"A leftover file in {folder} could not be removed ({leftover}).") from None
             raise
