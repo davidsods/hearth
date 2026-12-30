@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T03:44:08.165703+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:44:26.819799+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "96a31bb6bcb7699f57bf26825a8fb564ece75c23",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-590 slice: HEA-549 follow-up: surface or fail closed if isolated-world setup fails partway during take-over form-POST aut"
+  "why": "HEA-590 slice: HEA-549 follow-up: surface or fail closed if isolated-world setup fails partway during take-over form-POST aut",
+  "worker": "codex"
 }
