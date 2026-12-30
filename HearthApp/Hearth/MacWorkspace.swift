@@ -1,3 +1,4 @@
+import AppKit
 import EventKit
 import OSAKit
 import SwiftUI
@@ -20,6 +21,10 @@ struct MacWorkspace: View {
     static let flag = "hearth.macWorkspace.enabled"
     static let windowID = "mac-workspace"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: flag) }
+    static let sidebarIconFlag = "hearth.macWorkspace.sidebarIcon.enabled"
+    private static let sidebarIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) }
+
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
 
     private enum Destination: Hashable { case chat(URL), connections, debug }
@@ -330,8 +335,18 @@ struct MacWorkspace: View {
             Label {
                 Text("Hearth").font(.headline)
             } icon: {
-                RoundedRectangle(cornerRadius: 3).strokeBorder(lineWidth: 1.5)
-                    .frame(width: 15, height: 15).accessibilityHidden(true)
+                Group {
+                    if UserDefaults.standard.bool(forKey: Self.sidebarIconFlag), let icon = Self.sidebarIcon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 15, height: 15)
+                .accessibilityHidden(true)
             }
             .padding(.vertical, 4)
             HStack {

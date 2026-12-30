@@ -391,3 +391,26 @@ import Foundation
         subprocess.run([str(binary), operation, str(support), prompt, reply, *flags],
                        check=True, timeout=10, env=env)
     assert history.read_bytes() == original
+
+
+@requires_swift
+def test_hea721_sidebar_renders_bundled_flame_keyhole(workspace_host, tmp_path):
+    fixture_app, fixture_binary, _ = workspace_host
+    dataset = ROOT / "evals/features/hea721-mac-brand-icon-flame-keyhole.yaml"
+    metadata = yaml.safe_load(dataset.read_text())["cases"][0]["metadata"]
+    app = tmp_path / fixture_app.name
+    shutil.copytree(fixture_app, app)
+    binary = app / fixture_binary.relative_to(fixture_app)
+    iconset = tmp_path / "AppIcon.iconset"
+    shutil.copytree(APP / "Hearth/Assets.xcassets/AppIcon.appiconset", iconset,
+                    ignore=shutil.ignore_patterns("Contents.json"))
+    resources = app / "Contents/Resources"
+    resources.mkdir()
+    subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(resources / "AppIcon.icns")],
+                   check=True, timeout=15)
+    info = app / "Contents/Info.plist"
+    info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), CFBundleIconFile="AppIcon")))
+    subprocess.run([
+        str(binary), "sidebar-icon", str(tmp_path), metadata["flag"], metadata["label"],
+        str(metadata["icon_points"]), str(metadata["scale"]),
+    ], check=True, timeout=25, env=dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path)))
