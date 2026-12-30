@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-30T03:23:27.532811+00:00",
   "base": "e0bc0209b44eae565f1029a44bcf9a62090ca272",
   "branch": "fix/hea-573",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4f9-9497-7bd2-95f8-2b7c9dc22e65",
+    "head": null,
+    "start": "98a5bb0e012952bb7c2c6e7a184db4870e3b447c"
+  },
   "done_when": "Behind the existing default-off Mac checks flag, cover the early-meeting check card\u2019s approve, decline, pause, and resume actions. Carry the helper\u2019s explicit outcome alongside its reply. A rejection before mutation says the check did not change. A timeout or lost acknowledgement says the result is unconfirmed and invites the user to review the check\u2019s status before trying again. An acknowledged change followed by a transcript save failure says the check changed and its chat record could not be saved. Preserve the existing reply format for older clients and treat a missing outcome as insufficient proof of a change. Use the new hea573- eval cases to drive the native workspace pytest with synthetic rejection, mutation followed by timeout, and transcript write failure fixtures. Verify one mutation attempt per action and cover a normal success. Free-text check changes through the composer remain for a follow-up slice. Change only: hearth-nb/src/hearth_nb/mac_checks.py, HearthApp/Hearth/DaemonManager.swift, HearthApp/Hearth/WorkspaceChats.swift, tests/test_hea506_mac_workspace.py, evals/features/hea573-check-change-outcome-clarity.yaml. Add a NEW eval case at evals/features/hea573-check-change-outcome-clarity.yaml naming HEA-573 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
