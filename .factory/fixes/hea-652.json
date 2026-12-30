@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T04:23:32.160446+00:00",
+  "base": "59a22c5a89155114021dd0fcc587ba36aa2dfc44",
+  "branch": "fix/hea-652",
+  "done_when": "Behind a default-off Mac preference, an accessible microphone button starts and stops one bounded dictation session. Request permission only after the user clicks the button. If microphone access is denied, show how to enable Hearth in System Settings \u2192 Privacy & Security \u2192 Microphone. Require on-device speech recognition before capturing audio and fail closed when it is unavailable. Stream audio in memory, create no temporary audio files, and release capture and recognition resources on completion, cancellation, failure, or departure from the chat. Append the final transcript to the originating chat's editable draft, preserving typed text. Only the existing explicit Send action can submit it. Add the microphone entitlement and microphone and speech usage descriptions. Use the new hea652- eval cases as synthetic pytest fixtures to verify editable draft text, zero sends before explicit submission, denied permission without capture, and cleanup. Verify the production recognizer with synthetic speech on a Mac with on-device recognition available and network access disabled. Keep non-test changes within 400 lines. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/Info.plist, HearthApp/Hearth/Hearth.entitlements, tests/test_hea652_mac_chat_dictation.py, evals/features/hea652-mac-chat-dictation.yaml. Add a NEW eval case at evals/features/hea652-mac-chat-dictation.yaml naming HEA-652 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T04:23:32.140343+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-652 slice: Mac chat: dictate a message by voice, transcribed locally"
+}
