@@ -459,3 +459,94 @@ def test_final_name_replaced_by_a_directory_is_never_moved(tmp_path, monkeypatch
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
     assert [p.name for p in final.parent.iterdir()] == [plan.filename] and (final / "keep").read_bytes() == b"x"
+
+
+def test_file_swapped_in_during_final_name_rollback_survives(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    final = tmp_path / "downloads" / plan.filename
+    real_link, real_rename, real_stat = os.link, os.rename, os.stat
+    state = {"fail": False, "swapped": False}
+
+    def link_then_arm(*args, **kwargs):
+        real_link(*args, **kwargs)
+        state["fail"] = True
+
+    def stat_fails_once(path, *args, **kwargs):
+        if state["fail"] and path == plan.filename:
+            state["fail"] = False
+            raise OSError("injected")
+        return real_stat(path, *args, **kwargs)
+
+    def swap_before_rename(src, dst, **kwargs):
+        if src == plan.filename and not state["swapped"]:  # replaced after rollback's identity check
+            state["swapped"] = True
+            final.unlink()
+            final.write_bytes(b"newer")
+        return real_rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", link_then_arm)
+    monkeypatch.setattr(os, "stat", stat_fails_once)
+    monkeypatch.setattr(os, "rename", swap_before_rename)
+    with pytest.raises(OSError, match="injected"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert state["swapped"] and [p.read_bytes() for p in final.parent.iterdir()] == [b"newer"]
+
+
+def test_staging_replaced_before_publication_never_reaches_the_final_name(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    real_link = os.link
+
+    def swap_staging_then_link(src, dst, **kwargs):
+        (folder / src).unlink()
+        (folder / src).write_bytes(b"unapproved")
+        real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "link", swap_staging_then_link)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert not (folder / plan.filename).exists()
+
+
+def test_folder_swapped_after_the_last_stat_is_not_reported_as_saved(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, moved = tmp_path / "downloads", tmp_path / "moved"
+    real_stat, seen = os.stat, []
+
+    def swap_after_folder_stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if path == folder:
+            seen.append(1)
+            if len(seen) == 2 and not moved.exists():  # right after the second folder check collected its answer
+                folder.rename(moved)
+                folder.mkdir(mode=0o700)
+        return result
+
+    monkeypatch.setattr(os, "stat", swap_after_folder_stat)
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert list(moved.iterdir()) == [] and list(folder.iterdir()) == []
+
+
+def test_short_write_with_every_cleanup_failing_reports_the_partial_bytes(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    real_write, calls = os.write, []
+
+    def short_then_fail(fd, data):
+        calls.append(1)
+        if len(calls) == 1:
+            return real_write(fd, bytes(data[:5]))
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, "write", short_then_fail)
+    monkeypatch.setattr(os, "ftruncate", _never)
+    monkeypatch.setattr(os, "unlink", _never)
+    with pytest.raises(DownloadRefused, match="may still hold part of the file"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    left = list((tmp_path / "downloads").iterdir())
+    assert plan.filename not in [p.name for p in left]  # the final name never appeared
+    assert left and all(0 < p.stat().st_size < len(PDF) for p in left)  # and the report was honest about the bytes
