@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import io
 import os
 import re
 import secrets
 import stat
+import sys
+import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
@@ -83,8 +86,12 @@ class DownloadApprovals:
         self._open: dict[str, tuple[DownloadPlan, float]] = {}
 
     def issue(self, plan: DownloadPlan) -> str:
+        now = self._clock()
+        for expired, (_, deadline) in self._open.copy().items():
+            if deadline < now:
+                self._open.pop(expired, None)
         token = secrets.token_urlsafe(16)
-        self._open[token] = (plan, self._clock() + APPROVAL_TTL_SECONDS)
+        self._open[token] = (plan, now + APPROVAL_TTL_SECONDS)
         return token
 
     def decline(self, token: str) -> None:
@@ -130,16 +137,18 @@ def _require_private_folder(folder_stat: os.stat_result) -> None:
         raise DownloadRefused("The downloads folder must be private to Hearth to save this file.")
 
 
-def _verify_destination(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
-    """Last step before success, nothing after it: the path itself leads to our folder and holds our file."""
-    _require_private_folder(os.fstat(folder_fd))
+def _verify_destination(folder: Path, identity: os.stat_result) -> None:
     try:
         with _open_folder(folder) as fresh:
-            ok = os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)) and _same_at(fresh, name, identity)
-        if ok and _same_at(None, str(folder / name), identity):  # a plain path lookup, after every descriptor
-            return
-    except (DownloadRefused, OSError):
-        pass
+            same_folder = os.path.samestat(os.fstat(fresh), identity)
+        if same_folder:
+            # The folder could have moved or changed mode during the walk.
+            current = folder.lstat()
+            if os.path.samestat(current, identity):
+                _require_private_folder(current)
+                return
+    except (DownloadRefused, OSError) as exc:
+        raise DownloadRefused("The downloads folder changed, so nothing was saved.") from exc
     raise DownloadRefused("The downloads folder changed, so nothing was saved.")
 
 
@@ -152,49 +161,38 @@ def _verify_pdf(body: bytes, plan: DownloadPlan) -> None:
     raise DownloadRefused("The file is not a readable PDF, so nothing was saved.")
 
 
-def _same_at(folder_fd: int | None, name: str, identity: os.stat_result) -> bool:
-    return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
-
-
-def _retry(call, *args, **kwargs):
-    for attempt in range(3):
+@contextmanager
+def _stage(folder_fd: int) -> Iterator[int]:
+    """Keep partial bytes off the directory tree, even when a write fails."""
+    if sys.platform == "darwin":
+        # macOS has no O_TMPFILE. TemporaryFile unlinks its empty scratch file
+        # in the system temp directory before returning the open handle.
+        scratch = tempfile.TemporaryFile()
         try:
-            return call(*args, **kwargs)
-        except FileNotFoundError:
-            raise
-        except OSError:
-            if attempt == 2:
-                raise
+            yield scratch.fileno()
+        finally:
+            with suppress(OSError):
+                scratch.close()
+    elif hasattr(os, "O_TMPFILE"):
+        fd = os.open(".", os.O_RDWR | os.O_TMPFILE, 0o600, dir_fd=folder_fd)
+        try:
+            yield fd
+        finally:
+            _close(fd)
+    else:
+        raise DownloadRefused("This system cannot safely save the download.")
 
 
-def _remove_ours(folder_fd: int, name: str, identity: os.stat_result | None) -> bool:
-    """Unlink ``name`` only if it is provably our file. True when nothing of ours is left under that name."""
-    if identity is None:
-        return False  # ownership unknown: never delete
-    try:
-        if not _retry(_same_at, folder_fd, name, identity):
-            return True
-        side = f".gone-{secrets.token_hex(8)}"
-        _close(os.open(side, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd))
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    try:  # the move can only replace our own placeholder; the final check is on what we hold, not a name
-        _retry(os.rename, name, side, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-        if _retry(_same_at, folder_fd, side, identity):
-            _retry(os.unlink, side, dir_fd=folder_fd)
-            return True
-    except FileNotFoundError:
-        pass
-    except OSError:
-        with suppress(OSError):
-            os.unlink(side, dir_fd=folder_fd)  # only matters while the placeholder is still there
-        return False
-    with suppress(OSError):  # swapped in between check and move: put it back, never overwriting
-        os.link(side, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-        os.unlink(side, dir_fd=folder_fd)
-    return True
+def _publish(fd: int, folder_fd: int, name: str) -> None:
+    """Commit the verified descriptor atomically, with no replacement or rollback."""
+    if sys.platform == "darwin":
+        clone = ctypes.CDLL(None, use_errno=True).fclonefileat
+        if clone(fd, folder_fd, os.fsencode(name), 0):
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), name)
+    else:
+        # Linux permits linking a publishable O_TMPFILE inode through procfs.
+        os.link(f"/proc/self/fd/{fd}", name, dst_dir_fd=folder_fd, follow_symlinks=True)
 
 
 def save_download(
@@ -210,50 +208,31 @@ def save_download(
     folder = Path(validated.folder)
     name = validated.filename
     with _open_folder(folder, create=True) as folder_fd:
-        _require_private_folder(os.fstat(folder_fd))
+        folder_identity = os.fstat(folder_fd)
+        _require_private_folder(folder_identity)
         body = bytearray()
-        for chunk in chunks:  # the whole payload is checked in memory: the file only ever gets approved bytes
-            body += memoryview(chunk).cast("B")
-            if len(body) > validated.size:
-                raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
+        for chunk in chunks:
+            with memoryview(chunk).cast("B") as view:
+                if len(view) > validated.size - len(body):
+                    raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
+                body += view
         _verify_pdf(bytes(body), validated)
-        part = f".part-{secrets.token_hex(8)}"  # the approved name only ever appears holding the whole, checked file
-        fd = os.open(part, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
-        owned, shown = [(part, None)], -1
-        try:
-            owned[0] = (part, identity := _retry(os.fstat, fd))
+        with _stage(folder_fd) as fd:
+            if os.fstat(fd).st_nlink != 0:
+                raise DownloadRefused("The temporary file could not be secured, so nothing was saved.")
+            os.fchmod(fd, 0o600)
             view = memoryview(body)
             while view:
-                view = view[os.write(fd, view):]
+                written = os.write(fd, view)
+                if not written:
+                    raise OSError("The download write made no progress.")
+                view = view[written:]
             os.fsync(fd)
-            try:  # a link never replaces: an existing file is never touched
-                os.link(part, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+            if hashlib.sha256(os.pread(fd, validated.size + 1, 0)).digest() != validated.payload_sha256:
+                raise DownloadRefused("The file changed while it was saved, so nothing was saved.")
+            _verify_destination(folder, folder_identity)
+            try:
+                _publish(fd, folder_fd, name)
             except FileExistsError:
                 raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-            owned.append((name, None))  # what the link made visible is ours to take back, once identified
-            shown = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder_fd)
-            published = os.fstat(shown)
-            if stat.S_ISREG(published.st_mode) and (os.path.samestat(published, identity) or published.st_nlink > 1):
-                owned[-1] = (name, published)  # made by our link (the staging name still shares it)
-            else:
-                owned.pop()  # another writer's entry: leave it alone
-                raise DownloadRefused("The downloads folder changed, so nothing was saved.")
-            if hashlib.sha256(os.pread(shown, validated.size + 1, 0)).digest() != validated.payload_sha256:
-                raise DownloadRefused("The file changed while it was saved, so nothing was saved.")
-            if not _remove_ours(folder_fd, part, identity):
-                raise DownloadRefused("The save could not be finished cleanly, so nothing was saved.")
-            owned.pop(0)
-            _verify_destination(folder, folder_fd, name, published)  # last: nothing may follow it
-        except BaseException:
-            emptied = False
-            with suppress(OSError):  # the bytes go first, even if the removal below fails
-                _retry(os.ftruncate, fd, 0)
-                emptied = True
-            if not all([_remove_ours(folder_fd, n, i) for n, i in owned]):
-                note = "it is emptied" if emptied else "it may still hold part of the file"
-                raise DownloadRefused(f"A leftover file in {folder} could not be removed ({note}).") from None
-            raise
-        finally:
-            _close(fd)
-            _close(shown)
     return folder / name
