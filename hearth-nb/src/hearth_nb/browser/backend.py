@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextvars import Context
 
 import re
 import sys
 from abc import ABC, abstractmethod
 from contextlib import ExitStack, suppress
+from contextvars import Context
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -600,6 +600,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
     async def _watch_manual_activity(self) -> None:
         binding = self._manual_activity_binding = f"hearth_activity_{uuid4().hex}"
         self._page_cdp.on("Runtime.bindingCalled", self._manual_activity)
+        # Activity must work even when the form authorization hook could not start.
+        await self._page_cdp.send("Page.enable")
         await self._page_cdp.send("Runtime.enable")
         await self._page_cdp.send("Runtime.addBinding", {"name": binding, "executionContextName": binding})
         result = await self._page_cdp.send("Page.addScriptToEvaluateOnNewDocument", {
