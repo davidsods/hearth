@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T03:03:40.142300+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:03:54.500935+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "7a98a70b4ff87176642b5fb6f9f21ca34cc08c30",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-541 slice: General browser: extract a visible web table or multi-item listing to a local CSV file"
+  "why": "HEA-541 slice: General browser: extract a visible web table or multi-item listing to a local CSV file",
+  "worker": "codex"
 }
