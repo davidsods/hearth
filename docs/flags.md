@@ -82,6 +82,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_ORGANIZE_FILES_ENABLED` | off | HEA-91 |  |
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
 | `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE` | off | HEA-176 |  |
+| `HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED` | off | HEA-725 |  |
 | `HEARTH_NB_PACKAGE_TRACKING_ENABLED` | off | HEA-100 |  |
 | `HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED` | off | HEA-528 |  |
 | `HEARTH_NB_PAGE_SAVE_ENABLED` | off | HEA-428 |  |
