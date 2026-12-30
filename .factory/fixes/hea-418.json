@@ -14,6 +14,13 @@
     "start": null
   },
   "done_when": "Implement the local PDF save path for a later browser approval integration. Build a code-generated preview from a sanitized filename, validated PDF type, known byte count, and fixed Hearth downloads destination. Preparing the preview or declining it creates no folder or file. The save entry point requires and consumes a one-use approval for that exact plan before writing. It saves one file in the private 0700 folder without overwriting, enforces the byte cap during the write, and leaves no partial file on refusal or failure. Synthetic tests and the new eval exercise the real code for preview, approval, replay, unsafe names, risky types, and oversize payloads. Keep browser download cancellation in place. Browser link discovery, live approval wiring, and document Q&A are later slices. Keep non-test changes within 400 lines and require Architecture design review before merge. Change only: hearth-nb/src/hearth_nb/browser/download_save.py, hearth-nb/tests/test_hea418_browser_download_save.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py, hearth-nb-dev/src/hearth_nb_dev/eval/__main__.py, evals/features/hea418-browser-download-confirm.yaml. Add a NEW eval case at evals/features/hea418-browser-download-confirm.yaml naming HEA-418 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "drop": {
+    "at": "2026-12-30T03:03:08.977935+00:00",
+    "because": "Parked on the Hearth work list",
+    "by": "davidsods <97199732+davidsods@users.noreply.github.com> 1798599788 -0400",
+    "pull_request": 889,
+    "status": "fixing"
+  },
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
   "human_touches": 0,
@@ -214,7 +221,7 @@
   },
   "reviewer": "codex",
   "round": 1,
-  "status": "fixing",
+  "status": "dropped",
   "steps": [
     {
       "at": "2026-12-29T14:29:21.548069+00:00",
@@ -228,6 +235,10 @@
     {
       "at": "2026-12-29T14:35:57.215519+00:00",
       "step": "review"
+    },
+    {
+      "at": "2026-12-30T03:03:08.978100+00:00",
+      "step": "drop"
     }
   ],
   "stuck": {
