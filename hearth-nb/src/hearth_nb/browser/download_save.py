@@ -132,15 +132,16 @@ def _require_private_folder(folder_stat: os.stat_result) -> None:
 
 
 def _verify_destination(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
-    """Walk the path three times without following links: it must lead to our folder and our file each time.
+    """Last step before success: the name is our file, then the path still leads to our folder.
 
-    Each later walk starts after the earlier lookups, so a lasting swap during any of them is caught.
+    The path walk comes last, so a swap before it finishes is caught and a later one is just a later change.
     """
     try:
-        for _ in range(3):
-            with _open_folder(folder) as fresh:
-                if not (os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)) and _same_at(fresh, name, identity)):
-                    raise DownloadRefused("changed")
+        if not _same_at(folder_fd, name, identity):
+            raise DownloadRefused("changed")
+        with _open_folder(folder) as fresh:
+            if not os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)):
+                raise DownloadRefused("changed")
     except (DownloadRefused, OSError):
         raise DownloadRefused("The downloads folder changed, so nothing was saved.") from None
     _require_private_folder(os.fstat(folder_fd))
@@ -213,34 +214,28 @@ def save_download(
             if len(body) > validated.size:
                 raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
         _verify_pdf(bytes(body), validated)
-        stage = f".{secrets.token_hex(8)}.part"  # bytes go to a private random name, never to the final one
-        fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
-        published = emptied = False
+        try:  # created exclusively and unreadable (mode 0) until every byte is written: never replaces anything
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0, dir_fd=folder_fd)
+        except FileExistsError:
+            raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
         identity = None
         try:
-            os.fchmod(fd, 0o600)
             identity = os.fstat(fd)
             view = memoryview(body)
             while view:
                 view = view[os.write(fd, view):]
             os.fsync(fd)
-            if not _same_at(folder_fd, stage, identity):  # never publish an entry swapped in after the write
-                raise DownloadRefused("The downloads folder changed, so nothing was saved.")
-            try:  # a hard link never replaces an existing entry
-                os.link(stage, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-            except FileExistsError:
-                raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-            published = True
+            os.fchmod(fd, 0o600)
             _verify_destination(folder, folder_fd, name, identity)
-            os.unlink(stage, dir_fd=folder_fd)  # a failure rolls both names back instead of reporting success
             return folder / name
         except BaseException:
+            emptied = False
             for _ in range(3):
                 with suppress(OSError):  # the bytes go first, even if the removal below fails
                     os.ftruncate(fd, 0)
                     emptied = True
                     break
-            if not (_discard(stage, folder_fd, identity) and (not published or _discard(name, folder_fd, identity))):
+            if not _discard(name, folder_fd, identity):
                 state = "it is emptied" if emptied else "it may still hold part of the file"
                 raise DownloadRefused(f"A leftover file in {folder} could not be removed ({state}).") from None
             raise
