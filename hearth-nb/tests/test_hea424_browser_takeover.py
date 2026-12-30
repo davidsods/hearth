@@ -17,7 +17,7 @@ import yaml
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
-from hearth_nb import app
+from hearth_nb import app, secret_redaction
 from hearth_nb.browser import backend, tools
 from hearth_nb.browser.runtime import restore_browser_turn
 from hearth_nb.browser.route_policy import dispatch_takeover_route
@@ -30,9 +30,12 @@ from hearth_nb_dev.eval.browser_takeover_fixture import TakeoverBrowserFixture, 
 
 _DATASET = Path(__file__).resolve().parents[2] / "evals/features/hea424-browser-user-takeover.yaml"
 _CASES = yaml.safe_load(_DATASET.read_text())["cases"]
+_REDIRECT_CASES = yaml.safe_load(
+    _DATASET.with_name("hea578-takeover-token-mask-idle.yaml").read_text()
+)["cases"]
 
 
-@pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
+@pytest.mark.parametrize("case", _CASES + _REDIRECT_CASES, ids=[case["name"] for case in _CASES + _REDIRECT_CASES])
 def test_chat_takeover(case, tmp_path, monkeypatch, caplog):
     metadata = case["metadata"]
     monkeypatch.setenv(metadata["flag"], "1")
@@ -312,6 +315,7 @@ def test_native_handoff_keeps_routes_and_restores_inert_mode(monkeypatch):
     ("https://takeover.example/login", "POST", False, None, False),
     ("https://takeover.example/login", "GET", True, "/dashboard", "https://takeover.example/dashboard"),
     ("https://takeover.example/login", "GET", False, "/dashboard", "https://takeover.example/dashboard"),
+    ("https://takeover.example/login?state=1", "GET", False, "/page/1", "https://takeover.example/page/1"),
     ("https://takeover.example/login", "GET", True, "https://other.example/", False),
     ("https://takeover.example/login", "GET", True, "http://takeover.example/dashboard", False),
     ("https://takeover.example/login", "GET", False, "https://other.example/", False),
@@ -347,6 +351,9 @@ def test_takeover_egress_policy(url, method, entry, location, allowed_target):
             route.fulfill.assert_awaited_once_with(status=200, content_type="text/html", body="")
         else:
             route.fulfill.assert_awaited_once_with(status=200, headers={"refresh": f"0; url={allowed_target}"})
+        report = f"Opened {allowed_target} with 1 report"
+        assert secret_redaction.redact_secrets(report) == report
+        assert secret_redaction.redact_reply(report) == report
     else:
         route.fulfill.assert_awaited_once()
         assert route.fulfill.await_args.kwargs["response"] is response
@@ -355,6 +362,16 @@ def test_takeover_egress_policy(url, method, entry, location, allowed_target):
         )
     route.fetch.assert_awaited_once_with(max_redirects=0, timeout=25_000)
     response.dispose.assert_awaited_once()
+
+
+def test_takeover_path_redaction_keeps_recent_credentials(monkeypatch):
+    monkeypatch.setattr(secret_redaction, "_MAX_URL_PATH_SECRETS", 2)
+    for value in ("synthetic:recent", "synthetic:older", "synthetic:recent", "synthetic:newest"):
+        secret_redaction.register_url_path_secret(value)
+
+    assert secret_redaction.redact_reply("synthetic:recent synthetic%3anewest synthetic:older") == (
+        "<REDACTED> <REDACTED> synthetic:older"
+    )
 
 
 @pytest.mark.parametrize("resource_type", ["eventsource", "media", "websocket", "other", "fetch", "xhr", "image"])

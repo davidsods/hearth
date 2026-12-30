@@ -112,6 +112,7 @@ def register_browser_evaluators() -> None:
     from hearth_nb_dev.eval.browser_evaluators import (
         BrowserActionContract,
         BrowserBenchmarkCheck,
+        BrowserTableCsvContract,
         BrowserTwoPageTraceCheck,
         BrowserSchemeRelativeScrubContract,
         BrowserUrlScrubContract,
@@ -120,7 +121,7 @@ def register_browser_evaluators() -> None:
         SignedInBrowserProfileCheck,
     )
 
-    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserBenchmarkCheck,
+    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserBenchmarkCheck, BrowserTableCsvContract,
                 BrowserSchemeRelativeScrubContract, BrowserUrlScrubContract,
                 BrowserWriteStopsAtConfirm, Hea282BrowserToolResultCheck, SignedInBrowserProfileCheck):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
@@ -296,6 +297,7 @@ def install_stub_flag_lifecycle() -> None:
         clear_permission_eval_fixture,
     )
     from hearth_nb_dev.eval.voice_fixture import apply_voice_eval_fixture, clear_voice_eval_fixture
+    from hearth_nb_dev.eval.browser_evaluators import BrowserTableCsvContract
     from hearth_nb_dev.eval.document_evaluators import (
         DocumentTextInProviderPromptCheck,
         OllamaProviderRequestCheck,
@@ -353,6 +355,7 @@ def install_stub_flag_lifecycle() -> None:
             if any(
                 isinstance(ev, (
                     DocumentTextInProviderPromptCheck, OllamaProviderRequestCheck, LongPageExcerptCheck,
+                    BrowserTableCsvContract,
                 ))
                 for ev in self.case.evaluators
             ):
@@ -364,6 +367,9 @@ def install_stub_flag_lifecycle() -> None:
                 meta = {HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV: "1", **meta}
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
+            for evaluator in self.case.evaluators:
+                if isinstance(evaluator, BrowserTableCsvContract):
+                    await evaluator.prepare()
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
             self._nb_contacts_fixture = apply_contacts_eval_fixture(meta)
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)

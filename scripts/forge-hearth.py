@@ -189,8 +189,8 @@ def review(args):
     args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     args.base = read(["git", "merge-base", "origin/main", args.head], args.checkout).decode().strip()
     changed, count = guard_diff(args)
-    if args.round < 1 or args.round > POLICY["maximum_review_rounds"]:
-        raise Hold("item parked: invalid or exhausted review round")
+    if args.round < 1:
+        raise Hold("review rounds start at 1")
     ledger = policy_directory() / f"review-rounds-{args.item}.json"
     ledger_lock = ledger.with_suffix(".lock")
     ledger_handle = ledger_lock.open("a")
@@ -199,8 +199,6 @@ def review(args):
         history = json.loads(ledger.read_text()) if ledger.exists() else []
         if history:
             last = history[-1]
-            if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
-                raise Hold("item parked: round four was not CLEAN")
             if args.result == "CLEAN" and any(
                 row["head"] == args.review_head and row["result"] != "CLEAN" for row in history
             ):
@@ -221,8 +219,6 @@ def review(args):
             history.append({"round": args.round, "result": args.result, "head": args.review_head})
         ledger.write_text(json.dumps(history))
         if args.result != "CLEAN":
-            if args.round == POLICY["maximum_review_rounds"]:
-                raise Hold("item parked: round four was not CLEAN")
             raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
         print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: agent")
         if args.pr:

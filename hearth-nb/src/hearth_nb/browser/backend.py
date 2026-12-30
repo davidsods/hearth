@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import logging
+import os
 
 import re
 import sys
@@ -14,6 +17,7 @@ from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from unicodedata import category
 from urllib.parse import urljoin, urlparse, urlsplit
 from uuid import uuid4
 
@@ -82,6 +86,13 @@ _TEST_BACKEND: BrowserBackend | None = None
 PROFILE_BUSY = "TOOL_ERROR: The Hearth browser profile is in use. Quit the sign-in window or retry after the other browser task."
 PROFILE_UNAVAILABLE = "TOOL_ERROR: The Hearth browser profile could not be opened securely."
 PROFILE_DEBUG_DISABLED = "TOOL_ERROR: Turn off Playwright debugging before using the signed-in Hearth browser."
+
+
+@dataclass(frozen=True)
+class BrowserTableCsv:
+    headers: tuple[str, ...]
+    row_count: int
+    csv_bytes: bytes
 
 
 @dataclass
@@ -473,6 +484,66 @@ _NAMED_CONTROLS = r"""limit => {
 
 
 _NO_BROWSER = f"TOOL_ERROR: {PAGE_NO_BROWSER}"
+
+
+# The limits apply before the isolated world returns any cell data to Python.
+_TABLE_CSV_DOM = """(() => {
+    const maxRows = 1001;  // Including the header.
+    const maxColumns = 64;
+    let remainingChars = 256000;
+    let remainingNodes = 100000;
+    const excluded = 'script,style,template,noscript,[hidden],[aria-hidden="true"]';
+    const visible = el => !el.closest(excluded) && el.checkVisibility({
+        opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true,
+    }) && [...el.getClientRects()].some(rect => rect.width && rect.height);
+    let table = null;
+    for (const candidate of document.querySelectorAll('table')) {
+        if (!visible(candidate)) continue;
+        if (table) return null;
+        table = candidate;
+    }
+    if (!table) return null;
+
+    const range = document.createRange();
+    function cellText(node) {
+        if (--remainingNodes < 0) throw new Error('Table exceeds the node limit');
+        if (node.nodeType === Node.TEXT_NODE) {
+            range.selectNodeContents(node);
+            if (![...range.getClientRects()].some(rect => rect.width && rect.height)) return '';
+            remainingChars -= node.length;
+            if (remainingChars < 0) throw new Error('Table exceeds the text limit');
+            return node.data;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE || node.matches(excluded)) return '';
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility !== 'visible' ||
+                style.opacity === '0' || style.contentVisibility === 'hidden') return '';
+        if (node.localName === 'br') return ' ';
+        let text = '';
+        for (const child of node.childNodes) text += cellText(child);
+        return style.display.startsWith('inline') ? text : ' ' + text + ' ';
+    }
+
+    const rows = [];
+    let width;
+    for (const row of table.rows) {
+        if (!visible(row)) continue;
+        if (rows.length === maxRows || !row.cells.length || row.cells.length > maxColumns) return null;
+        width ??= row.cells.length;
+        if (row.cells.length !== width) return null;
+        const tag = rows.length ? 'td' : 'th';
+        if (rows.length && row.parentElement.localName === 'thead') return null;
+        const values = [];
+        for (const cell of row.cells) {
+            if (!visible(cell) || cell.localName !== tag || cell.colSpan !== 1 || cell.rowSpan !== 1) {
+                return null;
+            }
+            values.push(cellText(cell));
+        }
+        rows.push(values);
+    }
+    return rows.length > 1 ? {url: document.URL, rows} : null;
+})()"""
 
 
 class PlaywrightBrowserBackend(BrowserBackend):
@@ -1241,6 +1312,61 @@ class PlaywrightBrowserBackend(BrowserBackend):
     async def capture_form_controls(self) -> list[str]:
         controls = await self._visible_dom("form")
         return [str(item) for item in controls] if isinstance(controls, list) else []
+
+    async def extract_table_csv(self) -> BrowserTableCsv | None:
+        """Read a single visible table into memory for internal use."""
+        if (os.environ.get("HEARTH_NB_BROWSER_TABLE_CSV_ENABLED") != "1"
+                or self.manual_control or self.signed_in_profile or self._reader_page
+                or self._browser_missing or (self._scope and self._scope.handoff)):
+            return None
+        state = self.current_page()
+        if state is None:
+            return None
+        page = self._page
+        try:
+            session = await self._context.new_cdp_session(page)
+            try:
+                frames = await session.send("Page.getFrameTree")
+                world = await session.send("Page.createIsolatedWorld", {
+                    "frameId": frames["frameTree"]["frame"]["id"],
+                })
+                result = await session.send("Runtime.evaluate", {
+                    "contextId": world["executionContextId"],
+                    "returnByValue": True,
+                    "expression": _TABLE_CSV_DOM,
+                })
+                if "exceptionDetails" in result:
+                    return None
+                snapshot = result["result"]["value"]
+            finally:
+                await session.detach()
+        except Exception:  # Browser errors can include private page data.
+            return None
+        if (snapshot is None or snapshot["url"] != state.url or self._page is not page
+                or self.current_page() is not state or self.manual_control
+                or (self._scope and self._scope.handoff)):
+            return None
+
+        def csv_value(text: str) -> str:
+            normalized = " ".join(text.split())
+            for character in normalized:
+                if character.isspace() or category(character) in {"Cc", "Cf"}:
+                    continue
+                return "'" + normalized if character in "=+-@" else normalized
+            return normalized
+
+        headers, *rows = [tuple(map(csv_value, row)) for row in snapshot["rows"]]
+        if any(not header for header in headers) or len(set(headers)) != len(headers):
+            return None
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(headers)
+        writer.writerows(rows)
+        try:
+            csv_bytes = output.getvalue().encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+        return BrowserTableCsv(headers, len(rows), csv_bytes)
 
     async def _capture_links(self) -> tuple[tuple[str, str], ...] | None:
         if self.signed_in_profile:

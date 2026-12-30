@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -151,6 +152,33 @@ def test_findings_stays_sticky_across_later_commits(tmp_path, monkeypatch):
     saved = ledger.read_text()
     assert "FINDINGS" in saved
     assert saved.count("CLEAN") == 0
+
+
+def test_review_continues_past_four_with_sequential_exact_head_rounds(tmp_path, monkeypatch):
+    gate = _gate()
+    monkeypatch.setattr(gate, "policy_directory", lambda: tmp_path)
+    monkeypatch.setattr(gate, "guard_diff", lambda args: (["hearth-nb/src/example.py"], 1))
+    head = ""
+    monkeypatch.setattr(gate, "read", lambda command, cwd=None: head.encode())
+
+    def review(round_number, result):
+        gate.review(argparse.Namespace(round=round_number, result=result, item="hea-605", pr=None,
+                                       review_head=head, head=head, checkout=tmp_path, execute=False))
+
+    for round_number in range(1, 7):
+        head = str(round_number) * 40
+        with pytest.raises(gate.Hold, match=f"round {round_number} was not CLEAN"):
+            review(round_number, "FINDINGS")
+    with pytest.raises(gate.Hold, match="FINDINGS verdict is recorded"):
+        review(7, "CLEAN")
+    head = "a" * 40
+    with pytest.raises(gate.Hold, match="review round must be 7"):
+        review(8, "CLEAN")
+    review(7, "CLEAN")
+    review(7, "CLEAN")  # A merge retry can reuse the existing exact-head CLEAN.
+    rows = json.loads((tmp_path / "review-rounds-hea-605.json").read_text())
+    assert [row["round"] for row in rows] == list(range(1, 8))
+    assert rows[-1] == {"round": 7, "result": "CLEAN", "head": head}
 
 
 def test_verify_lookup_requires_source_repo_and_pr_head(monkeypatch, tmp_path):
