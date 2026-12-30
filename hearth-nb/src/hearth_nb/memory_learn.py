@@ -50,9 +50,10 @@ _SENSITIVE = re.compile(
     r"(?:government(?:[\s_-]+issued)?|national|state|taxpayer|tax)[\s_-]+id)\b"
     r"|\bpassport\s*(?:[:=#]|\bis\b)"
     # Generic labels need a nearby digit-bearing value, even if it is only one digit long.
-    r"|\b(?:account|acct|card|passport|licen[cs]e|dl|id)\b"
+    r"|\b(?:account|acct|a/c|card|passport|licen[cs]e|dl|id|pin)\b"
     r"(?:[.\s_-]+(?:number|no|num|id)\b)?\.?"
-    r"(?:\s*(?:[:=#]|\bis\b)\s*|\s+)['\"‘“]?[a-z0-9_-]*\d"
+    r"(?:\s*(?:\b(?:is|was)\b(?:\s*[:=#-])?|[:=#-])\s*|\s+)"
+    r"(?:\(\s*)?['\"‘“]?[a-z0-9_-]*\d"
     r"|\b\d(?:[\s-]?\d){7,}\b"
     r"|(?<!\w)(?=[\w!@$%#-]{8,}(?![\w!@$%#-]))"
     r"(?=[\w!@$%#-]*[A-Za-z])(?=[\w!@$%#-]*\d)[\w!@$%#-]*[!@$%#]", re.I,
