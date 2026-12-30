@@ -267,7 +267,8 @@ def test_child_task_cancellation_survives_provider_close_error(
     provider.aclose.assert_awaited_once()
 
 
-def test_hea726_stop_all_drains_concurrent_chat_turns(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("normal_teardown", [False, True], ids=["repeated-stop", "normal-teardown"])
+def test_hea726_stop_all_drains_concurrent_chat_turns(monkeypatch, tmp_path, normal_teardown) -> None:
     from hearth_nb.eval_recorded_reply import EvalRecordedStep, arm_eval_script, reset_eval_script
     from hearth_nb.runtime_control import stop_all
 
@@ -281,7 +282,8 @@ def test_hea726_stop_all_drains_concurrent_chat_turns(monkeypatch, tmp_path) -> 
     async def run() -> None:
         urls = (f"{_URL}/one", f"{_URL}/two")
         later_url = f"{_URL}/later"
-        opening = {url: asyncio.Event() for url in urls}
+        running_urls = urls[1:] if normal_teardown else urls
+        opening = {url: asyncio.Event() for url in running_urls}
         opened: list[str] = []
         interrupted: set[str] = set()
         closing = asyncio.Event()
@@ -312,16 +314,18 @@ def test_hea726_stop_all_drains_concurrent_chat_turns(monkeypatch, tmp_path) -> 
         set_browser_backend_for_tests(backend)
 
         async def turn(url: str) -> str:
-            script = arm_eval_script([
-                EvalRecordedStep(tool_name="browser_open", tool_arguments={"url": url}),
-                EvalRecordedStep(tool_name="browser_open", tool_arguments={"url": later_url}),
-                EvalRecordedStep(content="Browser work finished."),
-            ])
+            steps = [EvalRecordedStep(tool_name="browser_open", tool_arguments={"url": url})]
+            prompt = f"Open {url} in your browser"
+            if url in opening:
+                steps.append(EvalRecordedStep(tool_name="browser_open", tool_arguments={"url": later_url}))
+                prompt += f", then open {later_url}"
+            steps.append(EvalRecordedStep(content="Browser work finished."))
+            script = arm_eval_script(steps)
             try:
                 registry = ToolRegistry()
                 registry.register(BrowserOpenTool())
                 return await app.chat(
-                    f"Open {url} in your browser, then open {later_url}",
+                    prompt,
                     chat_id=url,
                     registry=registry,
                 )
@@ -329,15 +333,18 @@ def test_hea726_stop_all_drains_concurrent_chat_turns(monkeypatch, tmp_path) -> 
                 reset_eval_script(script)
 
         turns = [asyncio.create_task(turn(url)) for url in urls]
-        stop = None
+        stops = []
         try:
             async with asyncio.timeout(10):
                 for started in opening.values():
                     await started.wait()
+                if normal_teardown:
+                    await closing.wait()
                 assert backend.page is not None
                 # Race the stop result against the start of teardown. This also fails
                 # promptly when there are no registered turns.
                 stop = asyncio.create_task(stop_all())
+                stops.append(stop)
                 close_started = asyncio.create_task(closing.wait())
                 try:
                     await asyncio.wait({stop, close_started}, return_when=asyncio.FIRST_COMPLETED)
@@ -346,15 +353,24 @@ def test_hea726_stop_all_drains_concurrent_chat_turns(monkeypatch, tmp_path) -> 
                 finally:
                     close_started.cancel()
                     await asyncio.gather(close_started, return_exceptions=True)
+                if not normal_teardown:
+                    repeated_stop = asyncio.create_task(stop_all())
+                    stops.append(repeated_stop)
+                    await asyncio.sleep(0)  # Let the second stop reach its wait.
+                    assert not repeated_stop.done(), "Repeated stop returned while browser close was blocked"
+                    assert [task.cancelling() for task in turns] == [1, 1]
                 release.set()
-                assert await stop == 2
-                assert interrupted == set(urls)
+                assert await asyncio.gather(*stops) == [2] * len(stops)
+                assert interrupted == set(running_urls)
                 assert set(opened) == set(urls)
                 assert closed == 2
                 assert backend.page is None
-                for task in turns:
-                    with pytest.raises(asyncio.CancelledError):
-                        await task
+                for url, task in zip(urls, turns, strict=True):
+                    if url in opening:
+                        with pytest.raises(asyncio.CancelledError):
+                            await task
+                    else:
+                        assert await task == "Browser work finished."
                 assert await stop_all() == 0
                 assert await _chat("Hello", ToolRegistry()) == "Hello! How can I help?"
         finally:
@@ -362,7 +378,7 @@ def test_hea726_stop_all_drains_concurrent_chat_turns(monkeypatch, tmp_path) -> 
             for task in turns:
                 if not task.done() and not task.cancelling():
                     task.cancel()
-            results = await asyncio.gather(*turns, *([stop] if stop is not None else []), return_exceptions=True)
+            results = await asyncio.gather(*turns, *stops, return_exceptions=True)
             reset_browser_backend_for_tests()
             for result in results:
                 if isinstance(result, Exception):

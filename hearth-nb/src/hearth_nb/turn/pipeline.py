@@ -330,7 +330,7 @@ async def run_chat_handler_pipeline(
     cancellation: asyncio.CancelledError | None = None
     contacts_token = contacts_memory_access.set(bootstrap.private_owner_turn(ctx))
     takeover_token = bind_takeover_turn(ctx)
-    with track_turn():
+    with track_turn(ctx):
         try:
             if "browser_resume_url" in ctx.handler_notes:
                 return await run_handler_pipeline(ctx)

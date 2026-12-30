@@ -5,18 +5,30 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-_active_turns: dict[asyncio.Task[Any], asyncio.Future[None]] = {}
+if TYPE_CHECKING:
+    from hearth_nb.turn.context import TurnContext
+
+
+@dataclass
+class _ActiveTurn:
+    context: TurnContext
+    finished: asyncio.Future[None]
+    cancel_requested: bool = False
+
+
+_active_turns: dict[asyncio.Task[Any], _ActiveTurn] = {}
 
 
 @contextmanager
-def track_turn() -> Iterator[None]:
+def track_turn(ctx: TurnContext) -> Iterator[None]:
     """Keep the turn registered through teardown, even when its caller keeps running."""
     task = asyncio.current_task()
     assert task is not None
     finished = asyncio.get_running_loop().create_future()
-    _active_turns[task] = finished
+    _active_turns[task] = _ActiveTurn(ctx, finished)
     try:
         yield
     finally:
@@ -25,13 +37,19 @@ def track_turn() -> Iterator[None]:
 
 
 async def stop_all() -> int:
-    """Cancel the active snapshot and wait for teardown from a separate control task."""
+    """Stop running turns and wait for the entire active snapshot to finish.
+
+    Call from a separate control task. A tracked turn would wait for itself.
+    """
     turns = tuple(_active_turns.items())
     if not turns:
         return 0
-    for task, _ in turns:
+    for task, turn in turns:
+        if turn.context.turn_torn_down or turn.cancel_requested:
+            continue
+        turn.cancel_requested = True
         task.cancel()
     # Waiting on the boundary avoids waiting for unrelated work in the caller.
     # asyncio.wait leaves the completion signals intact if the control task is cancelled.
-    await asyncio.wait([finished for _, finished in turns])
+    await asyncio.wait([turn.finished for _, turn in turns])
     return len(turns)
