@@ -1,0 +1,46 @@
+# The macOS pytest checks heading presentation and Copy reply for this synthetic response.
+name: hea713-mac-chat-markdown-headings
+cases:
+  - name: hea713-mac-chat-markdown-headings
+    inputs:
+      prompt: "Show a sample Markdown outline with three heading levels and a fenced code example."
+    metadata:
+      source: HEA-713
+      flag: hearth.macChatMarkdownHeadings.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &reply |-
+        # Field notes
+        ## Observations
+        ###	Measurements
+        **Bold** and *italic* with `sample`.
+        - Keep this item
+        ```
+        ## Code comment
+        ```
+        ~~~
+        # Another code comment
+        ~~~
+        Sample #4
+        #hashtag
+        #### Fourth level
+        ##
+      heading_only: "## Summary"
+      heading_text: "Summary"
+      copied_text: |-
+        Field notes
+        Observations
+        Measurements
+        Bold and italic with sample.
+        •	Keep this item
+        ## Code comment
+        # Another code comment
+        Sample #4
+        #hashtag
+        #### Fourth level
+        ##
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *reply

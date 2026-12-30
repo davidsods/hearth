@@ -832,6 +832,7 @@ struct MacWorkspace: View {
 // Deliberately small display grammar. Build only text, fonts and paragraph
 // attributes, never HTML, attachments, link actions or interpreted destinations.
 struct ReplyText: NSViewRepresentable {
+    private static let headingsFlag = "hearth.macChatMarkdownHeadings.enabled"
     let bodyText: NSAttributedString
     let spoken: String
 
@@ -848,28 +849,32 @@ struct ReplyText: NSViewRepresentable {
     }
 
     init?(_ message: FirstLocalChatMessage) {
-        guard message.role == "assistant",
-              message.content.contains(where: { "*_-+.)[`".contains($0) }) else { return nil }
+        guard message.role == "assistant" else { return nil }
+        let headingsEnabled = UserDefaults.standard.bool(forKey: Self.headingsFlag)
+        guard message.content.contains(where: { "*_-+.)[`".contains($0) || (headingsEnabled && "#~".contains($0)) })
+        else { return nil }
         let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let body = NSMutableAttributedString()
         var labels = [String]()
-        var code = false
+        var fence: String?
         var formatted = false
-        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let mono = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
-        let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        let bodyFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let mono = NSFont.monospacedSystemFont(ofSize: bodyFont.pointSize, weight: .regular)
         for line in lines {
-            if line.hasPrefix("```") {
+            let fenceMarker = fence ?? (headingsEnabled && line.hasPrefix("~~~") ? "~~~" : "```")
+            if line.hasPrefix(fenceMarker) {
                 let suffix = line.dropFirst(3)
-                guard code ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
+                guard fence != nil ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
                 else { return nil }
-                code.toggle()
+                fence = fence == nil ? fenceMarker : nil
                 formatted = true
                 continue
             }
+            let code = fence != nil
             if !labels.isEmpty { body.append(NSAttributedString(string: "\n")) }
             let start = body.length
             var text = line
+            var font = bodyFont
             var marker = ""
             if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
                 let prefix = text[..<token]
@@ -883,6 +888,17 @@ struct ReplyText: NSViewRepresentable {
                 if !marker.isEmpty {
                     text = text[text.index(after: token)...]
                     body.append(NSAttributedString(string: marker + "\t"))
+                    formatted = true
+                }
+            }
+            if headingsEnabled, !code, marker.isEmpty, text.first == "#" {
+                let hashes = text.prefix { $0 == "#" }
+                let remainder = text[hashes.endIndex...]
+                let heading = remainder.drop(while: \.isWhitespace)
+                if (1...3).contains(hashes.count), remainder.first?.isWhitespace == true, !heading.isEmpty {
+                    let sizeIncrease: [CGFloat] = [7, 4, 2]
+                    font = NSFont.boldSystemFont(ofSize: bodyFont.pointSize + sizeIncrease[hashes.count - 1])
+                    text = heading
                     formatted = true
                 }
             }
@@ -924,7 +940,14 @@ struct ReplyText: NSViewRepresentable {
                         append(plain, font)
                         break
                     }
-                    let face = first == "`" ? mono : bold ? NSFont.boldSystemFont(ofSize: font.pointSize) : italic
+                    let face: NSFont
+                    if first == "`" {
+                        face = NSFontManager.shared.convert(mono, toSize: font.pointSize)
+                    } else if bold {
+                        face = NSFont.boldSystemFont(ofSize: font.pointSize)
+                    } else {
+                        face = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                    }
                     append(rest[..<end.lowerBound], face)
                     text = rest[end.upperBound...]
                     formatted = true
@@ -942,7 +965,7 @@ struct ReplyText: NSViewRepresentable {
             let number = marker.isEmpty || marker == "•" ? "" : String(marker.dropLast()) + " "
             labels.append(number + body.mutableString.substring(from: contentStart))
         }
-        guard !code, formatted, body.length > 0 else { return nil }
+        guard fence == nil, formatted, body.length > 0 else { return nil }
         body.addAttribute(.foregroundColor, value: NSColor(WorkspacePalette.ink), range: NSRange(location: 0, length: body.length))
         bodyText = body
         spoken = labels.joined(separator: "\n")
