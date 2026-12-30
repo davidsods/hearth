@@ -30,6 +30,17 @@ CANNOT_PAY_REPLY = (
     "Please do that yourself on the website. Keep it out of this chat."
 )
 _WANTS_PAYMENT = re.compile(r"\b(?:pay|buy|purchase|check ?out|place (?:an|the|my|this) order)\b", re.I)
+_PAYMENT_REQUEST = re.compile(
+    r"^(?:please\s+)?(?:(?:(?:can|could|would|will) you|i want you to)\s+)?(?:please\s+)?"
+    r"(?:use (?:your |my |the |a )?browser (?:to|and)\s+)?"
+    r"(?:(?:open|visit|go to|navigate to)\s+[^\n]+?(?:[,.]\s+(?:then\s+)?|\s+and\s+(?:then\s+)?))?"
+    r"(?:pay(?=$|[.!?]|\s+(?:now|for|it|on|at|by|with|using|online|the|my|this|that)\b)|"
+    r"check ?out(?=$|[.!?]|\s+(?:now|for me)\b)|"
+    r"buy\b|purchase\b|(?:make|submit|complete) (?:the |this |my )?payment\b|"
+    r"(?:complete|finish) (?:the |this |my )?(?:purchase|check ?out)\b|"
+    r"place (?:an|the|my|this) order\b|(?:click|tap) [\"'“]?pay now\b)"
+)
+_PAYMENT_FOLLOW_UP = re.compile(r"(?:yes|ok(?:ay)?|go\s+ahead|do\s+it|proceed)[.!?]?")
 CUT_OFF_REPLY = "My reply was cut off before I finished, so I haven't sent it. Please ask me again."
 
 _OTP_PROMPT = (r"\b(?:otp|2fa|totp|mfa|one time (?:code|password)|verification ?code|two factor|passcode|security code|"
@@ -193,6 +204,14 @@ def may_be_soliciting(partial: str) -> bool:
 
 def wants_payment(request: str) -> bool:
     return bool(_WANTS_PAYMENT.search(request))
+
+
+def explicit_payment_request(request: str) -> bool:
+    return bool(_PAYMENT_REQUEST.match(_guard_text(request).strip()))
+
+
+def payment_confirmation(request: str) -> bool:
+    return bool(_PAYMENT_FOLLOW_UP.fullmatch(_guard_text(request).strip()))
 
 
 def secret_request_step(reply: str, *, browser_turn: bool = True) -> str:

@@ -21,6 +21,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED` | off | HEA-658 |  |
 | `HEARTH_NB_BROWSER_ENABLED` | on | HEA-227 | HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026) |
 | `HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED` | off | HEA-426 |  |
+| `HEARTH_NB_BROWSER_PAYMENT_REFUSAL_ENABLED` | off | HEA-657 |  |
 | `HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED` | on | HEA-524 | HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026) |
 | `HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED` | off | HEA-622 |  |
 | `HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED` | off | HEA-292 |  |

@@ -75,6 +75,33 @@ async def prepare_turn_context(
         if settings.thread_history_enabled
         else None
     )
+    if text_turn and flag_env_value("HEARTH_NB_BROWSER_PAYMENT_REFUSAL_ENABLED"):
+        from hearth_nb.browser.handoff import CANNOT_PAY_REPLY, explicit_payment_request, payment_confirmation
+
+        refuse_payment = explicit_payment_request(user_text)
+        if not refuse_payment and payment_confirmation(user_text):
+            # History replay downgrades tool-derived replies to user data. A
+            # bare confirmation can only refer to the immediately preceding reply.
+            recent = history.messages(10**12, system_prompt=system_prompt) if history is not None else []
+            if recent:
+                refuse_payment = recent[-1] == {"role": "assistant", "content": CANNOT_PAY_REPLY}
+            elif prior_messages:
+                refuse_payment = prior_messages[-1] == ("assistant", CANNOT_PAY_REPLY)
+        if refuse_payment:
+            from hearth_nb.app import _remember_turn
+
+            _remember_turn(history, user_text, CANNOT_PAY_REPLY)
+            ctx = TurnContext(
+                user_text=user_text, settings=settings, config=config, chat_id=chat_id,
+                trace_channel=trace_channel, history=history, turn_route=TurnRoute(tool_profile="none"),
+                provider=None, registry=ToolRegistry(), approval_gate=approval_gate,
+                state=integrity_state or TurnIntegrityState(user_text=user_text),
+                prior_messages=prior_messages, channel_deliveries=channel_deliveries, system_prompt=system_prompt,
+                model_user_text=None, doc_view=None, file_context=None, source_message_id=source_message_id,
+                reply_target_text=reply_target_text, user_id=user_id,
+            )
+            return ctx, None, False, CANNOT_PAY_REPLY
+
     caller_gate = approval_gate is not None  # Without one, a plain "yes" with nothing pending is ordinary chat.
     if approval_gate is None:
         from hearth_nb.apple_reminders import nb_apple_reminders_enabled
