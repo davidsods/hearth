@@ -14,6 +14,7 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
+  "reviewer": "claude",
   "round": 1,
   "status": "working",
   "steps": [
