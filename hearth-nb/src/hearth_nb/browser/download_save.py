@@ -99,6 +99,12 @@ class DownloadApprovals:
         return held is not None and held[0] is plan and self._clock() <= held[1]
 
 
+def _close(handle: int | BinaryIO) -> None:
+    """Close quietly: a close error after publication must not turn a finished save into a failure."""
+    with suppress(OSError):
+        os.close(handle) if isinstance(handle, int) else handle.close()
+
+
 @contextmanager
 def _open_folder(path: Path, *, create: bool = False) -> Iterator[int]:
     if ".." in path.parts:
@@ -106,7 +112,7 @@ def _open_folder(path: Path, *, create: bool = False) -> Iterator[int]:
     with ExitStack() as cleanup:
         try:
             fd = os.open(path.anchor, _DIRECTORY_FLAGS)
-            cleanup.callback(os.close, fd)
+            cleanup.callback(_close, fd)
             for part in path.parts[1:]:
                 try:
                     child_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=fd)
@@ -116,7 +122,7 @@ def _open_folder(path: Path, *, create: bool = False) -> Iterator[int]:
                     with suppress(FileExistsError):
                         os.mkdir(part, 0o700, dir_fd=fd)
                     child_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=fd)
-                cleanup.callback(os.close, child_fd)
+                cleanup.callback(_close, child_fd)
                 fd = child_fd
         except OSError as exc:
             raise DownloadRefused("The downloads folder could not be opened safely.") from exc
@@ -136,17 +142,41 @@ def _verify_destination(folder: Path, folder_fd: int) -> None:
         _require_private_folder(current)
 
 
-def _is_entry(folder_fd: int, name: str, identity: os.stat_result) -> bool:
+def _lstat(folder_fd: int, name: str) -> os.stat_result | None:
     with suppress(FileNotFoundError):
-        return os.path.samestat(identity, os.stat(name, dir_fd=folder_fd, follow_symlinks=False))
-    return False
+        return os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+    return None
 
 
-def _discard(folder_fd: int, name: str, identity: os.stat_result) -> None:
-    """Best-effort removal of our own file; an entry we do not own is left alone."""
-    with suppress(OSError):
-        if _is_entry(folder_fd, name, identity):
-            os.unlink(name, dir_fd=folder_fd)
+def _is_entry(folder_fd: int, name: str, identity: os.stat_result) -> bool:
+    found = _lstat(folder_fd, name)
+    return found is not None and os.path.samestat(identity, found)
+
+
+def _discard(folder_fd: int, name: str, identity: os.stat_result) -> bool:
+    """Remove our own file; True once ``name`` no longer holds it. Entries we do not own are kept.
+
+    The entry is first renamed to a private name, so the ownership check and the unlink act on the same
+    object even if something replaces ``name`` meanwhile; a foreign entry is put back without overwriting.
+    """
+    held = f".discard-{secrets.token_hex(16)}"
+    try:
+        os.rename(name, held, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        if _is_entry(folder_fd, held, identity):
+            os.unlink(held, dir_fd=folder_fd)
+        else:
+            os.link(held, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+            os.unlink(held, dir_fd=folder_fd)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return not _is_entry(folder_fd, held, identity)
+    return True
 
 
 def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
@@ -176,10 +206,16 @@ def save_download(
         _require_private_folder(os.fstat(folder_fd))
         temp_name = f".download-{secrets.token_hex(16)}.part"
         fd = os.open(temp_name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
-        cleanup.callback(os.close, fd)
-        identity = os.fstat(fd)
+        cleanup.callback(_close, fd)
+        try:
+            identity = os.fstat(fd)
+        except OSError:
+            with suppress(OSError):
+                os.unlink(temp_name, dir_fd=folder_fd)  # created a moment ago under a random name
+            raise
         cleanup.callback(_discard, folder_fd, temp_name, identity)
-        out = cleanup.enter_context(os.fdopen(fd, "w+b", closefd=False))
+        out = os.fdopen(fd, "w+b", closefd=False)
+        cleanup.callback(_close, out)
         written = 0
         for chunk in chunks:
             payload = memoryview(chunk).cast("B")
@@ -197,11 +233,18 @@ def save_download(
             os.link(temp_name, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
         except FileExistsError:
             raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
+        # The exclusive link just created the final name, so what it and the temporary name now share is ours.
+        final_stat, temp_stat = _lstat(folder_fd, validated.filename), _lstat(folder_fd, temp_name)
+        linked = final_stat if final_stat and temp_stat and os.path.samestat(final_stat, temp_stat) else None
         try:
             _verify_destination(folder, folder_fd)
-            if not _is_entry(folder_fd, validated.filename, identity):
+            if linked is None or not os.path.samestat(linked, identity):
                 raise DownloadRefused("The saved file changed before the save finished.")
+            if not _discard(folder_fd, temp_name, identity):
+                raise DownloadRefused("The temporary file could not be removed, so nothing was saved.")
         except (DownloadRefused, OSError):
-            _discard(folder_fd, validated.filename, identity)
+            if linked is not None:
+                _discard(folder_fd, validated.filename, linked)
+                _discard(folder_fd, temp_name, linked)
             raise
         return folder / validated.filename

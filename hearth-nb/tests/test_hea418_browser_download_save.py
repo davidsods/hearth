@@ -298,18 +298,71 @@ def test_rollback_keeps_directory_swapped_in_at_published_name(tmp_path, monkeyp
     assert list(folder.iterdir()) == []
 
 
-def test_cleanup_failure_after_publication_does_not_fail_the_save(tmp_path, monkeypatch):
+def test_temporary_cleanup_failure_after_publication_rolls_the_save_back(tmp_path, monkeypatch):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
-    unlink = os.unlink
+    rename = os.rename
 
-    def unlink_fails_for_temporary(path, *args, **kwargs):
-        if str(path).endswith(".part"):
+    def rename_fails_for_temporary(src, *args, **kwargs):
+        if str(src).endswith(".part"):
             raise OSError("injected")
-        return unlink(path, *args, **kwargs)
+        return rename(src, *args, **kwargs)
 
-    monkeypatch.setattr(os, "unlink", unlink_fails_for_temporary)
+    monkeypatch.setattr(os, "rename", rename_fails_for_temporary)
+    with pytest.raises(DownloadRefused, match="could not be removed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert [p.name for p in (tmp_path / "downloads").iterdir() if not p.name.endswith(".part")] == []
+
+
+def test_replacement_between_check_and_link_is_not_left_at_final_name(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    link = os.link
+
+    def swap_then_link(*args, **kwargs):
+        (temporary,) = folder.glob(".download-*.part")
+        temporary.unlink()
+        temporary.write_bytes(OTHER_PDF)
+        link(*args, **kwargs)
+
+    monkeypatch.setattr(os, "link", swap_then_link)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert list(folder.iterdir()) == []
+
+
+def test_cleanup_never_removes_entry_swapped_in_during_discard(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    rename = os.rename
+    swapped = []
+
+    def swap_before_rename(src, dst, *args, **kwargs):
+        if str(src).endswith(".part") and not swapped:
+            swapped.append(src)
+            Path(folder / src).unlink()
+            Path(folder / src).write_bytes(b"keep")
+        return rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", swap_before_rename)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF, b"x"], data_dir=tmp_path)
+    (kept,) = folder.iterdir()
+    assert kept.name == swapped[0] and kept.read_bytes() == b"keep"
+
+
+def test_descriptor_close_failure_after_publication_does_not_fail_the_save(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    close = os.close
+
+    def close_then_fail(fd):
+        close(fd)
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, "close", close_then_fail)
     saved = save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
     assert saved.read_bytes() == PDF
+    assert [p.name for p in saved.parent.iterdir()] == [plan.filename]
 
 
 def test_setup_failure_never_removes_replaced_part_entry(tmp_path, monkeypatch):
@@ -351,10 +404,7 @@ def test_setup_failure_leaves_no_part_file_and_spends_approval(tmp_path, monkeyp
     monkeypatch.setattr(os, target, fdopen_fails if target == "fdopen" else fstat_file_fails)
     with pytest.raises(OSError, match="injected"):
         save_download(plan, approvals, token, [PDF], data_dir=tmp_path)
-    # Without proof of ownership (fstat failed) an empty, never-written part file is left rather than risk
-    # deleting an unrelated entry.
-    leftovers = list((tmp_path / "downloads").iterdir())
-    assert leftovers == [] or (target == "fstat" and all(p.stat().st_size == 0 for p in leftovers))
+    assert list((tmp_path / "downloads").iterdir()) == []
     assert not approvals.consume(token, plan)
 
 

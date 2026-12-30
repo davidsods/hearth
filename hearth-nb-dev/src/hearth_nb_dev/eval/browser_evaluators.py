@@ -207,6 +207,8 @@ class BrowserDownloadSaveCheck(Evaluator):
                         truncated_offer, approvals, approvals.issue(truncated_offer), [truncated_pdf], data_dir=data)),
                     "no_partial_file": not folder.exists() or not any(folder.iterdir()),
                 }
+            if self.scenario != "oversize":
+                raise ValueError(f"Unknown BrowserDownloadSaveCheck scenario: {self.scenario!r}")
             return {
                 "too_big_offer_refused": refused(lambda: plan(size=MAX_DOWNLOAD_BYTES + 1)),
                 "unknown_size_refused": refused(lambda: plan(size=0)),
