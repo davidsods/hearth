@@ -135,6 +135,49 @@ private enum SideBySideTest {
     static let commit = Bundle.main.url(forResource: "source-revision", withExtension: "txt")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
         .flatMap { $0.isEmpty ? nil : $0 } ?? "Not stamped"
+
+    static func engineEnvironment(
+        bundleID: String?, launcherMarker: String?, storageIsolated: Bool, parent: [String: String]
+    ) -> [String: String]? {
+        guard bundleID == "com.hearth.app.sidebyside-test",
+              launcherMarker == Self.launcherMarker, storageIsolated else { return nil }
+        // Allow only this feature into the child and preserve any explicit override.
+        let rewrite = "HEARTH_NB_REWRITE_ENABLED"
+        return [rewrite: parent[rewrite] ?? "1"]
+    }
+
+    static func rewritePrompt(for text: String, python: URL, directory: URL) async throws -> String? {
+        let testKey = Bundle.main.object(forInfoDictionaryKey: "HearthSideBySideTest") as? Bool
+        guard let environment = engineEnvironment(
+            bundleID: Bundle.main.bundleIdentifier, launcherMarker: testKey == true ? launcherMarker : nil,
+            storageIsolated: storageIsolated, parent: ProcessInfo.processInfo.environment
+        ) else { throw URLError(.noPermissionsToReadFile) }
+        let output = try await MacChecks.output(
+            executable: python, arguments: ["-IB", "-c", """
+            import json, sys
+            from hearth_nb.rewrite_turn import parse_rewrite_spec, rewrite_model_user_text, rewrite_turn_enabled
+
+            text = json.load(sys.stdin)
+            spec = parse_rewrite_spec(text) if rewrite_turn_enabled() else None
+            print(json.dumps(rewrite_model_user_text(spec) if spec is not None else None))
+            """], environment: environment, directory: directory, input: JSONEncoder().encode(text)
+        )
+        return try JSONDecoder().decode(String?.self, from: output)
+    }
+
+    static func engineExecutable(in resources: URL) throws -> URL {
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
+        let python = resources.appendingPathComponent("hearth-nb/python-\(arch)/bin/python3").resolvingSymlinksInPath()
+        guard python.path.hasPrefix(resources.resolvingSymlinksInPath().path + "/"),
+              FileManager.default.isExecutableFile(atPath: python.path) else {
+            throw URLError(.fileDoesNotExist)
+        }
+        return python
+    }
 }
 
 private struct SideBySideTestApp: App {
@@ -188,9 +231,13 @@ private struct SideBySideTestChat: View {
         Task { @MainActor in
             defer { busy = false }
             do {
+                guard let resources = Bundle.main.resourceURL else { throw URLError(.fileDoesNotExist) }
+                let python = try SideBySideTest.engineExecutable(in: resources)
+                let rewrite = try await SideBySideTest.rewritePrompt(for: text, python: python, directory: resources)
+                let turn = FirstLocalChatMessage(role: "user", content: rewrite ?? text)
                 let reply = try await OllamaService.localReply(
-                    model: SideBySideTest.model, messages: messages + [.init(role: "user", content: text)])
-                messages = try await FirstLocalChatHistory.save(user: text, reply: reply, to: SideBySideTest.support)
+                    model: SideBySideTest.model, messages: rewrite == nil ? messages + [turn] : [turn], python: python)
+                messages = try await FirstLocalChatHistory.save(user: text, reply: reply, to: SideBySideTest.support, python: python)
                 status = ""
             } catch {
                 status = "Local chat is unavailable: \(error.localizedDescription)"

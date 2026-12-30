@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,6 +49,7 @@ def test_reload_settings_picks_up_env(monkeypatch: pytest.MonkeyPatch) -> None:
         ("HEARTH_NB_LISTS_ENABLED", True),
         ("HEARTH_NB_REMINDERS_ENABLED", False),
         ("HEARTH_NB_SEARCH_READS_PAGE_ENABLED", False),
+        ("HEARTH_NB_REWRITE_ENABLED", False),
     ],
 )
 def test_flag_default_when_unset(
@@ -89,3 +94,65 @@ def test_thread_history_legacy_env_only(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_send_flag_in_registry() -> None:
     assert "HEARTH_NB_SEND_ENABLED" in FLAG_REGISTRY
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required"
+)
+def test_side_by_side_engine_environment(tmp_path: Path) -> None:
+    launcher = Path(__file__).resolve().parents[2] / "HearthApp/Hearth/HearthApp.swift"
+    policy = launcher.read_text().split("private enum SideBySideTest {", 1)[1]
+    policy = policy.split("    static func rewritePrompt(", 1)[0]
+    harness = tmp_path / "main.swift"
+    harness.write_text(
+        "import Foundation\nprivate enum SideBySideTest {" + policy + "}\n" + """
+        let rewrite = "HEARTH_NB_REWRITE_ENABLED"
+        let parent = [
+            "HEARTH_NB_SEARCH_READS_PAGE_ENABLED": "1",
+            "HEARTH_NB_SEND_ENABLED": "1",
+            "HEARTH_NB_REMINDERS_ENABLED": "1",
+            "HEARTH_OLLAMA_API_KEY": "synthetic",
+            "PYTHONPATH": "/synthetic/untrusted",
+        ]
+        func launch(bundle: String = "com.hearth.app.sidebyside-test",
+                    marker: String? = "hearth-side-by-side-isolated-launcher-v1",
+                    isolated: Bool = true, override: String? = nil) -> [String: String]? {
+            var environment = parent
+            environment[rewrite] = override
+            return SideBySideTest.engineEnvironment(
+                bundleID: bundle, launcherMarker: marker, storageIsolated: isolated, parent: environment
+            )
+        }
+        let cases = [
+            "isolated": launch(),
+            "wrongBundle": launch(bundle: "com.hearth.other", override: "1"),
+            "noMarker": launch(marker: nil, override: "1"),
+            "wrongMarker": launch(marker: "other"),
+            "noSandbox": launch(isolated: false, override: "1"),
+            "normal": launch(bundle: "com.hearth.app", marker: nil, isolated: false),
+            "explicitZero": launch(override: "0"),
+            "explicitFalse": launch(override: "false"),
+            "explicitEmpty": launch(override: ""),
+        ]
+        print(String(decoding: try JSONEncoder().encode(cases), as: UTF8.self))
+        """
+    )
+    exe = tmp_path / "launch-environment"
+    subprocess.run(
+        ["swiftc", "-swift-version", "5", "-module-cache-path", str(tmp_path / "modules"),
+         str(harness), "-o", str(exe)],
+        check=True, capture_output=True, text=True, timeout=90,
+    )
+    result = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=10)
+    rewrite = "HEARTH_NB_REWRITE_ENABLED"
+    assert json.loads(result.stdout) == {
+        "isolated": {rewrite: "1"},
+        "wrongBundle": None,
+        "noMarker": None,
+        "wrongMarker": None,
+        "noSandbox": None,
+        "normal": None,
+        "explicitZero": {rewrite: "0"},
+        "explicitFalse": {rewrite: "false"},
+        "explicitEmpty": {rewrite: ""},
+    }
