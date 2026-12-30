@@ -35,6 +35,7 @@ from hearth_nb.approvals_store import (
     DATA_EXPORT_ACTION,
     IMAGE_TOOLKIT_ACTION,
     PDF_TOOLKIT_ACTION,
+    PASSWORD_READ_ACTION,
     PERSISTED_ONLY_APPROVAL_TOOLS,
     PHOTO_LIST_ADD_ACTION,
     ROUTINE_CHANGE_ACTION,
@@ -835,6 +836,8 @@ class ApprovalGate:
             return _BrowserCallbackRefusal(_FORGED_MESSAGE)
         if not uid or row is None or str(row.chat_id) != str(chat_id) or str(row.user_id) != uid:
             return _FORGED_MESSAGE
+        if row.tool == PASSWORD_READ_ACTION:
+            return _FORGED_MESSAGE
         pending = self._pending_from_row(row)
         send = pending.action_type == "send_outbound_message"
         contact_draft = send and pending.payload.get("contact_draft_name")
@@ -985,7 +988,11 @@ class ApprovalGate:
         # Both legacy and persisted requests can supersede an existing approval.
         if in_media_caption_turn():
             return "Request this action in a text message. I did not change any approvals."
-        if user_id == "" or _APPROVAL_USER_ID.get() == "":
+        if (
+            user_id == ""
+            or _APPROVAL_USER_ID.get() == ""
+            or (action_type == PASSWORD_READ_ACTION and not user_id)
+        ):
             return "Approval requires a verified sender. I did not change the approval."
         if action_type in BROWSER_APPROVAL_TOOLS:
             if not nb_browser_actions_enabled() or not user_id or private_plan is None or self._organize_store is None:
@@ -1047,6 +1054,8 @@ class ApprovalGate:
         if action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
             store = self._approval_store_for(action_type)
             if store is None:
+                if action_type == PASSWORD_READ_ACTION:
+                    return "I can't save a password lookup approval right now."
                 if action_type == "send_outbound_message":
                     return "I can't save a send approval right now. I did not send anything."
                 if action_type == APPLE_NOTES_WRITE_ACTION:
@@ -1265,11 +1274,18 @@ class ApprovalGate:
             ttl_seconds = SCHEDULE_PAGE_WATCH_APPROVAL_TTL_SECONDS
         elif action_type in {PHOTO_LIST_ADD_ACTION, SHEET_EXPORT_ACTION, PDF_TOOLKIT_ACTION, IMAGE_TOOLKIT_ACTION, DATA_EXPORT_ACTION, BILLS_LEDGER_ACTION, UPKEEP_LOG_ACTION, RECEIPT_VAULT_ACTION, MEETING_FOLLOW_UP_ACTION, SAVED_ARTICLE_DELETE_ACTION, DECISION_MATRIX_SAVE_ACTION}:
             ttl_seconds = 300
-        contact_approval_id = None
-        if contact_draft:
-            contact_approval_id = secrets.token_urlsafe(24)
+        bound_approval_id = None
+        if action_type == PASSWORD_READ_ACTION:
+            bound_approval_id = secrets.token_urlsafe(24)
+            prompt = (
+                f"I need your approval to {description}.\n\n"
+                f"Reply **yes:{bound_approval_id}** to proceed, or **no** to cancel."
+            )
+            extra["confirm_prompt"] = prompt
+        elif contact_draft:
+            bound_approval_id = secrets.token_urlsafe(24)
             prompt = _approval_prompt_text(
-                impact, description, replaced_summary=replaced, approval_id=contact_approval_id
+                impact, description, replaced_summary=replaced, approval_id=bound_approval_id
             )
             extra["confirm_prompt"] = prompt
         insert_kwargs = dict(
@@ -1282,8 +1298,8 @@ class ApprovalGate:
             extra=extra,
             ttl_seconds=ttl_seconds,
         )
-        if contact_approval_id is not None:
-            insert_kwargs["approval_id"] = contact_approval_id
+        if bound_approval_id is not None:
+            insert_kwargs["approval_id"] = bound_approval_id
         approval_id = store.insert_pending(**insert_kwargs)
         self._record_approval_request(chat_id, approval_id)
         if action_type == "update_event":
@@ -1402,6 +1418,40 @@ class ApprovalGate:
             user_id=user_id,
             send_executor_available=self._executor_for("send_outbound_message") is not None,
         )
+
+    def handle_password_read_reply(
+        self, chat_id: str, approval_id: str, text: str, *, user_id: str
+    ) -> str:
+        """Resolve a reply from a verified sender on the internal password bridge."""
+        store = self._approval_store_for(PASSWORD_READ_ACTION)
+        row = store.get_by_id(approval_id) if store is not None else None
+        if (
+            store is None or row is None or row.tool != PASSWORD_READ_ACTION
+            or row.chat_id != str(chat_id) or not user_id or row.user_id != str(user_id)
+        ):
+            return _FORGED_MESSAGE
+
+        text = text.strip()
+        if text in {"no", f"no:{approval_id}"}:
+            kind, _ = store.claim_for_deny(approval_id, chat_id=chat_id, user_id=user_id)
+            if kind in {"ok", "replay"}:
+                return "Cancelled. The password manager was not contacted."
+            return _EXPIRED_MESSAGE if kind == "expired" else _FORGED_MESSAGE
+
+        if row.status == ApprovalStatus.PENDING.value and (
+            text != f"yes:{approval_id}" or not row.extra.get("confirm_delivered_at")
+        ):
+            return _shortcut_confirm_reply(self._pending_from_row(row))
+        if text != f"yes:{approval_id}" or self._executor_for(PASSWORD_READ_ACTION) is None:
+            return _FORGED_MESSAGE
+
+        def execute() -> str:
+            kind, claimed = store.claim_for_execution(
+                approval_id, chat_id=chat_id, user_id=user_id, password_reply=True
+            )
+            return self._handle_claim_execute(kind, claimed)
+
+        return self._with_persisted_store(store, execute) or _FORGED_MESSAGE
 
     def execute_approved_row(self, row: ApprovalRow) -> str:
         if row.status == ApprovalStatus.EXECUTED.value and row.outcome_message is not None:
@@ -1851,7 +1901,7 @@ class ApprovalGate:
         if pending is not None and approval_id != pending.action_id:
             return _stale_approval_reply(pending)
         row = self._store.get_by_id(approval_id)  # type: ignore[union-attr]
-        if row is None:
+        if row is None or row.tool == PASSWORD_READ_ACTION:
             return _FORGED_MESSAGE
         if approved and (row.extra.get("photo_save") or row.tool == PHOTO_LIST_ADD_ACTION):
             from hearth_nb.photos.save import photo_save_enabled
@@ -1899,6 +1949,8 @@ class ApprovalGate:
         *,
         user_id: str,
     ) -> str:
+        if pending.action_type == PASSWORD_READ_ACTION:
+            return _FORGED_MESSAGE
         if pending.payload.get("photo_save") and parse_confirmation(text) is not False:
             return _shortcut_confirm_reply(pending)
         if pending.action_type == "send_outbound_message":
