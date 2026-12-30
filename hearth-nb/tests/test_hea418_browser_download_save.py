@@ -225,37 +225,113 @@ def test_replaced_folder_is_refused_and_partial_removed_from_original(tmp_path):
     assert list(folder.iterdir()) == []
 
 
-def test_folder_swapped_before_publication_is_not_reported_as_saved(tmp_path, monkeypatch):
+def test_folder_swapped_between_verification_and_link_is_not_reported_as_saved(tmp_path, monkeypatch):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
-    folder, moved = tmp_path / "downloads", tmp_path / "moved"
-    real_fsync = os.fsync
+    folder, moved, real_link = tmp_path / "downloads", tmp_path / "moved", os.link
 
-    def swap_folder(fd):
-        real_fsync(fd)
+    def swap_then_link(*args, **kwargs):
         folder.rename(moved)
         folder.mkdir(mode=0o700)
+        real_link(*args, **kwargs)
 
-    monkeypatch.setattr(os, "fsync", swap_folder)
+    monkeypatch.setattr(os, "link", swap_then_link)
     with pytest.raises(DownloadRefused, match="folder changed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
     assert list(moved.iterdir()) == [] and list(folder.iterdir()) == []
 
 
-def test_replacement_right_after_publication_is_refused_and_never_deleted(tmp_path, monkeypatch):
+def test_staging_name_replaced_before_link_never_stays_published(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_link = tmp_path / "downloads", os.link
+
+    def replace_then_link(src, *args, **kwargs):
+        (folder / src).unlink()
+        (folder / src).write_bytes(b"other")
+        real_link(src, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", replace_then_link)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert not (folder / plan.filename).exists()
+    assert [p.read_bytes() for p in folder.iterdir()] == [b"other"]  # not ours, so left alone
+
+
+def test_replacement_right_after_publication_is_refused_and_rolled_back(tmp_path, monkeypatch):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     folder, real_link = tmp_path / "downloads", os.link
 
     def link_then_replace(*args, **kwargs):
         real_link(*args, **kwargs)
         (folder / plan.filename).unlink()
-        (folder / plan.filename).write_bytes(b"keep")
+        (folder / plan.filename).write_bytes(b"other")
 
     monkeypatch.setattr(os, "link", link_then_replace)
     with pytest.raises(DownloadRefused, match="changed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
-    assert [(p.name, p.read_bytes()) for p in folder.iterdir()] == [(plan.filename, b"keep")]
+    assert not (folder / plan.filename).exists()
+
+
+def test_staging_collision_does_not_delete_the_existing_file(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    folder.mkdir(mode=0o700)
+    (folder / ".fixed.part").write_bytes(b"keep")
+    monkeypatch.setattr("hearth_nb.browser.download_save.secrets.token_hex", lambda n: "fixed")
+    with pytest.raises(FileExistsError):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert (folder / ".fixed.part").read_bytes() == b"keep"
+
+
+def test_transient_staging_unlink_failure_is_retried(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    real_unlink, calls = os.unlink, []
+
+    def flaky(path, *args, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError("injected")
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", flaky)
+    saved = save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert [p.name for p in saved.parent.iterdir()] == [plan.filename]
+
+
+def test_persistent_staging_unlink_failure_after_link_rolls_back_final_name(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    real_unlink = os.unlink
+
+    def only_final_name(path, *args, **kwargs):
+        if str(path).endswith(".part"):
+            raise OSError("injected")
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", only_final_name)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    left = list((tmp_path / "downloads").iterdir())
+    assert all(p.name != plan.filename for p in left)
+
+
+def test_stat_failure_after_link_rolls_back_final_name(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    real_stat = os.stat
+
+    def stat_fails(path, *args, **kwargs):
+        if path == plan.filename:
+            raise OSError("injected")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_fails)
+    with pytest.raises(OSError, match="injected"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert not (tmp_path / "downloads" / plan.filename).exists()
 
 
 def test_final_name_is_absent_until_the_payload_is_verified(tmp_path):
