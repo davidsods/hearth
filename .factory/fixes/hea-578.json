@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T03:12:38.937290+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:12:49.760452+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "14104aa5b2a7e678420c6dbb665d9726a93f346d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-578 slice: Browser: mask tokens that redirects move into the address path"
+  "why": "HEA-578 slice: Browser: mask tokens that redirects move into the address path",
+  "worker": "codex"
 }
