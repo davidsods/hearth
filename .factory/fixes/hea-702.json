@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T02:15:54.654290+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T02:16:12.661328+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "9678e997bea05062239645aa1a062769b0fd4c5e",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-702 slice: Prove the test copy cannot reach David's real data"
+  "why": "HEA-702 slice: Prove the test copy cannot reach David's real data",
+  "worker": "codex"
 }
