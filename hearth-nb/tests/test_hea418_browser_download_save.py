@@ -245,9 +245,13 @@ def test_staging_name_replaced_before_link_never_stays_published(tmp_path, monke
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     folder, real_link = tmp_path / "downloads", os.link
 
+    calls = []
+
     def replace_then_link(src, *args, **kwargs):
-        (folder / src).unlink()
-        (folder / src).write_bytes(b"other")
+        calls.append(src)
+        if len(calls) == 1:  # only the publishing link; later links are rollback putting a file back
+            (folder / src).unlink()
+            (folder / src).write_bytes(b"other")
         real_link(src, *args, **kwargs)
 
     monkeypatch.setattr(os, "link", replace_then_link)
@@ -271,7 +275,27 @@ def test_replacement_right_after_publication_is_refused_and_rolled_back(tmp_path
     with pytest.raises(DownloadRefused, match="changed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
-    assert not (folder / plan.filename).exists()
+    assert (folder / plan.filename).read_bytes() == b"other"  # another writer's file is never deleted
+    assert [p.name for p in folder.iterdir()] == [plan.filename]
+
+
+def test_folder_swapped_during_staging_cleanup_is_not_reported_as_saved(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, moved, real_unlink = tmp_path / "downloads", tmp_path / "moved", os.unlink
+    swapped = []
+
+    def swap_then_unlink(path, *args, **kwargs):
+        if not swapped:
+            swapped.append(1)
+            folder.rename(moved)
+            folder.mkdir(mode=0o700)
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", swap_then_unlink)
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert list(moved.iterdir()) == [] and list(folder.iterdir()) == []
 
 
 def test_staging_collision_does_not_delete_the_existing_file(tmp_path, monkeypatch):
@@ -311,11 +335,12 @@ def test_persistent_staging_unlink_failure_after_link_rolls_back_final_name(tmp_
         real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "unlink", only_final_name)
-    with pytest.raises(DownloadRefused):
+    with pytest.raises(DownloadRefused, match="could not be removed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
     left = list((tmp_path / "downloads").iterdir())
     assert all(p.name != plan.filename for p in left)
+    assert all(p.stat().st_size == 0 for p in left)  # what cannot be removed holds no approved bytes
 
 
 def test_stat_failure_after_link_rolls_back_final_name(tmp_path, monkeypatch):

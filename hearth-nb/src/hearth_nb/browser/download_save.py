@@ -150,17 +150,41 @@ def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
 
 
 def _discard(name: str, folder_fd: int, identity: os.stat_result | None) -> bool:
-    """Remove ``name`` (only if it is still our file, when ``identity`` is known); try a few times."""
+    """Remove ``name`` only if it is the file ``identity``. It is first moved to a private name,
+    so a replacement can never be unlinked between the check and the removal."""
+    held = f".{secrets.token_hex(16)}.part"
+    try:
+        os.rename(name, held, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        if identity and not os.path.samestat(os.stat(held, dir_fd=folder_fd, follow_symlinks=False), identity):
+            os.link(held, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)  # not ours: put it back
+    except OSError:
+        return True  # unreadable or the name is taken again: leave it, never delete what is not ours
     for _ in range(3):
         try:
-            if identity is None or os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
-                os.unlink(name, dir_fd=folder_fd)
+            os.unlink(held, dir_fd=folder_fd)
             return True
         except FileNotFoundError:
             return True
         except OSError:
             continue
     return False
+
+
+def _linked(folder_fd: int, name: str, stage: str, identity: os.stat_result) -> os.stat_result:
+    """What ``os.link`` published: our file, or whatever sat under the staging name at that moment."""
+    try:
+        final = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+        for candidate in (identity, os.stat(stage, dir_fd=folder_fd, follow_symlinks=False)):
+            if os.path.samestat(final, candidate):
+                return candidate
+    except OSError:
+        pass
+    return identity
 
 
 def _verify_published(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
@@ -182,7 +206,8 @@ def save_download(
     folder = Path(validated.folder)
     with _open_folder(folder, create=True) as folder_fd, ExitStack() as cleanup:
         _require_private_folder(os.fstat(folder_fd))
-        name, stage, published, created, fd = validated.filename, f".{secrets.token_hex(16)}.part", False, False, None
+        name, stage, published, created, fd, clean = (
+            validated.filename, f".{secrets.token_hex(16)}.part", False, False, None, True)
         identity = out = None
         try:  # bytes live under a private random name; the final name appears only once verified
             fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
@@ -207,13 +232,13 @@ def save_download(
             except FileExistsError:
                 raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
             published = True  # from here any failure removes the final name again
-            _verify_published(folder, folder_fd, name, identity)
             if not _discard(stage, folder_fd, identity):
                 raise DownloadRefused("The save could not be finished cleanly, so nothing was saved.")
+            _verify_published(folder, folder_fd, name, identity)  # last, so a late folder swap is caught
             return folder / name
         except BaseException:
             if published:
-                _discard(name, folder_fd, None)
+                clean = _discard(name, folder_fd, _linked(folder_fd, name, stage, identity))
             if out is not None:
                 _close(out)  # flush buffered bytes now so the truncation below is final
             if fd is not None:
@@ -222,4 +247,6 @@ def save_download(
             raise
         finally:
             if created:
-                _discard(stage, folder_fd, identity)
+                clean = _discard(stage, folder_fd, identity) and clean
+            if not clean:
+                raise DownloadRefused(f"Some leftover files in {folder} could not be removed (they are emptied).")
