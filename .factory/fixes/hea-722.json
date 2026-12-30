@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T00:30:41.861748+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:30:51.546072+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "094cd02a402b5ce81f50535698e8dad6d088a651",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-722 slice: Mac app: inform the user about sleep-mode limits and respect their preference"
+  "why": "HEA-722 slice: Mac app: inform the user about sleep-mode limits and respect their preference",
+  "worker": "codex"
 }
