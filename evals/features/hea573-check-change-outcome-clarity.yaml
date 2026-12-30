@@ -1,0 +1,83 @@
+# The native workspace test drives the card actions with these synthetic fixtures.
+name: hea573-check-change-outcome-clarity
+cases:
+  - name: hea573-approve-rejected
+    inputs: {prompt: Turn it on}
+    metadata:
+      source: HEA-573
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: The check did not change.
+      action: approve
+      fixture: no-calendar
+      before: proposed
+      after: proposed
+      outcome: unchanged
+      mutations: 0
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: The check did not change.}
+  - name: hea573-pause-acknowledgement-times-out
+    inputs: {prompt: Pause this check}
+    metadata:
+      source: HEA-573
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: The check change is unconfirmed. Review the check’s status before trying again.
+      action: pause
+      fixture: timeout
+      before: "on"
+      after: paused
+      outcome: changed
+      mutations: 1
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: The check change is unconfirmed. Review the check’s status before trying again.}
+  - name: hea573-resume-transcript-write-fails
+    inputs: {prompt: Resume this check}
+    metadata:
+      source: HEA-573
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: The check changed, but Hearth couldn’t save its chat record.
+      action: resume
+      fixture: write-failure
+      before: paused
+      after: "on"
+      outcome: changed
+      mutations: 1
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "The check changed, but Hearth couldn’t save its chat record."}
+  - name: hea573-decline-succeeds
+    inputs: {prompt: Leave it off}
+    metadata:
+      source: HEA-573
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: OK, I left it off.
+      action: decline
+      fixture: success
+      before: proposed
+      after: null
+      outcome: changed
+      mutations: 1
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "OK, I left it off."}
+  - name: hea573-older-helper-omits-outcome
+    inputs: {prompt: Turn it on}
+    metadata:
+      source: HEA-573
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: The check change is unconfirmed. Review the check’s status before trying again.
+      action: approve
+      fixture: legacy
+      before: proposed
+      after: "on"
+      outcome: changed
+      mutations: 1
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: The check change is unconfirmed. Review the check’s status before trying again.}
