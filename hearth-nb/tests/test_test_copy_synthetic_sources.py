@@ -14,10 +14,12 @@ import uuid
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "evals/fixtures/mail/hea99-mailbox.json"
 APP = ROOT / "HearthApp"
+EVAL = ROOT / "evals/features/hea704-test-copy-synthetic-sources.yaml"
 
 # Run the real chat view offscreen, as in HearthApp/Verification/ComposerReturnChecks.swift.
 CHAT_DRIVER = r"""
@@ -117,7 +119,7 @@ struct SampleInboxCheck {
             try await observe(reply)
         }
 
-        let first = "What's new in my inbox?"
+        let first = CommandLine.arguments[2]
         let second = "Show me my latest emails"
         let available = "Samantha Lee <samantha@example.com> — Offsite"
         let unavailable = "Mail is not connected"
@@ -133,6 +135,11 @@ struct SampleInboxCheck {
     }
 }
 """
+
+
+@pytest.fixture
+def recent_inbox_case():
+    return yaml.safe_load(EVAL.read_text(encoding="utf-8"))["cases"][0]
 
 
 def test_installer_seals_synthetic_mailbox_before_signing(tmp_path):
@@ -156,7 +163,7 @@ def test_installer_seals_synthetic_mailbox_before_signing(tmp_path):
 
 
 @pytest.mark.parametrize("state", ["seeded", "missing", "invalid", "substituted", "linked-file", "linked-directory"])
-def test_recent_inbox_reads_only_the_seeded_synthetic_mailbox(tmp_path, state):
+def test_recent_inbox_reads_only_the_seeded_synthetic_mailbox(tmp_path, state, recent_inbox_case):
     support = tmp_path / "Hearth Test"
     support.mkdir()
     outside = tmp_path / "outside"
@@ -188,6 +195,7 @@ def test_recent_inbox_reads_only_the_seeded_synthetic_mailbox(tmp_path, state):
         cwd=support, env=env, capture_output=True, text=True, timeout=10, check=True,
     )
     if state == "seeded":
+        assert result.stdout == recent_inbox_case["metadata"]["mock_reply"] + "\n"
         assert result.stdout.startswith("Recent sample inbox messages:\n")
         assert "Samantha Lee <samantha@example.com> — Offsite" in result.stdout
         assert "Sam Chen <sam@example.com> — Q4 deck review" in result.stdout
@@ -201,7 +209,9 @@ def test_recent_inbox_reads_only_the_seeded_synthetic_mailbox(tmp_path, state):
 
 @pytest.mark.timeout(240)  # Two Swift builds (100s each) and the sandboxed chat check (25s).
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS SwiftUI and Swift SDK required")
-def test_native_inbox_toggle_refuses_without_starting_reader_and_is_excluded_from_production(tmp_path):
+def test_native_inbox_toggle_refuses_without_starting_reader_and_is_excluded_from_production(
+    tmp_path, recent_inbox_case,
+):
     bundle_id = f"com.hearth.fixture.{uuid.uuid4().hex}"
     # Foundation abbreviates /private/var and /private/tmp to symlinks that the container guard rejects.
     temporary_root = tmp_path.resolve()
@@ -248,8 +258,9 @@ def test_native_inbox_toggle_refuses_without_starting_reader_and_is_excluded_fro
     mailbox.parent.mkdir(parents=True)
     mailbox.write_bytes(FIXTURE.read_bytes())
     profile = '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(deny appleevent-send)'
+    prompt = recent_inbox_case["inputs"]["prompt"]
     result = subprocess.run(
-        ["/usr/bin/sandbox-exec", "-p", profile, str(binary), str(support)],
+        ["/usr/bin/sandbox-exec", "-p", profile, str(binary), str(support), prompt],
         env={"HOME": str(home), "CFFIXED_USER_HOME": str(home), "XDG_CONFIG_HOME": str(home),
              "PATH": os.defpath, "APP_SANDBOX_CONTAINER_ID": bundle_id},
         cwd=tmp_path, timeout=25, text=True, capture_output=True,
@@ -257,7 +268,9 @@ def test_native_inbox_toggle_refuses_without_starting_reader_and_is_excluded_fro
     assert result.returncode == 0, result.stderr
     assert mailbox.read_bytes() == FIXTURE.read_bytes()
     history = json.loads((support / "local-chat-v3.json").read_text())
-    assert history[-2:] == [
+    assert history == [
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": recent_inbox_case["metadata"]["mock_reply"]},
         {"role": "user", "content": "Show me my latest emails"},
         {"role": "assistant", "content": "Mail is not connected"},
     ]
