@@ -25,6 +25,7 @@ from hearth_nb.memory_learn import remember_offer
 from hearth_nb.memory import bootstrap
 from hearth_nb.memory.knowledge_crawl import contacts_memory_access
 from hearth_nb.reminders.runtime import get_reminder_turn_context
+from hearth_nb.runtime_control import track_turn
 from hearth_nb.turn.completion import (
     complete_approval_pending_path,
     complete_handler_path,
@@ -329,41 +330,42 @@ async def run_chat_handler_pipeline(
     cancellation: asyncio.CancelledError | None = None
     contacts_token = contacts_memory_access.set(bootstrap.private_owner_turn(ctx))
     takeover_token = bind_takeover_turn(ctx)
-    try:
-        if "browser_resume_url" in ctx.handler_notes:
-            return await run_handler_pipeline(ctx)
-        bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
-        starter_allowed = starter_routines.eligible(ctx)  # checked here because the turn's context is gone afterwards
-        offer_allowed = routine_offers.eligible(ctx)
-        if bootstrap.eligible(ctx) and (answer := await bootstrap.reply(ctx)) is not None:
-            return answer
-        origin = get_reminder_turn_context()
-        reply = await run_handler_pipeline(ctx)
-        page_save.remember_turn(ctx)
-        meeting_notes.remember_turn(ctx)
-        saved_articles.remember_turn(ctx)
-        sheet_analysis.remember_turn(ctx)
-        setup = ctx.pref_setup
-        if setup and setup.store and setup.offer and reply == ctx.handler_notes.get("memory_offer_reply"):
-            remember_offer(
-                setup.store, setup.offer, reply, channel=ctx.trace_channel,
-                turn=origin, message_id=ctx.response_message_id,
-            )
-        if type(reply) is str and not (ctx.approval_gate and ctx.approval_gate.has_pending(ctx.chat_id)):
-            if bootstrap_allowed and (added := await bootstrap.reply(ctx, prefix=reply)):
-                return added
-            if starter_allowed and (added := await starter_routines.offer(ctx, reply)) != reply:
-                return added
-            if offer_allowed:
-                return await routine_offers.offer(ctx, reply)
-        return reply
-    except asyncio.CancelledError as exc:
-        cancellation = exc
-        raise
-    finally:
-        reset_takeover_turn(takeover_token)
-        contacts_memory_access.reset(contacts_token)
-        await teardown_turn(ctx, cancellation=cancellation)
+    with track_turn(ctx):
+        try:
+            if "browser_resume_url" in ctx.handler_notes:
+                return await run_handler_pipeline(ctx)
+            bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
+            starter_allowed = starter_routines.eligible(ctx)  # checked here because the turn's context is gone afterwards
+            offer_allowed = routine_offers.eligible(ctx)
+            if bootstrap.eligible(ctx) and (answer := await bootstrap.reply(ctx)) is not None:
+                return answer
+            origin = get_reminder_turn_context()
+            reply = await run_handler_pipeline(ctx)
+            page_save.remember_turn(ctx)
+            meeting_notes.remember_turn(ctx)
+            saved_articles.remember_turn(ctx)
+            sheet_analysis.remember_turn(ctx)
+            setup = ctx.pref_setup
+            if setup and setup.store and setup.offer and reply == ctx.handler_notes.get("memory_offer_reply"):
+                remember_offer(
+                    setup.store, setup.offer, reply, channel=ctx.trace_channel,
+                    turn=origin, message_id=ctx.response_message_id,
+                )
+            if type(reply) is str and not (ctx.approval_gate and ctx.approval_gate.has_pending(ctx.chat_id)):
+                if bootstrap_allowed and (added := await bootstrap.reply(ctx, prefix=reply)):
+                    return added
+                if starter_allowed and (added := await starter_routines.offer(ctx, reply)) != reply:
+                    return added
+                if offer_allowed:
+                    return await routine_offers.offer(ctx, reply)
+            return reply
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+            raise
+        finally:
+            reset_takeover_turn(takeover_token)
+            contacts_memory_access.reset(contacts_token)
+            await teardown_turn(ctx, cancellation=cancellation)
 
 
 MAC_READ_ONLY_CHANNEL = "mac"  # Set only by the trusted Mac entry. No payload field selects it.

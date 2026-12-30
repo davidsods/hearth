@@ -427,6 +427,65 @@ async def _run_local_audio_scenario(scenario: str, directory: Path) -> str:
     return result.reply
 
 
+async def _run_stop_all_browser_prefetch(prompt: str, data_dir: Path) -> str:
+    """Exercise cancellation before the first model call, during browser prefetch."""
+    from unittest.mock import patch
+
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb.app import chat
+    from hearth_nb.browser.backend import (
+        FakeBrowserBackend,
+        reset_browser_backend_for_tests,
+        set_browser_backend_for_tests,
+    )
+    from hearth_nb.browser.tools import BrowserOpenTool
+    from hearth_nb.runtime_control import stop_all
+    from hearth_nb.turn_policy import TurnRoute
+
+    opening = asyncio.Event()
+    interrupted = asyncio.Event()
+
+    class BlockingBrowser(FakeBrowserBackend):
+        async def open_url(self, url, *, tool, scope):
+            await super().open_url(url, tool=tool, scope=scope)
+            opening.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                interrupted.set()
+                raise
+
+    backend = BlockingBrowser()
+    registry = ToolRegistry()
+    registry.register(BrowserOpenTool())
+    route = TurnRoute(tool_allowlist=frozenset({"browser_open"}))
+    with block_non_loopback_connects(), patch.dict(os.environ, {
+        "HEARTH_DATA_DIR": str(data_dir),
+        "HEARTH_NB_BROWSER_ENABLED": "1",
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+    }):
+        set_browser_backend_for_tests(backend)
+        turn = asyncio.create_task(chat(
+            prompt, registry=registry, turn_route=route, prefetch_eligible=True,
+        ))
+        try:
+            async with asyncio.timeout(10):
+                await opening.wait()
+                assert backend.page is not None
+                assert await stop_all() == 1
+                assert interrupted.is_set() and backend.page is None
+                assert turn.cancelled()
+        finally:
+            if not turn.done() and not turn.cancelling():
+                turn.cancel()
+            try:
+                await asyncio.gather(turn, return_exceptions=True)
+            finally:
+                reset_browser_backend_for_tests()
+    return "Stop All interrupted browser prefetch and closed the page."
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -459,6 +518,11 @@ async def run_nb_full_agent_turn(
         with TemporaryDirectory(prefix="hearth-composer-eval-") as directory:
             await run_mac_composer_idle_scenario(Path(directory))
         return HearthEvalOutput(reply="Composer activity paused and resumed background work.")
+
+    if meta.get("stop_all_browser_prefetch"):
+        with TemporaryDirectory(prefix="hearth-stop-all-eval-") as directory:
+            reply = await _run_stop_all_browser_prefetch(prompt, Path(directory))
+        return HearthEvalOutput(reply=reply)
 
     research_fixture = meta.get("research_eval_fixture")
     env_keys = {
