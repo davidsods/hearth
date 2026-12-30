@@ -529,7 +529,7 @@ struct MacWorkspace: View {
                             Text("Choose New Chat to start a separate conversation.")
                                 .font(.callout)
                                 .fixedSize(horizontal: false, vertical: true)
-                        } else if chat.messages.isEmpty, store.checksEnabled {
+                        } else if chat.messages.isEmpty, chat.pendingMessage == nil, store.checksEnabled {
                             let question = "Why do leaves change color in autumn?"
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Ask a question without connecting an account.").font(.callout)
@@ -593,12 +593,23 @@ struct MacWorkspace: View {
                             }
                             .id(message.update ?? "message-\(offset)")
                         }
+                        if let pending = chat.pendingMessage {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("You").font(.callout.weight(.semibold))
+                                Text(verbatim: pending).textSelection(.enabled)
+                            }
+                            .accessibilityElement(children: .combine)
+                            Text("Replying…").font(.callout)
+                        }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
                     }
                     .padding(.vertical, 18)
                 }
                 .modifier(TranscriptResize(hasTarget: store.target != nil || jump != nil,
                                            count: chat.messages.count, isUpdate: chat.messages.last?.update != nil))
+                .onChange(of: chat.pendingMessage != nil) { _, pending in
+                    if pending { reader.scrollTo("latest", anchor: .bottom) }
+                }
                 .onChange(of: chat.messages.count, initial: true) { old, new in
                     guard jump == nil, store.target == nil else { return }
                     // Initial display and the user's own exchanges still reveal the latest turn.
@@ -667,10 +678,23 @@ struct MacWorkspace: View {
                         return .handled
                     }
                     .onSubmit { send(chat.id) }
-                    Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(WorkspacePalette.cobalt)
-                        .disabled(!chat.canSend)
+                    if let task = chat.pendingText {
+                        Button("Stop waiting") {
+                            guard destination == .chat(chat.id) else { return }
+                            store.stopText(in: chat.id, task: task)
+                            composerFocused = true
+                        }
+                        .keyboardShortcut(".", modifiers: .command)
+                        // Rebind the keyboard action when switching between two pending replies.
+                        .id(task)
+                        .help("Discard this reply and edit your message. The model may keep running.")
+                        .accessibilityHint("Discards this reply and restores editing. The model may keep running.")
+                    } else {
+                        Button(chat.sending && chat.pendingMessage == nil ? "Replying…" : "Send") { send(chat.id) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(WorkspacePalette.cobalt)
+                            .disabled(!chat.canSend)
+                    }
                 }
                 .padding(10)
                 .background(WorkspacePalette.slate, in: RoundedRectangle(cornerRadius: 9))
@@ -784,7 +808,7 @@ struct MacWorkspace: View {
 
     private func send(_ id: URL) {
         Task {
-            await store.send(in: id)
+            guard await store.send(in: id) else { return }
             if destination == .chat(id) { composerFocused = true }
         }
     }
@@ -972,6 +996,103 @@ struct ReplyText: NSViewRepresentable {
     @Published var saveError: String?
 }
 
+@MainActor final class MacBrowserInstallation: ObservableObject {
+    static let flag = "hearth.macWorkspace.browserInstall.enabled"
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: flag) }
+    static let shared = MacBrowserInstallation(daemon: .shared)
+
+    enum State: Equatable {
+        case checking, missing, installing, installed, failed, unavailable
+
+        var status: String {
+            switch self {
+            case .checking: "Checking…"
+            case .missing: "Not installed"
+            case .installing: "Installing…"
+            case .installed: "Installed"
+            case .failed: "Hearth couldn’t install the browser. Check your connection and try again."
+            case .unavailable: "Hearth couldn’t check the browser."
+            }
+        }
+
+        var action: String? {
+            switch self {
+            case .missing: "Install Hearth Browser"
+            case .failed: "Retry"
+            default: nil
+            }
+        }
+
+        var downloadSize: String? {
+            guard self == .missing else { return nil }
+            return "Approximate download size: \(MacBrowserInstallation.downloadMB) MB"
+        }
+    }
+
+    // Playwright 1.49.1 CDN archive sizes, rounded in decimal MB. Includes
+    // Chromium 1148, headless shell 1148 and FFmpeg 1010 for the bundled Python architecture.
+    nonisolated private static var downloadMB: Int {
+        #if arch(arm64)
+        210
+        #else
+        220
+        #endif
+    }
+
+    @Published private(set) var state: State = .checking
+    private let daemon: DaemonManager
+    private var checking = false
+
+    init(daemon: DaemonManager) { self.daemon = daemon }
+
+    func refresh() async {
+        guard !checking, state != .installing else { return }
+        checking = true
+        defer { checking = false }
+        let failed = state == .failed
+        state = .checking
+        do {
+            state = try await daemon.browserIsInstalled() ? .installed : (failed ? .failed : .missing)
+        } catch {
+            state = failed ? .failed : .unavailable
+        }
+    }
+
+    func install() async {
+        guard Self.enabled, state == .missing || state == .failed else { return }
+        state = .installing
+        do {
+            try await daemon.installBrowser()
+            state = try await daemon.browserIsInstalled() ? .installed : .failed
+        } catch {
+            state = .failed
+        }
+    }
+}
+
+private struct BrowserConnection: View {
+    @ObservedObject var installation: MacBrowserInstallation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Hearth browser", value: installation.state.status)
+            if let size = installation.state.downloadSize {
+                Text(size)
+                    .foregroundStyle(.secondary)
+            }
+            if installation.state == .installing {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Installing Hearth Browser")
+            }
+            if let action = installation.state.action {
+                Button(action) { Task { await installation.install() } }
+            }
+        }
+        .task { await installation.refresh() }
+    }
+}
+
 private struct WorkspaceConnections: View {
     let support: URL
     let status: FirstLaunchFlow.Permission
@@ -998,6 +1119,7 @@ private struct WorkspaceConnections: View {
             else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        browserConnection
                         Text("Access controls unavailable").font(.headline)
                         Text("Hearth can’t verify your saved access choices. These Mac checks alone don’t confirm which calendars, mailboxes or folders Hearth can use.")
                         ForEach(FirstLaunchConnection.allCases) { connection in
@@ -1078,7 +1200,14 @@ private struct WorkspaceConnections: View {
         }
     }
 
+    @ViewBuilder private var browserConnection: some View {
+        if MacBrowserInstallation.enabled {
+            BrowserConnection(installation: .shared)
+        }
+    }
+
     @ViewBuilder private var controls: some View {
+        browserConnection
         picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
         picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
         Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")

@@ -129,6 +129,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-524",
         default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
     ),
+    FlagSpec("HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-622"),
     FlagSpec("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-292"),
     FlagSpec("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-576"),
     FlagSpec("HEARTH_NB_BROWSER_TAKEOVER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-424"),

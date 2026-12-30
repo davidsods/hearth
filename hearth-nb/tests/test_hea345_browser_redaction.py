@@ -76,30 +76,42 @@ def test_browser_read_results_strip_query_and_fragment_in_urls(monkeypatch):
     asyncio.run(flow())
 
 
-@pytest.mark.parametrize("action_path", ["return", "private-name"])
-def test_form_destination_is_rendered_or_refused(action_path, monkeypatch):
+@pytest.mark.parametrize(("action_path", "label", "shown"), [
+    ("return", "  Email   updates  ", "Email updates"),
+    ("return", "private-name", "#form"),
+    ("private-name", "Email updates", None),
+])
+def test_checkbox_card_sanitizes_label_and_refuses_unsafe_destination(action_path, label, shown, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
     value = "private-name"
     url = f"https://actions.example/{action_path}"
     snapshot = action_fixture_snapshot({
-        "target": "#form", "tag": "input", "attrs": [["type", "checkbox"]], "form": {
+        "target": "#form", "tag": "input", "attrs": [["type", "checkbox"]], "label": label, "form": {
             "action_url": f"{url}?search={value}#review", "method": "POST", "fields": [["query", value]],
         },
     }, inert_document=False)
 
     async def flow():
         gate = ApprovalGate(PendingApprovalStore())
-        set_browser_session(SimpleNamespace(action_snapshot=AsyncMock(return_value=snapshot), close=AsyncMock()))
+        session = SimpleNamespace(
+            action_snapshot=AsyncMock(return_value=snapshot), perform_action=AsyncMock(), close=AsyncMock(),
+        )
+        set_browser_session(session)
         try:
             with telegram_approval_proof("sender", (1, None)):
                 result = await ApprovalGatedTool(BrowserClickTool(), gate=gate, chat_id="chat").execute(target="#form")
             pending = gate.get_pending("chat")
-            if action_path == "return":
-                assert f"Form POST {url}" in pending.payload["confirm_prompt"]
-                assert f"Form POST {url}" in result
+            session.perform_action.assert_not_awaited()
+            if shown:
+                prompt = pending.payload["confirm_prompt"]
+                decline = gate.handle_user_reply("chat", "no", user_id="sender")
+                assert "Cancelled" in decline and gate.get_pending("chat") is None
+                session.perform_action.assert_not_awaited()
+                assert prompt in result
+                assert f"will tick or untick the {shown} box" in prompt
+                assert "Form POST" not in prompt
                 assert value not in result and "#review" not in result
-                gate.handle_user_reply("chat", "no", user_id="sender")
             else:
                 assert result == ACTION_REFUSAL and result.is_error
                 assert pending is None
