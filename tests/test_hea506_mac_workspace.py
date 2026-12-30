@@ -653,3 +653,22 @@ print(json.dumps(reply))
             assert conn.execute("SELECT chat FROM mutation_audit").fetchall() == (
                 [] if disabled else [("first",)] * scenario["mutations"])
     assert not failures
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea773_mac_chat_offers_missing_connections_and_remembers_skips(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    dataset = ROOT / "evals/features/hea773-mac-connect-offer-in-thread.yaml"
+    cases = yaml.safe_load(dataset.read_text())["cases"]
+    fixture = tmp_path / "offers.json"
+    fixture.write_text(json.dumps([
+        {"prompt": case["inputs"]["prompt"], **case["metadata"]} for case in cases
+    ]))
+    support = tmp_path / "profile"
+    support.mkdir()
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path))
+    for phase in ("first-skip", "second-skip", "relaunch"):
+        subprocess.run([
+            str(binary), "connect-offer", str(support), str(guards), sys.executable, str(fixture), phase,
+        ], check=True, timeout=30, env=env)

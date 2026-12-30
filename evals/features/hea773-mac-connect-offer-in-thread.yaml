@@ -1,0 +1,69 @@
+# Native Mac pytest drives chat and Connections using these synthetic requests.
+name: hea773-mac-connect-offer-in-thread
+cases:
+  - name: hea773-weekly-attention
+    inputs:
+      prompt: "what needs my attention this week?"
+    metadata:
+      source: HEA-773
+      buttons: [Connect Email, Connect Calendar]
+      reply: &weekly "Connect Email and Calendar so I can help with what needs your attention this week."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: *weekly
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *weekly}
+  - name: hea773-read-email
+    inputs:
+      prompt: "Read my email."
+    metadata:
+      source: HEA-773
+      buttons: [Connect Email]
+      reply: &email "Connect Email so I can help with this request."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: *email
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *email}
+  - name: hea773-read-calendar
+    inputs:
+      prompt: "Check my calendar."
+    metadata:
+      source: HEA-773
+      buttons: [Connect Calendar]
+      reply: &calendar "Connect Calendar so I can help with this request."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: *calendar
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *calendar}
+  - name: hea773-read-files
+    inputs:
+      prompt: "Search my files."
+    metadata:
+      source: HEA-773
+      buttons: [Connect Files]
+      reply: &files "Connect Files so I can help with this request."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: *files
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *files}
+  - name: hea773-email-already-connected
+    inputs:
+      prompt: "Read my email and calendar."
+    metadata:
+      source: HEA-773
+      savedEmail: true
+      buttons: [Connect Calendar]
+      reply: *calendar
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: *calendar
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *calendar}
