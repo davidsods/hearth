@@ -12,7 +12,7 @@
   "done_when": "Behind a default-off Mac toggle, the first successful calendar or mailbox connection made from a Mac chat shows one dismissible preview in that originating chat. Reuse HEA-499 proposal logic through a read-only HEA-509 helper action. Use only the selected sources and read mail headers only. The synthetic calendar and mailbox fixture yields three to five plain-language suggestions. The preview never appears in another chat, and showing or skipping it creates no checks, jobs, triggers, or notifications. Activation and pause cards are outside this slice. No model is needed. Change only: hearth-nb/src/hearth_nb/starter_routines.py, hearth-nb/src/hearth_nb/mac_checks.py, HearthApp/Hearth/MacWorkspace.swift, hearth-nb-dev/src/hearth_nb_dev/eval/mac_checks_fixture.py, evals/features/hea679-mac-first-connect-starters.yaml. Add a NEW eval case at evals/features/hea679-mac-first-connect-starters.yaml naming HEA-679 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
-  "human_touches": 0,
+  "human_touches": 1,
   "kind": "fix",
   "round": 1,
   "status": "working",
@@ -34,12 +34,11 @@
     "round": null
   },
   "tool": "codex",
+  "touch_ids": [
+    "53a207bf3471dc3aa1ded9ce"
+  ],
   "touch_tracking": true,
+  "touches": 1,
   "why": "HEA-679 slice: Mac app: offer starter checks after the first connection",
-  "worker": "codex",
-  "worker_question": {
-    "at": "2026-12-29T16:01:49.970626+00:00",
-    "question": "Question:  \nMay the coordinator expand the scope to include a Forge-recognized runtime test?",
-    "wait_id": "d9f24828-a355-4d73-9d0f-5526e11fae7d"
-  }
+  "worker": "codex"
 }
