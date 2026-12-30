@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-30T00:24:37.495348+00:00",
   "base": "107e7d43ba97023efa2267968bc604bc548debc1",
   "branch": "fix/hea-723",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c455-e1e2-7ec3-92a8-8fd5b86d15f4",
+    "head": null,
+    "start": "44316c4967e26c9565853cbb27b81c62b0e14478"
+  },
   "done_when": "A standalone storage helper seals and opens synthetic payloads using authenticated encryption and a dedicated, device-only macOS Keychain key. Key creation preserves any existing key. Opening existing ciphertext requires its original key and fails with a clear, sanitized error if the key is missing or wrong or the ciphertext is corrupt. Synthetic tests use a fake Keychain and verify round trips, absence of the plaintext marker in sealed bytes, and failure without exposing key material. No existing storage path calls the helper in this slice. Remaining work covers default-off integration for SQLite, memory records, backups, and Mac transcripts, lossless migration, and plaintext checks across the resulting on-disk files. Change only: hearth-nb/src/hearth_nb/storage_crypto.py, hearth-nb/src/hearth_nb/keychain/security_framework.py, hearth-nb/tests/test_hearth_nb_keychain.py, evals/features/hea723-encrypted-storage-at-rest.yaml. Add a NEW eval case at evals/features/hea723-encrypted-storage-at-rest.yaml naming HEA-723 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
