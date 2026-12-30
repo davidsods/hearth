@@ -11,6 +11,11 @@ final class WorkspaceChats {
         case unfinished = "Hearth couldn’t finish this turn. Try again."
     }
 
+    struct ConnectionOffer {
+        let replyOffset: Int
+        let sources: [FirstLaunchConnection]
+    }
+
     struct Chat: Identifiable {
         let id: URL
         var messages: [FirstLocalChatMessage] = []
@@ -19,6 +24,7 @@ final class WorkspaceChats {
         fileprivate(set) var attachmentIssue: String?
         // A reply can quote the document. Keep it visible only in this app session.
         fileprivate(set) var attachmentReplies: [Int: String] = [:]
+        fileprivate(set) var connectionOffer: ConnectionOffer?
         var pendingMessage: String?
         var sending = false
         fileprivate var stoppableReply: (task: Task<FirstLocalChatMessage, Error>, draftToRestore: String?)?
@@ -182,16 +188,62 @@ final class WorkspaceChats {
         task.cancel()
     }
 
+    func skipConnectionOffer(_ offer: ConnectionOffer, in id: URL) {
+        guard let index = chats.firstIndex(where: { $0.id == id }),
+              !chats[index].sending, chats[index].connectionOffer?.replyOffset == offer.replyOffset else { return }
+        do {
+            let count = min(connectionSkips(in: id) + 1, 2)
+            try String(count).write(to: connectionSkipsFile(in: id), atomically: true, encoding: .utf8)
+            chats[index].connectionOffer = nil
+            chats[index].error = nil
+        } catch {
+            chats[index].error = "Hearth couldn’t save your choice. Try again."
+        }
+    }
+
+    private func connectionSkipsFile(in id: URL) -> URL {
+        id.appendingPathComponent("workspace-connection-skips")
+    }
+
+    private func connectionSkips(in id: URL) -> Int {
+        let saved = try? String(contentsOf: connectionSkipsFile(in: id), encoding: .utf8)
+        return saved == "2" ? 2 : saved == "1" ? 1 : 0
+    }
+
+    private func missingSources(for question: String) -> (weekly: Bool, sources: [FirstLaunchConnection]) {
+        let text = question.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let weekly = text.trimmingCharacters(in: CharacterSet(charactersIn: "?.")) == "what needs my attention this week"
+        if weekly {
+            let scope = ConnectionScopes.load(in: support)
+            return (true, [scope.email == nil ? .email : nil, scope.calendar == nil ? .calendar : nil].compactMap { $0 })
+        }
+        // ponytail: recognize explicit read requests only. Broader intent belongs in the chat router.
+        let source = #"(?:my |the )?(?:e-?mails?|mail|calendar|files?)\b"#
+        let prefix = #"^(?:please )?(?:(?:can|could|would) you )?(?:read|check|search(?: through)?|look (?:at|through)|show(?: me)?|review|summarize) "#
+        let separator = #"(?: *, *(?:and )?| and )"#
+        guard let range = text.range(of: prefix + source + "(?:" + separator + source + ")*",
+                                     options: .regularExpression) else { return (false, []) }
+        let words = Set(text[range].split(whereSeparator: { !$0.isLetter && $0 != "-" }).map(String.init))
+        let scope = ConnectionScopes.load(in: support)
+        var missing: [FirstLaunchConnection] = []
+        if scope.email == nil, !words.isDisjoint(with: ["email", "emails", "e-mail", "e-mails", "mail"]) { missing.append(.email) }
+        if scope.calendar == nil, words.contains("calendar") { missing.append(.calendar) }
+        if !words.isDisjoint(with: ["file", "files"]), !scope.folders.contains(where: \.available) { missing.append(.files) }
+        return (false, missing)
+    }
+
     @discardableResult
     func send(in id: URL) async -> Bool {
         guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return false }
         // The watcher can change the flag while the helper runs. Its fallback must stay non-stoppable.
         let attachment = chats[index].attachment
         let checksEnabledAtSend = attachment == nil && checksEnabled
-        let showPendingMessage = attachment == nil && pendingMessageEnabled
         let draft = chats[index].draft
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let content = question.isEmpty ? "Summarize this PDF." : question
+        let need = attachment == nil && connectionSkips(in: id) < 2
+            ? missingSources(for: question) : (weekly: false, sources: [])
+        let showPendingMessage = attachment == nil && pendingMessageEnabled && need.sources.isEmpty
         chats[index].sending = true
         chats[index].error = nil
         chats[index].attachmentIssue = nil
@@ -202,11 +254,15 @@ final class WorkspaceChats {
                 chats[index].pendingMessage = try await OllamaService.guardText(content, root: guardRoot, python: python)
             }
             var result: FirstLocalChatMessage
-            // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
-            if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
+            if !need.sources.isEmpty {
+                let names = need.sources.map(\.title).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+                let purpose = need.weekly ? "what needs your attention this week" : "this request"
+                result = .init(role: "assistant", content: "Connect \(names) so I can help with \(purpose).")
+            } else if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
                 result = .init(role: "assistant", content: answer)
                 await refreshChecks()
             } else {
+                // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
                 var messages = chats[index].messages
                 if let attachment {
                     let text = try await Self.readPDF(attachment)
@@ -245,6 +301,12 @@ final class WorkspaceChats {
                 role: "assistant", content: "The PDF reply was available in the app session that read the file.")
             chats[index].messages = try await FirstLocalChatHistory.save(
                 user: content, reply: savedReply, to: id, root: guardRoot, python: python)
+            if !need.sources.isEmpty, chats[index].messages.last?.content == result.content {
+                chats[index].connectionOffer = ConnectionOffer(replyOffset: chats[index].messages.count - 1,
+                                                               sources: need.sources)
+            } else {
+                chats[index].connectionOffer = nil
+            }
             if attachment != nil, chats[index].messages.last?.content == savedReply.content {
                 chats[index].attachmentReplies[chats[index].messages.count - 1] = result.content
             }
@@ -252,7 +314,7 @@ final class WorkspaceChats {
             chats[index].pendingMessage = nil
             chats[index].sendIssue = nil
             if !showPendingMessage { chats[index].draft = "" }
-            await ConnectionScopes.notify(in: support)
+            if need.sources.isEmpty { await ConnectionScopes.notify(in: support) }
         } catch let issue as PDFAttachmentIssue {
             chats[index].attachmentIssue = issue.rawValue
         } catch {

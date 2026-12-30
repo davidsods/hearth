@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if CommandLine.arguments.dropFirst().first == "reopen" {
+        if ["reopen", "connect-offer"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -63,6 +63,10 @@ private struct Fixture: Decodable {
             try await checkDebug(arguments)
             return
         }
+        if arguments[0] == "connect-offer" {
+            try await checkConnectOffer(arguments)
+            return
+        }
         let config = URL(fileURLWithPath: arguments[1])
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: config))
         let store = makeStore(fixture, arguments: arguments)
@@ -82,6 +86,135 @@ private struct Fixture: Decodable {
             precondition(!chat.readable && chat.error != nil && !store.chats[0].canSend)
         default:
             fatalError("Unknown check")
+        }
+    }
+
+    // SwiftUI's accessibility nodes expose AppKit selectors without formal protocol conformance.
+    @MainActor private static func attribute(_ node: NSObject, _ selector: String) -> Any? {
+        let method = NSSelectorFromString(selector)
+        guard node.responds(to: method) else { return nil }
+        return node.perform(method)?.takeUnretainedValue()
+    }
+    @MainActor private static func descendants(_ node: NSObject) -> [NSObject] {
+        let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+        return [node] + children.flatMap(descendants)
+    }
+    @MainActor private static func checkConnectOffer(_ args: [String]) async throws {
+        struct Scenario: Decodable {
+            let prompt: String
+            let buttons: [String]
+            let reply: String
+            let savedEmail: Bool?
+        }
+        let scenarios = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: URL(fileURLWithPath: args[4])))
+        let weekly = scenarios[0]
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        DaemonManager.launchctlRunner = FakeLaunchctlRunner()
+        let store = WorkspaceChats(
+            support: support,
+            reply: { _ in .init(role: "assistant", content: "Ordinary local reply.") },
+            guardRoot: URL(fileURLWithPath: args[2], isDirectory: true),
+            python: URL(fileURLWithPath: args[3]),
+            runtime: .init(enabled: { false })
+        )
+        store.load()
+        let original = store.activeChats.first?.id ?? store.create()!
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func nodes() -> [NSObject] {
+            guard let host = window.contentView else { return [] }
+            host.layoutSubtreeIfNeeded()
+            return descendants(host)
+        }
+
+        func accessibleText(of node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                attribute(node, $0) as? String
+            }
+        }
+
+        func waitFor(_ required: Set<String>, excluding: Set<String> = []) async -> [String] {
+            let deadline = ContinuousClock.now + .seconds(4)
+            var labels: [String]
+            repeat {
+                labels = nodes().flatMap { accessibleText(of: $0) }
+                if required.isSubset(of: Set(labels)), excluding.isDisjoint(with: labels) { return labels }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(required.subtracting(labels).sorted()) in workspace: \(labels)")
+        }
+
+        func show(_ id: URL) {
+            window.contentView = NSHostingView(rootView: MacWorkspace(store: store, connectionStatus: { _, request in
+                precondition(!request, "Opening Connections requested permission")
+                return .pending
+            }))
+            store.open(chat: id.lastPathComponent, update: "")
+            window.orderFront(nil)
+            window.display()
+        }
+
+        let skip = "Skip for now"
+        let allButtons = Set(scenarios.flatMap(\.buttons))
+        let scopeFile = ConnectionScopes.file(in: support)
+        func turn(_ scenario: Scenario, in id: URL, offered: Bool = true) async throws {
+            store.setDraft(scenario.prompt, in: id)
+            let sent = await store.send(in: id)
+            precondition(sent, "Chat did not accept the request")
+            let saved = try FirstLocalChatHistory.read(from: id)
+            let reply = offered ? scenario.reply : "Ordinary local reply."
+            precondition(saved.suffix(2).map(\.content) == [scenario.prompt, reply],
+                         "Missing saved connection guidance: \(saved.last?.content ?? "<empty>")")
+            let expectedButtons = offered ? Set(scenario.buttons) : []
+            let expectedItems = expectedButtons.union(["Hearth, " + reply]).union(offered ? [skip] : [])
+            let labels = Set(await waitFor(expectedItems))
+            precondition(labels.intersection(allButtons) == expectedButtons && labels.contains(skip) == offered)
+        }
+
+        func press(_ label: String) {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            guard let button = nodes().first(where: {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && accessibleText(of: $0).contains(label)
+            }), button.responds(to: action) else { preconditionFailure("Missing action: \(label)") }
+            _ = button.perform(action)
+        }
+
+        show(original)
+        switch args[5] {
+        case "first-skip", "second-skip":
+            try await turn(weekly, in: original)
+            press(skip)
+            _ = await waitFor(["Hearth, " + weekly.reply], excluding: allButtons.union([skip]))
+        case "relaunch":
+            try await turn(weekly, in: original, offered: false)
+            let separate = store.create()!
+            show(separate)
+            try await turn(weekly, in: separate)
+            for scenario in scenarios.dropFirst() {
+                if scenario.savedEmail == true {
+                    var scopes = ConnectionScopes()
+                    scopes.email = .init(account: "synthetic", label: "Fixture", path: ["Inbox"])
+                    try scopes.save(in: support)
+                }
+                let id = store.create()!
+                show(id)
+                try await turn(scenario, in: id)
+                let before = try? Data(contentsOf: scopeFile)
+                let button = scenario.buttons[0]
+                press(button)
+                let sources: Set<String> = ["Email", "Calendar", "Files"]
+                let labels = await waitFor(sources.union(["Access controls unavailable"]))
+                precondition(labels.first(where: sources.contains) == String(button.dropFirst("Connect ".count)),
+                             "Connections did not open at \(button)")
+                let after = try? Data(contentsOf: scopeFile)
+                precondition(before == after, "Opening Connections changed saved access")
+            }
+        default:
+            fatalError("Unexpected test phase")
         }
     }
 
@@ -113,16 +246,6 @@ private struct Fixture: Decodable {
             window.display()
             host.layoutSubtreeIfNeeded()
 
-            // SwiftUI's accessibility nodes expose AppKit selectors without formal protocol conformance.
-            func attribute(_ node: NSObject, _ selector: String) -> Any? {
-                let method = NSSelectorFromString(selector)
-                guard node.responds(to: method) else { return nil }
-                return node.perform(method)?.takeUnretainedValue()
-            }
-            func descendants(_ node: NSObject) -> [NSObject] {
-                let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
-                return [node] + children.flatMap(descendants)
-            }
             guard let sidebar = descendants(host).first(where: {
                 attribute($0, "accessibilityIdentifier") as? String == "workspace-sidebar"
             }) else {
