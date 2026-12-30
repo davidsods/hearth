@@ -463,3 +463,44 @@ def test_eval_dataset_exercises_real_code():
         spec = case["evaluators"][0]["BrowserDownloadSaveCheck"]
         checks = asyncio.run(BrowserDownloadSaveCheck(**spec).evaluate(None))
         assert checks and all(checks.values()), (case["name"], checks)
+
+
+def test_final_name_replaced_by_a_directory_is_never_moved(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_link = tmp_path / "downloads", os.link
+
+    def link_then_make_directory(*args, **kwargs):
+        real_link(*args, **kwargs)
+        (folder / plan.filename).unlink()
+        (folder / plan.filename).mkdir()
+        (folder / plan.filename / "keep").write_bytes(b"x")
+
+    monkeypatch.setattr(os, "link", link_then_make_directory)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert [p.name for p in folder.iterdir()] == [plan.filename]
+    assert (folder / plan.filename / "keep").read_bytes() == b"x"
+
+
+def test_staging_replaced_before_publication_never_shows_the_final_name(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_fsync, real_link = tmp_path / "downloads", os.fsync, os.link
+    appeared = []
+
+    def fsync_then_replace(fd):
+        real_fsync(fd)
+        (stage,) = list(folder.iterdir())
+        stage.unlink()
+        stage.write_bytes(b"other")
+
+    def watch_link(*args, **kwargs):
+        appeared.append(1)
+        real_link(*args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fsync_then_replace)
+    monkeypatch.setattr(os, "link", watch_link)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert not appeared and [p.read_bytes() for p in folder.iterdir()] == [b"other"]

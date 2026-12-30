@@ -150,23 +150,13 @@ def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
 
 
 def _discard(name: str, folder_fd: int, identity: os.stat_result | None) -> bool:
-    """Remove ``name`` only if it is the file ``identity``. It is first moved to a private name,
-    so a replacement can never be unlinked between the check and the removal."""
-    held = f".{secrets.token_hex(16)}.part"
-    try:
-        os.rename(name, held, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    try:
-        if identity and not os.path.samestat(os.stat(held, dir_fd=folder_fd, follow_symlinks=False), identity):
-            os.link(held, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)  # not ours: put it back
-    except OSError:
-        return True  # unreadable or the name is taken again: leave it, never delete what is not ours
+    """Unlink ``name`` only if it is still the file ``identity``. Nothing is renamed, so a directory or a
+    replacement put there by someone else is never moved, overwritten or deleted. True: nothing of ours is left."""
     for _ in range(3):
         try:
-            os.unlink(held, dir_fd=folder_fd)
+            if identity and not os.path.samestat(os.lstat(name, dir_fd=folder_fd), identity):
+                return True
+            os.unlink(name, dir_fd=folder_fd)
             return True
         except FileNotFoundError:
             return True
@@ -175,21 +165,13 @@ def _discard(name: str, folder_fd: int, identity: os.stat_result | None) -> bool
     return False
 
 
-def _linked(folder_fd: int, name: str, stage: str, identity: os.stat_result) -> os.stat_result:
-    """What ``os.link`` published: our file, or whatever sat under the staging name at that moment."""
-    try:
-        final = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
-        for candidate in (identity, os.stat(stage, dir_fd=folder_fd, follow_symlinks=False)):
-            if os.path.samestat(final, candidate):
-                return candidate
-    except OSError:
-        pass
-    return identity
+def _same_at(folder_fd: int, name: str, identity: os.stat_result) -> bool:
+    return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
 
 
 def _verify_published(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
     _verify_destination(folder, folder_fd)
-    if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
+    if not _same_at(folder_fd, name, identity):
         raise DownloadRefused("The saved file changed, so nothing was saved.")
 
 
@@ -208,12 +190,12 @@ def save_download(
         _require_private_folder(os.fstat(folder_fd))
         name, stage, published, created, fd, clean = (
             validated.filename, f".{secrets.token_hex(16)}.part", False, False, None, True)
-        identity = out = None
+        identity = out = linked = None
         try:  # bytes live under a private random name; the final name appears only once verified
             fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
             created = True  # only now is the staging name ours to remove
             cleanup.callback(_close, fd)
-            identity = os.fstat(fd)
+            identity = linked = os.fstat(fd)
             out = os.fdopen(fd, "w+b", closefd=False)
             cleanup.callback(_close, out)
             written = 0
@@ -227,18 +209,26 @@ def save_download(
             _verify_pdf(out, validated, written)
             os.fsync(fd)
             _verify_destination(folder, folder_fd)
+            if not _same_at(folder_fd, stage, identity):  # refuse before the final name ever appears
+                raise DownloadRefused("The staged file changed, so nothing was saved.")
             try:  # link never overwrites and is atomic: the name only ever shows complete, verified bytes
                 os.link(stage, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
             except FileExistsError:
                 raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
             published = True  # from here any failure removes the final name again
+            if not _same_at(folder_fd, name, identity):
+                # link took whatever sat under the staging name: ours to undo; a later swap is not
+                if _same_at(folder_fd, name, os.stat(stage, dir_fd=folder_fd, follow_symlinks=False)):
+                    linked = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+                raise DownloadRefused("The saved file changed, so nothing was saved.")
             if not _discard(stage, folder_fd, identity):
                 raise DownloadRefused("The save could not be finished cleanly, so nothing was saved.")
+            created = False  # staging is gone: nothing after the last check may touch the folder again
             _verify_published(folder, folder_fd, name, identity)  # last, so a late folder swap is caught
             return folder / name
         except BaseException:
             if published:
-                clean = _discard(name, folder_fd, _linked(folder_fd, name, stage, identity))
+                clean = _discard(name, folder_fd, linked)
             if out is not None:
                 _close(out)  # flush buffered bytes now so the truncation below is final
             if fd is not None:
