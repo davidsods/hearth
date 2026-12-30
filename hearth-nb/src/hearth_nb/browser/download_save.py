@@ -132,15 +132,14 @@ def _require_private_folder(folder_stat: os.stat_result) -> None:
 
 
 def _verify_destination(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
-    """Last step before success: the name is our file, then the path still leads to our folder.
+    """Last step before success: the path leads to our folder and, looked up through it, the name is our file.
 
-    The path walk comes last, so a swap before it finishes is caught and a later one is just a later change.
+    The name is checked through the freshly walked folder and last, so a swap before that lookup is caught.
+    A change after it is indistinguishable from a change after the save returns.
     """
     try:
-        if not _same_at(folder_fd, name, identity):
-            raise DownloadRefused("changed")
         with _open_folder(folder) as fresh:
-            if not os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)):
+            if not (os.path.samestat(os.fstat(fresh), os.fstat(folder_fd)) and _same_at(fresh, name, identity)):
                 raise DownloadRefused("changed")
     except (DownloadRefused, OSError):
         raise DownloadRefused("The downloads folder changed, so nothing was saved.") from None
@@ -170,6 +169,13 @@ def _discard(name: str, folder_fd: int, ours: os.stat_result | None) -> bool:
         return False
     aside = f".{secrets.token_hex(8)}.gone"
     try:
+        if not _same_at(folder_fd, name, ours):  # not ours: do not even move it
+            return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
         os.rename(name, aside, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
     except FileNotFoundError:
         return True
@@ -183,14 +189,9 @@ def _discard(name: str, folder_fd: int, ours: os.stat_result | None) -> bool:
             return True
     except OSError:
         pass
-    with suppress(OSError):  # put it back (a link cannot replace; directories rename)
-        try:
-            os.link(aside, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-            os.unlink(aside, dir_fd=folder_fd)
-        except FileExistsError:
-            pass
-        except OSError:
-            os.rename(aside, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    with suppress(OSError):  # put it back; a link never replaces, so a newer file at the name stays untouched
+        os.link(aside, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+        os.unlink(aside, dir_fd=folder_fd)
     return mine is False
 
 
@@ -214,20 +215,21 @@ def save_download(
             if len(body) > validated.size:
                 raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
         _verify_pdf(bytes(body), validated)
-        try:  # created exclusively and unreadable (mode 0) until every byte is written: never replaces anything
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0, dir_fd=folder_fd)
-        except FileExistsError:
-            raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-        identity = None
+        tmp = f".{secrets.token_hex(8)}.part"  # private staging name: the approved name never holds partial bytes
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
+        identity, published = None, False
         try:
             identity = os.fstat(fd)
             view = memoryview(body)
             while view:
                 view = view[os.write(fd, view):]
             os.fsync(fd)
-            os.fchmod(fd, 0o600)
+            try:  # a link never replaces an existing name
+                os.link(tmp, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+            except FileExistsError:
+                raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
+            published = True
             _verify_destination(folder, folder_fd, name, identity)
-            return folder / name
         except BaseException:
             emptied = False
             for _ in range(3):
@@ -235,9 +237,15 @@ def save_download(
                     os.ftruncate(fd, 0)
                     emptied = True
                     break
-            if not _discard(name, folder_fd, identity):
+            gone = _discard(tmp, folder_fd, identity)
+            if published:
+                gone = _discard(name, folder_fd, identity) and gone
+            if not gone:
                 state = "it is emptied" if emptied else "it may still hold part of the file"
                 raise DownloadRefused(f"A leftover file in {folder} could not be removed ({state}).") from None
             raise
+        else:
+            _discard(tmp, folder_fd, identity)  # the staging link is no longer needed
+            return folder / name
         finally:
             _close(fd)
