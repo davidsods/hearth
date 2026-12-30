@@ -458,3 +458,88 @@ def test_default_acl_trusts_the_running_mach_o_not_sys_executable() -> None:
     SecurityFrameworkBackend(security_module=fake).set(GOOGLE_OAUTH_SERVICE, "synthetic-account", b"synthetic-bytes")
     assert fake.trusted_paths == [None]
     assert fake.access_create_trusted_lists[0] == ["trusted:None"]
+
+
+def test_hea723_storage_roundtrip_preserves_device_key(monkeypatch, tmp_path):
+    from hearth_nb.storage_crypto import StorageCrypto
+
+    monkeypatch.setenv(DATA_PROTECTION_FLAG, "0")
+    fake = FakeDataProtectionSecurity()
+    credential = (GOOGLE_OAUTH_SERVICE, "refresh")
+    fake.items[credential] = b"unrelated-synthetic-credential"
+    crypto = StorageCrypto(SecurityFrameworkBackend(security_module=fake))
+    payload = b"synthetic-hea723-storage-marker\x00\xff"
+    file = tmp_path / "sealed"
+    file.write_bytes(crypto.seal(payload))
+
+    sealed = file.read_bytes()
+    assert payload[:-2] not in sealed
+    keys = fake.items.copy()
+    assert keys.pop(credential) == b"unrelated-synthetic-credential"
+    assert len(keys) == 1
+
+    # Force a miss just before the add to exercise the duplicate-item path.
+    read = fake.SecItemCopyMatching
+    initial_miss = True
+
+    def read_with_initial_miss(query, result):
+        nonlocal initial_miss
+        if initial_miss:
+            initial_miss = False
+            return -25300, None
+        return read(query, result)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "SecItemCopyMatching", read_with_initial_miss)
+        reopened = StorageCrypto(SecurityFrameworkBackend(security_module=fake))
+        second = reopened.seal(payload)
+
+    assert not initial_miss
+    assert fake.items == keys | {credential: b"unrelated-synthetic-credential"}
+    assert second != sealed
+    assert reopened.open(sealed) == reopened.open(second) == payload
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("missing", "storage key is missing"),
+        ("wrong", "wrong key or corrupt data"),
+        ("corrupt", "wrong key or corrupt data"),
+        ("truncated", "invalid sealed storage payload"),
+        ("unavailable", "could not access the storage key"),
+    ],
+)
+def test_hea723_open_refuses_without_exposing_secrets(failure, message):
+    import traceback
+
+    from hearth_nb.storage_crypto import StorageCrypto, StorageCryptoError
+
+    fake = FakeDataProtectionSecurity()
+    crypto = StorageCrypto(SecurityFrameworkBackend(security_module=fake))
+    payload = b"synthetic-hea723-private-payload"
+    sealed = crypto.seal(payload)
+    item, original_key = next(iter(fake.items.items()))
+    wrong_key = b"synthetic-wrong-storage-key-0000"
+    if failure == "missing":
+        del fake.items[item]
+    elif failure == "wrong":
+        fake.items[item] = wrong_key
+    elif failure == "corrupt":
+        sealed = sealed[:-1] + bytes([sealed[-1] ^ 1])
+    elif failure == "truncated":
+        sealed = sealed[:10]
+    else:
+        fake.read_status = -50
+    before = fake.items.copy()
+
+    with pytest.raises(StorageCryptoError, match=message) as caught:
+        crypto.open(sealed)
+
+    rendered = "".join(traceback.format_exception(caught.value))
+    for secret in (original_key, wrong_key, payload, sealed):
+        assert repr(secret) not in rendered
+        assert secret.hex() not in rendered
+    assert payload.decode() not in rendered
+    assert wrong_key.decode() not in rendered
+    assert fake.items == before
