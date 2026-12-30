@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import stat
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -275,6 +276,53 @@ def test_rollback_preserves_replacement_at_published_name(tmp_path, monkeypatch)
     assert list(moved.iterdir()) == [moved / plan.filename]
     assert (moved / plan.filename).read_bytes() == OTHER_PDF
     assert list(folder.iterdir()) == []
+
+
+def test_rollback_keeps_entry_swapped_in_between_check_and_removal(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, moved = tmp_path / "downloads", tmp_path / "moved"
+    link, rename = os.link, os.rename
+
+    def move_folder_after_publish(*args, **kwargs):
+        link(*args, **kwargs)
+        if args[1] == plan.filename:
+            folder.rename(moved)
+            folder.mkdir(mode=0o700)
+
+    def swap_just_before_removal(*args, **kwargs):
+        if args[0] == plan.filename:
+            (moved / plan.filename).unlink()
+            (moved / plan.filename).write_bytes(OTHER_PDF)
+        return rename(*args, **kwargs)
+
+    monkeypatch.setattr(os, "link", move_folder_after_publish)
+    monkeypatch.setattr(os, "rename", swap_just_before_removal)
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert list(moved.iterdir()) == [moved / plan.filename]
+    assert (moved / plan.filename).read_bytes() == OTHER_PDF
+
+
+@pytest.mark.parametrize("target", ["fdopen", "fstat"])
+def test_setup_failure_leaves_no_part_file_and_spends_approval(tmp_path, monkeypatch, target):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    token = approvals.issue(plan)
+    fstat = os.fstat
+
+    def fstat_file_fails(fd):
+        result = fstat(fd)
+        if not stat.S_ISDIR(result.st_mode):
+            raise OSError("injected")
+        return result
+
+    def fdopen_fails(*args, **kwargs):
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, target, fdopen_fails if target == "fdopen" else fstat_file_fails)
+    with pytest.raises(OSError, match="injected"):
+        save_download(plan, approvals, token, [PDF], data_dir=tmp_path)
+    assert list((tmp_path / "downloads").iterdir()) == []
+    assert not approvals.consume(token, plan)
 
 
 @pytest.mark.parametrize("body", [[PDF, b"x"], [PDF[:-1]]])
