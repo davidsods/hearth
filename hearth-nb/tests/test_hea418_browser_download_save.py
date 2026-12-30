@@ -252,8 +252,12 @@ def test_final_entry_swapped_before_publication_exposes_nothing(tmp_path, monkey
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     folder, real_stat, swapped = tmp_path / "downloads", os.stat, []
 
-    def refuse_to_publish(*args, **kwargs):
-        raise AssertionError("must not publish a swapped entry")
+    real_fchmod = os.fchmod
+
+    def refuse_to_publish(fd, mode):
+        if mode:
+            raise AssertionError("must not publish a swapped entry")
+        return real_fchmod(fd, mode)
 
     def swap_before_check(path, *args, **kwargs):
         if path == plan.filename and not swapped:
@@ -268,6 +272,61 @@ def test_final_entry_swapped_before_publication_exposes_nothing(tmp_path, monkey
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
     assert [(p.name, p.read_bytes()) for p in folder.iterdir()] == [(plan.filename, OTHER_PDF)]
+
+
+def test_swap_after_publication_check_is_refused(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_fchmod = tmp_path / "downloads", os.fchmod
+
+    def swap_then_chmod(fd, mode):
+        if mode:
+            (folder / plan.filename).unlink()
+            (folder / plan.filename).write_bytes(OTHER_PDF)
+        return real_fchmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", swap_then_chmod)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert [(p.name, p.read_bytes()) for p in folder.iterdir()] == [(plan.filename, OTHER_PDF)]
+
+
+def test_directory_replacing_entry_is_restored_and_single_unlink_failure_leaves_nothing(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_ftruncate = tmp_path / "downloads", os.ftruncate
+
+    def swap_for_directory(fd, length):
+        (folder / plan.filename).unlink()
+        (folder / plan.filename).mkdir()
+        return real_ftruncate(fd, length)
+
+    monkeypatch.setattr(os, "ftruncate", swap_for_directory)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF, b"x"], data_dir=tmp_path)
+    assert [p.name for p in folder.iterdir()] == [plan.filename] and (folder / plan.filename).is_dir()
+
+
+def test_single_unlink_failure_after_restoring_replacement_leaves_no_second_link(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_ftruncate, real_unlink, failed = tmp_path / "downloads", os.ftruncate, os.unlink, []
+
+    def swap(fd, length):
+        (folder / plan.filename).unlink()
+        (folder / plan.filename).write_bytes(b"keep")
+        return real_ftruncate(fd, length)
+
+    def unlink_once_fails(path, *args, **kwargs):
+        if str(path).startswith(".discard-") and not failed:
+            failed.append(1)
+            raise OSError("injected")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "ftruncate", swap)
+    monkeypatch.setattr(os, "unlink", unlink_once_fails)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF, b"x"], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert [(p.name, p.read_bytes()) for p in folder.iterdir()] == [(plan.filename, b"keep")]
 
 
 def test_lookup_failure_during_cleanup_leaves_no_file(tmp_path, monkeypatch):

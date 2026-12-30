@@ -141,25 +141,41 @@ def _verify_destination(folder: Path, folder_fd: int) -> None:
 
 def _discard(folder_fd: int, name: str, ours: os.stat_result) -> None:
     """Remove our entry at ``name``. It is moved to a secret name and checked first, so a newer entry stays."""
-    hold, moved = f".discard-{secrets.token_hex(16)}.part", False
-    for _ in range(_RETRIES):
+    hold = f".discard-{secrets.token_hex(16)}.part"
+    moved = restored = False
+    mine: bool | None = None
+    for _ in range(_RETRIES * 2):
         try:
             if not moved:
+                if not os.path.samestat(ours, os.stat(name, dir_fd=folder_fd, follow_symlinks=False)):
+                    return  # not ours: leave it alone
                 os.rename(name, hold, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
                 moved = True
-            if os.path.samestat(ours, os.stat(hold, dir_fd=folder_fd, follow_symlinks=False)):
-                os.unlink(hold, dir_fd=folder_fd)
-            else:  # not ours: put it back without overwriting anything
-                os.link(hold, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-                os.unlink(hold, dir_fd=folder_fd)
+            if mine is None:
+                mine = os.path.samestat(ours, os.stat(hold, dir_fd=folder_fd, follow_symlinks=False))
+            if not mine and not restored:  # we moved someone else's entry: put it back without overwriting
+                try:
+                    os.link(hold, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+                except FileExistsError:
+                    return
+                except OSError:  # e.g. a directory cannot be hard linked
+                    try:
+                        os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+                        return
+                    except FileNotFoundError:
+                        os.rename(hold, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+                        return
+                restored = True
+            os.unlink(hold, dir_fd=folder_fd)
             return
-        except (FileNotFoundError, FileExistsError):
+        except FileNotFoundError:
             return
         except OSError:
             continue
-    with suppress(OSError):  # the move keeps failing: remove by name only if it is still ours
-        if not moved and os.path.samestat(ours, os.stat(name, dir_fd=folder_fd, follow_symlinks=False)):
-            os.unlink(name, dir_fd=folder_fd)
+    if not moved:  # the move keeps failing: last resort, remove by name only if it is still ours
+        with suppress(OSError):
+            if os.path.samestat(ours, os.stat(name, dir_fd=folder_fd, follow_symlinks=False)):
+                os.unlink(name, dir_fd=folder_fd)
 
 
 def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
@@ -211,9 +227,16 @@ def save_download(
             if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
                 raise DownloadRefused("The saved file changed, so nothing was saved.")
             os.fchmod(fd, 0o600)  # only now does the file become usable
+            try:  # the name must still be this file after it became usable
+                if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
+                    raise DownloadRefused("The saved file changed, so nothing was saved.")
+            except OSError:
+                raise DownloadRefused("The saved file changed, so nothing was saved.") from None
             return folder / name
         except BaseException:
             out is None or _close(out)
+            with suppress(OSError):
+                os.fchmod(fd, 0o000)
             with suppress(OSError):  # a name that survives a failed cleanup holds no bytes
                 os.ftruncate(fd, 0)
             for _ in range(_RETRIES):  # a passing lookup failure must not strand the file
