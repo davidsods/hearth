@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T00:08:34.060565+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:08:42.857573+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "7396c03cf9566c7b8778625bafe42b9bb47f61ed",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-713 slice: Mac chat renders Markdown headings (## Heading) as formatted headings instead of raw hash characters"
+  "why": "HEA-713 slice: Mac chat renders Markdown headings (## Heading) as formatted headings instead of raw hash characters",
+  "worker": "codex"
 }
