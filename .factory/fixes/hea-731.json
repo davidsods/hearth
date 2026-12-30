@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T01:41:41.604987+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:41:56.025067+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "1a2120faae106951b29510c2ae3f87f41a9aaf22",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-731 slice: Presentations: create formatted slide decks (.pptx) locally using python-pptx (MIT)"
+  "why": "HEA-731 slice: Presentations: create formatted slide decks (.pptx) locally using python-pptx (MIT)",
+  "worker": "codex"
 }
