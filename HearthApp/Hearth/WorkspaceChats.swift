@@ -266,17 +266,44 @@ final class WorkspaceChats {
 
     /// A button on the check card. It names the action itself, so the model never decides an approval.
     func act(_ action: MacChecks.Action, in id: URL) async {
-        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].readable, !chats[index].sending else { return }
+        guard checksEnabled, let index = chats.firstIndex(where: { $0.id == id }),
+              chats[index].readable, !chats[index].sending else { return }
         chats[index].sending = true
         chats[index].error = nil
         defer { chats[index].sending = false }
+
+        let unconfirmed = "The check change is unconfirmed. Review the check’s status before trying again."
+        let response = try? await runtime.run(["chat": key(id), "action": action.rawValue])
+        await refreshChecks()
+        guard let response else {
+            chats[index].error = unconfirmed
+            return
+        }
+
+        let result = try? JSONDecoder().decode(DaemonManager.MacCheckReply.self, from: Data(response.utf8))
+        let message: String
+        if let result, let outcome = result.outcome {
+            message = outcome == .changed ? result.reply : "The check did not change. " + result.reply
+        } else {
+            chats[index].error = unconfirmed
+            // Text-only runtime adapters can still record their reply alongside the warning.
+            // A reply-only helper response cannot establish what to record.
+            guard result == nil else { return }
+            message = response
+        }
+
         do {
-            let answer = try await runtime.run(["chat": key(id), "action": action.rawValue])
-            await refreshChecks()
             chats[index].messages = try await FirstLocalChatHistory.save(
-                user: action.message, reply: .init(role: "assistant", content: answer), to: id, root: guardRoot, python: python)
+                user: action.message, reply: .init(role: "assistant", content: message), to: id, root: guardRoot, python: python)
         } catch {
-            chats[index].error = "Hearth couldn’t change this check. Try again."
+            switch result?.outcome {
+            case .changed:
+                chats[index].error = "The check changed, but Hearth couldn’t save its chat record."
+            case .unchanged:
+                chats[index].error = message + " Hearth couldn’t save its chat record."
+            case nil:
+                break // Keep the unconfirmed outcome visible.
+            }
         }
     }
 
