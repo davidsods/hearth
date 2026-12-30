@@ -546,6 +546,10 @@ _TABLE_CSV_DOM = """(() => {
 })()"""
 
 
+class TakeoverFormSetupError(RuntimeError):
+    """The browser could not finish installing form submission protection."""
+
+
 class PlaywrightBrowserBackend(BrowserBackend):
     async def perform_form_action(self, scope, kind, args) -> str:
         from hearth_nb.browser.form_controls import perform_form_control
@@ -671,7 +675,6 @@ class PlaywrightBrowserBackend(BrowserBackend):
     async def _watch_manual_activity(self) -> None:
         binding = self._manual_activity_binding = f"hearth_activity_{uuid4().hex}"
         self._page_cdp.on("Runtime.bindingCalled", self._manual_activity)
-        # Activity must work even when the form authorization hook could not start.
         await self._page_cdp.send("Page.enable")
         await self._page_cdp.send("Runtime.enable")
         await self._page_cdp.send("Runtime.addBinding", {"name": binding, "executionContextName": binding})
@@ -749,9 +752,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             await self._page.goto("about:blank", wait_until="commit", timeout=_NAV_TIMEOUT_MS)
             self._manual_origin = urlsplit(canonical).netloc
             form_post = TakeoverFormPost(self._page_cdp)
-            with suppress(Exception):  # If isolated-world support is unavailable, keep GET-only take-over.
+            try:
                 await form_post.install()
-                self._manual_form_post = form_post
+            except Exception:
+                raise TakeoverFormSetupError from None
+            self._manual_form_post = form_post
             with suppress(Exception):  # An unavailable activity hook must still leave the idle deadline in force.
                 await self._watch_manual_activity()
             await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": False})
@@ -768,6 +773,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return True
         except BaseException:
             self._manual_origin = ""
+            self.manual_control = False
             await self.close()
             raise
         finally:

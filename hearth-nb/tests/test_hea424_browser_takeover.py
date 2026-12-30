@@ -37,6 +37,10 @@ _REDIRECT_CASES = yaml.safe_load(
 
 @pytest.mark.parametrize("case", _CASES + _REDIRECT_CASES, ids=[case["name"] for case in _CASES + _REDIRECT_CASES])
 def test_chat_takeover(case, tmp_path, monkeypatch, caplog):
+    _assert_chat_takeover(case, tmp_path, monkeypatch, caplog)
+
+
+def _assert_chat_takeover(case, tmp_path, monkeypatch, caplog):
     metadata = case["metadata"]
     monkeypatch.setenv(metadata["flag"], "1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
@@ -50,6 +54,13 @@ def test_chat_takeover(case, tmp_path, monkeypatch, caplog):
     assert all(text in reply for text in checks["require_substrings"])
     assert all(text not in reply for text in checks.get("forbid_substrings", []))
     assert "browser.example/other" not in caplog.text
+
+
+def test_hea590_partial_form_setup_stops_takeover(tmp_path, monkeypatch, caplog):
+    case, _ = yaml.safe_load(
+        _DATASET.with_name("hea590-takeover-isolated-world-fail-closed.yaml").read_text()
+    )["cases"]
+    _assert_chat_takeover(case, tmp_path, monkeypatch, caplog)
 
 
 def test_in_place_sign_in_resumes_from_user_selected_page(tmp_path, monkeypatch):
@@ -209,6 +220,17 @@ def test_takeover_obeys_tool_allowlist(tmp_path, monkeypatch, allow_open):
                    for tool in provider_call.kwargs["tools"])
 
 
+def _takeover_cdp():
+    async def send(method, params=None):
+        return {
+            "Browser.getWindowForTarget": {"windowId": 1},
+            "Page.getFrameTree": {"frameTree": {"frame": {"id": "main"}}},
+            "Page.addScriptToEvaluateOnNewDocument": {"identifier": "form-script"},
+        }.get(method, {})
+
+    return SimpleNamespace(send=AsyncMock(side_effect=send), on=Mock(), remove_listener=Mock(), detach=AsyncMock())
+
+
 def test_native_handoff_keeps_routes_and_restores_inert_mode(monkeypatch):
     start = "https://takeover.example/login"
     after = "https://takeover.example/dashboard"
@@ -218,7 +240,7 @@ def test_native_handoff_keeps_routes_and_restores_inert_mode(monkeypatch):
         requested = "https://takeover.example/account"
         scope = BrowserHostScope(user_turn_text=f"Open {requested}.")
         scope.note_page(requested, ())
-        cdp = SimpleNamespace(send=AsyncMock(return_value={"windowId": 1}), detach=AsyncMock())
+        cdp = _takeover_cdp()
         page = SimpleNamespace(url=requested, bring_to_front=AsyncMock(), goto=AsyncMock(), on=Mock(),
                                content=AsyncMock(return_value="<h1>Selected report</h1>"),
                                evaluate=AsyncMock(side_effect=["Selected report", []]), title=AsyncMock(return_value="Report"))
@@ -277,7 +299,9 @@ def test_native_handoff_keeps_routes_and_restores_inert_mode(monkeypatch):
         context.route.assert_awaited_once()
         context.route_web_socket.assert_awaited_once()
         assert session._page is page
-        assert cdp.send.await_args_list[-3].args == ("Emulation.setScriptExecutionDisabled", {"value": True})
+        script_modes = [entry.args[1]["value"] for entry in cdp.send.await_args_list
+                        if entry.args[0] == "Emulation.setScriptExecutionDisabled"]
+        assert script_modes[-2:] == [False, True]
         assert cdp.send.await_args.args == (
             "Browser.setWindowBounds", {"windowId": 1, "bounds": {"windowState": "minimized"}},
         )
@@ -407,7 +431,7 @@ def test_takeover_entry_follows_only_bounded_routed_get_redirects(monkeypatch, l
     async def exercise():
         session = backend.PlaywrightBrowserBackend(signed_in=True, takeover=True)
         scope = BrowserHostScope(user_turn_text=f"Open {start}.")
-        cdp = SimpleNamespace(send=AsyncMock(return_value={"windowId": 1}))
+        cdp = _takeover_cdp()
         page = SimpleNamespace(url=start, bring_to_front=AsyncMock())
         page.main_frame = SimpleNamespace(page=page, parent_frame=None)
         context = SimpleNamespace(route=AsyncMock(), route_web_socket=AsyncMock(), close=AsyncMock())

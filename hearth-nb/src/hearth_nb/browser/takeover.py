@@ -11,6 +11,7 @@ from pathlib import Path
 from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.registry import ToolRegistry
 
+from hearth_nb.browser.backend import TakeoverFormSetupError
 from hearth_nb.browser.handoff import UNCLEAR_STEP
 from hearth_nb.browser.runtime import browser_host_scope, browser_session, restore_browser_turn
 from hearth_nb.browser.scope import BrowserHostScope
@@ -70,6 +71,12 @@ async def offer_takeover(scope: BrowserHostScope) -> None:
     try:
         if not await session.start_takeover(scope.takeover_url, scope):
             return
+    except TakeoverFormSetupError:
+        scope.takeover_url = ""
+        scope.handoff = (
+            "I stopped because I couldn't safely prepare the form.\n\n" + scope.progress(origin_only=True)
+        )
+        return
     except Exception:  # Browser errors may contain private URLs.
         return
     allowed = frozenset(ctx.registry.tool_names)
