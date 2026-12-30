@@ -428,6 +428,8 @@ def test_stream_failure_leaves_no_partial_file(tmp_path):
 
 
 def test_eval_dataset_exercises_real_code():
+    pytest.importorskip("pydantic_evals")
+    pytest.importorskip("hearth_daemon")
     from hearth_nb_dev.eval.browser_evaluators import BrowserDownloadSaveCheck
 
     cases = yaml.safe_load(_DATASET.read_text())["cases"]
