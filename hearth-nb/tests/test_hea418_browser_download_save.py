@@ -508,21 +508,65 @@ def test_setup_failure_leaves_no_part_file_and_spends_approval(tmp_path, monkeyp
 
 def test_identity_failure_never_removes_replaced_entry(tmp_path, monkeypatch):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
-    folder, real_stat = tmp_path / "downloads", os.stat
+    folder, real_fstat = tmp_path / "downloads", os.fstat
 
-    def swap_then_fail(*args, **kwargs):
-        if not isinstance(args[0], int):
-            return real_stat(*args, **kwargs)
+    def swap_then_fail(fd):
+        if not stat.S_ISREG(real_fstat(fd).st_mode):
+            return real_fstat(fd)
         (part,) = folder.glob(".download-*.part")
         part.unlink()
         part.write_bytes(b"keep")
         raise OSError("injected")
 
-    monkeypatch.setattr(os, "stat", swap_then_fail)
+    monkeypatch.setattr(os, "fstat", swap_then_fail)
     with pytest.raises(OSError, match="injected"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
     assert [p.read_bytes() for p in folder.iterdir()] == [b"keep"]
+
+
+def test_existing_directory_at_final_name_stays_in_place(tmp_path):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    folder.mkdir(mode=0o700)
+    (folder / plan.filename).mkdir()
+    with pytest.raises(DownloadRefused, match="already saved"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    assert [p.name for p in folder.iterdir()] == [plan.filename] and (folder / plan.filename).is_dir()
+
+
+def test_cleanup_rename_failure_leaves_no_bytes_behind(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    real_rename, calls = os.rename, []
+
+    def fail_after_publication(src, dst, **kwargs):
+        calls.append(src)
+        if len(calls) > 1:
+            raise PermissionError("injected")
+        return real_rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "rename", fail_after_publication)
+    with pytest.raises(DownloadRefused, match="could not be removed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert all(p.stat().st_size == 0 for p in (tmp_path / "downloads").iterdir())
+
+
+def test_passing_identity_failure_leaves_no_staging_file(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    real_fstat, failed = os.fstat, []
+
+    def fail_once(fd):
+        if not stat.S_ISREG(real_fstat(fd).st_mode) or failed:
+            return real_fstat(fd)
+        failed.append(1)
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, "fstat", fail_once)
+    with pytest.raises(OSError, match="injected"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert list((tmp_path / "downloads").iterdir()) == []
 
 
 @pytest.mark.parametrize("body", [[PDF, b"x"], [PDF[:-1]]])
