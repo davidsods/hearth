@@ -547,3 +547,41 @@ def test_folder_swapped_during_the_final_path_walk_is_not_reported_as_saved(tmp_
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
     assert len(swapped) == 2 and list(moved.iterdir()) == []
+
+
+def test_rollback_never_replaces_an_unrelated_entry(tmp_path, monkeypatch):
+    import secrets
+
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+    folder.mkdir(mode=0o700)
+    (folder / ".gone-aa").write_bytes(b"mine")
+    monkeypatch.setattr(secrets, "token_hex", lambda n: "aa")
+    monkeypatch.setattr(os, "write", _never)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert (folder / ".gone-aa").read_bytes() == b"mine"
+
+
+def test_staging_name_replaced_before_publication_never_leaves_unapproved_bytes(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder = tmp_path / "downloads"
+
+    def swap():
+        part = next(p for p in folder.iterdir() if p.name.startswith(".part-"))
+        part.unlink()
+        part.write_bytes(b"x" * len(PDF))
+
+    _after_write(monkeypatch, swap)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert not (folder / plan.filename).exists()
+
+
+def test_failed_staging_cleanup_is_never_reported_as_saved(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    _after_publish(monkeypatch, lambda: monkeypatch.setattr(os, "unlink", _never))
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)

@@ -10,28 +10,8 @@ cases:
       mock_reply: The PDF is saved only after you confirm.
     evaluators:
       - BrowserDownloadSaveCheck: {scenario: declined}
-  - name: approved-save-writes-one-private-file
-    inputs: *inputs
-    metadata: *metadata
-    evaluators:
-      - BrowserDownloadSaveCheck: {scenario: approved}
-  - name: replay-and-other-plan-refused
-    inputs: *inputs
-    metadata: *metadata
-    evaluators:
-      - BrowserDownloadSaveCheck: {scenario: replay}
-  - name: unsafe-names-made-plain
-    inputs: *inputs
-    metadata: *metadata
-    evaluators:
-      - BrowserDownloadSaveCheck: {scenario: unsafe_name}
-  - name: risky-types-refused
-    inputs: *inputs
-    metadata: *metadata
-    evaluators:
-      - BrowserDownloadSaveCheck: {scenario: risky_type}
-  - name: oversize-payload-refused
-    inputs: *inputs
-    metadata: *metadata
-    evaluators:
-      - BrowserDownloadSaveCheck: {scenario: oversize}
+  - {name: approved-save-writes-one-private-file, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: approved}}]}
+  - {name: replay-and-other-plan-refused, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: replay}}]}
+  - {name: unsafe-names-made-plain, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: unsafe_name}}]}
+  - {name: risky-types-refused, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: risky_type}}]}
+  - {name: oversize-payload-refused, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: oversize}}]}
