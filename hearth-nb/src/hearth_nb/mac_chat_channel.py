@@ -9,6 +9,7 @@ authentication, replay protection across connections and engine wiring are later
 from __future__ import annotations
 
 import json
+import math
 import time
 import uuid
 from collections.abc import Callable
@@ -150,6 +151,8 @@ class MacChatTurn:
     """One request and its response, bounded by a monotonic deadline."""
 
     def __init__(self, timeout_s: float, clock: Callable[[], float] = time.monotonic) -> None:
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not math.isfinite(timeout_s):
+            raise ValueError("timeout_s must be a finite number")
         self._clock = clock
         self._deadline = clock() + timeout_s
         self._pending: MacChatRequest | None = None

@@ -254,3 +254,9 @@ def test_deadline_is_rechecked_between_fragments():
     with pytest.raises(MacChatFrameError) as caught:
         turn.accept_request(read)
     assert caught.value.reason == "deadline_exceeded"
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_timeout_is_rejected_at_construction(bad: float):
+    with pytest.raises(ValueError):
+        MacChatTurn(bad)
