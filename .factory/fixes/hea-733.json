@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T06:20:44.763088+00:00",
+  "base": "389aa036f792d6d7c6baf74dc014695866d8aef9",
+  "branch": "fix/hea-733",
+  "done_when": "An explicit request in local Mac chat reports the frontmost app name and focused window title. The read leaves focus and app state untouched. Missing or denied Accessibility permission returns guidance for System Settings \u2192 Privacy & Security \u2192 Accessibility without opening Settings or prompting for permission. Handle a missing focused window without guessing its title. Treat app names and titles as display data and keep them out of model and tool inputs. The new eval substitutes a synthetic backend and checks both the reported app and title and the permission guidance without touching the live desktop. Focused pytest covers the local chat restriction, no focused window, and permission denial. Remaining work is to block dangerous action targets by default and bind explicit approval to the exact app and action before enabling clicks, menu selection, text entry, or Shortcut runs. Change only: hearth-nb/src/hearth_nb/tools/mac_app_control.py, hearth-nb/src/hearth_nb/turn/pipeline.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, hearth-nb/tests/test_hea733_mac_app_control.py, evals/features/hea733-control-other-mac-apps.yaml. Add a NEW eval case at evals/features/hea733-control-other-mac-apps.yaml naming HEA-733 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T06:20:44.748232+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-733 slice: Mac apps: inspect active Mac app and run user-approved actions in other Mac apps"
+}
