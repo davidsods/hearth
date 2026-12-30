@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-737 slice: Acting for the user: Muse-style granular approvals and revocable permissions activity log",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-30T04:20:46.105646+00:00",
+    "question": "Question:\n\nMay I add a pytest entry point outside the five-file scope that runs the same synthetic eval for Forge handback?",
+    "wait_id": "99bb46da-07a7-42af-ad26-40185429e539"
+  }
 }
