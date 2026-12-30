@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T03:23:27.517030+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:23:38.845398+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "2f2e3858295fd9875b583146b985016759f2d338",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-573 slice: Enhancement \u00b7 Distinguish unconfirmed check changes from confirmed failures before encouraging retry"
+  "why": "HEA-573 slice: Enhancement \u00b7 Distinguish unconfirmed check changes from confirmed failures before encouraging retry",
+  "worker": "codex"
 }
