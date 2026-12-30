@@ -109,11 +109,11 @@ struct SyntheticChatCheck {
             else { return 0 }
             return turns.count
         }
+        // Let AppKit lay out the hosted view on its own run loop before querying the editor.
         func ask(_ prompt: String, expecting reply: String, visible: Bool = true) async throws {
             let before = turnCount()
             let field = try await wait("message field") {
-                window.contentView?.layoutSubtreeIfNeeded()
-                return window.contentView.flatMap(Self.field)
+                window.contentView.flatMap(Self.field)
             }
             precondition(window.makeFirstResponder(field))
             guard let editor = window.firstResponder as? NSTextView else {
