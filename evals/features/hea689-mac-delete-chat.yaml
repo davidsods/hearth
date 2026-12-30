@@ -1,0 +1,19 @@
+# The native deletion pytest uses these synthetic transcripts and check fixtures.
+name: hea689-mac-delete-chat
+cases:
+  - name: hea689-mac-delete-chat
+    inputs:
+      prompt: Orchard planning notes
+    metadata:
+      source: HEA-689
+      other_chat: Orchard delivery notes
+      search_query: Orchard
+      check_update: Synthetic early meeting update
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: The orchard notes are ready.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: The orchard notes are ready.

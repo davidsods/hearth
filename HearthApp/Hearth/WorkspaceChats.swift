@@ -65,11 +65,16 @@ final class WorkspaceChats {
     let attachmentsEnabled = UserDefaults.standard.bool(forKey: attachmentsFlag)
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
+    static let deleteFlag = "hearth.macChatDelete.enabled"
+    let deleteEnabled = UserDefaults.standard.bool(forKey: deleteFlag)
+    private(set) var deleting: URL?
+    var canDelete: Bool { deleteEnabled && deleting == nil && !chats.contains(where: \.sending) }
+    private var deleteError: String?
     private var listError: String?
     private var creationError: String?
     private var archiveError: String?
     var error: String? {
-        let errors = [archiveError, creationError, listError].compactMap { $0 }
+        let errors = [deleteError, archiveError, creationError, listError].compactMap { $0 }
         return errors.isEmpty ? nil : errors.joined(separator: "\n")
     }
     private(set) var checks: [String: MacChecks.Check] = [:]
@@ -147,7 +152,7 @@ final class WorkspaceChats {
     }
 
     func setArchived(_ archived: Bool, in id: URL) -> Bool {
-        guard archiveEnabled, let index = chats.firstIndex(where: { $0.id == id }) else { return false }
+        guard archiveEnabled, deleting == nil, let index = chats.firstIndex(where: { $0.id == id }) else { return false }
         archiveError = nil
         if chats[index].archived == archived { return true }
         if archived, let issue = chats[index].archiveIssue {
@@ -170,6 +175,56 @@ final class WorkspaceChats {
         }
     }
 
+    struct DeleteChatPrompt {
+        let title: String
+        let message: String
+        let respond: @MainActor (Bool) async -> Bool
+    }
+
+    func requestDelete(_ id: URL, chatTitle: String) -> DeleteChatPrompt? {
+        guard canDelete, chats.contains(where: { $0.id == id }) else { return nil }
+        var message = "“\(chatTitle)” will be permanently deleted from this Mac."
+        if savedCheck(in: id) != nil {
+            message += " Its Early-meeting check will be stopped and removed, along with its saved updates."
+        } else {
+            message += " Any check for this chat and its saved updates will also be removed."
+        }
+        return DeleteChatPrompt(title: "Delete Chat?", message: message) { confirmed in
+            guard confirmed else { return false }
+            return await self.delete(id)
+        }
+    }
+
+    private func delete(_ id: URL) async -> Bool {
+        guard canDelete, let index = chats.firstIndex(where: { $0.id == id }) else { return false }
+        deleting = id
+        deleteError = nil
+        defer { deleting = nil }
+
+        // Require a positive acknowledgement even when talking to an older installed helper.
+        guard let result = try? await runtime.run(["chat": key(id), "action": "delete_chat"]),
+              result == "deleted" else {
+            deleteError = "Hearth couldn’t verify check cleanup. The chat transcript was kept. Try Delete Chat again."
+            return false
+        }
+        checks.removeValue(forKey: key(id))
+
+        // The first chat lives alongside shared settings and other chats. Remove only its own files.
+        // Remove the transcript last so a failed attempt still has a chat that can be retried.
+        for file in [archiveMarker(in: id), id.appendingPathComponent("local-chat-v2.json"),
+                     FirstLocalChatHistory.file(in: id)] {
+            // unlink refuses directories and removes a symlink itself, leaving its target alone.
+            if unlink(file.path) != 0, errno != ENOENT {
+                chats[index].archived = FileManager.default.fileExists(atPath: archiveMarker(in: id).path)
+                deleteError = "The check cleanup finished, but Hearth couldn’t finish deleting the chat files. Try Delete Chat again."
+                return false
+            }
+        }
+        chats.remove(at: index)
+        if target?.chat == id { target = nil }
+        return true
+    }
+
     // Only the local, tool-free reply can be discarded. The provider may continue working.
     func stopText(in id: URL, task: Task<FirstLocalChatMessage, Error>) {
         guard let index = chats.firstIndex(where: { $0.id == id }),
@@ -184,7 +239,7 @@ final class WorkspaceChats {
 
     @discardableResult
     func send(in id: URL) async -> Bool {
-        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return false }
+        guard deleting == nil, let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return false }
         // The watcher can change the flag while the helper runs. Its fallback must stay non-stoppable.
         let attachment = chats[index].attachment
         let checksEnabledAtSend = attachment == nil && checksEnabled
@@ -231,7 +286,7 @@ final class WorkspaceChats {
                     chats[index].stoppableReply = (task, showPendingMessage ? draft : nil)
                     let outcome = await task.result
                     // A stopped task may finish after a retry. It no longer owns any UI or history.
-                    guard chats[index].pendingText == task else { return false }
+                    guard chats.first(where: { $0.id == id })?.pendingText == task else { return false }
                     chats[index].stoppableReply = nil
                     result = try outcome.get()
                 }
@@ -266,7 +321,7 @@ final class WorkspaceChats {
 
     /// A button on the check card. It names the action itself, so the model never decides an approval.
     func act(_ action: MacChecks.Action, in id: URL) async {
-        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].readable, !chats[index].sending else { return }
+        guard deleting == nil, let index = chats.firstIndex(where: { $0.id == id }), chats[index].readable, !chats[index].sending else { return }
         chats[index].sending = true
         chats[index].error = nil
         defer { chats[index].sending = false }
@@ -341,9 +396,9 @@ final class WorkspaceChats {
         load()
         guard let latest = MacChecks.load(in: support) else { return }
         checks = Dictionary(latest.checks.map { ($0.chat, $0) }, uniquingKeysWith: { $1 })
-        checksRunning = checks.isEmpty ? true : await runtime.running()
+        var delivered: [(URL, MacChecks.Update)] = []
         for update in latest.updates {
-            guard let index = chats.firstIndex(where: { key($0.id) == update.chat }) else { continue }
+            guard let index = chats.firstIndex(where: { key($0.id) == update.chat }), chats[index].id != deleting else { continue }
             guard chats[index].readable, let saved = try? FirstLocalChatHistory.read(from: chats[index].id) else {
                 MacDelivery.record(.chat, .failed, reason: .chatUnreadable, run: update.run, in: support)
                 continue
@@ -356,6 +411,10 @@ final class WorkspaceChats {
             }
             chats[index].messages = messages
             MacDelivery.record(.chat, .saved, run: update.run, in: support)
+            delivered.append((chats[index].id, update))
+        }
+        checksRunning = checks.isEmpty ? true : await runtime.running()
+        for (id, update) in delivered where id != deleting && chats.contains(where: { $0.id == id }) {
             let outcome = await runtime.notify(support, update)
             MacDelivery.record(.notification, outcome, reason: outcome == .failed ? .macosRefused : nil, run: update.run, in: support)
         }

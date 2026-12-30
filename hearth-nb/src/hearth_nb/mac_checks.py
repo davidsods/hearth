@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time as clock_time, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -157,6 +158,8 @@ class CheckStore:
             changed = conn.execute("UPDATE mac_checks SET body=? WHERE chat=? AND body=?",
                                    (json.dumps(asdict(after)), before.chat, json.dumps(asdict(before)))).rowcount
             if not changed:
+                if conn.execute("SELECT 1 FROM mac_checks WHERE chat=?", (before.chat,)).fetchone() is None:
+                    return
                 steps = [step for step in steps if step[0] == "source"] + [("decision", "superseded")]
             elif text:
                 added = conn.execute("INSERT OR IGNORE INTO mac_check_updates VALUES (?,?,?,?)", (before.chat, before.next_day, text, now_s)).rowcount
@@ -164,21 +167,27 @@ class CheckStore:
             conn.executemany("INSERT INTO mac_check_runs VALUES (?,?,?,?,?)",
                              [(run_id(before.chat, before.next_day), before.chat, now_s, *step) for step in steps])
 
-    def publish(self, now: datetime) -> None:
-        """Write what the app shows. A reader sees the old file or the new one, never half of one."""
-        for table, column in (("mac_check_updates", "created_s"), ("mac_check_runs", "at_s")):
-            self._write(f"DELETE FROM {table} WHERE {column}<?", (now.timestamp() - _KEEP_UPDATES_S,))
-        checks = [{"chat": c.chat, "state": c.state, "summary": _rule(c), "note": c.note, "can_resume": c.state == "paused" or c.note == _CALENDAR_CHANGED,
-                   "next": _next_line(c, now) if c.state == "on" else ""} for c in self.all()]
-        updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"], "run": run_id(row["chat"], row["day"])}
-                   for row in self._rows("SELECT * FROM mac_check_updates ORDER BY created_s")]
-        body = json.dumps({"checks": checks, "updates": updates})
-        if self._path.exists() and self._path.read_text() == body:
-            return
-        pending = self._path.with_suffix(f".{os.getpid()}.tmp")
-        pending.touch(mode=0o600)
-        pending.write_text(body)
-        pending.replace(self._path)
+    def publish(self, now: datetime, *, deleted_chat: str | None = None) -> None:
+        """Publish under the SQLite write lock so an older snapshot can't undo a deletion."""
+        with self._db.lock, self._db.conn as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if deleted_chat is not None:
+                for table in ("mac_checks", "mac_check_updates", "mac_check_runs"):
+                    conn.execute(f"DELETE FROM {table} WHERE chat=?", (deleted_chat,))
+            else:
+                for table, column in (("mac_check_updates", "created_s"), ("mac_check_runs", "at_s")):
+                    conn.execute(f"DELETE FROM {table} WHERE {column}<?", (now.timestamp() - _KEEP_UPDATES_S,))
+            checks = [{"chat": c.chat, "state": c.state, "summary": _rule(c), "note": c.note, "can_resume": c.state == "paused" or c.note == _CALENDAR_CHANGED,
+                       "next": _next_line(c, now) if c.state == "on" else ""} for c in self.all()]
+            updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"], "run": run_id(row["chat"], row["day"])}
+                       for row in conn.execute("SELECT * FROM mac_check_updates ORDER BY created_s")]
+            body = json.dumps({"checks": checks, "updates": updates})
+            if self._path.exists() and self._path.read_text() == body:
+                return
+            pending = self._path.with_suffix(f".{os.getpid()}.tmp")
+            pending.touch(mode=0o600)
+            pending.write_text(body)
+            pending.replace(self._path)
 
 
 def _chosen_calendar() -> tuple[str, str]:
@@ -233,6 +242,11 @@ async def handle(settings: Any, payload: dict) -> dict:
         if action == "review_first_calendar":
             return await bootstrap.review_first_calendar(settings, chat, now)
         return {"reply": bootstrap.confirm_calendar_memory(settings, chat, payload.get("proposal_id"), payload.get("selected"))}
+    if action == "delete_chat":
+        if not isinstance(chat, str) or (chat != "first" and str(UUID(chat)).upper() != chat.upper()):
+            raise ValueError("invalid native chat")
+        CheckStore(settings.data_dir).publish(now, deleted_chat=chat)
+        return {"reply": "deleted"}
     store, chat = CheckStore(settings.data_dir), str(chat)
     check = store.get(chat)
     if action == "say":

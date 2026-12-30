@@ -38,6 +38,7 @@ struct MacWorkspace: View {
     @State private var store: WorkspaceChats
     @State private var destination: Destination?
     @State private var showArchived = false
+    @State private var deletePrompt: WorkspaceChats.DeleteChatPrompt?
     @State private var archivePrompt: WorkspaceChats.ArchiveActiveCheckPrompt?
     @State private var finding = false
     @State private var jump: SearchHit?
@@ -546,14 +547,40 @@ struct MacWorkspace: View {
             HStack {
                 Text(Self.displayTitle(chat)).font(.title2.weight(.semibold)).lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
+                if store.archiveEnabled || store.deleteEnabled { Spacer() }
                 if store.archiveEnabled {
-                    Spacer()
                     if chat.archived {
                         Button("Restore Chat") { _ = store.setArchived(false, in: chat.id) }
                     } else if chat.readable, !chat.messages.isEmpty {
                         Button("Archive Chat") { requestArchive(chat) }
                         .disabled(chat.archiveIssue != nil)
                         .help(chat.archiveIssue ?? "Move this chat to Archived Chats.")
+                    }
+                }
+                if store.deleteEnabled {
+                    Button("Delete Chat", role: .destructive) {
+                        deletePrompt = store.requestDelete(chat.id, chatTitle: Self.displayTitle(chat))
+                    }
+                    .disabled(!store.canDelete)
+                    .alert(deletePrompt?.title ?? "Delete Chat?", isPresented: Binding(
+                        get: { deletePrompt != nil },
+                        set: { if !$0 { deletePrompt = nil } }
+                    ), presenting: deletePrompt) { prompt in
+                        Button("Cancel", role: .cancel) {
+                            Task { _ = await prompt.respond(false) }
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        Button("Delete Chat", role: .destructive) {
+                            Task {
+                                guard await prompt.respond(true) else { return }
+                                if jump?.id.chat == chat.id { jump = nil }
+                                if destination == .chat(chat.id) {
+                                    destination = store.activeChats.last.map { .chat($0.id) }
+                                }
+                            }
+                        }
+                    } message: { prompt in
+                        Text(prompt.message)
                     }
                 }
             }
@@ -771,7 +798,7 @@ struct MacWorkspace: View {
                         Button(chat.sending && chat.pendingMessage == nil ? "Replying…" : "Send") { send(chat.id) }
                             .buttonStyle(.borderedProminent)
                             .tint(WorkspacePalette.cobalt)
-                            .disabled(!chat.canSend)
+                            .disabled(!chat.canSend || store.deleting != nil)
                     }
                 }
                 .padding(10)
