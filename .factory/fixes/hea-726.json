@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-30T04:07:46.593725+00:00",
   "base": "b01849720ca25bb58eaba27b94da972e229f59e2",
   "branch": "fix/hea-726",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c522-3a2a-7203-bdf8-cffd0c4aa087",
+    "head": null,
+    "start": "66bb6d34e4bc970468d62df257a55eaa5288805c"
+  },
   "done_when": "An internal, process-local stop operation cancels every active turn registered by the standard chat handler pipeline. It waits for existing teardown before reporting how many turns it stopped. Using two concurrent turns and a fake browser, verify that an in-flight browser action is interrupted, a later tool call does not start, cleanup completes, and a fresh turn can run. Verify that repeating stop with no active turns returns zero. Keep the operation internal in this slice. The remaining work is the default-off Mac control and plain-language confirmation, cross-process cancellation and coverage for turns outside this pipeline, standalone browser sessions, pending approvals and queued tool calls outside tracked turns, and background and proactive work. Change only: hearth-nb/src/hearth_nb/runtime_control.py, hearth-nb/src/hearth_nb/turn/pipeline.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, hearth-nb/tests/test_turn_teardown_cancel.py, evals/features/hea726-stop-all-kill-switch.yaml. Add a NEW eval case at evals/features/hea726-stop-all-kill-switch.yaml naming HEA-726 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
