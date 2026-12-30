@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import wave
 from collections.abc import Mapping
 from pathlib import Path
@@ -28,12 +29,50 @@ def _stash_tools(root: Path) -> tuple[Path, Path]:
     return cli, model
 
 
+def _afinfo_report(cmd: list[str], file_type: str, duration: float) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(
+        cmd, 0,
+        f"""<audio_info xmlns="http://apple.com/core_audio/audio_info">
+          <audio_file><file_type>'{file_type}'</file_type><tracks>
+            <track><duration units="sec">{duration}</duration></track>
+          </tracks></audio_file>
+        </audio_info>""", "",
+    )
+
+
+def write_synthetic_wav(path: Path, seconds: int = 1) -> None:
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes(16000 * 2 * seconds))
+
+
+def run_synthetic_audio_tool(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess:
+    if Path(cmd[0]).name == "afinfo":
+        try:
+            with wave.open(cmd[-1], "rb") as wav:
+                duration = wav.getnframes() / wav.getframerate()
+        except (OSError, EOFError, wave.Error):
+            return subprocess.CompletedProcess(cmd, 1, "", "unrecognized audio")
+        return _afinfo_report(cmd, "WAVE", duration)
+    if cmd[0] == str(AFCONVERT_PATH):
+        # Deliberately accept any input at this edge so unsafe calls fail the eval.
+        if cmd[1:7] != ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]:
+            raise ValueError("afconvert must request mono PCM at 16 kHz")
+        if not Path(cmd[-2]).is_file():
+            return subprocess.CompletedProcess(cmd, 1, "", "input is not a file")
+        write_synthetic_wav(Path(cmd[-1]))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    raise ValueError(f"unexpected voice eval tool: {cmd[0]}")
+
+
 def _make_run_handler(scenario: str):
     conversions = 0
 
     def _run(cmd, **kwargs):
         nonlocal conversions
         argv = [str(x) for x in cmd]
+        if argv and Path(argv[0]).name == "afinfo":
+            return _afinfo_report(argv, "Oggf", 2)
         out = Path(argv[-1]) if argv else Path(".")
         if argv and argv[0] == str(AFCONVERT_PATH):
             if scenario == "ambiguous_you_one_decode":

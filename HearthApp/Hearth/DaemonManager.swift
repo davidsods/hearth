@@ -1217,11 +1217,21 @@ final class DaemonManager {
         return environmentByReadingEnvFile(base: ProcessInfo.processInfo.environment, file: paths.envFile).filter { keys.contains($0.key) }
     }
 
+    struct MacCheckReply: Decodable {
+        enum Outcome: String, Decodable { case changed, unchanged }
+        let reply: String
+        let outcome: Outcome?
+    }
+
     func macCheck(_ payload: [String: String]) async throws -> String {
-        struct Reply: Decodable { let reply: String }
         // The helper talks to the local model only.
         let line = try await macHelper("mac-check", network: "(allow network-outbound (remote ip \"localhost:*\"))", input: JSONEncoder().encode(payload))
-        return try JSONDecoder().decode(Reply.self, from: line).reply
+        let result = try JSONDecoder().decode(MacCheckReply.self, from: line)
+        // The shared runtime carries text for chat and the full acknowledgement for card actions.
+        if MacChecks.Action(rawValue: payload["action"] ?? "") != nil {
+            return String(decoding: line, as: UTF8.self)
+        }
+        return result.reply
     }
 
     /// The Debug panel's read-only report. No network at all.

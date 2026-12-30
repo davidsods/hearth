@@ -12,6 +12,7 @@ import re
 import sys
 from abc import ABC, abstractmethod
 from contextlib import ExitStack, suppress
+from contextvars import Context
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -72,6 +73,7 @@ from hearth_nb.settings import playwright_debugging_enabled
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
+_TAKEOVER_IDLE_SECONDS = 300  # Match the browser-session hold.
 _NAV_TIMEOUT_MS = 25_000
 _NAV_RETRY_TIMEOUT_MS = 15_000
 _MAX_PAGE_BYTES = 2_000_000
@@ -661,12 +663,76 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.manual_control = False
         self._page_cdp: Any = None
         self._manual_form_post: TakeoverFormPost | None = None
+        self._manual_idle_timer: asyncio.TimerHandle | None = None
+        self._manual_activity_binding = self._manual_activity_script = ""
         self._manual_origin = self._manual_entry_url = self._handback_url = ""
 
     @staticmethod
     async def _set_window_state(cdp: Any, state: str) -> None:
         window = await cdp.send("Browser.getWindowForTarget")
         await cdp.send("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds": {"windowState": state}})
+
+    async def _watch_manual_activity(self) -> None:
+        binding = self._manual_activity_binding = f"hearth_activity_{uuid4().hex}"
+        self._page_cdp.on("Runtime.bindingCalled", self._manual_activity)
+        await self._page_cdp.send("Page.enable")
+        await self._page_cdp.send("Runtime.enable")
+        await self._page_cdp.send("Runtime.addBinding", {"name": binding, "executionContextName": binding})
+        result = await self._page_cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+            "worldName": binding,
+            "source": f"""
+                for (const type of ['keydown', 'pointerdown', 'pointermove', 'wheel']) {{
+                    addEventListener(type, event => {{
+                        if (event.isTrusted) globalThis[{binding!r}]('');
+                    }}, {{capture: true, passive: true}});
+                }}
+            """,
+        })
+        self._manual_activity_script = result["identifier"]
+
+    async def _unwatch_manual_activity(self) -> None:
+        binding, self._manual_activity_binding = self._manual_activity_binding, ""
+        script, self._manual_activity_script = self._manual_activity_script, ""
+        if not binding or self._page_cdp is None:
+            return
+        with suppress(Exception):
+            self._page_cdp.remove_listener("Runtime.bindingCalled", self._manual_activity)
+        if script:
+            with suppress(Exception):
+                await self._page_cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
+        with suppress(Exception):
+            await self._page_cdp.send("Runtime.removeBinding", {"name": binding})
+
+    def _manual_activity(self, event: dict) -> None:
+        timer = self._manual_idle_timer
+        if (event["name"] == self._manual_activity_binding and timer is not None
+                and asyncio.get_running_loop().time() < timer.when()):
+            self._cancel_manual_idle_timer()
+            self._arm_manual_idle_timer()
+
+    def _arm_manual_idle_timer(self) -> None:
+        loop = asyncio.get_running_loop()
+        self._manual_idle_timer = loop.call_later(
+            _TAKEOVER_IDLE_SECONDS, self._expire_manual_window, context=Context(),
+        )
+
+    def _cancel_manual_idle_timer(self) -> None:
+        if timer := self._manual_idle_timer:
+            timer.cancel()
+            self._manual_idle_timer = None
+
+    def _expire_manual_window(self) -> None:
+        from hearth_nb.browser.takeover import forget_takeover
+
+        self._manual_origin = ""
+        forget_takeover(self)
+        asyncio.get_running_loop().create_task(self._close_expired_window())
+
+    async def _close_expired_window(self) -> None:
+        try:
+            await self.close()
+        except Exception as exc:
+            logger.warning("Could not close the idle browser window (%s)", type(exc).__name__)
 
     async def start_takeover(self, url: str, scope: BrowserHostScope) -> bool:
         if not self.takeover or await self._ensure_primary_page():
@@ -691,6 +757,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             except Exception:
                 raise TakeoverFormSetupError from None
             self._manual_form_post = form_post
+            with suppress(Exception):  # An unavailable activity hook must still leave the idle deadline in force.
+                await self._watch_manual_activity()
             await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": False})
             for _ in range(MAX_REDIRECT_HOPS + 1):
                 self._manual_entry_url = navigation_url(canonical)
@@ -701,6 +769,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 raise RuntimeError("Too many browser handoff redirects.")
             await self._set_window_state(self._page_cdp, "normal")
             await self._page.bring_to_front()
+            self._arm_manual_idle_timer()
             return True
         except BaseException:
             self._manual_origin = ""
@@ -712,7 +781,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def finish_takeover(self) -> str:
         """Return a same-origin GET target after revoking manual access."""
-        if self._primary_page_closed():
+        timer = self._manual_idle_timer
+        if (not self._manual_origin or self._primary_page_closed()
+                or (timer is not None and asyncio.get_running_loop().time() >= timer.when())):
+            self._cancel_manual_idle_timer()
             raise RuntimeError("The Hearth browser window was closed.")
         location = urlsplit(url := self._page.url)
         path_url = navigation_url(location._replace(query="", fragment="").geturl())
@@ -720,6 +792,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 or browser_display_url(path_url) != path_url or navigation_barrier(url, signed_in_profile=True)):
             return ""
         self._manual_origin = ""
+        self._cancel_manual_idle_timer()
+        await self._unwatch_manual_activity()
         await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": True})
         if form_post := self._manual_form_post:
             self._manual_form_post = None
@@ -837,10 +911,16 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if origin := self._manual_origin:
                 redirects = self._pending_redirects
                 form_post = self._manual_form_post
+
+                def active() -> bool:
+                    timer = self._manual_idle_timer
+                    return (self._pending_redirects is redirects and self._manual_origin == origin
+                            and (timer is None or asyncio.get_running_loop().time() < timer.when()))
+
                 return await dispatch_takeover_route(
                     route, request, page=self._page, origin=origin, entry_url=self._manual_entry_url,
                     record_redirect=redirects.__setitem__,
-                    active=lambda: self._pending_redirects is redirects and self._manual_origin == origin,
+                    active=active,
                     consume_form_post=form_post.consume if form_post else None,
                 )
             await dispatch_browser_route(
@@ -1430,12 +1510,27 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return None, cancellation
 
     async def close(self) -> None:
+        from hearth_nb.browser.takeover import forget_takeover
+
+        self._cancel_manual_idle_timer()
+        self._manual_origin = self._manual_entry_url = ""
+        if self.manual_control:
+            forget_takeover(self)
+        form_post, self._manual_form_post = self._manual_form_post, None
         cancellation: asyncio.CancelledError | None = None
         error: BaseException | None = None
         try:
+            if form_post is not None:
+                # Clear the one-use authorization before the context starts closing.
+                with suppress(Exception):
+                    await form_post.close()
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+        try:
             if self._context is not None:
                 closing = asyncio.ensure_future(self._context.close())
-                _, cancellation, error = await self._wait_despite_cancellation(closing)
+                _, close_cancellation, error = await self._wait_despite_cancellation(closing)
+                cancellation = cancellation or close_cancellation
         except asyncio.CancelledError as exc:
             cancellation = cancellation or exc
         except Exception as exc:  # noqa: BLE001
@@ -1472,8 +1567,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._primary_adopt_next_page = False
             self.manual_control = False
             self._page_cdp = None
-            self._manual_form_post = None
-            self._manual_origin = self._manual_entry_url = self._handback_url = ""
+            self._manual_activity_binding = self._manual_activity_script = self._handback_url = ""
         if cancellation is not None:
             raise cancellation
         if error is not None:
