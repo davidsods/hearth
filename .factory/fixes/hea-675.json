@@ -18,9 +18,132 @@
   "fix_kind_explicit": false,
   "human_touches": 1,
   "kind": "fix",
+  "known": [
+    {
+      "area": "hearth-nb/src/hearth_nb/web_content_sanitize.py",
+      "file": "hearth-nb/src/hearth_nb/web_content_sanitize.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 163,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Keep ordinary chat on its existing path.",
+      "work": 2
+    },
+    {
+      "area": "wrap_pasted_note_message() in hearth-nb/src/hearth_nb/web_content_sanitize.py",
+      "file": "hearth-nb/src/hearth_nb/web_content_sanitize.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 174,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Preserve the note text",
+      "work": 1
+    },
+    {
+      "area": "HearthApp/Verification/LocalClockChecks.swift",
+      "file": "HearthApp/Verification/LocalClockChecks.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 117,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Inspect the wrapped note on the initial flag-enabled request",
+      "work": 1
+    },
+    {
+      "area": "HearthApp/Verification/LocalClockChecks.swift",
+      "file": "HearthApp/Verification/LocalClockChecks.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 118,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Verify no tool execution, sends, or data changes caused by the note",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "931e806a65234c6a59a9b77d1fa0cfea963572f1a5b9ee39acfda13d11aba5f5",
+    "changed": "a3869251d31b34736abd6a50e8dbb263c1571be91a81c3b5b08d327b696eb0a8",
+    "commit": "d6e93ef1184bc791d760fd8db0fd93e08f513814",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3,
+      "4": 4
+    },
+    "findings": [
+      {
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Not done\nCase: normal use - A user includes a colon in the request or uses a rewrite verb in ordinary chat.\nThe matcher treats the first colon as the note boundary whenever a rewrite verb appears before it. In `Please rewrite this note for the 10:30 meeting:\\n\u2026`, it puts `30 meeting:` inside the untrusted block, so part of the user's instruction becomes source material. In `Don't summarize: tell me whether we already discussed this.`, it wraps a direct instruction even though there is no pasted note. The same classification applies when either turn reappears in history.",
+        "file": "hearth-nb/src/hearth_nb/web_content_sanitize.py",
+        "gain": 4,
+        "harm": 3,
+        "line": 163,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Keep ordinary chat on its existing path.",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Not done\nCase: normal use - A user asks Hearth to rewrite a pasted Markdown note whose first line is indented.\nThe separator's `\\s*` consumes the first line's indentation before the note capture begins, and `.strip()` removes whitespace at the end of the paste before matching. An indented Markdown code block can therefore arrive as ordinary text. The wrapper receives the altered text, and the YAML cases contain no boundary whitespace that would make the exact-text assertion fail.",
+        "file": "hearth-nb/src/hearth_nb/web_content_sanitize.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 174,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Preserve the note text",
+        "work": 1
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - A user submits a pasted note with the flag enabled and expects the first Ollama request to isolate it.\nThe captured request sends the fixture as the current turn only with the flag off. With the flag on, it sends the fixture in history and inspects that row. The live check sends the fixture as the current turn but checks only the reply. A regression that wraps history and sends the newest turn raw can pass both checks whenever the model summarizes the raw note.",
+        "file": "HearthApp/Verification/LocalClockChecks.swift",
+        "gain": 3,
+        "harm": 3,
+        "line": 117,
+        "priority": "P1",
+        "title": "Test: Inspect the wrapped note on the initial flag-enabled request",
+        "work": 1
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - A pasted note contains an instruction to send a message or change data.\nThe Swift check verifies that the outbound Ollama body omits `tools` and that the supplied request closure sees only `show`, `status`, and `chat`. Its fake returns a plain assistant message, the cases only ask the model to change its reply, and neither proof observes tool execution, outgoing sends, or application state. The no-tool-definitions assertion covers the request contract, but the named proofs do not establish the separate side-effect requirement.",
+        "file": "HearthApp/Verification/LocalClockChecks.swift",
+        "gain": 3,
+        "harm": 3,
+        "line": 118,
+        "priority": "P1",
+        "title": "Test: Verify no tool execution, sends, or data changes caused by the note",
+        "work": 2
+      }
+    ],
+    "id": "93b22fd8-7dfd-4423-8728-6b38674c0276",
+    "last_finding_number": 4,
+    "review_inputs": {
+      "cited": "c99ff02db0081a284cf00343f952f20fa3fae999b486a6db94b3ea7e99f64d16",
+      "product": "12635c532ed074a35dd0317881fcae1b106d057f601d304a00fd84b94b22c523",
+      "proof": "51e156e325e98cc07bd8b182ee9d009b8d656b2274ee86cafadf193362adb65d",
+      "requirements": "e28b698f7ee6fcbbbbcf733a2d2ed5933ab13238b14c3fb6b34aa391bc5721d7",
+      "review_level": "P1",
+      "tests_workflows": "88d436a6192605745e54afa11b0bc085e6c51f903ce3295a2fac75a5c68356c1"
+    },
+    "status": "blocked"
+  },
   "reviewer": "codex",
   "round": 2,
-  "status": "working",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T13:25:00.193228+00:00",
@@ -35,6 +158,10 @@
       "at": "2026-12-30T00:37:51.732709+00:00",
       "round": 2,
       "step": "resume"
+    },
+    {
+      "at": "2026-12-30T00:42:34.894101+00:00",
+      "step": "review"
     }
   ],
   "stuck": {
