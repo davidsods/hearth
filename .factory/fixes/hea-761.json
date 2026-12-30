@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T06:58:09.955416+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T06:58:22.283451+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "bf6bd9b67fc40a58668fc79893b5eeff0ccd582d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-761 slice: First use: choosing a starter suggestion turns on exactly that check, shown as a card that can be paused (HEA-679 slice 2)"
+  "why": "HEA-761 slice: First use: choosing a starter suggestion turns on exactly that check, shown as a card that can be paused (HEA-679 slice 2)",
+  "worker": "codex"
 }
