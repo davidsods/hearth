@@ -14,6 +14,10 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
+        if CommandLine.arguments.dropFirst().first == "reopen" {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            NSApplication.shared.run()
+        }
         dispatchMain()
     }
 
@@ -65,7 +69,7 @@ private struct Fixture: Decodable {
             await seed(store, fixture: fixture)
             checkPalette()
         case "reopen":
-            reopen(store, fixture: fixture)
+            await checkLaunchLock(store, fixture: fixture, arguments: arguments)
         case "unreadable":
             store.load()
             precondition(store.chats.count == 1)
@@ -622,6 +626,84 @@ private struct Fixture: Decodable {
             for id in ids { group.addTask { await store.send(in: id) } }
         }
         reopen(store, fixture: fixture)
+    }
+
+    @MainActor private static func checkLaunchLock(_ store: WorkspaceChats, fixture: Fixture, arguments: [String]) async {
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: [AppLock.preference: true])
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        let flagOffStore = makeStore(fixture, arguments: arguments)
+        window.contentView = NSHostingView(rootView: MacWorkspace(store: flagOffStore, authenticate: {
+            fatalError("Workspace requested authentication with the feature flag off")
+        }))
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        let replyLabel = "Hearth, " + fixture.replyPrefix + fixture.messages.last!
+        let workspaceLabels: Set<String> = ["Chat sidebar", "Find in Chats", "New Chat", "Connections", replyLabel]
+        func waitFor(_ expected: Set<String>) async -> Set<String> {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var labels: Set<String>
+            repeat {
+                labels = await Task.detached { workspaceAccessibility().labels }.value
+                if expected.isSubset(of: labels) { return labels }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(expected.subtracting(labels).sorted()) in workspace accessibility tree: \(labels.sorted())")
+        }
+
+        let flagOffLabels = await waitFor(workspaceLabels)
+        precondition(!flagOffLabels.contains("Unlock"), "Workspace showed Unlock with the feature flag off")
+
+        defaults.register(defaults: [AppLock.flag: true])
+        var outcomes: [AppLock.Outcome] = [.failed, .cancelled, .unavailable, .unlocked]
+        window.contentView = NSHostingView(rootView: MacWorkspace(store: store, authenticate: {
+            precondition(!outcomes.isEmpty, "Unexpected authentication attempt")
+            return outcomes.removeFirst()
+        }))
+        func assertLocked(_ expected: Set<String>) async {
+            let labels = await waitFor(expected.union(["Unlock"]))
+            precondition(labels.isDisjoint(with: workspaceLabels),
+                         "Locked workspace exposed content: \(labels.sorted())")
+            precondition(store.chats.isEmpty, "Workspace loaded saved chats before authentication")
+        }
+        func pressUnlock() {
+            // An in-process AX press invokes the SwiftUI button on the caller's thread.
+            precondition(workspaceAccessibility(pressUnlock: true).pressed, "Unlock action was unavailable")
+        }
+        await assertLocked(["Hearth is locked"])
+        for notice in ["Couldn’t unlock Hearth. Try again.", "Unlock cancelled. Try again when you’re ready.",
+                       "Mac authentication is unavailable. Try again."] {
+            pressUnlock()
+            await assertLocked([notice])
+        }
+        pressUnlock()
+        let labels = await waitFor(workspaceLabels)
+        precondition(!labels.contains("Unlock"), "Unlock screen remained after authentication")
+        reopen(store, fixture: fixture)
+    }
+
+    // Read this process's accessibility tree off the main thread so AppKit can serve AX requests.
+    nonisolated private static func workspaceAccessibility(pressUnlock: Bool = false) -> (labels: Set<String>, pressed: Bool) {
+        var labels: Set<String> = []
+        var pressed = false
+        func visit(_ element: AXUIElement) {
+            func read(_ name: String) -> CFTypeRef? {
+                var value: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, name as CFString, &value)
+                return value
+            }
+            let text = ["AXTitle", "AXDescription", "AXValue"].compactMap { read($0) as? String }
+            labels.formUnion(text)
+            if pressUnlock, !pressed, text.contains("Unlock"), read("AXRole") as? String == "AXButton" {
+                pressed = AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+            }
+            for child in read("AXChildren") as? [AXUIElement] ?? [] { visit(child) }
+        }
+        visit(AXUIElementCreateApplication(getpid()))
+        return (labels, pressed)
     }
 
     @MainActor private static func reopen(_ store: WorkspaceChats, fixture: Fixture) {

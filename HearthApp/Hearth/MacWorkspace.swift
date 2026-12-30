@@ -25,6 +25,7 @@ struct MacWorkspace: View {
 
     private enum Destination: Hashable { case chat(URL), connections, debug }
 
+    @State private var locked = AppLock.requiredAtLaunch
     @State private var store: WorkspaceChats
     @State private var destination: Destination?
     @State private var showArchived = false
@@ -59,15 +60,26 @@ struct MacWorkspace: View {
     }
 
     private let navigation: SettingsNavigation?
+    private let authenticate: AppLock.Authenticate
 
     init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
+         authenticate: @escaping AppLock.Authenticate = AppLock.authenticate,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
         self.navigation = navigation
+        self.authenticate = authenticate
         self.connectionStatus = connectionStatus
     }
 
     var body: some View {
+        if locked {
+            WorkspaceUnlockScreen(authenticate: authenticate) { locked = false }
+        } else {
+            workspace
+        }
+    }
+
+    private var workspace: some View {
         HStack(spacing: 0) {
             rail
             Divider()

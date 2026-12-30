@@ -14,6 +14,7 @@
 		E10000000000000000000005 /* DaemonManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000015 /* DaemonManager.swift */; };
 		E10000000000000000000006 /* OllamaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000016 /* OllamaService.swift */; };
 		E10000000000000000000094 /* MacWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000095 /* MacWorkspace.swift */; };
+		E72400000000000000000001 /* AppLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = E72400000000000000000002 /* AppLock.swift */; };
 		E51100000000000000000001 /* TelegramConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51100000000000000000002 /* TelegramConnection.swift */; };
 		E10000000000000000000096 /* WorkspaceChats.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000097 /* WorkspaceChats.swift */; };
 		E100000000000000000000A7 /* MacChecks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E100000000000000000000A8 /* MacChecks.swift */; };
@@ -64,6 +65,7 @@
 		E10000000000000000000015 /* DaemonManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonManager.swift; sourceTree = "<group>"; };
 		E10000000000000000000016 /* OllamaService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OllamaService.swift; sourceTree = "<group>"; };
 		E10000000000000000000095 /* MacWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspace.swift; sourceTree = "<group>"; };
+		E72400000000000000000002 /* AppLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLock.swift; sourceTree = "<group>"; };
 		E51100000000000000000002 /* TelegramConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramConnection.swift; sourceTree = "<group>"; };
 		E10000000000000000000097 /* WorkspaceChats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceChats.swift; sourceTree = "<group>"; };
 		E100000000000000000000A8 /* MacChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacChecks.swift; sourceTree = "<group>"; };
@@ -156,6 +158,7 @@
 				E10000000000000000000015 /* DaemonManager.swift */,
 				E10000000000000000000016 /* OllamaService.swift */,
 				E10000000000000000000095 /* MacWorkspace.swift */,
+				E72400000000000000000002 /* AppLock.swift */,
 				E51100000000000000000002 /* TelegramConnection.swift */,
 				E10000000000000000000097 /* WorkspaceChats.swift */,
 				E100000000000000000000A8 /* MacChecks.swift */,
@@ -378,6 +381,7 @@
 				E10000000000000000000005 /* DaemonManager.swift in Sources */,
 				E10000000000000000000006 /* OllamaService.swift in Sources */,
 				E10000000000000000000094 /* MacWorkspace.swift in Sources */,
+				E72400000000000000000001 /* AppLock.swift in Sources */,
 				E51100000000000000000001 /* TelegramConnection.swift in Sources */,
 				E10000000000000000000096 /* WorkspaceChats.swift in Sources */,
 				E100000000000000000000A7 /* MacChecks.swift in Sources */,
