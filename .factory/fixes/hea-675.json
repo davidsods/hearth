@@ -18,6 +18,7 @@
   "fix_kind_explicit": false,
   "human_touches": 1,
   "kind": "fix",
+  "reviewer": "codex",
   "round": 2,
   "status": "working",
   "steps": [
