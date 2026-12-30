@@ -1,17 +1,25 @@
 """Exercise the chat handoff with a synthetic browser and a scripted local provider."""
 
+import asyncio
+import inspect
+from contextlib import ExitStack
 from dataclasses import replace
+from os import environ
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb import app, tracing
-from hearth_nb.browser.backend import FakeBrowserBackend
+from hearth_nb.browser.backend import FakeBrowserBackend, PlaywrightBrowserBackend
+from hearth_nb.browser.profile import lock_signed_in_profile
+from hearth_nb.flags import nb_browser_takeover_enabled
 from hearth_nb.integrity_hook import classify_tool_result
 from hearth_nb.intent_router import TurnIntent, build_turn_route
+from hearth_nb.settings import get_settings
 
 
 class TakeoverBrowserFixture(FakeBrowserBackend):
@@ -49,9 +57,18 @@ class TakeoverBrowserFixture(FakeBrowserBackend):
 
 
 async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dict) -> str:
+    if fixture.get("idle_timeout"):
+        # Keep the eval runner's own timeout on its real clock.
+        return await asyncio.to_thread(lambda: asyncio.run(_run_takeover_fixture(data_dir, prompt, fixture)))
+    return await _run_takeover_fixture(data_dir, prompt, fixture)
+
+
+async def _run_takeover_fixture(data_dir: Path, prompt: str, fixture: dict) -> str:
     start, after = fixture["start_url"], fixture["resume_url"]
     next_step = fixture["next_step"]
     browser = TakeoverBrowserFixture(fixture["pages"], "" if fixture.get("in_place_sign_in") else after)
+    if fixture.get("idle_timeout"):
+        window, browser = _synthetic_browser(fixture["pages"], data_dir)
     settings = app.HearthSettings("http://127.0.0.1:1/v1", "fixture", 4096, "", "5m", False, None, data_dir)
     route = build_turn_route(prompt, TurnIntent.WEB_RESEARCH)
     if "tool_allowlist" in fixture:
@@ -66,6 +83,8 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
                                      finish_reason="tool_calls"))
     model_calls_before_pause = len(responses)
     responses.append(LLMResponse("The dashboard shows " + next_step + "."))
+    if fixture.get("idle_timeout"):
+        responses.append(responses[0])  # A new request after expiry can start a fresh handoff.
     provider = AsyncMock(side_effect=responses)
     with (
         patch("hearth_nb.browser.backend._TEST_BACKEND", browser),
@@ -75,6 +94,10 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
         patch("hearth_nb.integrity_hook.classify_tool_result", wraps=classify_tool_result) as classify,
     ):
         try:
+            if fixture.get("idle_timeout"):
+                async def chat(message):
+                    return await app.chat(message, **opts)
+                return await _exercise_idle_takeover(window, browser, chat, prompt, fixture, data_dir)
             replies.append(await app.chat(prompt, **opts))
             if not fixture.get("enabled", True):
                 assert browser.events == [("open", start), ("close",)]
@@ -131,5 +154,208 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
                 assert all(value not in observed for _, value in parse_qsl(query) if value)
             return replies[-1]
         finally:
+            if fixture.get("idle_timeout"):
+                window.on_close = None
+                if not browser.manual_control and not window.closed:
+                    await browser.close()
             if browser.manual_control:
                 await app.chat("stop", **opts)
+
+
+class SyntheticTakeoverWindow:
+    """Playwright edge for the idle journey. No browser, network, or profile data leaves the fixture."""
+
+    def __init__(self, pages):
+        self.pages = pages
+        self.closed = False
+        self.closed_event = asyncio.Event()
+        self.fetched = []
+        self.page = SimpleNamespace(
+            url="about:blank", is_closed=lambda: self.closed, goto=self.goto,
+            bring_to_front=AsyncMock(), on=Mock(),
+        )
+        self.page.main_frame = SimpleNamespace(page=self.page, parent_frame=None)
+        self.listeners = {}
+        self.bindings = {}
+        self.cdp = SimpleNamespace(
+            on=lambda event, callback: self.listeners.setdefault(event, []).append(callback),
+            remove_listener=lambda event, callback: self.listeners[event].remove(callback),
+            send=self.send,
+        )
+        self.route_web_socket = AsyncMock()
+        self.new_page = AsyncMock(return_value=self.page)
+        self.new_cdp_session = AsyncMock(return_value=self.cdp)
+        self.on_close = None
+
+    async def route(self, pattern, handler):
+        self.route_request = handler
+
+    async def send(self, method, params=None):
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "top"}}}
+        if method == "Runtime.addBinding":
+            self.bindings[params["name"]] = params["executionContextName"]
+        if method == "Page.addScriptToEvaluateOnNewDocument":
+            return {"identifier": params["worldName"]}
+        if method == "Fetch.continueRequest":
+            self.marked = params.get("url")
+        return {"windowId": 1}
+
+    async def dispatch(self, url, method="GET", body=None):
+        request = SimpleNamespace(
+            url=url, method=method, frame=self.page.main_frame, resource_type="document",
+            is_navigation_request=lambda: True, redirected_from=None, post_data_buffer=body,
+        )
+        status = None
+
+        async def fulfill(*, response=None, **kwargs):
+            nonlocal status
+            status = response.status if response else kwargs["status"]
+
+        async def fetch(**kwargs):
+            self.fetched.append((method, kwargs.get("url", url)))
+            return SimpleNamespace(status=200, headers={}, dispose=AsyncMock())
+
+        await self.route_request(
+            SimpleNamespace(abort=AsyncMock(), continue_=AsyncMock(), fetch=fetch, fulfill=fulfill), request,
+        )
+        return status, request
+
+    async def goto(self, url, **kwargs):
+        self.page.url = url
+        if url == "about:blank":
+            return None
+        if kwargs["wait_until"] == "domcontentloaded":
+            # The synthetic site challenges the automated navigation with a sign-in response.
+            return SimpleNamespace(status=401)
+        status, request = await self.dispatch(url)
+        assert status == 200 and url in self.pages
+        return SimpleNamespace(status=status, request=request)
+
+    async def close(self):
+        if self.on_close:
+            await self.on_close()
+        self.closed = True
+        self.closed_event.set()
+
+    async def emit(self, event, **payload):
+        for listener in tuple(self.listeners.get(event, ())):
+            if inspect.isawaitable(result := listener(payload)):
+                await result
+
+    async def authorize_post(self, url):
+        # Model the Chromium events for a native submit paused at the routing boundary.
+        name = next(name for name in self.bindings if name == self.bindings[name]
+                    and len(name) == 32)
+        await self.emit("Runtime.executionContextCreated", context={
+            "name": name, "id": 1, "auxData": {"frameId": "top"},
+        })
+        await self.emit("Runtime.bindingCalled", name=name, executionContextId=1, payload=f'"{url}"')
+        await self.emit("Page.frameRequestedNavigation", frameId="top", url=url,
+                        reason="formSubmissionPost", disposition="currentTab")
+        await self.emit("Network.requestWillBeSent", frameId="top", type="Document", hasUserGesture=True,
+                        requestId="request", loaderId="request", request={"method": "POST", "url": url})
+        await self.emit("Fetch.requestPaused", frameId="top", resourceType="Document",
+                        requestId="paused", networkId="request", request={
+                            "method": "POST", "url": url,
+                            "headers": {"content-type": "application/x-www-form-urlencoded"},
+                            "postDataEntries": [{"bytes": "YT1i"}],
+                        })
+        assert self.marked and self.marked != url
+        return self.marked
+
+
+def _lock_fixture_profile(stack, data_dir):
+    with patch.dict(environ, HEARTH_DATA_DIR=str(data_dir)):
+        get_settings.cache_clear()
+        try:
+            return stack.enter_context(lock_signed_in_profile())
+        finally:
+            get_settings.cache_clear()
+
+
+def _synthetic_browser(pages, data_dir):
+    window = SyntheticTakeoverWindow(pages)
+    browser = PlaywrightBrowserBackend(signed_in=True, takeover=nb_browser_takeover_enabled())
+    _lock_fixture_profile(browser._profile_lock, data_dir)
+    browser._context = window
+    return window, browser
+
+
+async def _exercise_idle_takeover(window, browser, chat, prompt, fixture, data_dir):
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    elapsed = 0
+
+    async def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        # Cross an event-loop timer boundary after advancing the monotonic clock.
+        tick = loop.create_future()
+        timer = loop.call_later(0, tick.set_result, None)
+        try:
+            await tick
+        finally:
+            timer.cancel()
+
+    with patch.object(loop, "time", lambda: clock() + elapsed):
+        reply = await chat(prompt)
+        if not fixture.get("enabled", True):
+            assert 'Reply "done, continue"' not in reply and window.closed
+            window.page.bring_to_front.assert_not_awaited()
+            return reply
+
+        assert 'Reply "done, continue"' in reply
+        assert not window.closed
+        try:
+            with ExitStack() as stack:
+                _lock_fixture_profile(stack, data_dir)
+                raise AssertionError("The manual window must hold the profile lock")
+        except BlockingIOError:
+            pass
+        await advance(240)
+        for binding in window.bindings:
+            if binding.startswith("hearth_activity_"):
+                await window.emit("Runtime.bindingCalled", name=binding, payload="", executionContextId=2)
+        await advance(61)
+        assert not window.closed, "Trusted activity must keep the manual window open"
+
+        await advance(238)
+        assert not window.closed
+        target = fixture["start_url"] + "/submit"
+        approved = await window.authorize_post(target)
+        status, _ = await window.dispatch(approved, "POST", b"a=b")
+        assert status == 200 and ("POST", target) in window.fetched
+        marked = await window.authorize_post(target)
+        approval = browser._manual_form_post
+        posts_before_expiry = [request for request in window.fetched if request[0] == "POST"]
+
+        async def try_post_during_close():
+            # Neither a new POST nor an already marked POST may reach the site.
+            await window.dispatch(target, "POST", b"a=b")
+            await window.dispatch(marked, "POST", b"a=b")
+            assert [request for request in window.fetched if request[0] == "POST"] == posts_before_expiry
+            assert approval.consume(marked, len(b"a=b")) is None
+
+        window.on_close = try_post_during_close
+        await advance(2)
+        try:
+            await asyncio.wait_for(window.closed_event.wait(), 2)
+        except TimeoutError:
+            raise AssertionError("The abandoned manual window did not close after five minutes") from None
+        late_reply = await chat("done, continue")
+        assert 'Reply "done, continue"' not in late_reply
+        assert fixture["next_step"] in late_reply
+
+        # Opening the next window reacquires the real profile lock.
+        fresh, fresh_browser = _synthetic_browser(fixture["pages"], data_dir)
+        with patch("hearth_nb.browser.backend._TEST_BACKEND", fresh_browser):
+            try:
+                assert 'Reply "done, continue"' in await chat(prompt)
+                assert "I stopped the browser task." in await chat("stop")
+                await advance(301)
+                assert fresh.closed
+            finally:
+                if not fresh.closed:
+                    await fresh_browser.close()
+        return late_reply

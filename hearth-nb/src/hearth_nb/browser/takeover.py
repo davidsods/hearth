@@ -34,6 +34,11 @@ class Takeover:
 _PENDING: dict[_Key, Takeover] = {}
 
 
+def forget_takeover(session: object) -> None:
+    for key in [key for key, pending in _PENDING.items() if pending.session is session]:
+        _PENDING.pop(key)
+
+
 def _key(data_dir: Path, channel: str, chat_id: str) -> _Key:
     return asyncio.get_running_loop(), data_dir.resolve(), channel, chat_id
 
