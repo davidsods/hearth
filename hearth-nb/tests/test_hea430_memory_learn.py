@@ -121,6 +121,17 @@ def test_yes_saves_only_after_offer_and_reviews(conversation, message, key, valu
     assert "Want me to remember" not in say(message)
 
 
+def test_card_number_layout_preference_can_be_confirmed(conversation):
+    say, store, candidates, _, _ = conversation
+    message = "I prefer a card number layout."
+    candidates[message] = {"key": "display_preference", "value": "a card number layout"}
+    assert "Want me to remember" in say(message)
+    assert store.list_preferences() == []
+    assert "Saved your preference" in say("yes")
+    fact = store.get_preference("display_preference")
+    assert fact is not None and fact.value == "a card number layout"
+
+
 def test_later_conversation_uses_the_saved_fact(conversation):
     say, _, candidates, _, provider_messages = conversation
     message = "I prefer aisle seats."
@@ -178,6 +189,23 @@ def test_fixed_screening_skips_the_classifier(conversation, message):
 
 
 @pytest.mark.parametrize(("message", "key", "value", "classifier_allowed"), [
+    *[
+        (f"{disclosure}, and I prefer aisle seats.", "seat_preference", "aisle seats", False)
+        for disclosure in (
+            "My account: 0427",
+            "My card is 0427",
+            "My card number is 0427",
+            "My credit card 4111",
+            "My debit card=0427",
+            "Acct 0427",
+            "My ID is AB1234",
+            "My DL# 123",
+            "My license: Z7",
+            "My passport TEST42Z",
+            "My PIN is 0427",
+            "My CVV is 123",
+        )
+    ],
     pytest.param(
         "My acct. no. is 0427, and I prefer aisle seats.",
         "seat_preference", "aisle seats", False, id="short-account-number",
@@ -192,13 +220,16 @@ def test_fixed_screening_skips_the_classifier(conversation, message):
     pytest.param(
         "I prefer the label ID.", "government", "ID", True, id="sensitive-key-and-value",
     ),
+    pytest.param(
+        "I prefer the label AB1234.", "id", "AB1234", True, id="short-id-candidate",
+    ),
 ])
 def test_disclosures_cannot_be_confirmed_into_memory(conversation, message, key, value, classifier_allowed):
     say, store, candidates, classifier_inputs, _ = conversation
     candidates[message] = {"key": key, "value": value}
     disclosure_reply = say(message)
+    assert [item["message"] for item in classifier_inputs] == ([message] if classifier_allowed else [])
     confirmation_reply = say("yes")
-    assert bool(classifier_inputs) is classifier_allowed
     assert "Want me to remember" not in disclosure_reply
     assert "Saved your preference" not in confirmation_reply
     assert store.list_preferences() == []

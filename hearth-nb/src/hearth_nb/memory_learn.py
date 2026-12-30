@@ -18,7 +18,6 @@ from pydantic import BaseModel, Field
 from hearth_nb.approvals import current_approval_user_id
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import flag_env_value
-from hearth_nb.notebook.store import contains_secret
 from hearth_nb.reminders.runtime import ReminderTurnContext, get_reminder_turn_context
 from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
@@ -43,16 +42,18 @@ _SKIP = re.compile(
     r"|\b(?:don['’]t|do not|never)\s+(?:save|store|remember)\b", re.I,
 )
 _SENSITIVE = re.compile(
-    # Match explicit labels without making assumptions about the length or format of an ID.
     r"\b(?:pass(?:word|code|phrase)|api[ _-]key|(?:access|auth|refresh)[ _-]token|"
     r"secret[ _-]key|routing[ _-]number|"
-    r"social[ _-]security|ssn|pin[ _-](?:code|number)|"
-    r"(?:account|acct)[.\s_-]+(?:number|no|num)|card[\s_-]+(?:number|no|num)|"
+    r"social[ _-]security|ssn|cvv|pin(?:[ _-](?:code|number)|\s*is)|"
     r"passport[\s_-]+(?:number|no|num|id)|"
     r"driv(?:er(?:['’]s|s)?|ing)[\s_-]+licen[cs]e|"
     r"(?:government(?:[\s_-]+issued)?|national|state|taxpayer|tax)[\s_-]+id)\b"
-    r"|\b(?:account|acct\.?|card|passport)\s*#|\bpassport\s*(?::|=|\bis\b)"
-    r"|\b\d(?:[ -]?\d){7,}\b"
+    r"|\bpassport\s*(?:[:=#]|\bis\b)"
+    # Generic labels need a nearby digit-bearing value, even if it is only one digit long.
+    r"|\b(?:account|acct|card|passport|licen[cs]e|dl|id)\b"
+    r"(?:[.\s_-]+(?:number|no|num|id)\b)?\.?"
+    r"(?:\s*(?:[:=#]|\bis\b)\s*|\s+)['\"‘“]?[a-z0-9_-]*\d"
+    r"|\b\d(?:[\s-]?\d){7,}\b"
     r"|(?<!\w)(?=[\w!@$%#-]{8,}(?![\w!@$%#-]))"
     r"(?=[\w!@$%#-]*[A-Za-z])(?=[\w!@$%#-]*\d)[\w!@$%#-]*[!@$%#]", re.I,
 )
@@ -267,7 +268,7 @@ def _is_chat_text(text: str) -> bool:
 
 
 def _sensitive(text: str) -> bool:
-    return contains_secret(text) or redact_secrets(text) != text or bool(_SENSITIVE.search(text))
+    return bool(_SENSITIVE.search(text)) or redact_secrets(text) != text
 
 
 async def stage_offer(
@@ -346,7 +347,7 @@ async def stage_offer(
             return None
     if (
         not _KEY.fullmatch(key) or not value or not value.isprintable() or any(c in value for c in "`<>?")
-        or sanitize_document_text(value) != value
+        or sanitize_document_text(value) != value or _sensitive(f"{key.replace('_', ' ')} {value}")
         or memory.get_preference(key) is not None
         or any((key, value.casefold()) == (fact.key, fact.value.casefold()) for fact in declined.values())
     ):
