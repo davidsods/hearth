@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T00:17:54.008498+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:18:02.607545+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "c9ee57b94fa1b756f1e576ac5b4b8ffeec152727",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-721 slice: Mac app: render the Flame Keyhole icon in the sidebar header instead of an empty square outline"
+  "why": "HEA-721 slice: Mac app: render the Flame Keyhole icon in the sidebar header instead of an empty square outline",
+  "worker": "codex"
 }
