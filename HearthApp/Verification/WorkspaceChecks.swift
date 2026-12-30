@@ -109,6 +109,7 @@ private struct Fixture: Decodable {
         let scenarios = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: URL(fileURLWithPath: args[4])))
         let weekly = scenarios[0]
         let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        DaemonManager.launchctlRunner = FakeLaunchctlRunner()
         let store = WorkspaceChats(
             support: support,
             reply: { _ in .init(role: "assistant", content: "Ordinary local reply.") },

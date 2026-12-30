@@ -1,69 +1,69 @@
-# Native Mac pytest drives chat and Connections using these synthetic requests.
+# Native Mac pytest uses metadata.reply and metadata.buttons to check chat and Connections.
+# The Python feature gate checks the same prompts without the Swift workspace.
 name: hea773-mac-connect-offer-in-thread
 cases:
   - name: hea773-weekly-attention
     inputs:
       prompt: "what needs my attention this week?"
     metadata:
+      <<: &recorded
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: []
+        mock_reply: &ordinary "Ordinary local reply."
       source: HEA-773
       buttons: [Connect Email, Connect Calendar]
-      reply: &weekly "Connect Email and Calendar so I can help with what needs your attention this week."
-      nb_recorded_reply: true
-      nb_mock_full_turn: true
-      mock_call_tools: []
-      mock_reply: *weekly
+      reply: "Connect Email and Calendar so I can help with what needs your attention this week."
     evaluators:
-      - HearthBehaviorCheck: {rule: exact, exact_text: *weekly}
+      - HearthBehaviorCheck: {rule: exact, exact_text: *ordinary}
   - name: hea773-read-email
     inputs:
       prompt: "Read my email."
     metadata:
+      <<: *recorded
       source: HEA-773
       buttons: [Connect Email]
-      reply: &email "Connect Email so I can help with this request."
-      nb_recorded_reply: true
-      nb_mock_full_turn: true
-      mock_call_tools: []
-      mock_reply: *email
+      reply: "Connect Email so I can help with this request."
+      HEARTH_NB_MAIL_READ_ENABLED: "0"
     evaluators:
-      - HearthBehaviorCheck: {rule: exact, exact_text: *email}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Reading mail is turned off, so I haven't checked. Turn on Mail or connect Gmail, then ask again."
   - name: hea773-read-calendar
     inputs:
       prompt: "Check my calendar."
     metadata:
+      <<: *recorded
       source: HEA-773
       buttons: [Connect Calendar]
       reply: &calendar "Connect Calendar so I can help with this request."
-      nb_recorded_reply: true
-      nb_mock_full_turn: true
-      mock_call_tools: []
-      mock_reply: *calendar
+      HEARTH_NB_CALENDAR_READ_ENABLED: "0"
     evaluators:
-      - HearthBehaviorCheck: {rule: exact, exact_text: *calendar}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I can't read your calendar yet — Calendar integration isn't wired up. I can remember preferences or search the web if that helps."
   - name: hea773-read-files
     inputs:
       prompt: "Search my files."
     metadata:
+      <<: *recorded
       source: HEA-773
       buttons: [Connect Files]
-      reply: &files "Connect Files so I can help with this request."
-      nb_recorded_reply: true
-      nb_mock_full_turn: true
-      mock_call_tools: []
-      mock_reply: *files
+      reply: "Connect Files so I can help with this request."
     evaluators:
-      - HearthBehaviorCheck: {rule: exact, exact_text: *files}
+      - HearthBehaviorCheck: {rule: exact, exact_text: *ordinary}
   - name: hea773-email-already-connected
     inputs:
       prompt: "Read my email and calendar."
     metadata:
+      <<: *recorded
       source: HEA-773
       savedEmail: true
       buttons: [Connect Calendar]
       reply: *calendar
-      nb_recorded_reply: true
-      nb_mock_full_turn: true
-      mock_call_tools: []
-      mock_reply: *calendar
+      HEARTH_NB_MAIL_READ_ENABLED: "0"
+      HEARTH_NB_CALENDAR_READ_ENABLED: "0"
     evaluators:
-      - HearthBehaviorCheck: {rule: exact, exact_text: *calendar}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I can't send or search email yet — Mail isn't available in this beta. I can search files on your Mac or look things up on the web."

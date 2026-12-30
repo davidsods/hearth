@@ -657,18 +657,24 @@ print(json.dumps(reply))
 
 @requires_swift
 @pytest.mark.timeout(225)
-def test_hea773_mac_chat_offers_missing_connections_and_remembers_skips(workspace_host, tmp_path):
+def test_hea773_mac_connect_offer_in_thread(workspace_host, tmp_path):
     _, binary, guards = workspace_host
+    # Keep AppKit usable on runners where LaunchServices rejects synthetic app bundles.
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
     dataset = ROOT / "evals/features/hea773-mac-connect-offer-in-thread.yaml"
     cases = yaml.safe_load(dataset.read_text())["cases"]
+    ids = [case["name"] for case in cases]
+    assert ids and all(case_id.startswith("hea773-") for case_id in ids)
+    assert len(set(ids)) == len(ids)
     fixture = tmp_path / "offers.json"
     fixture.write_text(json.dumps([
         {"prompt": case["inputs"]["prompt"], **case["metadata"]} for case in cases
     ]))
     support = tmp_path / "profile"
     support.mkdir()
-    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path))
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     for phase in ("first-skip", "second-skip", "relaunch"):
         subprocess.run([
-            str(binary), "connect-offer", str(support), str(guards), sys.executable, str(fixture), phase,
+            str(executable), "connect-offer", str(support), str(guards), sys.executable, str(fixture), phase,
         ], check=True, timeout=30, env=env)
