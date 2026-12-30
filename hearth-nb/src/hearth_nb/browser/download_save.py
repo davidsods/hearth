@@ -139,17 +139,39 @@ def _verify_destination(folder: Path, folder_fd: int) -> None:
         _require_private_folder(current)
 
 
-def _remove(folder_fd: int, name: str, ours: os.stat_result | None = None) -> None:
-    """Unlink ``name``; with ``ours`` set, only while it is still the same file."""
+def _unlink(folder_fd: int, name: str) -> bool:
     for _ in range(_RETRIES):
         try:
-            if ours is not None and not os.path.samestat(ours, os.stat(name, dir_fd=folder_fd, follow_symlinks=False)):
-                return
-            return os.unlink(name, dir_fd=folder_fd)
+            os.unlink(name, dir_fd=folder_fd)
+            return True
         except FileNotFoundError:
-            return
+            return True
         except OSError:
             continue
+    return False
+
+
+def _remove(folder_fd: int, name: str, *ours: os.stat_result) -> bool:
+    """Remove ``name``; True when it is gone. With ``ours``, a different file is put back, never deleted.
+
+    The entry is first renamed to a private name, so the identity check and the delete act on the same file.
+    """
+    if not ours:
+        return _unlink(folder_fd, name)
+    claim = f".gone-{secrets.token_hex(8)}"
+    try:
+        os.rename(name, claim, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        found = os.stat(claim, dir_fd=folder_fd, follow_symlinks=False)
+        if not any(os.path.samestat(found, mine) for mine in ours):
+            os.link(claim, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+    except OSError:
+        return False
+    return _unlink(folder_fd, claim)
 
 
 def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
@@ -179,7 +201,7 @@ def save_download(
         name, stage = validated.filename, f".save-{secrets.token_hex(16)}.part"
         fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)  # secret name, never final
         cleanup.callback(_close, fd)
-        identity, out, published = None, None, False
+        identity, placed, out, published = None, None, None, False
         try:
             identity = os.fstat(fd)
             out = os.fdopen(fd, "w+b", closefd=False)
@@ -200,17 +222,21 @@ def save_download(
             except FileExistsError:
                 raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
             published = True
-            _verify_destination(folder, folder_fd)  # the folder may have been swapped while publishing
+            linked = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+            staged = os.stat(stage, dir_fd=folder_fd, follow_symlinks=False)
+            placed = linked if os.path.samestat(linked, staged) else identity  # the entry our link created
+            if not _remove(folder_fd, stage):
+                raise DownloadRefused("The staging file could not be removed, so nothing was saved.")
+            _verify_destination(folder, folder_fd)  # last step: nothing runs after the final checks
             if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
                 raise DownloadRefused("The saved file changed, so nothing was saved.")
-            _remove(folder_fd, stage)
             return folder / name
-        except BaseException:
+        except BaseException as exc:
             out is None or _close(out)
-            with suppress(OSError):  # both names share this inode, so no bytes outlive a failed cleanup
+            with suppress(OSError):  # every name shares this inode, so no bytes outlive a failed cleanup
                 os.ftruncate(fd, 0)
-            if published:
-                with suppress(OSError):
-                    _remove(folder_fd, name, os.fstat(fd))
-            _remove(folder_fd, stage)
+            clean = not published or _remove(folder_fd, name, identity, placed)
+            clean = _remove(folder_fd, stage) and clean
+            if not clean and isinstance(exc, Exception):
+                raise DownloadRefused("The save failed and could not be fully cleaned up.") from exc
             raise

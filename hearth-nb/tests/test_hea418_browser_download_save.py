@@ -361,6 +361,75 @@ def test_stream_failure_leaves_no_partial_file(tmp_path):
     assert list((tmp_path / "downloads").iterdir()) == []
 
 
+def test_replacement_during_rollback_claim_survives(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_link, real_stat = tmp_path / "downloads", os.link, os.stat
+
+    def link_then_swap(*args, **kwargs):
+        real_link(*args, **kwargs)
+        (folder / plan.filename).unlink()
+        (folder / plan.filename).write_bytes(b"keep")
+
+    def swap_before_claim_stat(path, *args, **kwargs):
+        if str(path).startswith(".gone-"):
+            (folder / plan.filename).write_bytes(b"newer")  # a newer file appears at the final name
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", link_then_swap)
+    monkeypatch.setattr(os, "stat", swap_before_claim_stat)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    kept = {p.name: p.read_bytes() for p in folder.iterdir()}  # foreign files are kept, ours is gone
+    assert kept[plan.filename] == b"newer" and PDF not in kept.values()
+
+
+def test_staging_name_replaced_before_publish_leaves_nothing_at_final_path(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, real_link = tmp_path / "downloads", os.link
+
+    def swap_stage_then_link(src, *args, **kwargs):
+        (folder / src).unlink()
+        (folder / src).write_bytes(b"unapproved")
+        return real_link(src, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", swap_stage_then_link)
+    with pytest.raises(DownloadRefused, match="changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert list(folder.iterdir()) == []
+
+
+def test_folder_swap_during_staging_cleanup_is_not_reported_as_saved(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+    folder, moved, real_unlink = tmp_path / "downloads", tmp_path / "moved", os.unlink
+
+    def swap_then_unlink(path, *args, **kwargs):
+        if not moved.exists():
+            folder.rename(moved)
+            folder.mkdir(mode=0o700)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", swap_then_unlink)
+    with pytest.raises(DownloadRefused, match="folder changed"):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert list(folder.iterdir()) == []
+
+
+def test_persistent_cleanup_failure_after_publish_is_reported_and_leaves_no_bytes(tmp_path, monkeypatch):
+    plan, approvals = _plan(tmp_path), DownloadApprovals()
+
+    def unlink_fails(*args, **kwargs):
+        raise OSError("injected")
+
+    monkeypatch.setattr(os, "unlink", unlink_fails)
+    with pytest.raises(DownloadRefused):
+        save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
+    monkeypatch.undo()
+    assert all(p.stat().st_size == 0 for p in (tmp_path / "downloads").iterdir())
+
+
 def test_eval_dataset_exercises_real_code():
     from hearth_nb_dev.eval.browser_evaluators import BrowserDownloadSaveCheck
 
