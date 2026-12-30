@@ -29,6 +29,11 @@ while [ "$#" -gt 1 ]; do
 done
 """
 
+LAUNCHER_ENTITLEMENTS = {
+    "com.apple.security.app-sandbox": True,
+    "com.apple.security.network.client": True,
+}
+
 ENGINE_ROOT = "Contents/Resources/hearth-nb"
 ENGINE_ARCHES = ("arm64", "x86_64")
 ENGINE_ENTITLEMENTS = {
@@ -42,7 +47,12 @@ CODESIGN = r"""
 target="${@: -1}"
 case "$1" in
   -d)
-    if [[ -d "$target" ]]; then exec cat "$target/entitlements.copy"; fi
+    if [[ -d "$target" ]]; then
+      if [[ "$2" == --architecture && -f "$target/entitlements.$3.copy" ]]; then
+        exec cat "$target/entitlements.$3.copy"
+      fi
+      exec cat "$target/entitlements.copy"
+    fi
     exec cat "$target.entitlements.copy"
     ;;
   --verify)
@@ -115,6 +125,7 @@ class Rig:
             "defaults": 'echo "defaults $*" >> "$CALLS"',
             "open": 'touch "$RUNNING"; [ -z "$MUTATE" ] || echo changed >> "$HOME/Library/Application Support/Hearth/.env"',
             "codesign": CODESIGN,
+            "lipo": 'echo arm64 x86_64',
             "file": (
                 'case "$2" in */hearth-nb/python-*/bin/python3*) '
                 'arch="$(basename "$(dirname "$(dirname "$2")")")"; '
@@ -129,7 +140,7 @@ class Rig:
                 'while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && d="$2"; shift; done\n'
                 'app="$d/Build/Products/Release/Hearth.app/Contents"\n'
                 'mkdir -p "$app/Resources" "$app/MacOS"\n'
-                'echo "CFBundleIdentifier=com.hearth.app" > "$app/Info.plist"\n'
+                'printf "CFBundleIdentifier=com.hearth.app\\nCFBundleExecutable=Hearth\\n" > "$app/Info.plist"\n'
                 'git rev-parse HEAD > "$app/Resources/source-revision.txt"\n'
                 'echo "${LAUNCHER_MARKER-hearth-side-by-side-isolated-launcher-v1}" > "$app/MacOS/Hearth"; chmod +x "$app/MacOS/Hearth"'
             ),
@@ -374,7 +385,7 @@ def test_bad_revision_stamp_keeps_the_existing_install(tmp_path: Path) -> None:
     rig.commit("main moved")
     stamp_less = ("echo xcodebuild >> \"$CALLS\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -derivedDataPath ] && d=\"$2\"; shift; done\n"
                   'app="$d/Build/Products/Release/Hearth.app/Contents"; mkdir -p "$app/Resources" "$app/MacOS"\n'
-                  'echo "CFBundleIdentifier=com.hearth.app" > "$app/Info.plist"; : > "$app/Resources/source-revision.txt"\n'
+                  'printf "CFBundleIdentifier=com.hearth.app\\nCFBundleExecutable=Hearth\\n" > "$app/Info.plist"; : > "$app/Resources/source-revision.txt"\n'
                   'echo hearth-side-by-side-isolated-launcher-v1 > "$app/MacOS/Hearth"; chmod +x "$app/MacOS/Hearth"')
     rig.tool("xcodebuild", stamp_less)
     result = rig.run()
@@ -412,17 +423,57 @@ def test_commit_without_the_isolated_launcher_installs_nothing(tmp_path: Path) -
     assert not any("defaults" in c for c in rig.calls())
 
 
-def test_reuse_rechecks_launcher_and_sandbox_before_keeping_a_copy(tmp_path: Path) -> None:
+def test_reuse_rechecks_launcher_marker_before_keeping_a_copy(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     assert rig.run().returncode == 0
-    entitlements = (rig.app / "entitlements.copy").read_text()
-    assert "app-sandbox" in entitlements and "automation" not in entitlements
     (rig.app / "Contents/MacOS/Hearth").write_text("production entry point\n")
     again = rig.run()
     assert again.returncode != 0 and "no isolated test launcher" in again.stderr
-    (rig.app / "Contents/MacOS/Hearth").write_text("hearth-side-by-side-isolated-launcher-v1\n")
-    (rig.app / "entitlements.copy").write_text("<dict></dict>")
-    assert "not signed with App Sandbox" in rig.run().stderr
+
+
+@pytest.mark.parametrize("phase", ["staged", "reused"])
+@pytest.mark.parametrize(
+    "damage", ["absent", "missing-sandbox", "missing-network", "disabled", "integer", "extra", "malformed", "duplicate"]
+)
+def test_installer_requires_exact_launcher_entitlements(tmp_path: Path, phase: str, damage: str) -> None:
+    rig = Rig(tmp_path)
+    initial = rig.run()
+    assert initial.returncode == 0, initial.stderr
+    assert plistlib.loads((rig.app / "entitlements.copy").read_bytes()) == LAUNCHER_ENTITLEMENTS
+    revision = rig.app / "Contents/Resources/source-revision.txt"
+    old_revision = revision.read_bytes()
+    entitlements = LAUNCHER_ENTITLEMENTS.copy()
+    if damage.startswith("missing-"):
+        key = "app-sandbox" if damage == "missing-sandbox" else "network.client"
+        del entitlements[f"com.apple.security.{key}"]
+    elif damage in {"disabled", "integer"}:
+        entitlements["com.apple.security.network.client"] = False if damage == "disabled" else 1
+    elif damage == "extra":
+        entitlements["com.apple.security.personal-information.calendars"] = True
+    payload = plistlib.dumps(entitlements)
+    if damage == "absent":
+        payload = b""
+    elif damage == "malformed":
+        payload = payload.removesuffix(b"</plist>\n")
+    elif damage == "duplicate":
+        payload = payload.replace(b"</dict>", b"<key>com.apple.security.app-sandbox</key><true/></dict>")
+
+    if phase == "staged":
+        rig.commit("new revision")
+        fixture = tmp_path / "launcher-entitlements.xml"
+        fixture.write_bytes(payload)
+        rig.tool("ditto", 'cp -R "$1" "$2" && cp "$FIXTURE" "$2/entitlements.x86_64.copy"')
+        result = rig.run("--launch", FIXTURE=str(fixture))
+        expected_copy = "staged bundle"
+    else:
+        (rig.app / "entitlements.arm64.copy").write_bytes(payload)
+        result = rig.run("--launch")
+        expected_copy = "installed Hearth Test.app"
+
+    assert result.returncode != 0, result.stdout
+    assert f"{expected_copy} has invalid launcher entitlements" in result.stderr
+    assert revision.read_bytes() == old_revision
+    assert not Path(rig.env["RUNNING"]).exists()
 
 
 @pytest.mark.parametrize(
@@ -696,6 +747,7 @@ def _artifact_rig(tmp_path: Path) -> Rig:
     built = tmp_path / "artifact-src" / "Hearth.app" / "Contents"
     (built / "MacOS").mkdir(parents=True)
     (built / "Resources").mkdir()
+    (built / "Info.plist").write_text("CFBundleExecutable=Hearth\n")
     (built / "MacOS" / "Hearth").write_text("hearth-side-by-side-isolated-launcher-v1\n")
     (built / "MacOS" / "Hearth").chmod(0o755)
     for arch in ENGINE_ARCHES:
