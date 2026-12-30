@@ -87,6 +87,57 @@ _PUBLIC_WEB_PHRASE = re.compile(
 )
 
 
+# Require a request shape as well as a time-sensitive topic. The older freshness
+# cue also matches timeless questions such as "How are credit scores calculated?"
+_CURRENT_PUBLIC_REQUEST = re.compile(
+    r"^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:"
+    r"(?:search|look (?:it |that |this )?up|check)\s+(?:on\s+)?(?:the web|the internet|online)\b"
+    r"|google\s+\S"
+    r"|(?:will it (?:rain|snow)|is it (?:raining|snowing))\b"
+    r"|(?:what(?:'s| is| will be)|how(?:'s| is| will))\s+[^.!?\n]*\b(?:weather|forecast)\b"
+    r"[^.!?\n]*\b(?:in|for|today|tomorrow|tonight|now)\b"
+    r"|(?:what(?:'s| is)\s+[^.!?\n]*\b(?:score|price)\b[^.!?\n]*"
+    r"|(?:who won\s+[^.!?\n]+|did\s+[^.!?\n]+\bwin\b[^.!?\n]*))"
+    r"\b(?:today|tonight|now|yesterday|last night|right now|so far)\b"
+    r"|how much is\s+[^.!?\n]+\b(?:trading for|worth (?:now|today))\b"
+    r"|when (?:does|will|is)\s+[^.!?\n]+\b(?:come out|be released|coming out|release[ds]?)\b"
+    r"|what(?:'s| is)\s+[^.!?\n]*\b(?:(?:latest|upcoming|next)\s+[^.!?\n]*\brelease(?: date)?|opening hours)\b"
+    r"|what time (?:does|will)\s+[^.!?\n]+\b(?:open|close)\b"
+    r"|is\s+[^.!?\n]+\bopen\s+(?:now|today|tomorrow|tonight)\b"
+    r")",
+    re.IGNORECASE,
+)
+_CURRENT_SEARCH_RESTRICTED = re.compile(
+    r"\b(?:my|our|private|confidential|internal|intranet|offline|on-device|local(?:ly)? only|"
+    r"local sources?|on (?:this|the) (?:mac|device|computer)|approval|approve|permission|"
+    r"without (?:searching|browsing|using|accessing|checking)|"
+    r"(?:not|no) (?:on |using )?(?:the )?(?:web|internet|online)|"
+    r"(?:and|then)\s+(?:send|post|buy|book|order|submit|fill|click|pay|delete))\b",
+    re.IGNORECASE,
+)
+
+
+def _current_public_search_decision(text: str) -> bool | None:
+    from hearth_nb.turn_policy import _LOCAL_TARGET, _LOOK_UP_PRIVATE_TARGET, _LOOKUP_CANCEL, _LOOKUP_CLAUSE_BREAK
+
+    unquoted = _unquoted_lookup(text)
+    clauses = [clause.strip() for clause in _LOOKUP_CLAUSE_BREAK.split(unquoted)]
+    if not any(_CURRENT_PUBLIC_REQUEST.match(clause) for clause in clauses):
+        return None
+    if (
+        web_lookup_vetoed(text)
+        or _private_source_referenced(text)
+        or _LOOK_UP_PRIVATE_TARGET.search(text)
+        or _LOCAL_TARGET.search(text)
+        or _CURRENT_SEARCH_RESTRICTED.search(text)
+        or _LOOKUP_NEGATED.search(unquoted)
+        or any(_LOOKUP_CANCEL.match(clause) for clause in clauses)
+    ):
+        return False
+    # Only recover a request made directly, rather than one mentioned later in a turn.
+    return True if _CURRENT_PUBLIC_REQUEST.match(unquoted) else None
+
+
 def _public_freshness_question(text: str) -> bool:
     """HEA-144: news/score/price style question with nothing private or negated in it."""
     from hearth_nb.turn_policy import _IMPLICIT_WEB_FRESHNESS, _LOOK_UP_PRIVATE_TARGET
@@ -118,7 +169,7 @@ def _private_target_on_router_failure(text: str) -> bool:
 from enum import Enum
 from typing import Any
 
-from hearth_nb.flags import nb_semantic_preference_routing_enabled
+from hearth_nb.flags import flag_env_value, nb_semantic_preference_routing_enabled
 from hearth_nb.preference_reply import has_memory_cue, maybe_extract_preference, preference_save_request_clauses
 from hearth_nb.tool_prepare import (
     FILE_INTENT_TOOLS,
@@ -129,6 +180,7 @@ from hearth_nb.tool_prepare import (
     EVERYDAY_INTENT_TOOLS,
     SKILL_INTENT_TOOLS,
     ToolProfile,
+    WEB_INTENT_TOOLS,
     web_research_tool_allowlist,
 )
 from hearth_nb.capabilities_help import user_message_requests_capabilities_help
@@ -705,6 +757,15 @@ async def resolve_turn_route(
         # private/internal lookup target can be told apart from a public web topic.
         if mode == "hybrid" and det not in (TurnIntent.QUESTION_NO_TOOLS, TurnIntent.WEB_RESEARCH):
             return build_turn_route(user_text, det)
+        recover_public_search = False
+        if mode == "hybrid" and flag_env_value("HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED"):
+            public_search = _current_public_search_decision(stripped)
+            if public_search is False:
+                return _ambiguous_no_tools_route()
+            # Browser actions and URL fetches have their own routes and permissions.
+            recover_public_search = (
+                public_search is True and web_research_tool_allowlist(stripped) == WEB_INTENT_TOOLS
+            )
         if mode == "hybrid" and det == TurnIntent.WEB_RESEARCH:
             from hearth_nb.browser.flags import nb_browser_enabled
             from hearth_nb.turn_policy import user_message_wants_browser_read_turn_no_url
@@ -763,6 +824,10 @@ async def resolve_turn_route(
                     stripped
                 ):
                     ollama_intent = TurnIntent.QUESTION_NO_TOOLS
+            if recover_public_search and (ollama_intent or det) in (
+                TurnIntent.QUESTION_NO_TOOLS, TurnIntent.CHITCHAT_NO_TOOLS,
+            ):
+                return build_turn_route(user_text, TurnIntent.WEB_RESEARCH)
             if ollama_intent is not None:
                 return build_turn_route(user_text, ollama_intent)
         # HEA-380: the model router timed out or returned invalid/low-confidence JSON.

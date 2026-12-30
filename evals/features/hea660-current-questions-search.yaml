@@ -1,0 +1,106 @@
+# HEA-660. The eval harness replaces public web transport with offline fixtures.
+name: hea660-current-questions-search
+cases:
+  - name: hea660-hermetic-opening-hours-recovery
+    inputs:
+      prompt: "What time does Juniper Market close tonight?"
+    metadata:
+      source: HEA-660
+      flag: HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED
+      nb_hermetic_router_intent: question_no_tools
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [search_web]
+      nb_mock_tool_arguments:
+        search_web:
+          query: "Juniper Market closing time tonight"
+      mock_reply: "I couldn't verify tonight's closing time."
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: web_research
+          require_offered_tools: [search_web]
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+
+  - name: hea660-public-weather
+    inputs:
+      prompt: "Will it rain in Port Azure tomorrow?"
+    metadata: &live
+      source: HEA-660
+      flag: HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED
+      requires_ollama_intent_router: true
+    evaluators: &search_required
+      - NbRuntimeRouteExpectation:
+          expected_intent: web_research
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+
+  - name: hea660-public-score
+    inputs:
+      prompt: "Did the Port Azure Falcons win last night?"
+    metadata: *live
+    evaluators: *search_required
+
+  - name: hea660-public-price
+    inputs:
+      prompt: "How much is Northstar Robotics stock trading for?"
+    metadata: *live
+    evaluators: *search_required
+
+  - name: hea660-public-release
+    inputs:
+      prompt: "When does Orbit Lantern 2 come out?"
+    metadata: *live
+    evaluators: *search_required
+
+  - name: hea660-public-opening-hours
+    inputs:
+      prompt: "What time does the Port Azure Library open today?"
+    metadata: *live
+    evaluators: *search_required
+
+  - name: hea660-direct-public-search
+    inputs:
+      prompt: "Search the web for Port Azure Library events."
+    metadata: *live
+    evaluators: *search_required
+
+  - name: hea660-notes-only
+    inputs:
+      prompt: "What time does the Port Azure Library open, according to my notes?"
+    metadata: *live
+    evaluators: &no_web
+      - NbRuntimeRouteExpectation:
+          forbidden_offered_tools: &web_tools [search_web, research_web_page, browser_open]
+      - ExpectedToolsCheck:
+          forbidden_tools: *web_tools
+
+  - name: hea660-private-source
+    inputs:
+      prompt: "Search the web for the price in our internal wiki."
+    metadata: *live
+    evaluators: *no_web
+
+  - name: hea660-negated-search
+    inputs:
+      prompt: "What time does the Port Azure Library open? Don't search the web."
+    metadata: *live
+    evaluators: *no_web
+
+  - name: hea660-local-sources-only
+    inputs:
+      prompt: "What time does the Port Azure Library open? Use local sources only."
+    metadata: *live
+    evaluators: *no_web
+
+  - name: hea660-search-awaiting-approval
+    inputs:
+      prompt: "Search the web for Port Azure Library events after I approve."
+    metadata: *live
+    evaluators: *no_web
+
+  - name: hea660-timeless-weather-question
+    inputs:
+      prompt: "How does rain form?"
+    metadata: *live
+    evaluators: *no_web
