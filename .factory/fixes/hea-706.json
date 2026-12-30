@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T00:30:31.308154+00:00",
+  "base": "107e7d43ba97023efa2267968bc604bc548debc1",
+  "branch": "fix/hea-706",
+  "done_when": "An unset environment variable returns the registry default before parser-specific handling. All 40 flags using opt_in_empty_strip, fetch_relevance, file_search, or why retain their current behavior for unset, empty, on, and off values with their shipped defaults. Parameterized tests exercise both defaults for every parser kind through flag_env_value, verify that explicit off overrides default-on, and preserve existing handling of set values, including blanks. All registry defaults stay as declared. The new eval case passes, and scripts/gen-flags-table.py is run to regenerate docs/flags.md. This slice covers all of HEA-706 and lands before HEA-707 or any affected flag flip. Change only: hearth-nb/src/hearth_nb/flags.py, hearth-nb/tests/test_hea240_settings_flags.py, evals/features/hea706-flag-default-honored.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea706-flag-default-honored.yaml naming HEA-706 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T00:30:31.292791+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-706 slice: Flag parsers honor the registry default"
+}
