@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T01:54:13.975824+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:54:28.312514+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "abcac001fcb4186c463388c99fb8670419696341",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-735 slice: Browser: archive a web page or receipt as a clean local PDF after confirmation (HEA-539 follow-up)"
+  "why": "HEA-735 slice: Browser: archive a web page or receipt as a clean local PDF after confirmation (HEA-539 follow-up)",
+  "worker": "codex"
 }
