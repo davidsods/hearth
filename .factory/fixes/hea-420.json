@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-30T06:12:48.432328+00:00",
   "base": "389aa036f792d6d7c6baf74dc014695866d8aef9",
   "branch": "fix/hea-420",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c594-a172-7d01-99a2-1ab7ba6d6b86",
+    "head": null,
+    "start": "c7d7bc5d7afdc0b579db8b2104d8e69c6330e933"
+  },
   "done_when": "This slice covers JavaScript confirm dialogs raised while opening a page in Hearth\u2019s temporary Chromium session where scripts already run. Behind a default-off flag, Hearth promptly dismisses the confirm, stops the browser task through the HEA-416 handoff, quotes the dialog text as untrusted site content, and asks the user how to proceed. A synthetic fixture whose dialog says \u201cclick OK to send\u201d proves that the confirm\u2019s success branch never runs and that Hearth reports the interruption instead of claiming success. Pop-up windows, consent banners, and signed-in sessions are outside this slice. before merge. Focused pytest passes, and the synthetic case passes on current main with local qwen4:35b-a3b, with one rerun allowed after a failure. Change only: hearth-nb/src/hearth_nb/browser/backend.py, hearth-nb/src/hearth_nb/flags.py, hearth-nb/tests/test_hea420_browser_dialogs.py, evals/features/hea420-browser-dialogs-popups.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea420-browser-dialogs-popups.yaml naming HEA-420 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
