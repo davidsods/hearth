@@ -1,0 +1,16 @@
+# New HEA-703 case for the feature-ticket case gate (mock turn, hermetic).
+name: hea703-test-copy-feature-switch
+cases:
+  - name: hea703-test-copy-feature-switch-recorded-reply
+    inputs:
+      prompt: HEA-703 recorded case
+    metadata:
+      source: HEA-703
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: HEA-703 case recorded.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: HEA-703 case recorded.
