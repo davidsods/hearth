@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-30T03:44:08.181157+00:00",
   "base": "d2296cda301edc14d1c27c7d3dbc45a7dbf85427",
   "branch": "fix/hea-590",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c50c-9f65-7a12-bec7-b725715342e0",
+    "head": null,
+    "start": "e2fea25b1354b228972af81186d1eb381c6abbef"
+  },
   "done_when": "If isolated-world setup raises during takeover, Hearth revokes manual access and closes the browser context before enabling page scripts, loading the target, or foregrounding the window. Chat reports that Hearth stopped because it could not safely prepare the form, without exposing browser error details or creating a pending takeover. A synthetic hea590- case fails Fetch.enable after the binding and script are registered, exercises the real takeover startup and chat reporting paths, and verifies zero form POSTs forwarded. A companion hea590- case uses the existing form POST fixture to verify that an approved submission works once, replay is blocked, and scripted POST egress stays blocked. Takeover defaults and approval rules are unchanged. No ticket work remains. Change only: hearth-nb/src/hearth_nb/browser/backend.py, hearth-nb/src/hearth_nb/browser/takeover.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_takeover_fixture.py, hearth-nb/tests/test_hea424_browser_takeover.py, evals/features/hea590-takeover-isolated-world-fail-closed.yaml. Add a NEW eval case at evals/features/hea590-takeover-isolated-world-fail-closed.yaml naming HEA-590 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
