@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-765 slice: Connections: connect-before-read for Apple Reminders and the Photos library",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-30T06:33:14.227846+00:00",
+    "question": "Question:\nMay I add one pytest file that runs the existing synthetic Reminders scenario so Forge can accept the runtime proof?",
+    "wait_id": "aa80a633-5a58-413b-ba38-db91a2bd0eb7"
+  }
 }
