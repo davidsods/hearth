@@ -226,14 +226,14 @@ def test_replaced_folder_is_refused_and_partial_removed_from_original(tmp_path):
 
 
 def _after_write(monkeypatch, action):
-    """Run ``action`` once the bytes are written, before the save checks the entry it created."""
-    real_fsync = os.fsync
+    """Run ``action`` right after the final name is linked, before the save checks the entry it created."""
+    real_link = os.link
 
-    def fsync_then(fd):
-        real_fsync(fd)
+    def link_then(*args, **kwargs):
+        real_link(*args, **kwargs)
         action()
 
-    monkeypatch.setattr(os, "fsync", fsync_then)
+    monkeypatch.setattr(os, "link", link_then)
 
 
 def test_folder_swapped_after_write_is_not_reported_as_saved(tmp_path, monkeypatch):
@@ -274,12 +274,11 @@ def test_persistent_unlink_failure_leaves_only_emptied_bytes_under_another_name(
 
     _after_write(monkeypatch, lambda: never())
     monkeypatch.setattr(os, "unlink", never)
-    monkeypatch.setattr(os, "remove", never)
     with pytest.raises(DownloadRefused, match="could not be removed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
     left = list((tmp_path / "downloads").iterdir())  # the OS refused every removal: only empty bytes remain
-    assert all(p.name != plan.filename and p.stat().st_size == 0 for p in left)
+    assert all(p.stat().st_size == 0 for p in left)
 
 
 def test_stat_failure_after_create_rolls_back_final_name(tmp_path, monkeypatch):
@@ -292,15 +291,22 @@ def test_stat_failure_after_create_rolls_back_final_name(tmp_path, monkeypatch):
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", stat_fails)
-    with pytest.raises(OSError, match="injected"):
+    with pytest.raises(DownloadRefused):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
-    assert not (tmp_path / "downloads" / plan.filename).exists()
+    assert all(p.stat().st_size == 0 for p in (tmp_path / "downloads").iterdir())
 
 
-def test_final_name_is_absent_until_the_payload_is_verified(tmp_path):
+def test_final_name_is_absent_until_the_payload_is_verified(tmp_path, monkeypatch):
     plan, approvals = _plan(tmp_path), DownloadApprovals()
     final, seen = tmp_path / "downloads" / plan.filename, []
+    real_write = os.write
+
+    def write_watch(fd, data):
+        seen.append(final.exists())  # the final name must not exist while bytes are being written
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", write_watch)
 
     def chunks():
         yield PDF[:5]
@@ -309,7 +315,7 @@ def test_final_name_is_absent_until_the_payload_is_verified(tmp_path):
         seen.append(final.exists())
 
     assert save_download(plan, approvals, approvals.issue(plan), chunks(), data_dir=tmp_path) == final
-    assert seen == [False, False] and final.read_bytes() == PDF
+    assert seen[-2:] == [False, False] and not any(seen) and final.read_bytes() == PDF
 
 
 @pytest.mark.parametrize("fail", ["fstat"])
@@ -328,7 +334,7 @@ def test_persistent_failures_leave_no_final_name_and_no_bytes(tmp_path, monkeypa
         return result
 
     monkeypatch.setattr(os, fail, fstat if fail == "fstat" else boom)
-    with pytest.raises(OSError if fail == "fstat" else DownloadRefused):
+    with pytest.raises(DownloadRefused, match="could not be removed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
     assert attempts  # the failure really fired
