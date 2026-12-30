@@ -24,6 +24,7 @@ DOWNLOADS_DIRNAME = "downloads"
 _PDF_TYPE = "application/pdf"
 _MAX_STEM = 80
 _UNSAFE = re.compile(r"[^A-Za-z0-9 _-]+")
+_RETRIES = 3
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -138,47 +139,27 @@ def _verify_destination(folder: Path, folder_fd: int) -> None:
         _require_private_folder(current)
 
 
-def _lstat(folder_fd: int, name: str) -> os.stat_result | None:
-    with suppress(FileNotFoundError):
-        return os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
-    return None
-
-
-def _restore(folder_fd: int, hold: str, name: str) -> None:
-    with suppress(OSError):  # no overwrite; on failure the entry stays under its hidden name
-        os.link(hold, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-        os.unlink(hold, dir_fd=folder_fd)
-
-
-def _claim(folder_fd: int, name: str, ours: os.stat_result) -> str | None:
-    """Move our file at ``name`` to a secret name; anything else is left alone. OSError if the move fails."""
-    found = _lstat(folder_fd, name)
-    if found is None or not stat.S_ISREG(found.st_mode) or not os.path.samestat(found, ours):
-        return None
-    hold = f".discard-{secrets.token_hex(16)}.part"
-    try:
-        os.rename(name, hold, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-    except FileNotFoundError:
-        return None
-    with suppress(OSError):
-        if os.path.samestat(ours, os.stat(hold, dir_fd=folder_fd, follow_symlinks=False)):
-            return hold
-    _restore(folder_fd, hold, name)
-    return None
-
-
-def _remove_if_ours(folder_fd: int, name: str, ours: os.stat_result) -> bool:
-    """True unless an entry of ours is still left at ``name`` or its hidden holding name."""
-    hold = None
-    try:
-        hold = _claim(folder_fd, name, ours)
-        hold is None or os.unlink(hold, dir_fd=folder_fd)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        hold is None or _restore(folder_fd, hold, name)
-        return False
-    return True
+def _discard(folder_fd: int, name: str, ours: os.stat_result) -> None:
+    """Remove our entry at ``name``. It is moved to a secret name and checked first, so a newer entry stays."""
+    hold, moved = f".discard-{secrets.token_hex(16)}.part", False
+    for _ in range(_RETRIES):
+        try:
+            if not moved:
+                os.rename(name, hold, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+                moved = True
+            if os.path.samestat(ours, os.stat(hold, dir_fd=folder_fd, follow_symlinks=False)):
+                os.unlink(hold, dir_fd=folder_fd)
+            else:  # not ours: put it back without overwriting anything
+                os.link(hold, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+                os.unlink(hold, dir_fd=folder_fd)
+            return
+        except (FileNotFoundError, FileExistsError):
+            return
+        except OSError:
+            continue
+    with suppress(OSError):  # the move keeps failing: remove by name only if it is still ours
+        if not moved and os.path.samestat(ours, os.stat(name, dir_fd=folder_fd, follow_symlinks=False)):
+            os.unlink(name, dir_fd=folder_fd)
 
 
 def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
@@ -205,10 +186,13 @@ def save_download(
     folder = Path(validated.folder)
     with _open_folder(folder, create=True) as folder_fd, ExitStack() as cleanup:
         _require_private_folder(os.fstat(folder_fd))
-        temp_name = f".download-{secrets.token_hex(16)}.part"
-        fd = os.open(temp_name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
+        name = validated.filename
+        try:  # mode 0 until verified, so a half-written file is never usable at the final name
+            fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o000, dir_fd=folder_fd)
+        except FileExistsError:
+            raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
         cleanup.callback(_close, fd)
-        identity, staged, out, published = None, temp_name, None, False
+        identity, out = None, None
         try:
             identity = os.fstat(fd)
             out = os.fdopen(fd, "w+b", closefd=False)
@@ -224,29 +208,17 @@ def save_download(
             _verify_pdf(out, validated, written)
             os.fsync(fd)
             _verify_destination(folder, folder_fd)
-            staged = _claim(folder_fd, temp_name, identity) or ""  # link from a secret name checked to be ours
-            if not staged:
-                raise DownloadRefused("The temporary file changed, so nothing was saved.")
-            try:
-                os.link(staged, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd,
-                        follow_symlinks=False)
-            except FileExistsError:
-                raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
-            published = True
-            found = _lstat(folder_fd, validated.filename)
-            if found is None or not os.path.samestat(found, identity):  # the link read a swapped name
-                found is None or _remove_if_ours(folder_fd, validated.filename, found)
-                raise DownloadRefused("The temporary file changed, so nothing was saved.")
-            _verify_destination(folder, folder_fd)
-            if not _remove_if_ours(folder_fd, staged, identity):
-                raise DownloadRefused("The temporary file could not be removed, so nothing was saved.")
-            return folder / validated.filename
+            if not os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity):
+                raise DownloadRefused("The saved file changed, so nothing was saved.")
+            os.fchmod(fd, 0o600)  # only now does the file become usable
+            return folder / name
         except BaseException:
             out is None or _close(out)
             with suppress(OSError):  # a name that survives a failed cleanup holds no bytes
                 os.ftruncate(fd, 0)
-            with suppress(OSError):  # one retry, so a passing lookup failure does not strand the staging file
-                identity = identity or os.fstat(fd)
-                for name in (staged, validated.filename) if published else (staged,):
-                    _remove_if_ours(folder_fd, name, identity)
+            for _ in range(_RETRIES):  # a passing lookup failure must not strand the file
+                with suppress(OSError):
+                    identity = identity or os.fstat(fd)
+                    _discard(folder_fd, name, identity)
+                    break
             raise
