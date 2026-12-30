@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T06:20:44.748232+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T06:20:56.076494+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "6695058e8923bddc38f56692bf53dc05a79894d8",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-733 slice: Mac apps: inspect active Mac app and run user-approved actions in other Mac apps"
+  "why": "HEA-733 slice: Mac apps: inspect active Mac app and run user-approved actions in other Mac apps",
+  "worker": "codex"
 }
