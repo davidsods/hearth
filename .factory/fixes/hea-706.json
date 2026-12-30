@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T00:30:31.292791+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:30:43.067161+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "edfe2b0a60f1b8def0d4749c29620e17f67c5332",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-706 slice: Flag parsers honor the registry default"
+  "why": "HEA-706 slice: Flag parsers honor the registry default",
+  "worker": "codex"
 }
