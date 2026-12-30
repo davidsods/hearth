@@ -119,6 +119,11 @@ def _local_budget_spec(rows_text: str) -> Spec:
 def _publish_local_budget(pending: _LocalSave) -> tuple[str, bool]:
     destination = pending.path
     try:
+        documents = destination.parent
+        if not documents.is_dir():
+            return _LOCAL_DOCUMENTS_REQUIRED, False
+        if documents.resolve(strict=True) != documents:
+            return "The Documents folder moved. Request a new spreadsheet preview.", False
         with TemporaryDirectory(prefix=".spreadsheet-") as staging_dir:
             staged = Path(staging_dir) / destination.name
             write_xlsx(pending.spec, staged)
@@ -162,8 +167,6 @@ def _local_budget_turn(
             try:
                 spec = _local_budget_spec(rows_text)
                 documents = (Path.home() / "Documents").resolve()
-                if not documents.is_dir():
-                    return _LOCAL_DOCUMENTS_REQUIRED, False
             except ValueError:
                 guidance = (
                     "Type each budget item and its dollar amount in the request. "
@@ -176,7 +179,7 @@ def _local_budget_turn(
             pending = _LocalSave(secrets.token_hex(8), path, spec, now + _LOCAL_TTL_SECONDS)
             _LOCAL_PENDING[key] = pending
             preview = (
-                f"I can save {path.as_posix()} on this Mac. "
+                f"I can save {path.as_posix()} on this Mac if the Documents folder exists when you confirm. "
                 f"Send “confirm spreadsheet {pending.token}” to save it or "
                 f"“cancel spreadsheet {pending.token}” to cancel. The code expires in 15 minutes."
             )

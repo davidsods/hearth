@@ -621,18 +621,23 @@ def test_hea732_local_budget_requires_one_verified_confirmation(
 
     request = "Make a budget XLSX and save it locally: Rent $1200, Groceries $85.50"
     preview = say(request)
-    if outcome in {"missing-directory", "not-a-directory"}:
-        assert "The Documents folder must already exist" in preview
-        assert "confirm spreadsheet" not in preview
-        assert (data, "42", "42") not in turn._LOCAL_PENDING
-        assert_no_spreadsheet_state()
-        return
     destination = documents / "Budget.xlsx"
     assert destination.as_posix() in preview
     token = re.search(r"confirm spreadsheet ([0-9a-f]+)", preview)
     assert token
     confirmation = token[0]
     assert_no_spreadsheet_state()
+
+    if outcome in {"missing-directory", "not-a-directory"}:
+        assert "if the Documents folder exists" in preview
+        assert "The Documents folder must already exist" in say(confirmation)
+        assert "does not match" in say(confirmation)
+        assert_no_spreadsheet_state()
+        if outcome == "not-a-directory":
+            assert documents.is_file()
+        else:
+            assert not documents.exists()
+        return
 
     if outcome == "save":
         wrong_preview = say(confirmation + "0")
