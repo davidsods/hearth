@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 import secrets
@@ -138,13 +139,11 @@ def _verify_destination(folder: Path, folder_fd: int) -> None:
         _require_private_folder(current)
 
 
-def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
-    out.seek(0)
-    if written != plan.size or hashlib.file_digest(out, "sha256").digest() != plan.payload_sha256:
+def _verify_pdf(body: bytes, plan: DownloadPlan) -> None:
+    if len(body) != plan.size or hashlib.sha256(body).digest() != plan.payload_sha256:
         raise DownloadRefused("The file is not the PDF you approved, so nothing was saved.")
-    out.seek(0)
     with suppress(PyPdfError, AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
-        if len(PdfReader(out, strict=True).pages) > 0:
+        if len(PdfReader(io.BytesIO(body), strict=True).pages) > 0:
             return
     raise DownloadRefused("The file is not a readable PDF, so nothing was saved.")
 
@@ -200,12 +199,6 @@ def _same_at(folder_fd: int, name: str, identity: os.stat_result) -> bool:
     return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
 
 
-def _verify_published(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
-    if not _same_at(folder_fd, name, identity):
-        raise DownloadRefused("The saved file changed, so nothing was saved.")
-    _verify_destination(folder, folder_fd)  # last: a folder swapped between the two checks is caught here
-
-
 def save_download(
     plan: DownloadPlan, approvals: DownloadApprovals, token: str, chunks: Iterable[bytes], *, data_dir: Path,
 ) -> Path:
@@ -217,60 +210,35 @@ def save_download(
     if plan != validated:
         raise DownloadRefused("The file details do not match a safe Hearth download.")
     folder = Path(validated.folder)
-    with _open_folder(folder, create=True) as folder_fd, ExitStack() as cleanup:
+    name = validated.filename
+    with _open_folder(folder, create=True) as folder_fd:
         _require_private_folder(os.fstat(folder_fd))
-        name, stage, published, created, fd, clean = (
-            validated.filename, f".{secrets.token_hex(16)}.part", False, False, None, True)
-        identity = out = linked = None
-        try:  # bytes live under a private random name; the final name appears only once verified
-            fd = os.open(stage, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
-            created = True  # only now is the staging name ours to remove
-            cleanup.callback(_close, fd)
-            identity = linked = os.fstat(fd)
-            out = os.fdopen(fd, "w+b", closefd=False)
-            cleanup.callback(_close, out)
-            written = 0
-            for chunk in chunks:
-                payload = memoryview(chunk).cast("B")
-                written += len(payload)
-                if written > validated.size:
-                    raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
-                out.write(payload)
-            out.flush()
-            _verify_pdf(out, validated, written)
+        body = bytearray()
+        for chunk in chunks:  # the whole payload is checked in memory: the file only ever gets approved bytes
+            body += memoryview(chunk).cast("B")
+            if len(body) > validated.size:
+                raise DownloadRefused("The file is bigger than the size you approved, so nothing was saved.")
+        _verify_pdf(bytes(body), validated)
+        try:  # exclusive create never overwrites
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder_fd)
+        except FileExistsError:
+            raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
+        identity = None
+        try:
+            identity = os.fstat(fd)
+            view = memoryview(body)
+            while view:
+                view = view[os.write(fd, view):]
             os.fsync(fd)
-            _verify_destination(folder, folder_fd)
-            held = f".{secrets.token_hex(16)}.part"  # take the staged file aside under a name no one else knows
-            os.rename(stage, held, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-            stage = held
-            if not _same_at(folder_fd, stage, identity):  # refuse before the final name ever appears
-                raise DownloadRefused("The staged file changed, so nothing was saved.")
-            try:  # link never overwrites and is atomic: the name only ever shows complete, verified bytes
-                os.link(stage, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
-            except FileExistsError:
-                raise DownloadRefused(f"{name} is already saved, so nothing was changed.") from None
-            published = True  # from here any failure removes the final name again
             if not _same_at(folder_fd, name, identity):
-                # link took whatever sat under the staging name: ours to undo; a later swap is not
-                if _same_at(folder_fd, name, os.stat(stage, dir_fd=folder_fd, follow_symlinks=False)):
-                    linked = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
                 raise DownloadRefused("The saved file changed, so nothing was saved.")
-            if not _discard(stage, folder_fd, identity):
-                raise DownloadRefused("The save could not be finished cleanly, so nothing was saved.")
-            created = False  # staging is gone: nothing after the last check may touch the folder again
-            _verify_published(folder, folder_fd, name, identity)  # last, so a late folder swap is caught
+            _verify_destination(folder, folder_fd)  # last: a folder swapped after the other checks is caught here
             return folder / name
         except BaseException:
-            if published:
-                clean = _discard(name, folder_fd, linked)
-            if out is not None:
-                _close(out)  # flush buffered bytes now so the truncation below is final
-            if fd is not None:
-                with suppress(OSError):  # a failed removal below must not leave bytes behind
-                    os.ftruncate(fd, 0)
+            with suppress(OSError):  # a failed removal below must not leave bytes behind
+                os.ftruncate(fd, 0)
+            if not _discard(name, folder_fd, identity):
+                raise DownloadRefused(f"Some leftover files in {folder} could not be removed (they are emptied).")
             raise
         finally:
-            if created:
-                clean = _discard(stage, folder_fd, identity) and clean
-            if not clean:
-                raise DownloadRefused(f"Some leftover files in {folder} could not be removed (they are emptied).")
+            _close(fd)
