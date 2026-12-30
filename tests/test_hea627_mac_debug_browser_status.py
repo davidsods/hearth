@@ -82,7 +82,7 @@ def test_hea672_connections_installs_browser_only_on_click_and_can_retry(workspa
     support.mkdir()
     cache = tmp_path / "browser cache"
     cache.mkdir()
-    dataset = ROOT / "evals/features/hea672-mac-browser-install-button.yaml"
+    dataset = ROOT / "evals/features/hea716-mac-browser-install-size-verify.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
     metadata = case["metadata"]
     arch = platform.machine()

@@ -1,0 +1,76 @@
+{
+  "accounting_since": "2026-12-29T15:55:01.663296+00:00",
+  "base": "b20043aaae024f6a6a0fa2dbc7c45b1eca83e198",
+  "branch": "fix/hea-679",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c283-3e1f-76b2-be1d-d51833cd086d",
+    "head": null,
+    "start": "d42ce241288737dd27266b23e917f67109764bb0"
+  },
+  "done_when": "Behind a default-off Mac toggle, the first successful calendar or mailbox connection made from a Mac chat shows one dismissible preview in that originating chat. Reuse HEA-499 proposal logic through a read-only HEA-509 helper action. Use only the selected sources and read mail headers only. The synthetic calendar and mailbox fixture yields three to five plain-language suggestions. The preview never appears in another chat, and showing or skipping it creates no checks, jobs, triggers, or notifications. Activation and pause cards are outside this slice. No model is needed. Change only: hearth-nb/src/hearth_nb/starter_routines.py, hearth-nb/src/hearth_nb/mac_checks.py, HearthApp/Hearth/MacWorkspace.swift, hearth-nb-dev/src/hearth_nb_dev/eval/mac_checks_fixture.py, evals/features/hea679-mac-first-connect-starters.yaml. Add a NEW eval case at evals/features/hea679-mac-first-connect-starters.yaml naming HEA-679 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 1,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "73d3f795b9ae805d1f247a183465b0d293f5af8bb103390151cbbb5a42da169d",
+    "changed": "d71cd737862347086fe810b62057b771b83aea4f710d87e270f83983ac2ec5c4",
+    "commit": "83d8b2d9a286531a2fc989758979e7039aeec8ba",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "b3361dd7-e292-4fb8-8612-f24219f1e11b",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "29a80c1fbffd6584abaace08077922f6543b6b6757231d3b14ac5349bcb8956b",
+      "proof": "074b23ff94612540eb515c0d0ce043584d296ba441b957a8bf822d709e556601",
+      "requirements": "17f784ea99bc3b3b6da2c6b76048b7f2453d612dbe3966624c40aa75e44e1c49",
+      "review_level": "P1",
+      "tests_workflows": "c773751380ee314b094804869fed9b3ebd69c7208d8984bbb6406b964674b2cf"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 2,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T15:55:01.649070+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T15:55:09.441795+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T01:45:35.745067+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T01:49:05.577408+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "e4e209c01a204ab8d36d9c23b55213a9325a660b",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_ids": [
+    "53a207bf3471dc3aa1ded9ce"
+  ],
+  "touch_tracking": true,
+  "touches": 1,
+  "why": "HEA-679 slice: Mac app: offer starter checks after the first connection",
+  "worker": "codex"
+}

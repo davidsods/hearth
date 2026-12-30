@@ -1,0 +1,17 @@
+# The scheduler eval exercises Mail after a saved selection is removed.
+# test_connect_before_read.py uses the same selections for both native readers, with scopes on and off.
+name: hea709-connect-before-read
+cases:
+  - name: hea709-mail-read-after-disconnect
+    inputs:
+      prompt: Check the synthetic Apple Mail inbox.
+    metadata:
+      source: HEA-709
+      calendar_selection: {id: fixture-calendar, label: Synthetic Calendar}
+      connection_scope_eval_fixture:
+        owner_chat: "123"
+        selected: {account: fixture-mail, label: Synthetic Mail, path: [Projects, Inbox]}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Scheduled check paused (daily). I can't find the selected account and mailbox. Choose a mailbox in Connections."

@@ -1,3 +1,4 @@
+import AppKit
 import EventKit
 import OSAKit
 import SwiftUI
@@ -20,10 +21,20 @@ struct MacWorkspace: View {
     static let flag = "hearth.macWorkspace.enabled"
     static let windowID = "mac-workspace"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: flag) }
+    static let sidebarIconFlag = "hearth.macWorkspace.sidebarIcon.enabled"
+    private static let sidebarIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) }
+
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
+    static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
+
+    @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = false
+    @State private var connectionOrigin: URL?
+    @State private var starterPreview: (chat: URL, text: String)?
 
     private enum Destination: Hashable { case chat(URL), connections, debug }
 
+    @State private var locked = AppLock.requiredAtLaunch
     @State private var store: WorkspaceChats
     @State private var destination: Destination?
     @State private var showArchived = false
@@ -58,15 +69,26 @@ struct MacWorkspace: View {
     }
 
     private let navigation: SettingsNavigation?
+    private let authenticate: AppLock.Authenticate
 
     init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
+         authenticate: @escaping AppLock.Authenticate = AppLock.authenticate,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
         self.navigation = navigation
+        self.authenticate = authenticate
         self.connectionStatus = connectionStatus
     }
 
     var body: some View {
+        if locked {
+            WorkspaceUnlockScreen(authenticate: authenticate) { locked = false }
+        } else {
+            workspace
+        }
+    }
+
+    private var workspace: some View {
         HStack(spacing: 0) {
             rail
             Divider()
@@ -97,7 +119,7 @@ struct MacWorkspace: View {
             }
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
-            navigation?.consume(request) { destination = .connections }
+            navigation?.consume(request) { openConnections() }
         }
         .alert(WorkspaceChats.ArchiveActiveCheckPrompt.title, isPresented: Binding(
             get: { archivePrompt != nil },
@@ -330,8 +352,18 @@ struct MacWorkspace: View {
             Label {
                 Text("Hearth").font(.headline)
             } icon: {
-                RoundedRectangle(cornerRadius: 3).strokeBorder(lineWidth: 1.5)
-                    .frame(width: 15, height: 15).accessibilityHidden(true)
+                Group {
+                    if UserDefaults.standard.bool(forKey: Self.sidebarIconFlag), let icon = Self.sidebarIcon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 15, height: 15)
+                .accessibilityHidden(true)
             }
             .padding(.vertical, 4)
             HStack {
@@ -404,7 +436,8 @@ struct MacWorkspace: View {
         let selected = destination == target
         let name = position?.spokenTitle(title) ?? title
         return Button {
-            destination = target
+            if target == .connections { openConnections() }
+            else { destination = target }
         } label: {
             HStack(spacing: 6) {
                 Label(title, systemImage: working ? "hourglass" : draft ? "pencil" : icon)
@@ -433,7 +466,11 @@ struct MacWorkspace: View {
         case let .chat(id):
             if let chat = store.chats.first(where: { $0.id == id }) { conversation(chat) }
         case .connections:
-            WorkspaceConnections(support: store.support, status: connectionStatus)
+            let origin = starterPreviewEnabled && store.checksEnabled ? connectionOrigin : nil
+            WorkspaceConnections(support: store.support, status: connectionStatus,
+                                 starterPreviewChat: origin.map(starterChatKey)) {
+                if let origin { loadStarterPreview(in: origin) }
+            }
         case .debug:
             #if DEBUG
             MacDebug(support: store.support, status: connectionStatus)
@@ -529,7 +566,7 @@ struct MacWorkspace: View {
                             Text("Choose New Chat to start a separate conversation.")
                                 .font(.callout)
                                 .fixedSize(horizontal: false, vertical: true)
-                        } else if chat.messages.isEmpty, store.checksEnabled {
+                        } else if chat.messages.isEmpty, chat.pendingMessage == nil, store.checksEnabled {
                             let question = "Why do leaves change color in autumn?"
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Ask a question without connecting an account.").font(.callout)
@@ -595,18 +632,42 @@ struct MacWorkspace: View {
                             }
                             .id(message.update ?? "message-\(offset)")
                         }
+                        if starterPreviewEnabled, let preview = starterPreview, preview.chat == chat.id {
+                            GroupBox("Starter checks you could try") {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(verbatim: preview.text)
+                                    Text("Nothing is turned on.").font(.callout)
+                                    Button("Skip suggestions") { starterPreview = nil }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        if let pending = chat.pendingMessage {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("You").font(.callout.weight(.semibold))
+                                Text(verbatim: pending).textSelection(.enabled)
+                            }
+                            .accessibilityElement(children: .combine)
+                            Text("Replying…").font(.callout)
+                        }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
                     }
                     .padding(.vertical, 18)
                 }
                 .modifier(TranscriptResize(hasTarget: store.target != nil || jump != nil,
                                            count: chat.messages.count, isUpdate: chat.messages.last?.update != nil))
+                .onChange(of: chat.pendingMessage != nil) { _, pending in
+                    if pending { reader.scrollTo("latest", anchor: .bottom) }
+                }
                 .onChange(of: chat.messages.count, initial: true) { old, new in
                     guard jump == nil, store.target == nil else { return }
                     // Initial display and the user's own exchanges still reveal the latest turn.
                     if old == new || chat.messages.last?.update == nil {
                         reader.scrollTo("latest", anchor: .bottom)
                     }
+                }
+                .onChange(of: starterPreview?.chat) { _, origin in
+                    if origin == chat.id { reader.scrollTo("latest", anchor: .bottom) }
                 }
                 .background {
                     GeometryReader { viewport in
@@ -707,7 +768,7 @@ struct MacWorkspace: View {
                         .help("Discard this reply and edit your message. The model may keep running.")
                         .accessibilityHint("Discards this reply and restores editing. The model may keep running.")
                     } else {
-                        Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
+                        Button(chat.sending && chat.pendingMessage == nil ? "Replying…" : "Send") { send(chat.id) }
                             .buttonStyle(.borderedProminent)
                             .tint(WorkspacePalette.cobalt)
                             .disabled(!chat.canSend)
@@ -826,6 +887,31 @@ struct MacWorkspace: View {
         }
     }
 
+    private func openConnections() {
+        if case let .chat(id) = destination,
+           store.activeChats.contains(where: { $0.id == id && $0.readable }) {
+            connectionOrigin = id
+        } else if destination != .connections {
+            connectionOrigin = nil
+        }
+        destination = .connections
+    }
+
+    private func starterChatKey(_ id: URL) -> String {
+        id == store.support ? "first" : id.lastPathComponent
+    }
+
+    private func loadStarterPreview(in chat: URL) {
+        let scopes = ConnectionScopes.load(in: store.support)
+        Task {
+            let payload = ["chat": starterChatKey(chat), "action": "starter_preview"]
+            guard let text = try? await DaemonManager.shared.macCheck(payload), !text.isEmpty else { return }
+            let current = ConnectionScopes.load(in: store.support)
+            guard scopes.calendar == current.calendar, scopes.email == current.email else { return }
+            starterPreview = (chat, text)
+        }
+    }
+
     private func act(_ action: MacChecks.Action, _ id: URL) {
         Task { await store.act(action, in: id) }
     }
@@ -847,6 +933,7 @@ struct MacWorkspace: View {
 // Deliberately small display grammar. Build only text, fonts and paragraph
 // attributes, never HTML, attachments, link actions or interpreted destinations.
 struct ReplyText: NSViewRepresentable {
+    private static let headingsFlag = "hearth.macChatMarkdownHeadings.enabled"
     let bodyText: NSAttributedString
     let spoken: String
 
@@ -863,28 +950,32 @@ struct ReplyText: NSViewRepresentable {
     }
 
     init?(_ message: FirstLocalChatMessage) {
-        guard message.role == "assistant",
-              message.content.contains(where: { "*_-+.)[`".contains($0) }) else { return nil }
+        guard message.role == "assistant" else { return nil }
+        let headingsEnabled = UserDefaults.standard.bool(forKey: Self.headingsFlag)
+        guard message.content.contains(where: { "*_-+.)[`".contains($0) || (headingsEnabled && "#~".contains($0)) })
+        else { return nil }
         let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let body = NSMutableAttributedString()
         var labels = [String]()
-        var code = false
+        var fence: String?
         var formatted = false
-        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let mono = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
-        let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        let bodyFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let mono = NSFont.monospacedSystemFont(ofSize: bodyFont.pointSize, weight: .regular)
         for line in lines {
-            if line.hasPrefix("```") {
+            let fenceMarker = fence ?? (headingsEnabled && line.hasPrefix("~~~") ? "~~~" : "```")
+            if line.hasPrefix(fenceMarker) {
                 let suffix = line.dropFirst(3)
-                guard code ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
+                guard fence != nil ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
                 else { return nil }
-                code.toggle()
+                fence = fence == nil ? fenceMarker : nil
                 formatted = true
                 continue
             }
+            let code = fence != nil
             if !labels.isEmpty { body.append(NSAttributedString(string: "\n")) }
             let start = body.length
             var text = line
+            var font = bodyFont
             var marker = ""
             if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
                 let prefix = text[..<token]
@@ -898,6 +989,17 @@ struct ReplyText: NSViewRepresentable {
                 if !marker.isEmpty {
                     text = text[text.index(after: token)...]
                     body.append(NSAttributedString(string: marker + "\t"))
+                    formatted = true
+                }
+            }
+            if headingsEnabled, !code, marker.isEmpty, text.first == "#" {
+                let hashes = text.prefix { $0 == "#" }
+                let remainder = text[hashes.endIndex...]
+                let heading = remainder.drop(while: \.isWhitespace)
+                if (1...3).contains(hashes.count), remainder.first?.isWhitespace == true, !heading.isEmpty {
+                    let sizeIncrease: [CGFloat] = [7, 4, 2]
+                    font = NSFont.boldSystemFont(ofSize: bodyFont.pointSize + sizeIncrease[hashes.count - 1])
+                    text = heading
                     formatted = true
                 }
             }
@@ -939,7 +1041,14 @@ struct ReplyText: NSViewRepresentable {
                         append(plain, font)
                         break
                     }
-                    let face = first == "`" ? mono : bold ? NSFont.boldSystemFont(ofSize: font.pointSize) : italic
+                    let face: NSFont
+                    if first == "`" {
+                        face = NSFontManager.shared.convert(mono, toSize: font.pointSize)
+                    } else if bold {
+                        face = NSFont.boldSystemFont(ofSize: font.pointSize)
+                    } else {
+                        face = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                    }
                     append(rest[..<end.lowerBound], face)
                     text = rest[end.upperBound...]
                     formatted = true
@@ -957,7 +1066,7 @@ struct ReplyText: NSViewRepresentable {
             let number = marker.isEmpty || marker == "•" ? "" : String(marker.dropLast()) + " "
             labels.append(number + body.mutableString.substring(from: contentStart))
         }
-        guard !code, formatted, body.length > 0 else { return nil }
+        guard fence == nil, formatted, body.length > 0 else { return nil }
         body.addAttribute(.foregroundColor, value: NSColor(WorkspacePalette.ink), range: NSRange(location: 0, length: body.length))
         bodyText = body
         spoken = labels.joined(separator: "\n")
@@ -1047,10 +1156,15 @@ struct ReplyText: NSViewRepresentable {
 
         var action: String? {
             switch self {
-            case .missing: "Install (about \(MacBrowserInstallation.downloadMB) MB)"
+            case .missing: "Install Hearth Browser"
             case .failed: "Retry"
             default: nil
             }
+        }
+
+        var downloadSize: String? {
+            guard self == .missing else { return nil }
+            return "Approximate download size: \(MacBrowserInstallation.downloadMB) MB"
         }
     }
 
@@ -1101,6 +1215,15 @@ private struct BrowserConnection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             LabeledContent("Hearth browser", value: installation.state.status)
+            if let size = installation.state.downloadSize {
+                Text(size)
+                    .foregroundStyle(.secondary)
+            }
+            if installation.state == .installing {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Installing Hearth Browser")
+            }
             if let action = installation.state.action {
                 Button(action) { Task { await installation.install() } }
             }
@@ -1112,6 +1235,8 @@ private struct BrowserConnection: View {
 private struct WorkspaceConnections: View {
     let support: URL
     let status: FirstLaunchFlow.Permission
+    let starterPreviewChat: String?
+    let onStarterConnection: () -> Void
     @State private var scopes = ConnectionScopes()
     @State private var outcomes: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var catalog = (calendars: [ConnectionScopes.Calendar](), mailboxes: [ConnectionScopes.Mailbox]())
@@ -1150,9 +1275,7 @@ private struct WorkspaceConnections: View {
                             .foregroundStyle(.secondary)
                         Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
                         Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
-                        if TelegramConnection.enabled(in: support) {
-                            TelegramConnection(store: .init(support: support))
-                        }
+                        telegramSetup
                     }
                 }
             }
@@ -1222,6 +1345,15 @@ private struct WorkspaceConnections: View {
         }
     }
 
+    @ViewBuilder private var telegramSetup: some View {
+        if TelegramConnection.enabled(in: support) {
+            if UserDefaults.standard.bool(forKey: MacWorkspace.sleepNoticeFlag) {
+                Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")
+            }
+            TelegramConnection(store: .init(support: support))
+        }
+    }
+
     @ViewBuilder private var controls: some View {
         browserConnection
         picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
@@ -1249,7 +1381,7 @@ private struct WorkspaceConnections: View {
         }
         .disabled(clearingIndex)
         if let indexClearStatus { Text(indexClearStatus) }
-        if TelegramConnection.enabled(in: support) { TelegramConnection(store: .init(support: support)) }
+        telegramSetup
     }
 
     // Pressing Connect is the only path that asks macOS for notification permission.
@@ -1320,14 +1452,16 @@ private struct WorkspaceConnections: View {
         let value = ConnectionScopes.message(selected: selected != nil, present: selected.map(choices.contains) ?? false, permission: permission)
         return Menu("\(source.title) · \(value)") {
             if let selected { Text(label(selected)) }
-            ForEach(choices, id: \.self) { choice in Button(label(choice)) { save { $0[keyPath: key] = choice } } }
+            ForEach(choices, id: \.self) { choice in
+                Button(label(choice)) { save(offerStarter: permission == .connected) { $0[keyPath: key] = choice } }
+            }
             if selected != nil { Button("Disconnect") { save { $0[keyPath: key] = nil } } }
             Button("Check Access") { Task { await refresh(source) } }
             if permission != .connected { Link("Open System Settings", destination: source.settingsURL) }
         }
     }
     @discardableResult
-    private func save(_ change: (inout ConnectionScopes) -> Void) -> Bool {
+    private func save(offerStarter: Bool = false, _ change: (inout ConnectionScopes) -> Void) -> Bool {
         // Another Connections pane may have saved while this one was open, so apply the change to what is on disk now,
         // whatever the flag says. Only a missing file means no saved choices yet. Any other read or decode failure leaves the file alone.
         var next: ConnectionScopes
@@ -1339,8 +1473,20 @@ private struct WorkspaceConnections: View {
             self.error = "Hearth couldn’t save the connection change."
             return false
         }
+        let previous = next
         change(&next)
-        do { try next.save(in: support); scopes = next; error = nil; connectFlight.saveError = nil; return true }
+        let starterChat = offerStarter && previous.starterPreviewChat == nil &&
+            ((previous.calendar == nil && next.calendar != nil) || (previous.email == nil && next.email != nil))
+            ? starterPreviewChat : nil
+        if let starterChat { next.starterPreviewChat = starterChat }
+        do {
+            try next.save(in: support)
+            scopes = next
+            error = nil
+            connectFlight.saveError = nil
+            if starterChat != nil { onStarterConnection() }
+            return true
+        }
         catch { self.error = "Hearth couldn’t save the connection change."; return false }
     }
     private func refresh(_ request: FirstLaunchConnection? = nil) async {
@@ -1387,6 +1533,7 @@ struct ConnectionScopes: Codable {
     var email: Mailbox?
     var folders: [Folder] = []
     var notifications = false
+    var starterPreviewChat: String?
     static func file(in support: URL) -> URL { support.appendingPathComponent("data/connection-scopes.json") }
     static func load(in support: URL) -> Self {
         (try? JSONDecoder().decode(Self.self, from: Data(contentsOf: file(in: support)))) ?? Self()

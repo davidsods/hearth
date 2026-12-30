@@ -19,8 +19,10 @@ final class WorkspaceChats {
         fileprivate(set) var attachmentIssue: String?
         // A reply can quote the document. Keep it visible only in this app session.
         fileprivate(set) var attachmentReplies: [Int: String] = [:]
+        var pendingMessage: String?
         var sending = false
-        fileprivate(set) var pendingText: Task<FirstLocalChatMessage, Error>?
+        fileprivate var stoppableReply: (task: Task<FirstLocalChatMessage, Error>, draftToRestore: String?)?
+        var pendingText: Task<FirstLocalChatMessage, Error>? { stoppableReply?.task }
         var error: String?
         var sendIssue: SendIssue?
         var readable = true
@@ -56,6 +58,7 @@ final class WorkspaceChats {
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
+    private let pendingMessageEnabled = UserDefaults.standard.bool(forKey: "hearth.macChatPendingMessage.enabled")
     static let stopReplyFlag = "hearth.macChatStopReply.enabled"
     let stopReplyEnabled = UserDefaults.standard.bool(forKey: stopReplyFlag)
     static let attachmentsFlag = "hearth.macChatAttachments.enabled"
@@ -169,8 +172,11 @@ final class WorkspaceChats {
 
     // Only the local, tool-free reply can be discarded. The provider may continue working.
     func stopText(in id: URL, task: Task<FirstLocalChatMessage, Error>) {
-        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].pendingText == task else { return }
-        chats[index].pendingText = nil
+        guard let index = chats.firstIndex(where: { $0.id == id }),
+              let pending = chats[index].stoppableReply, pending.task == task else { return }
+        chats[index].stoppableReply = nil
+        chats[index].pendingMessage = nil
+        if let draft = pending.draftToRestore, chats[index].draft.isEmpty { chats[index].draft = draft }
         chats[index].sending = false
         chats[index].sendIssue = nil
         task.cancel()
@@ -182,13 +188,19 @@ final class WorkspaceChats {
         // The watcher can change the flag while the helper runs. Its fallback must stay non-stoppable.
         let attachment = chats[index].attachment
         let checksEnabledAtSend = attachment == nil && checksEnabled
-        let draft = chats[index].draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let content = draft.isEmpty ? "Summarize this PDF." : draft
+        let showPendingMessage = attachment == nil && pendingMessageEnabled
+        let draft = chats[index].draft
+        let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = question.isEmpty ? "Summarize this PDF." : question
         chats[index].sending = true
         chats[index].error = nil
         chats[index].attachmentIssue = nil
         chats[index].sendIssue = nil
         do {
+            if showPendingMessage {
+                chats[index].draft = ""
+                chats[index].pendingMessage = try await OllamaService.guardText(content, root: guardRoot, python: python)
+            }
             var result: FirstLocalChatMessage
             // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
             if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
@@ -216,11 +228,11 @@ final class WorkspaceChats {
                     result = try await reply(messages)
                 } else {
                     let task = Task { [reply] in try await reply(messages) }
-                    chats[index].pendingText = task
+                    chats[index].stoppableReply = (task, showPendingMessage ? draft : nil)
                     let outcome = await task.result
                     // A stopped task may finish after a retry. It no longer owns any UI or history.
                     guard chats[index].pendingText == task else { return false }
-                    chats[index].pendingText = nil
+                    chats[index].stoppableReply = nil
                     result = try outcome.get()
                 }
                 // A local reply supersedes setup advice, never another chat’s pending draft.
@@ -237,12 +249,15 @@ final class WorkspaceChats {
                 chats[index].attachmentReplies[chats[index].messages.count - 1] = result.content
             }
             chats[index].attachment = nil
+            chats[index].pendingMessage = nil
             chats[index].sendIssue = nil
-            chats[index].draft = ""
+            if !showPendingMessage { chats[index].draft = "" }
             await ConnectionScopes.notify(in: support)
         } catch let issue as PDFAttachmentIssue {
             chats[index].attachmentIssue = issue.rawValue
         } catch {
+            chats[index].pendingMessage = nil
+            if showPendingMessage, chats[index].draft.isEmpty { chats[index].draft = draft }
             chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
         chats[index].sending = false

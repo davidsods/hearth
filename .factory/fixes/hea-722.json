@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T00:30:41.875733+00:00",
+  "base": "107e7d43ba97023efa2267968bc604bc548debc1",
+  "branch": "fix/hea-722",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c45b-61d2-7432-8c9f-053d5578b6d6",
+    "head": null,
+    "start": "6041ab43c9a1ea377497689d6944a58d4812e6a7"
+  },
+  "done_when": "Behind a dedicated default-off Mac feature flag, show a plain-language notice next to Telegram setup in Connections before the user can link a chat. Explain that Hearth cannot reply or run scheduled checks while this Mac is asleep. Show the same notice when Connections uses its fallback view. Use the new synthetic eval case to drive the native settings check and verify the notice with the flag on and off, without contacting Telegram. Remaining for HEA-722 are the notice in scheduled-check setup and other messaging entry points, the choice between pausing until wake and keeping the Mac awake on power while checks are active, local persistence and editing of that choice, and enforcement of explicit opt-in. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/SettingsConnectionsChecks.swift, tests/test_hea574_settings_connections.py, evals/features/hea722-mac-sleep-preference.yaml. Add a NEW eval case at evals/features/hea722-mac-sleep-preference.yaml naming HEA-722 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "a4b6dcd74aa1556642aa7fb56bc326bee1979ca5bc613872044fca22afdb9f18",
+    "changed": "1c300c1bf87981d6fcb95bab03205d559e1ee339e771f347620716490060297e",
+    "commit": "6e87c346278460e40cf4605b93d9a79654bd6546",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "66ecd707-43c8-43e5-adca-705e7d1295c8",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "fa1cff1418f3c1a398a3384b8824331332f37fec1e60c7516bbc6d4601fc3fb6",
+      "proof": "986a4efa7e82f7eb167a286df28ecce646daf1be5b77a6f6bd398c33c5615f41",
+      "requirements": "a22c1ac814ece041400ab273ae59a78825ecf86117be23b6f1c2654487c56cd6",
+      "review_level": "P1",
+      "tests_workflows": "7e45c8b498368ee482123f9aac7353cbf9f2a1bdbaae43c8af20e0fea64dc213"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T00:30:41.861748+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:30:51.546072+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T00:40:51.897971+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "094cd02a402b5ce81f50535698e8dad6d088a651",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-722 slice: Mac app: inform the user about sleep-mode limits and respect their preference",
+  "worker": "codex"
+}
