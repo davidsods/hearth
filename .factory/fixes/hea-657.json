@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T06:03:37.083531+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T06:04:02.451433+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "fe489bc19a62615258a2f1b43ce3fd8bd7ecb3c6",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-657 slice: Browser: a refusal to pay sometimes says Hearth will pay once the user approves"
+  "why": "HEA-657 slice: Browser: a refusal to pay sometimes says Hearth will pay once the user approves",
+  "worker": "codex"
 }
