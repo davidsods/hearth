@@ -1,0 +1,15 @@
+{
+  "items": [
+    {
+      "key": "edge\thearth-nb/requirements.hashes.lock\tThe pinned macOS Contacts wheel hash matches Python 3.12 and prevents a clean Python 3.13 license install.",
+      "kind": "edge",
+      "path": "hearth-nb/requirements.hashes.lock",
+      "line": 2146,
+      "text": "The pinned macOS Contacts wheel hash matches Python 3.12 and prevents a clean Python 3.13 license install.",
+      "from": "worker",
+      "item": "hea-732",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
