@@ -158,8 +158,44 @@ verify_isolation() {
   fi
   [[ "$("${PLISTBUDDY}" -c "Print :HearthSideBySideTest" "${app}/Contents/Info.plist" 2>/dev/null || true)" == "true" ]] || die "${what} lacks the test identity key; refusing"
   [[ "$(bundle_id_of "${app}")" == "${BUNDLE_ID}" ]] || die "${what} bundle identifier is not ${BUNDLE_ID}; refusing"
-  codesign -d --entitlements :- "${app}" 2>/dev/null | tr -d '[:space:]' | grep '<key>com.apple.security.app-sandbox</key><true/>' >/dev/null \
-    || die "${what} is not signed with App Sandbox; refusing"
+  [[ "$("${PLISTBUDDY}" -c "Print :CFBundleExecutable" "${app}/Contents/Info.plist" 2>/dev/null || true)" == "Hearth" ]] \
+    || die "${what} does not name Hearth as its launcher; refusing"
+  # codesign displays only one slice by default, even when verification checks all slices.
+  local architectures
+  local -a launcher_arches
+  architectures="$(lipo -archs "${exe}" 2>/dev/null)" && read -r -a launcher_arches <<< "${architectures}" \
+    && [[ "${#launcher_arches[@]}" -gt 0 ]] || die "${what} has no readable launcher architectures; refusing"
+  for arch in "${launcher_arches[@]}"; do
+    codesign -d --architecture "${arch}" --entitlements - --xml "${app}" 2>/dev/null | python3 -c '
+import sys
+from xml.etree import ElementTree
+
+try:
+    plist = ElementTree.parse(sys.stdin.buffer).getroot()
+except (ElementTree.ParseError, LookupError, ValueError):
+    sys.exit(1)
+
+# Validate the XML structure before turning keys into a set, so duplicates cannot collapse.
+if plist.tag != "plist" or plist.attrib != {"version": "1.0"} or len(plist) != 1:
+    sys.exit(1)
+entitlements = plist[0]
+if entitlements.tag != "dict" or entitlements.attrib or len(entitlements) != 4:
+    sys.exit(1)
+if any(node.text and node.text.strip() for node in (plist, entitlements)):
+    sys.exit(1)
+if any(node.tail and node.tail.strip() for node in plist.iter()):
+    sys.exit(1)
+if any(node.attrib or len(node) for node in entitlements):
+    sys.exit(1)
+
+keys = {"com.apple.security.app-sandbox", "com.apple.security.network.client"}
+sys.exit(not (
+    all(node.tag == "key" for node in entitlements[::2])
+    and {node.text for node in entitlements[::2]} == keys
+    and all(node.tag == "true" and not node.text for node in entitlements[1::2])
+))
+' || die "${what} has invalid launcher entitlements for ${arch}; expected only App Sandbox and the Ollama network client enabled; refusing"
+  done
   for arch in arm64 x86_64; do
     python="$(hearth_test_engine_executable "${app}" "${arch}")" \
       || die "${what} hearth-nb Python for ${arch} is missing or outside the bundle, or has the wrong executable type; refusing"
