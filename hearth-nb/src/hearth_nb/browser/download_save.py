@@ -149,14 +149,11 @@ def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
     raise DownloadRefused("The file is not a readable PDF, so nothing was saved.")
 
 
-def _discard(name: str, folder_fd: int, identity: os.stat_result | None) -> bool:
-    """Unlink ``name`` only if it is still the file ``identity``. Nothing is renamed, so a directory or a
-    replacement put there by someone else is never moved, overwritten or deleted. True: nothing of ours is left."""
-    for _ in range(3):
+def _remove(name: str, folder_fd: int) -> bool:
+    """Unlink ``name``, retrying; ``os.remove`` is a last independent attempt. True: the name is gone."""
+    for remover in (os.unlink, os.unlink, os.remove):
         try:
-            if identity and not os.path.samestat(os.lstat(name, dir_fd=folder_fd), identity):
-                return True
-            os.unlink(name, dir_fd=folder_fd)
+            remover(name, dir_fd=folder_fd)
             return True
         except FileNotFoundError:
             return True
@@ -165,14 +162,48 @@ def _discard(name: str, folder_fd: int, identity: os.stat_result | None) -> bool
     return False
 
 
+def _discard(name: str, folder_fd: int, identity: os.stat_result | None) -> bool:
+    """Remove ``name`` only if it is the file ``identity``. The entry is first renamed (atomically, to a private
+    name) so the identity check and the removal act on the same file; anything not ours is linked back and never
+    deleted. True: nothing of ours is left."""
+    held = f".{secrets.token_hex(16)}.part"
+    for _ in range(3):
+        try:
+            os.rename(name, held, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+            break
+        except FileNotFoundError:
+            return True
+        except OSError:
+            continue
+    else:
+        return _remove(name, folder_fd)  # cannot take it aside: best effort; the caller truncates the bytes
+    try:
+        if identity and not os.path.samestat(os.lstat(held, dir_fd=folder_fd), identity):
+            with suppress(OSError):  # not ours: put it back; if the name is taken again it stays under ``held``
+                try:
+                    os.link(held, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+                    os.unlink(held, dir_fd=folder_fd)
+                except FileExistsError:
+                    raise
+                except OSError:  # directories cannot be linked: move back only if the name is still free
+                    with suppress(FileNotFoundError):
+                        os.lstat(name, dir_fd=folder_fd)
+                        return True
+                    os.rename(held, name, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+            return True
+    except OSError:
+        pass
+    return _remove(held, folder_fd)
+
+
 def _same_at(folder_fd: int, name: str, identity: os.stat_result) -> bool:
     return os.path.samestat(os.stat(name, dir_fd=folder_fd, follow_symlinks=False), identity)
 
 
 def _verify_published(folder: Path, folder_fd: int, name: str, identity: os.stat_result) -> None:
-    _verify_destination(folder, folder_fd)
     if not _same_at(folder_fd, name, identity):
         raise DownloadRefused("The saved file changed, so nothing was saved.")
+    _verify_destination(folder, folder_fd)  # last: a folder swapped between the two checks is caught here
 
 
 def save_download(
@@ -209,6 +240,9 @@ def save_download(
             _verify_pdf(out, validated, written)
             os.fsync(fd)
             _verify_destination(folder, folder_fd)
+            held = f".{secrets.token_hex(16)}.part"  # take the staged file aside under a name no one else knows
+            os.rename(stage, held, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+            stage = held
             if not _same_at(folder_fd, stage, identity):  # refuse before the final name ever appears
                 raise DownloadRefused("The staged file changed, so nothing was saved.")
             try:  # link never overwrites and is atomic: the name only ever shows complete, verified bytes

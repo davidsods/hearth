@@ -335,6 +335,7 @@ def test_persistent_staging_unlink_failure_after_link_rolls_back_final_name(tmp_
         real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "unlink", only_final_name)
+    monkeypatch.setattr(os, "remove", only_final_name)
     with pytest.raises(DownloadRefused, match="could not be removed"):
         save_download(plan, approvals, approvals.issue(plan), [PDF], data_dir=tmp_path)
     monkeypatch.undo()
@@ -494,9 +495,10 @@ def test_staging_replaced_before_publication_never_shows_the_final_name(tmp_path
         stage.unlink()
         stage.write_bytes(b"other")
 
-    def watch_link(*args, **kwargs):
-        appeared.append(1)
-        real_link(*args, **kwargs)
+    def watch_link(src, dst, *args, **kwargs):
+        if dst == plan.filename:  # putting a foreign file back under its own name is not publication
+            appeared.append(1)
+        real_link(src, dst, *args, **kwargs)
 
     monkeypatch.setattr(os, "fsync", fsync_then_replace)
     monkeypatch.setattr(os, "link", watch_link)
