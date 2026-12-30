@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T00:29:42.343289+00:00",
+  "base": "107e7d43ba97023efa2267968bc604bc548debc1",
+  "branch": "fix/hea-736",
+  "done_when": "Behind the existing default-off memory learning flag, the chat-to-memory path rejects password, card, account-number, and government-ID disclosures in code. Check the source message before calling the classifier and check the proposed key and value before staging a memory. Cover labeled short account numbers and alphanumeric IDs, including messages that also contain an ordinary preference. Synthetic evals and focused tests show that blocked disclosures create no offer or preference row even after a yes reply, and that an ordinary preference still follows the existing confirmation flow. Remaining work includes automatic saving from Mac chat, the viewable and deletable Memory list, default-off sensitive-topic settings, equivalent protection on other memory write paths, and the disconnect keep-or-remove choice. Change only: hearth-nb/src/hearth_nb/memory_learn.py, hearth-nb/tests/test_hea430_memory_learn.py, evals/features/hea736-mac-viewable-memory-rules.yaml. Add a NEW eval case at evals/features/hea736-mac-viewable-memory-rules.yaml naming HEA-736 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T00:29:42.327536+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-736 slice: Mac app: viewable memory with automatic saving, sensitive-topic toggles, and disconnect prompt"
+}
