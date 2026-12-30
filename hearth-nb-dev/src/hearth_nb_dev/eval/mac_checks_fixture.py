@@ -111,6 +111,85 @@ async def _replay_starter_preview(data_dir, script):
         reload_settings()
 
 
+async def _replay_starter_activation(data_dir):
+    """Drive the native helper and read the same card snapshot as the Mac app."""
+    from hearth_nb import calendar_read, mac_checks
+    from hearth_nb.settings import reload_settings
+
+    with TemporaryDirectory(dir=data_dir) as directory:
+        root = Path(directory)
+        scopes = root / "connection-scopes.json"
+        choices = {"starterPreviewChat": CHAT, "calendar": {"id": "synthetic", "label": "Work"}}
+        env = {"HEARTH_DATA_DIR": directory, "HEARTH_HEARTH_DB": str(root / "hearth.db"),
+               "HEARTH_NB_CONNECTION_SCOPES": "1", "HEARTH_NB_MAC_CHECKS_ENABLED": "1",
+               "HEARTH_USER_TIMEZONE": ZONE.key}
+
+        async def action(name, chat=CHAT, **fields):
+            payload = json.dumps({"action": name, "chat": chat, **fields})
+            return json.loads(await asyncio.to_thread(mac_checks.run_cli, payload))
+
+        def files():
+            return {p.name: p.read_bytes() for p in root.iterdir() if p != scopes}
+
+        def card(state):
+            shown = json.loads((root / mac_checks.SNAPSHOT).read_text())
+            [entry] = shown["checks"]
+            [saved] = mac_checks.CheckStore(root).all()
+            assert (entry["chat"], entry["state"], entry["can_resume"]) == (CHAT, state, state == "paused")
+            assert (saved.chat, saved.state, saved.calendar_id, saved.at, saved.before) == (
+                CHAT, state, "synthetic", "19:00", "09:00")
+            assert all(text in entry["summary"] for text in ("Work", "7:00 PM", "9:00 AM"))
+            assert not shown["updates"]
+            return entry, saved
+
+        calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend([]))
+        try:
+            with patch.dict(os.environ, env):
+                reload_settings()
+                scopes.write_text(json.dumps(choices | {"calendar": None}))
+                assert "starter" not in await action("starter_preview")
+                scopes.write_text(json.dumps(choices))
+                before = files()
+                preview = await action("starter_preview")
+                assert "starter" in preview, "Selected calendars should offer an actionable early-meeting check"
+                offer = preview["starter"]
+                assert all(text in offer["summary"] for text in ("Work", "7:00 PM", "9:00 AM"))
+                assert files() == before, "Skipping the preview must leave nothing scheduled"
+
+                pick = {"suggestion": offer["suggestion"], "calendar_id": offer["calendar_id"]}
+
+                async def refused(reason, chat=CHAT, **fields):
+                    result = await action("starter_activate", chat, **(pick | fields))
+                    assert reason in result["reply"], result
+                    assert files() == before
+
+                await refused("Choose the early-meeting check", suggestion="mail")
+                await refused("Open the starter suggestions in this chat", chat="other-chat")
+                scopes.write_text(json.dumps(choices | {"starterPreviewChat": None}))
+                await refused("Open the starter suggestions in this chat")
+                scopes.write_text(json.dumps(choices | {"calendar": None}))
+                await refused("Choose a calendar")
+                scopes.write_text(json.dumps(choices | {"calendar": {"id": "other", "label": "Work"}}))
+                await refused("calendar choice changed")
+                scopes.write_text(json.dumps(choices))
+                with patch.dict(os.environ, {"HEARTH_NB_MAC_CHECKS_ENABLED": "0"}):
+                    await refused("Checks are off")
+
+                assert (await action("starter_activate", **pick))["outcome"] == "changed"
+                on = card("on")
+                assert (await action("starter_activate", **pick))["outcome"] == "unchanged"
+                assert card("on") == on
+                await action("pause")
+                paused = card("paused")
+                assert (await action("starter_activate", **pick))["outcome"] == "unchanged"
+                assert card("paused") == paused
+                await action("resume")
+                card("on")
+        finally:
+            calendar_read.set_calendar_backend_for_tests(None)
+            reload_settings()
+
+
 @contextmanager
 def use_mac_checks_eval_fixture(metadata, work_dir):
     if first_calendar := metadata.get("mac_first_calendar"):
@@ -140,6 +219,12 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
 
     data_dir = work_dir / "nb-mac-checks"
     data_dir.mkdir(parents=True, exist_ok=True)
+    if script.get("starter_activation"):
+        async def replay_activation(_settings):
+            await _replay_starter_activation(data_dir)
+
+        yield replay_activation
+        return
     if "starter_preview" in script:
         async def replay_starters(_settings):
             await _replay_starter_preview(data_dir, script["starter_preview"])
