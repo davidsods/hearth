@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T06:27:16.433930+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T06:27:26.280414+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "f297cd4ca6184191d63e08f2e1b3333fe593f34d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-765 slice: Connections: connect-before-read for Apple Reminders and the Photos library"
+  "why": "HEA-765 slice: Connections: connect-before-read for Apple Reminders and the Photos library",
+  "worker": "codex"
 }
