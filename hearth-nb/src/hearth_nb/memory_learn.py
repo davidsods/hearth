@@ -43,9 +43,16 @@ _SKIP = re.compile(
     r"|\b(?:don['’]t|do not|never)\s+(?:save|store|remember)\b", re.I,
 )
 _SENSITIVE = re.compile(
+    # Match explicit labels without making assumptions about the length or format of an ID.
     r"\b(?:pass(?:word|code|phrase)|api[ _-]key|(?:access|auth|refresh)[ _-]token|"
-    r"secret[ _-]key|account[ _-](?:number|no)|routing[ _-]number|"
-    r"social[ _-]security|ssn|pin[ _-](?:code|number))\b|\b\d(?:[ -]?\d){7,}\b"
+    r"secret[ _-]key|routing[ _-]number|"
+    r"social[ _-]security|ssn|pin[ _-](?:code|number)|"
+    r"(?:account|acct)[.\s_-]+(?:number|no|num)|card[\s_-]+(?:number|no|num)|"
+    r"passport[\s_-]+(?:number|no|num|id)|"
+    r"driv(?:er(?:['’]s|s)?|ing)[\s_-]+licen[cs]e|"
+    r"(?:government(?:[\s_-]+issued)?|national|state|taxpayer|tax)[\s_-]+id)\b"
+    r"|\b(?:account|acct\.?|card|passport)\s*#|\bpassport\s*(?::|=|\bis\b)"
+    r"|\b\d(?:[ -]?\d){7,}\b"
     r"|(?<!\w)(?=[\w!@$%#-]{8,}(?![\w!@$%#-]))"
     r"(?=[\w!@$%#-]*[A-Za-z])(?=[\w!@$%#-]*\d)[\w!@$%#-]*[!@$%#]", re.I,
 )
@@ -331,13 +338,15 @@ async def stage_offer(
                 return None
         extracted = candidate.key, grounded[0].strip(" .!")
     key, value = extracted
+    if _sensitive(f"{key.replace('_', ' ')} {value}"):
+        return None
     if person := person_fact(source_text, value):
         key = person[0]
         if nb_notes_enabled() and person_fact_is_known(HearthDbNotebookBackend(memory), person[1]):
             return None
     if (
         not _KEY.fullmatch(key) or not value or not value.isprintable() or any(c in value for c in "`<>?")
-        or sanitize_document_text(value) != value or _sensitive(f"{key.replace('_', ' ')} {value}")
+        or sanitize_document_text(value) != value
         or memory.get_preference(key) is not None
         or any((key, value.casefold()) == (fact.key, fact.value.casefold()) for fact in declined.values())
     ):

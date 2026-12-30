@@ -177,6 +177,34 @@ def test_fixed_screening_skips_the_classifier(conversation, message):
     assert store.list_preferences() == []
 
 
+@pytest.mark.parametrize(("message", "key", "value", "classifier_allowed"), [
+    pytest.param(
+        "My acct. no. is 0427, and I prefer aisle seats.",
+        "seat_preference", "aisle seats", False, id="short-account-number",
+    ),
+    pytest.param(
+        "My passport number is TEST42Z, and I prefer aisle seats.",
+        "seat_preference", "aisle seats", False, id="alphanumeric-passport",
+    ),
+    pytest.param(
+        "I prefer aisle seats.", "government_id", "aisle seats", True, id="sensitive-candidate-key",
+    ),
+    pytest.param(
+        "I prefer the label ID.", "government", "ID", True, id="sensitive-key-and-value",
+    ),
+])
+def test_disclosures_cannot_be_confirmed_into_memory(conversation, message, key, value, classifier_allowed):
+    say, store, candidates, classifier_inputs, _ = conversation
+    candidates[message] = {"key": key, "value": value}
+    disclosure_reply = say(message)
+    confirmation_reply = say("yes")
+    assert bool(classifier_inputs) is classifier_allowed
+    assert "Want me to remember" not in disclosure_reply
+    assert "Saved your preference" not in confirmation_reply
+    assert store.list_preferences() == []
+    assert "anything saved about you yet" in say("What do you remember about me?")
+
+
 @pytest.mark.parametrize("candidate", [
     {"key": "", "value": ""},
     {"key": "diet", "value": "vegetarian"},
