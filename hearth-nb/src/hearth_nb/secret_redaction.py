@@ -59,6 +59,7 @@ _BEARER_VALUE = re.compile(r"(Bearer)\s+(\S+)", re.IGNORECASE)
 
 _MIN_EXACT_SECRET_LEN = 6
 _EXACT_SECRETS: set[str] = set()
+_URL_PATH_SECRETS: dict[str, re.Pattern[str]] = {}
 _EXACT_LOCK = threading.Lock()
 
 
@@ -80,18 +81,38 @@ def unregister_exact_secret(value: str) -> None:
         _EXACT_SECRETS.discard(cleaned)
 
 
+def register_url_path_secret(value: str) -> None:
+    """Mask a known path credential in literal and percent-encoded text."""
+    if not value:
+        return
+    with _EXACT_LOCK:
+        if value in _URL_PATH_SECRETS:
+            return
+        pieces = []
+        for char in value:
+            encoded = "".join(f"%{byte:02X}" for byte in char.encode())
+            pieces.append(rf"(?:{re.escape(char)}|(?i:{encoded}))")
+        pattern = "".join(pieces)
+        if len(value) < _MIN_EXACT_SECRET_LEN:
+            # Short credentials can coincide with unrelated parts of words.
+            pattern = rf"(?<!\w){pattern}(?!\w)"
+        _URL_PATH_SECRETS[value] = re.compile(pattern)
+
+
 def reset_exact_secrets_for_tests() -> None:
     """Clear the in-memory exact-secret registry (hermetic tests only)."""
     with _EXACT_LOCK:
         _EXACT_SECRETS.clear()
+        _URL_PATH_SECRETS.clear()
 
 
 def _apply_exact_secrets(text: str) -> str:
     with _EXACT_LOCK:
-        if not _EXACT_SECRETS:
-            return text
+        path_secrets = [_URL_PATH_SECRETS[key] for key in sorted(_URL_PATH_SECRETS, key=len, reverse=True)]
         secrets = sorted(_EXACT_SECRETS, key=len, reverse=True)
     redacted = text
+    for pattern in path_secrets:
+        redacted = pattern.sub("<REDACTED>", redacted)
     for secret in secrets:
         if secret in redacted:
             redacted = redacted.replace(secret, "<REDACTED>")

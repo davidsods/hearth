@@ -16,7 +16,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
 from hearth_nb.browser.egress_log import log_browser_request_host
@@ -32,6 +32,8 @@ from hearth_nb.browser.scope import (
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.flags import flag_env_value
+from hearth_nb.secret_redaction import register_url_path_secret
+from hearth_nb.watch.privacy import url_has_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +91,17 @@ def _redirect_target(url: str, location: str) -> str:
     if target and "#" in location:
         target += "#" + parts.fragment
     return target
+
+
+def _mask_moved_redirect_credentials(source: str, target: str) -> None:
+    source_parts = urlsplit(source)
+    target_path = unquote(urlsplit(target).path)
+    for name, value in parse_qsl(source_parts.query.replace(";", "&")):
+        if value not in target_path:
+            continue
+        parameter = source_parts._replace(path="", query=urlencode([(name, value)]))
+        if name.casefold() in {"state", "code_verifier"} or url_has_credentials(parameter):
+            register_url_path_secret(value)
 
 
 def resource_type_label(request: Any) -> str:
@@ -359,6 +372,7 @@ async def dispatch_takeover_route(
             # A native 3xx would let Chromium follow subsequent hops outside Playwright routing.
             statuses = {301, 302, 303, 307, 308} if entry_url else {301, 302, 303}
             if navigation and urlsplit(target)[:2] == urlsplit(url)[:2] and response.status in statuses:
+                _mask_moved_redirect_credentials(url, target)
                 if entry_url:
                     record_redirect(request, target)
                     return await route.fulfill(status=200, content_type="text/html", body="")

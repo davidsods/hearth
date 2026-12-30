@@ -1,7 +1,10 @@
 """Exercise the chat handoff with a synthetic browser and a scripted local provider."""
 
+import logging
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
@@ -10,6 +13,9 @@ from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb import app, tracing
 from hearth_nb.browser.backend import FakeBrowserBackend
+from hearth_nb.browser.route_policy import dispatch_takeover_route
+from hearth_nb.browser.scope import navigation_url
+from hearth_nb.channels.telegram import _SecretLogFilter
 from hearth_nb.integrity_hook import classify_tool_result
 from hearth_nb.intent_router import TurnIntent, build_turn_route
 
@@ -21,6 +27,34 @@ class TakeoverBrowserFixture(FakeBrowserBackend):
         self.manual_control = False
         self.events = []
         self.manual_inputs = ()
+        self.redirects = {}
+
+    async def follow_redirect(self, phase):
+        redirect = self.redirects.get(phase)
+        if redirect is None:
+            return None
+        source, location, expected = redirect
+        page = SimpleNamespace()
+        page.main_frame = SimpleNamespace(page=page)
+        request = SimpleNamespace(
+            frame=page.main_frame, url=source, method="GET", resource_type="document",
+            is_navigation_request=lambda: True,
+        )
+        response = SimpleNamespace(status=303, headers={"location": location}, dispose=AsyncMock())
+        route = SimpleNamespace(fetch=AsyncMock(return_value=response), abort=AsyncMock(), fulfill=AsyncMock())
+        entry_targets = []
+        await dispatch_takeover_route(
+            route, request, page=page, origin=urlsplit(source).netloc,
+            entry_url=navigation_url(source) if phase == "entry" else "", active=lambda: self.manual_control,
+            record_redirect=lambda _, target: entry_targets.append(target),
+        )
+        route.abort.assert_not_awaited()
+        if phase == "entry":
+            target, = entry_targets
+        else:
+            target = route.fulfill.await_args.kwargs["headers"]["refresh"].removeprefix("0; url=")
+        assert target == expected
+        return target
 
     async def open_url(self, url, *, tool, scope):
         assert not self.manual_control
@@ -31,12 +65,14 @@ class TakeoverBrowserFixture(FakeBrowserBackend):
         self.manual_control = True
         self.page = None
         self.events.append(("foreground", url))
+        await self.follow_redirect("entry")
         return True
 
     async def finish_takeover(self):
         assert self.manual_control
         if not self.resume_url:
             return ""
+        self.resume_url = await self.follow_redirect("manual") or self.resume_url
         self.events.append(("hand back", self.resume_url))
         self.manual_control = False
         self.manual_inputs = ()
@@ -52,6 +88,7 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
     start, after = fixture["start_url"], fixture["resume_url"]
     next_step = fixture["next_step"]
     browser = TakeoverBrowserFixture(fixture["pages"], "" if fixture.get("in_place_sign_in") else after)
+    browser.redirects = fixture.get("redirects", {})
     settings = app.HearthSettings("http://127.0.0.1:1/v1", "fixture", 4096, "", "5m", False, None, data_dir)
     route = build_turn_route(prompt, TurnIntent.WEB_RESEARCH)
     if "tool_allowlist" in fixture:
@@ -65,7 +102,10 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
         responses.append(LLMResponse(None, [ToolCallRequest("pause", "browser_request_takeover", {})],
                                      finish_reason="tool_calls"))
     model_calls_before_pause = len(responses)
-    responses.append(LLMResponse("The dashboard shows " + next_step + "."))
+    output = "The dashboard shows " + next_step + "."
+    if browser.redirects:
+        output += " " + " ".join(fixture["reported_paths"])
+    responses.append(LLMResponse(output))
     provider = AsyncMock(side_effect=responses)
     with (
         patch("hearth_nb.browser.backend._TEST_BACKEND", browser),
@@ -124,6 +164,16 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
             assert runtime is not None
             turns = runtime.store.recent_turns()
             spans = [runtime.store.spans_for(turn["trace_id"]) for turn in turns]
+            if browser.redirects:
+                # Format through the installed logging filter, using a local handler to avoid global setup.
+                stream = StringIO()
+                handler = logging.StreamHandler(stream)
+                handler.addFilter(_SecretLogFilter(()))
+                handler.handle(logging.LogRecord(__name__, logging.INFO, __file__, 0, "%s", (output,), None))
+                for surface in (stream.getvalue(), repr((turns, spans)), "\n".join(replies)):
+                    assert fixture["readable_path"] in surface
+                    for token_form in fixture["token_forms"]:
+                        assert token_form not in surface
             observed = repr((replies, provider.await_args_list, turns, spans))
             assert password not in observed and code not in observed
             if query := urlsplit(after).query:

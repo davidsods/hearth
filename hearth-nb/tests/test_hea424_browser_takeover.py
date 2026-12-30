@@ -30,9 +30,12 @@ from hearth_nb_dev.eval.browser_takeover_fixture import TakeoverBrowserFixture, 
 
 _DATASET = Path(__file__).resolve().parents[2] / "evals/features/hea424-browser-user-takeover.yaml"
 _CASES = yaml.safe_load(_DATASET.read_text())["cases"]
+_REDIRECT_CASES = yaml.safe_load(
+    _DATASET.with_name("hea578-takeover-token-mask-idle.yaml").read_text()
+)["cases"]
 
 
-@pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
+@pytest.mark.parametrize("case", _CASES + _REDIRECT_CASES, ids=[case["name"] for case in _CASES + _REDIRECT_CASES])
 def test_chat_takeover(case, tmp_path, monkeypatch, caplog):
     metadata = case["metadata"]
     monkeypatch.setenv(metadata["flag"], "1")
