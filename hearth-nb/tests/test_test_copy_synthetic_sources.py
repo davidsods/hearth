@@ -199,6 +199,7 @@ def test_recent_inbox_reads_only_the_seeded_synthetic_mailbox(tmp_path, state):
     assert not (support / "mail_fixture_outbox.json").exists()
 
 
+@pytest.mark.timeout(240)  # Two Swift builds (100s each) and the sandboxed chat check (25s).
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS SwiftUI and Swift SDK required")
 def test_native_inbox_toggle_refuses_without_starting_reader_and_is_excluded_from_production(tmp_path):
     bundle_id = f"com.hearth.fixture.{uuid.uuid4().hex}"
