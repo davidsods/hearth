@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-30T03:45:22.134009+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:45:32.807422+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "fe1bc8410bcf4720b8169925a500f63c6668f387",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-689 slice: Mac chat: permanently delete a conversation after confirming"
+  "why": "HEA-689 slice: Mac chat: permanently delete a conversation after confirming",
+  "worker": "codex"
 }
