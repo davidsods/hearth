@@ -142,20 +142,11 @@ def _is_entry(folder_fd: int, name: str, identity: os.stat_result) -> bool:
     return False
 
 
-def _discard(folder_fd: int, name: str, identity: os.stat_result | None, hold_fd: int) -> None:
-    """Remove our file by moving it aside first; a swapped-in entry is put back, never deleted."""
-    holding = f"held-{secrets.token_hex(8)}"
-    try:
-        os.rename(name, holding, src_dir_fd=folder_fd, dst_dir_fd=hold_fd)
-    except FileNotFoundError:
-        return
-    held = os.stat(holding, dir_fd=hold_fd, follow_symlinks=False)
-    if identity and not os.path.samestat(identity, held):
-        with suppress(OSError):
-            os.link(holding, name, src_dir_fd=hold_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
-        if not _is_entry(folder_fd, name, held):
-            return
-    os.unlink(holding, dir_fd=hold_fd)
+def _discard(folder_fd: int, name: str, identity: os.stat_result) -> None:
+    """Best-effort removal of our own file; an entry we do not own is left alone."""
+    with suppress(OSError):
+        if _is_entry(folder_fd, name, identity):
+            os.unlink(name, dir_fd=folder_fd)
 
 
 def _verify_pdf(out: BinaryIO, plan: DownloadPlan, written: int) -> None:
@@ -183,18 +174,12 @@ def save_download(
     folder = Path(validated.folder)
     with _open_folder(folder, create=True) as folder_fd, ExitStack() as cleanup:
         _require_private_folder(os.fstat(folder_fd))
-        stage = f".download-{secrets.token_hex(16)}"
-        os.mkdir(stage, 0o700, dir_fd=folder_fd)
-        cleanup.callback(os.rmdir, stage, dir_fd=folder_fd)
-        stage_fd = os.open(stage, _DIRECTORY_FLAGS, dir_fd=folder_fd)
-        cleanup.callback(os.close, stage_fd)
         temp_name = f".download-{secrets.token_hex(16)}.part"
         fd = os.open(temp_name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder_fd)
-        identity = None
-        cleanup.callback(lambda: _discard(folder_fd, temp_name, identity, stage_fd))
         cleanup.callback(os.close, fd)
-        out = cleanup.enter_context(os.fdopen(fd, "w+b", closefd=False))
         identity = os.fstat(fd)
+        cleanup.callback(_discard, folder_fd, temp_name, identity)
+        out = cleanup.enter_context(os.fdopen(fd, "w+b", closefd=False))
         written = 0
         for chunk in chunks:
             payload = memoryview(chunk).cast("B")
@@ -206,12 +191,10 @@ def save_download(
         _verify_pdf(out, validated, written)
         os.fsync(fd)
         _verify_destination(folder, folder_fd)
-        os.link(temp_name, temp_name, src_dir_fd=folder_fd, dst_dir_fd=stage_fd, follow_symlinks=False)
-        cleanup.callback(os.unlink, temp_name, dir_fd=stage_fd)
-        if not _is_entry(stage_fd, temp_name, identity):
+        if not _is_entry(folder_fd, temp_name, identity):
             raise DownloadRefused("The temporary file changed, so nothing was saved.")
         try:
-            os.link(temp_name, validated.filename, src_dir_fd=stage_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
+            os.link(temp_name, validated.filename, src_dir_fd=folder_fd, dst_dir_fd=folder_fd, follow_symlinks=False)
         except FileExistsError:
             raise DownloadRefused(f"{validated.filename} is already saved, so nothing was changed.") from None
         try:
@@ -219,7 +202,6 @@ def save_download(
             if not _is_entry(folder_fd, validated.filename, identity):
                 raise DownloadRefused("The saved file changed before the save finished.")
         except (DownloadRefused, OSError):
-            with suppress(OSError):
-                _discard(folder_fd, validated.filename, identity, stage_fd)
+            _discard(folder_fd, validated.filename, identity)
             raise
         return folder / validated.filename
