@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-30T03:21:14.888421+00:00",
+  "base": "e0bc0209b44eae565f1029a44bcf9a62090ca272",
+  "branch": "fix/hea-691",
+  "done_when": "Use the existing strict, default-off browser takeover flag and a five-minute idle window, matching the existing browser-session hold. Start the timer when the manual window is ready. Trusted keyboard, pointer, and scroll input in that window resets the deadline. On expiry, revoke manual routing and discard any pending form submission authorization before closing the browser context and releasing the signed-in profile lock. Remove the expired handoff so a late continue cannot resume it and a fresh takeover can start. Cancel the timer on successful handback, stop, or teardown. The new eval case hea691-browser-takeover-idle-timeout and focused pytest must exercise production timeout behavior with synthetic browser fixtures and a controllable clock. Verify idle closure, activity reset, blocked form submission and approval replay, safe handling of a late continue, and default-off takeover. Token masking stays in HEA-578. Change only: hearth-nb/src/hearth_nb/browser/backend.py, hearth-nb/src/hearth_nb/browser/takeover.py, hearth-nb/tests/test_browser_takeover_timeout.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_takeover_fixture.py, evals/features/hea691-browser-takeover-idle-timeout.yaml. Add a NEW eval case at evals/features/hea691-browser-takeover-idle-timeout.yaml naming HEA-691 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-30T03:21:14.873477+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-691 slice: Browser: close an abandoned sign-in or handoff window after inactivity"
+}
