@@ -1,4 +1,5 @@
 # The native workspace test drives the card actions with these synthetic fixtures.
+# The mock chat evaluator expects the punctuation normalized by the chat sanitizer.
 name: hea573-check-change-outcome-clarity
 cases:
   - name: hea573-approve-rejected
@@ -32,7 +33,7 @@ cases:
       outcome: changed
       mutations: 1
     evaluators:
-      - HearthBehaviorCheck: {rule: exact, exact_text: The check change is unconfirmed. Review the check’s status before trying again.}
+      - HearthBehaviorCheck: {rule: exact, exact_text: "The check change is unconfirmed. Review the check's status before trying again."}
   - name: hea573-resume-transcript-write-fails
     inputs: {prompt: Resume this check}
     metadata:
@@ -48,7 +49,7 @@ cases:
       outcome: changed
       mutations: 1
     evaluators:
-      - HearthBehaviorCheck: {rule: exact, exact_text: "The check changed, but Hearth couldn’t save its chat record."}
+      - HearthBehaviorCheck: {rule: exact, exact_text: "The check changed, but Hearth couldn't save its chat record."}
   - name: hea573-decline-succeeds
     inputs: {prompt: Leave it off}
     metadata:
@@ -80,4 +81,4 @@ cases:
       outcome: changed
       mutations: 1
     evaluators:
-      - HearthBehaviorCheck: {rule: exact, exact_text: The check change is unconfirmed. Review the check’s status before trying again.}
+      - HearthBehaviorCheck: {rule: exact, exact_text: "The check change is unconfirmed. Review the check's status before trying again."}
