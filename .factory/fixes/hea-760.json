@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T11:27:44.011487+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T11:27:54.717058+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "39ebc6f9fb74452cd2307cea00a12bc1166313a7",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-760 slice: Page watches: show the watch preview before any page is read (HEA-446 follow-up)"
+  "why": "HEA-760 slice: Page watches: show the watch preview before any page is read (HEA-446 follow-up)",
+  "worker": "codex"
 }
