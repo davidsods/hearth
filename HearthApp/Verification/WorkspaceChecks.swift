@@ -691,17 +691,25 @@ private struct Fixture: Decodable {
         log.running = true
         let reminders = store.create()!, reminderChat = reminders.lastPathComponent
         func lastMessages(_ chat: URL) -> [String] { store.chats.first { $0.id == chat }!.messages.map(\.content) }
-        let before = log.notified.count, others = store.chats.filter { $0.id != reminders }.map { $0.messages.count }
+        let before = log.notified.count
+        func others(_ s: WorkspaceChats) -> [String: [String]] {
+            Dictionary(uniqueKeysWithValues: s.chats.filter { $0.id != reminders }.map { ($0.id.lastPathComponent, $0.messages.map(\.content)) })
+        }
+        let baseline = others(store)
+        precondition(baseline.count >= 2 && baseline.values.contains { !$0.isEmpty })
         let due = "\(reminderChat)/routine-2030-01-08"
         try JSONSerialization.data(withJSONObject: ["checks": [], "updates": [["id": due, "chat": reminderChat, "text": "Reminder: water the basil"]]])
             .write(to: snapshot, options: .atomic)
         for _ in 0..<3 { await store.refreshChecks() }
         precondition(lastMessages(reminders) == ["Reminder: water the basil"])
         precondition(log.notified.count == before + 1 && log.notified.last == due)
-        precondition(store.chats.filter { $0.id != reminders }.map { $0.messages.count } == others)
+        precondition(others(store) == baseline)
         let afterRestart = make()
         await afterRestart.refreshChecks()
-        precondition(log.notified.count == before + 1 && afterRestart.chats.first { $0.id == reminders }!.messages.count == 1)
+        await afterRestart.refreshChecks()
+        precondition(log.notified.count == before + 1 && others(afterRestart) == baseline)
+        precondition(lastMessages(reminders) == ["Reminder: water the basil"])
+        precondition(afterRestart.chats.first { $0.id == reminders }!.messages.map(\.content) == ["Reminder: water the basil"])
     }
 
     /// HEA-505: first launch, skip every connection, ask in chat, choose a calendar, approve, and get the update in that chat.
