@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 FLAG = "HEARTH_NB_MAC_CHECKS_ENABLED"
 SNAPSHOT = "mac-checks.json"
+REMINDER_DAY_PREFIX = "reminder-"
 _TICK_S = 30
 _RETRY_S = 300
 _KEEP_UPDATES_S = 30 * 86_400
@@ -55,6 +56,14 @@ class _Request(BaseModel):
     operation: Literal["create", "change", "pause", "resume", "remove", "none"]
     check_time: str = Field(pattern=_TIME)
     meeting_before: str = Field(pattern=_TIME)
+
+
+class _WeekdayReminder(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    state: Literal["pending", "confirmed"]
+    task: str = Field(min_length=1)
+    at: str = Field(min_length=5, pattern=_TIME)
+    next_day: date
 
 
 @dataclass(frozen=True)
@@ -186,13 +195,40 @@ class CheckStore:
             conn.executemany("INSERT INTO mac_check_runs VALUES (?,?,?,?,?)",
                              [(run_id(before.chat, before.next_day), before.chat, now_s, *step) for step in steps])
 
+    def deliver_reminders(self, now: datetime) -> None:
+        self._write("CREATE TABLE IF NOT EXISTS mac_weekday_reminders (chat TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL)")
+        for row in self._rows("SELECT chat, body FROM mac_weekday_reminders"):
+            try:
+                reminder = _WeekdayReminder.model_validate_json(row["body"])
+            except ValueError:
+                continue
+            if reminder.state != "confirmed":
+                continue
+            day = weekday_due(now, reminder.at, reminder.next_day.isoformat())
+            if day is None:
+                continue
+            task = " ".join(redact_reply(reminder.task).split())[:120]
+            if not task:
+                continue
+            after = reminder.model_copy(update={"next_day": date.fromisoformat(next_weekday_slot(now, reminder.at))})
+            with self._db.lock, self._db.conn as conn:
+                changed = conn.execute(
+                    "UPDATE mac_weekday_reminders SET body=? WHERE chat=? AND body=?",
+                    (after.model_dump_json(), row["chat"], row["body"]),
+                ).rowcount
+                if changed:
+                    conn.execute("INSERT OR IGNORE INTO mac_check_updates VALUES (?,?,?,?)",
+                                 (row["chat"], REMINDER_DAY_PREFIX + day, f"Reminder: {task}", now.timestamp()))
+
     def publish(self, now: datetime) -> None:
         """Write what the app shows. A reader sees the old file or the new one, never half of one."""
         for table, column in (("mac_check_updates", "created_s"), ("mac_check_runs", "at_s")):
             self._write(f"DELETE FROM {table} WHERE {column}<?", (now.timestamp() - _KEEP_UPDATES_S,))
         checks = [{"chat": c.chat, "state": c.state, "summary": _rule(c), "note": c.note, "can_resume": c.state == "paused" or c.note == _CALENDAR_CHANGED,
                    "next": _next_line(c, now) if c.state == "on" else ""} for c in self.all()]
-        updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"], "run": run_id(row["chat"], row["day"])}
+        updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"],
+                    # Early-meeting Debug only tracks calendar runs.
+                    "run": None if row["day"].startswith(REMINDER_DAY_PREFIX) else run_id(row["chat"], row["day"])}
                    for row in self._rows("SELECT * FROM mac_check_updates ORDER BY created_s")]
         body = json.dumps({"checks": checks, "updates": updates})
         if self._path.exists() and self._path.read_text() == body:
@@ -410,6 +446,9 @@ def tick(settings: Any) -> None:
                 steps.append(("decision", "early" if update else "nothing_early"))
         if after != check:
             store.finish(check, after, update, now.timestamp(), steps)
+    # HEA-775 enabled the calendar check by default. Reminders require explicit opt-in.
+    if os.environ.get(FLAG, "").strip() and enabled():
+        store.deliver_reminders(now)
     store.publish(now)
 
 

@@ -43,6 +43,10 @@ private struct Fixture: Decodable {
             try await checkEarlyMeeting(arguments)
             return
         }
+        if arguments[0] == "weekday-reminder" {
+            try await checkWeekdayReminder(arguments)
+            return
+        }
         if arguments[0] == "contact-details" {
             try await checkContactDetails(arguments)
             return
@@ -716,6 +720,51 @@ private struct Fixture: Decodable {
         precondition(returningState.canOpenWorkspace == workspaceEnabled)
         precondition(defaults.bool(forKey: OnboardingStore.completedKey) == workspaceEnabled)
         precondition(FirstLaunch.isActive() != workspaceEnabled)
+    }
+
+    /// Refresh a scheduler-written snapshot with an isolated native profile and notification sink.
+    @MainActor private static func checkWeekdayReminder(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let snapshot = support.appendingPathComponent("data/mac-checks.json")
+        let dueID = arguments[5], dueText = arguments[6]
+        var posted: [String] = []
+        func make() -> WorkspaceChats {
+            WorkspaceChats(support: support,
+                           guardRoot: URL(fileURLWithPath: arguments[2]), python: URL(fileURLWithPath: arguments[3]),
+                           runtime: .init(enabled: { true }, running: { true }, notify: { _, update in
+                               posted.append("\(update.chat):\(update.id)")
+                               return .posted
+                           }))
+        }
+
+        let origin = "Watering schedule"
+        let second = "Separate chat"
+        try FirstLocalChatHistory.write([.init(role: "user", content: origin)], to: support)
+        let other = make().create()!
+        try FirstLocalChatHistory.write([.init(role: "user", content: second)], to: other)
+        let otherFile = FirstLocalChatHistory.file(in: other)
+        let otherBytes = try Data(contentsOf: otherFile)
+        try Data(contentsOf: URL(fileURLWithPath: arguments[4])).write(to: snapshot, options: .atomic)
+
+        func verify(_ workspace: WorkspaceChats) throws {
+            let history = workspace.chats.first { $0.id == support }!.messages
+            precondition(history.map(\.content) == [origin, dueText])
+            precondition(history.last?.role == "assistant" && history.last?.update == dueID)
+            precondition(workspace.chats.first { $0.id == other }?.messages.map(\.content) == [second])
+            let currentOther = try Data(contentsOf: otherFile)
+            precondition(currentOther == otherBytes && posted == ["first:\(dueID)"])
+        }
+
+        let workspace = make()
+        await workspace.refreshChecks()
+        try verify(workspace)
+        await workspace.refreshChecks()
+        try verify(workspace)
+        let restarted = make()
+        restarted.load()
+        try verify(restarted)
+        await restarted.refreshChecks()
+        try verify(restarted)
     }
 
     /// One chat turns a check on, gets its update once, and a notification opens that update.
