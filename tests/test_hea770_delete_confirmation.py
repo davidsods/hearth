@@ -1,18 +1,12 @@
-"""Drive the native Settings confirmation with an isolated reset target."""
+"""Run the HEA-770 native Settings check against synthetic data."""
 
 import json
 import subprocess
 
-import pytest
 import yaml
 
-from test_hea506_mac_workspace import APP, ROOT, build_workspace, requires_swift
 
-
-@requires_swift
-@pytest.mark.timeout(225)  # Includes compiling the native workspace with a cold Swift cache.
-def test_hea770_only_confirmed_and_authenticated_reset_reaches_handler(tmp_path):
-    dataset = ROOT / "evals/features/hea770-mac-delete-all-data.yaml"
+def check_delete_confirmation(binary, dataset, tmp_path):
     metadata = yaml.safe_load(dataset.read_text())["cases"][0]["metadata"]
     fixture = tmp_path / "confirmation.json"
     fixture.write_text(json.dumps({
@@ -22,8 +16,6 @@ def test_hea770_only_confirmed_and_authenticated_reset_reaches_handler(tmp_path)
     }))
     data = tmp_path / "synthetic-chat.txt"
     data.write_text(metadata["mock_reply"], encoding="utf-8")
-    binary = tmp_path / "delete-confirmation"
-    build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules")
     result = subprocess.run(
         [str(binary), "delete-confirmation", str(fixture), str(data)],
         cwd=tmp_path, capture_output=True, text=True, timeout=35, env={

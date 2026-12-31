@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from test_hea770_delete_confirmation import check_delete_confirmation
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "HearthApp"
 PROJECT = APP / "Hearth.xcodeproj"
@@ -23,7 +25,7 @@ requires_swift = pytest.mark.skipif(
 )
 
 
-def build_workspace(driver, binary, modules):
+def build_workspace(driver, binary, modules, *, timeout=180):
     project_file = PROJECT / "project.pbxproj"
     source_phases = project_file.read_text().split("/* Begin PBXSourcesBuildPhase section */")[1]
     source_names = set(source_phases.split("/* End PBXSourcesBuildPhase section */")[0].split())
@@ -33,7 +35,7 @@ def build_workspace(driver, binary, modules):
         str(driver),
         *(str(path) for path in sorted((APP / "Hearth").glob("*.swift"))
           if path.name in source_names and path.name != "HearthApp.swift"),
-    ], check=True, timeout=180)
+    ], check=True, timeout=timeout)
 
 
 @pytest.fixture(scope="module")
@@ -138,6 +140,16 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
         str(binary), "recovery", str(fixture), str(tmp_path / "profile"), str(guards), sys.executable,
     ], check=True, timeout=30, env={"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
                                    "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
+
+
+@requires_swift
+@pytest.mark.timeout(405)  # Allow the cold Swift build and native confirmation check.
+def test_hea770_delete_all_data_confirmation(tmp_path):
+    """Drive the native Settings confirmation with an isolated reset target."""
+    dataset = ROOT / "evals/features/hea770-mac-delete-all-data.yaml"
+    binary = tmp_path / "delete-confirmation"
+    build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules", timeout=360)
+    check_delete_confirmation(binary, dataset, tmp_path)
 
 
 @requires_swift
