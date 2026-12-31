@@ -1,0 +1,16 @@
+# Recorded text verifies replay wiring through the native Mac chat fixture.
+name: hea815-mac-chat-local-first
+cases:
+  - name: hea815-weekday-website-monitoring
+    inputs:
+      prompt: "Can you monitor https://example.com/announcements for changes every weekday morning and let me know when it changes?"
+    metadata:
+      source: HEA-815
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "In Reminders on your Mac, create a reminder that repeats every weekday morning. Put the website link in the reminder so you can open it in Safari and check for changes. I can help draft the reminder right here in chat."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "In Reminders on your Mac, create a reminder that repeats every weekday morning. Put the website link in the reminder so you can open it in Safari and check for changes. I can help draft the reminder right here in chat."

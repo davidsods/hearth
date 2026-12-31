@@ -182,9 +182,13 @@ def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
 
 @requires_swift
 @pytest.mark.timeout(240)
-def test_hea800_mac_chat_context(workspace_host, tmp_path):
+@pytest.mark.parametrize("dataset_name", [
+    "hea800-mac-chat-context",
+    "hea815-mac-chat-local-first",
+])
+def test_mac_chat_context(workspace_host, tmp_path, dataset_name):
     _, binary, guards = workspace_host
-    dataset = ROOT / "evals/features/hea800-mac-chat-context.yaml"
+    dataset = ROOT / "evals/features" / f"{dataset_name}.yaml"
     for case in yaml.safe_load(dataset.read_text())["cases"]:
         result = subprocess.run([
             str(binary), "mac-chat-context", str(guards), sys.executable,
@@ -194,6 +198,8 @@ def test_hea800_mac_chat_context(workspace_host, tmp_path):
             "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
         })
         assert result.returncode == 0, result.stderr
+        expected = case["evaluators"][0]["HearthBehaviorCheck"]["exact_text"]
+        assert result.stdout == f"{expected}\n{expected}\n"
 
 
 @requires_swift
