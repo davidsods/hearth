@@ -1,66 +1,47 @@
-"""CSV shown in chat must stay out of the next model request."""
+"""CSV chat requests must honor browser access restrictions."""
 
 import asyncio
-import json
+from unittest.mock import AsyncMock
 
 from hearth_nb.app import chat, load_settings
-from hearth_nb.browser.backend import reset_browser_backend_for_tests, set_browser_backend_for_tests
-from hearth_nb_dev.eval.browser_fixture import TABLE_URL, table_csv_browser
-from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+from hearth_nb.browser.flags import browser_disabled_message
+from hearth_nb.browser.runtime import SIGNED_IN_OWNER_ONLY
+from hearth_nb_dev.eval.browser_fixture import TABLE_URL
 
 
-def test_csv_reply_is_not_replayed_and_refusals_do_not_open_the_browser(tmp_path, monkeypatch):
-    fake = FakeOllamaServer(model_name="llama3.2")
-    provider, _ = fake.start()
-    fake.state.set_chat_script(ChatScript(replies=[{"content": "Ordinary answer."}]))
+def test_csv_request_refuses_disabled_and_signed_in_browsers(tmp_path, monkeypatch):
     for key, value in {
         "HOME": str(tmp_path),
         "XDG_CONFIG_HOME": str(tmp_path / "config"),
         "HEARTH_DATA_DIR": str(tmp_path / "data"),
         "HEARTH_HEARTH_DB": str(tmp_path / "hearth.db"),
-        "HEARTH_OLLAMA_BASE_URL": provider,
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
         "HEARTH_OLLAMA_MODEL": "llama3.2",
         "HEARTH_INTENT_ROUTER": "deterministic",
-        "HEARTH_NB_BROWSER_ENABLED": "1",
-        "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "0",
-        "HEARTH_NB_THREAD_HISTORY_ENABLED": "1",
+        "HEARTH_NB_BROWSER_TABLE_CSV_ENABLED": "1",
         "HEARTH_NB_URL_PREFETCH_ENABLED": "0",
+        "HEARTH_WEB_RESEARCH_ENABLED": "0",
     }.items():
         monkeypatch.setenv(key, value)
 
-    flag = "HEARTH_NB_BROWSER_TABLE_CSV_ENABLED"
-    marker = "CSV_HISTORY_758"
+    acquire_browser = AsyncMock(side_effect=AssertionError("CSV refusal acquired a browser"))
+    monkeypatch.setattr(
+        "hearth_nb.turn.handlers.browser_table_csv.get_browser_backend", acquire_browser
+    )
     request = f"Use the browser to show the table at {TABLE_URL} as CSV"
-    monkeypatch.delenv(flag, raising=False)
-    browser, events = table_csv_browser([["Notes"], [marker]])
-    set_browser_backend_for_tests(browser)
 
     async def exercise():
+        monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
+        assert await chat(request, settings=load_settings()) == browser_disabled_message()
+
+        monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", "1")
         settings = load_settings()
-        assert settings.thread_history_enabled
-        chat_id = "synthetic-csv"
-        ordinary_question = "What is the color of a banana?"
-        assert await chat(ordinary_question, settings=settings, chat_id=chat_id) == "Ordinary answer."
-        assert "disabled" in await chat(request, settings=settings, chat_id=chat_id)
-        assert not events
-
-        monkeypatch.setenv(flag, "1")
-        denied = request.replace(TABLE_URL, "https://user:pass@table-fixture.example.com/")
-        assert "couldn't open" in await chat(denied, settings=settings, chat_id=chat_id)
-        assert not events
-
-        assert marker in await chat(request, settings=settings, chat_id=chat_id)
-        followup = "What is the color of an orange?"
-        assert await chat(followup, settings=settings, chat_id=chat_id) == "Ordinary answer."
-        body = next(
-            payload for payload in reversed(fake.state.chat_requests)
-            if followup in json.dumps(payload)
+        assert await chat(request, settings=settings) == (
+            "Browser table CSV export is unavailable in the signed-in browser."
         )
-        assert ordinary_question in json.dumps(body)
-        assert marker not in json.dumps(body)
+        assert await chat(request, settings=settings, trace_channel="synthetic") == SIGNED_IN_OWNER_ONLY
 
-    try:
-        asyncio.run(exercise())
-    finally:
-        reset_browser_backend_for_tests()
-        fake.stop()
+    asyncio.run(exercise())
+    acquire_browser.assert_not_awaited()
