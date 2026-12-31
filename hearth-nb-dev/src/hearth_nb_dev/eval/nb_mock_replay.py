@@ -182,6 +182,8 @@ async def _replay_encrypted_preferences(runtime, fixture, prompt, replay):
                 if not isinstance(sealed, bytes) or fixture["value"].encode() in sealed:
                     raise AssertionError("The confirmed preference was not sealed on disk.")
                 result = await replay(prompt)
+                if stored_value() != sealed:
+                    raise AssertionError("The memory review changed the sealed preference on disk.")
             if fixture["value"] not in recall.reply:
                 raise AssertionError("Hearth did not recall the confirmed preference.")
             return result
