@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import sys
 from datetime import datetime, time as dt_time, timedelta
+from types import SimpleNamespace
+from unittest.mock import ANY, Mock, call, sentinel
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from hearth_nb import calendar_read
 from hearth_nb.calendar_read import (
     CalendarEvent,
     FakeCalendarBackend,
@@ -110,8 +115,88 @@ def test_routing_flag_gating(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "true")
     assert classify_turn_intent("What's on tomorrow?") == TurnIntent.CALENDAR_READ
     assert user_message_requests_calendar_read("What's on tomorrow?")
-    monkeypatch.delenv("HEARTH_NB_CALENDAR_READ_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "0")
     assert user_message_requests_stub_capability("What's on tomorrow?")
+
+
+@pytest.mark.parametrize(
+    ("selection", "authorization", "read_enabled", "expected"),
+    [
+        ({"id": "selected"}, 3, "1", "Selected workshop"),
+        (None, 3, "1", "Choose a Mac calendar in Connections"),
+        (True, 3, "1", "Choose a Mac calendar in Connections"),
+        ({"id": "stale"}, 3, "1", "Choose a Mac calendar in Connections"),
+        ({"id": "selected"}, 2, "1", "System Settings"),
+        ({"id": "selected"}, 4, "1", "System Settings"),
+        ({"id": "selected"}, 3, "0", "can't read your calendar"),
+    ],
+)
+def test_agenda_reads_only_the_saved_calendar(monkeypatch, tmp_path, selection, authorization, read_enabled, expected):
+    from hearth_nb.app import chat, load_settings
+    from hearth_nb.eval_recorded_reply import EvalRecordedStep, arm_eval_script, reset_eval_script
+
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_USER_TIMEZONE", "UTC")
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", read_enabled)
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_EGRESS_EVAL_MODE", "1")
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:1/v1")
+    if selection is not None:
+        (tmp_path / "connection-scopes.json").write_text(json.dumps({"calendar": selection}))
+    tomorrow = datetime.now(ZoneInfo("UTC")).date() + timedelta(days=1)
+    start = datetime.combine(tomorrow, dt_time(10), tzinfo=ZoneInfo("UTC"))
+    end = start + timedelta(hours=1)
+
+    def event(title):
+        return SimpleNamespace(
+            title=lambda: title, startDate=lambda: SimpleNamespace(timeIntervalSince1970=start.timestamp),
+            endDate=lambda: SimpleNamespace(timeIntervalSince1970=end.timestamp), organizer=lambda: None,
+            attendees=lambda: [], URL=lambda: None, location=lambda: None, notes=lambda: None,
+            isAllDay=lambda: False, availability=lambda: 0,
+        )
+
+    events = {
+        sentinel.selected: event("Selected workshop"),
+        sentinel.unselected: event("Unselected meeting"),
+    }
+    store = Mock()
+    store.calendarWithIdentifier_.side_effect = {"selected": sentinel.selected, "unselected": sentinel.unselected}.get
+    store.predicateForEventsWithStartDate_endDate_calendars_.side_effect = lambda _start, _end, calendars: calendars
+    store.eventsMatchingPredicate_.side_effect = lambda calendars: [events[key] for key in (calendars or events)]
+    event_store = Mock()
+    event_store.authorizationStatusForEntityType_.return_value = authorization
+    event_store.alloc.return_value.init.return_value = store
+    monkeypatch.setattr(calendar_read, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setitem(sys.modules, "EventKit", SimpleNamespace(
+        EKEventStore=event_store, EKEventAvailabilityFree=1,
+    ))
+    monkeypatch.setitem(sys.modules, "Foundation", SimpleNamespace(
+        NSDate=SimpleNamespace(dateWithTimeIntervalSince1970_=float),
+    ))
+
+    token = arm_eval_script([EvalRecordedStep(content="Unexpected model reply.")])
+    try:
+        reply = asyncio.run(chat("What's on tomorrow?", settings=load_settings()))
+    finally:
+        reset_eval_script(token)
+
+    assert expected in str(reply)
+    assert "Unselected meeting" not in str(reply)
+    if expected == "Selected workshop":
+        assert store.mock_calls == [
+            call.calendarWithIdentifier_("selected"),
+            call.predicateForEventsWithStartDate_endDate_calendars_(ANY, ANY, [sentinel.selected]),
+            call.eventsMatchingPredicate_([sentinel.selected]),
+        ]
+    elif selection == {"id": "stale"}:
+        assert store.mock_calls == [call.calendarWithIdentifier_("stale")]
+    else:
+        assert store.mock_calls == []
+        if read_enabled == "0" or selection in (None, True):
+            assert event_store.mock_calls == []
 
 
 def test_tool_no_egress_network(monkeypatch: pytest.MonkeyPatch) -> None:

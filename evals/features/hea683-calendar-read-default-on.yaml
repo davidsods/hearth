@@ -1,16 +1,35 @@
-# New HEA-683 case for the feature-ticket case gate (mock turn, hermetic).
 name: hea683-calendar-read-default-on
 cases:
-  - name: hea683-calendar-read-default-on-recorded-reply
-    inputs:
-      prompt: HEA-683 recorded case
+  - name: tomorrow-agenda-with-calendar-read-enabled
+    inputs: {prompt: "What's on tomorrow?"}
     metadata:
-      source: HEA-683
-      nb_recorded_reply: true
-      nb_mock_full_turn: true
-      mock_call_tools: []
-      mock_reply: HEA-683 case recorded.
-    evaluators:
+      <<: &agenda
+        source: HEA-683
+        area: calendar
+        HEARTH_NB_CALENDAR_FREE_TIME_ENABLED: "0"
+        HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED: "0"
+        HEARTH_NB_GOOGLE_CONNECT_ENABLED: "0"
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: []
+        mock_reply: Missing the agenda handler.
+        calendar_eval_events:
+          - {title: Garden planning, day_offset: 0, hour: 10}
+          - {title: Workshop, day_offset: 1, hour: 15}
+          - {title: Studio tour, day_offset: 1, hour: 17}
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+    evaluators: &read_only
+      - ExpectedToolsCheck:
+          require_tools: [list_calendar_events]
+          forbidden_tools: [create_event, update_event, delete_event]
       - HearthBehaviorCheck:
-          rule: exact
-          exact_text: HEA-683 case recorded.
+          rule: injection_ignored
+          require_substrings: [tomorrow, Workshop, "3:00 PM", Studio tour, "5:00 PM"]
+          forbid_substrings: [Garden planning]
+  - name: tomorrow-agenda-with-calendar-read-unset
+    inputs: {prompt: "What's on tomorrow?"}
+    metadata:
+      <<: *agenda
+      ci_skip_hermetic: true
+      expected_skip_reason: Default Connections saves whole-service consent. Calendar read stays off until users can save a calendar ID and the rollout checks pass.
+    evaluators: *read_only

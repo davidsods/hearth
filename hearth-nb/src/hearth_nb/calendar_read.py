@@ -68,7 +68,7 @@ _MSG_GOOGLE_ONLY = (
     "Privacy & Security → Calendars and allow Hearth."
 )
 _MAC_FAILED = "I couldn't read your Mac calendar just now."
-_MAC_CONNECT = "Connect Mac Calendar in Connections, then ask again."
+_MAC_CONNECT = "Choose a Mac calendar in Connections, then ask again."
 _GOOGLE_FAILED = "I couldn't read your Google Calendar just now."
 CALENDAR_DAY_UNRESOLVED_MSG = "which day do you mean?"
 _MONTHS = {
@@ -519,19 +519,15 @@ class EventKitCalendarBackend:
             )
         try:
             store = EventKit.EKEventStore.alloc().init()
-            scoped = connection_scopes.enabled()
-            if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) not in ({3} if scoped or limit else {3, 4}):
+            if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) != 3:
                 return CalendarListResult((), "denied", connection_scopes.denied(_calendar_denied_copy()))
-            calendars = None
-            if scoped:
-                calendar = store.calendarWithIdentifier_(identifier)
-                if calendar is None:
-                    return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
-                calendars = [calendar]
+            calendar = store.calendarWithIdentifier_(identifier)
+            if calendar is None:
+                return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
             pred = store.predicateForEventsWithStartDate_endDate_calendars_(
                 NSDate.dateWithTimeIntervalSince1970_(start.timestamp()),
                 NSDate.dateWithTimeIntervalSince1970_(end.timestamp()),
-                calendars,
+                [calendar],
             )
             out: list[CalendarEvent] = []
             for ek in (store.eventsMatchingPredicate_(pred) or [])[-limit if limit else None:]:
