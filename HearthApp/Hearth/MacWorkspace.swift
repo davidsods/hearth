@@ -26,6 +26,7 @@ struct MacWorkspace: View {
         .flatMap { NSImage(contentsOf: $0) }
 
     static let connectFilesFlag = "hearth.macWorkspace.connectFiles.enabled"
+    static let startConnectionsEngineFlag = "hearth.macWorkspace.startEngineFromConnections.enabled"
     static let connectPersonalSourcesFlag = "hearth.macWorkspace.connectContactsAndNotes.enabled"
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
     static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
@@ -1338,7 +1339,17 @@ private struct WorkspaceConnections: View {
     @State private var outcomes: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var catalog = (calendars: [ConnectionScopes.Calendar](), mailboxes: [ConnectionScopes.Mailbox]())
     @State private var error: String?
+    private enum EngineStart {
+        case idle, starting
+        case verifying(until: ContinuousClock.Instant)
+        case failed(String)
+    }
+
     @State private var scopeDatabase: String?
+    @State private var engineReadiness: ConnectionEngineReadiness?
+    @State private var engineStart: EngineStart = .idle
+    @State private var readinessCheck = 0
+    @AppStorage(MacWorkspace.startConnectionsEngineFlag) private var startEngineEnabled = false
     @AppStorage(MacWorkspace.connectFilesFlag) private var connectFilesEnabled = false
     @AppStorage(MacWorkspace.connectPersonalSourcesFlag) private var connectPersonalSourcesEnabled = false
     @State private var personalOutcomes: [PersonalConnection: FirstLaunchOutcome] = [:]
@@ -1368,8 +1379,7 @@ private struct WorkspaceConnections: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         browserConnection
-                        Text("Access controls unavailable").font(.headline)
-                        Text("Hearth can’t verify your saved access choices. These Mac checks alone don’t confirm which calendars, mailboxes or folders Hearth can use.")
+                        engineRecovery
                         ForEach(orderedConnections) { connection in
                             let label = fallbackLabel(connection)
                             LabeledContent(connection.title, value: label)
@@ -1378,8 +1388,6 @@ private struct WorkspaceConnections: View {
                                 .accessibilityValue(label)
                                 .accessibilityAddTraits(.isStaticText)
                         }
-                        Text("Hearth checks for access controls automatically. Reopen Connections to check Mac permissions again.")
-                            .foregroundStyle(.secondary)
                         Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
                         Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
                         telegramSetup
@@ -1397,9 +1405,23 @@ private struct WorkspaceConnections: View {
                 if Task.isCancelled { return }
             }
         }
-        .task {
+        .task(id: readinessCheck) {
             while !Task.isCancelled {
-                scopeDatabase = await DaemonManager.shared.connectionScopeDatabase()
+                let readiness = await DaemonManager.shared.connectionEngineReadiness()
+                guard !Task.isCancelled else { return }
+                engineReadiness = readiness
+                if case .starting = engineStart {
+                    scopeDatabase = nil
+                } else if case .ready(let database) = readiness {
+                    scopeDatabase = database
+                    if case .failed = engineStart { engineStart = .idle }
+                    if case .verifying = engineStart { engineStart = .idle }
+                } else {
+                    scopeDatabase = nil
+                    if case .verifying(let deadline) = engineStart, ContinuousClock.now >= deadline {
+                        engineStart = .failed("Hearth ran out of time checking your saved access choices.")
+                    }
+                }
                 try? await Task.sleep(for: .seconds(3))
             }
         }
@@ -1433,6 +1455,59 @@ private struct WorkspaceConnections: View {
             Text("This removes Hearth’s folder index entries and cached file contents on this Mac. Your original files, mail, calendar events, drafts, and connection choices stay in place.")
         }
     }
+    @ViewBuilder
+    private var engineRecovery: some View {
+        switch engineStart {
+        case .starting:
+            Text("Starting Hearth’s engine…")
+        case .verifying:
+            Text("Checking your saved access choices…")
+        case .idle, .failed:
+            if case .failed(let message) = engineStart {
+                Text(message)
+            } else {
+                switch engineReadiness {
+                case .stopped:
+                    Text("Hearth’s engine isn’t running.")
+                case .waitingForAccessChoices:
+                    Text("Hearth’s engine is running and is still checking your saved access choices.")
+                default:
+                    Text("Checking whether Hearth’s engine is running…")
+                }
+            }
+            HStack {
+                if startEngineEnabled, case .stopped = engineReadiness,
+                   DaemonManager.shared.activeEngineConfig().kind == .nb {
+                    Button("Start Hearth", action: startEngine)
+                        .accessibilityLabel("Start Hearth")
+                }
+                Button("Retry") {
+                    engineStart = .idle
+                    readinessCheck += 1
+                }
+                .accessibilityLabel("Retry")
+            }
+        }
+    }
+
+    private func startEngine() {
+        guard startEngineEnabled, case .stopped = engineReadiness else { return }
+        switch engineStart {
+        case .starting, .verifying: return
+        case .idle, .failed: break
+        }
+        engineStart = .starting
+        Task {
+            do {
+                try await DaemonManager.shared.startConnectionsEngine()
+                engineStart = .verifying(until: ContinuousClock.now + .seconds(15))
+            } catch {
+                engineStart = .failed("Hearth couldn’t start its engine.")
+            }
+            readinessCheck += 1
+        }
+    }
+
     private var filesRow: some View {
         let connected = !scopes.folders.isEmpty
         let label = connected ? "Connected" : "Disconnected"
