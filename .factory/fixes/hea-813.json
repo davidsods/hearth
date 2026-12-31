@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T23:24:49.354386+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:25:00.464787+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "b71cbdce368f9702653d97a9d0e3a45c0c281f55",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-813 slice: Follow-up for HEA-797: Default-on: show Connect and Disconnect for Files, Calendar, Email, Contacts and Apple Notes in Connections"
+  "why": "HEA-813 slice: Follow-up for HEA-797: Default-on: show Connect and Disconnect for Files, Calendar, Email, Contacts and Apple Notes in Connections",
+  "worker": "codex"
 }
