@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T18:36:39.853596+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T18:36:50.246632+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "9cf6dbd0649b110ed3f53f15d3b1ac09689a8d09",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-818 slice: Fix the \"What left your Mac\" view on main (HEA-746 regression)"
+  "why": "HEA-818 slice: Fix the \"What left your Mac\" view on main (HEA-746 regression)",
+  "worker": "codex"
 }
