@@ -16,6 +16,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from hearth_nb.progress import ProgressCallback, mac_progress_scope
+
 PROTOCOL_VERSION = 1
 LENGTH_PREFIX_BYTES = 4
 MAX_TEXT_CHARS = 4000
@@ -48,14 +50,18 @@ class _TurnRunner(Protocol):
     def __call__(self, text: str, /, *, chat_id: str) -> Awaitable[str]: ...
 
 
-async def run_mac_chat_frame(frame: bytes, run_turn: _TurnRunner) -> MacChatReply:
+async def run_mac_chat_frame(
+    frame: bytes, run_turn: _TurnRunner, *, on_progress: ProgressCallback | None = None
+) -> MacChatReply:
     """Decode one frame from a trusted caller and await its general chat turn.
 
     The caller owns peer authentication and selects the runner. A decoding error
-    or cancellation propagates to the caller without producing a reply.
+    or cancellation propagates to the caller without producing a reply. The optional
+    callback runs inline when a wrapped tool starts.
     """
     request = decode_request(frame)
-    reply = await run_turn(request.text, chat_id=f"mac:{request.chat_id}")
+    with mac_progress_scope(request.request_id, on_progress):
+        reply = await run_turn(request.text, chat_id=f"mac:{request.chat_id}")
     return MacChatReply(request_id=request.request_id, text=reply)
 
 
