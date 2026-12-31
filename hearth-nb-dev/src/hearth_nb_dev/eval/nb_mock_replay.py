@@ -153,23 +153,35 @@ async def _replay_encrypted_preferences(runtime, fixture, prompt, replay):
     original_db = runtime.db_path
     with TemporaryDirectory(dir=runtime.config.work_dir) as directory:
         db_path = Path(directory) / "hearth.db"
+
+        def stored_value():
+            with closing(sqlite3.connect(db_path)) as db:
+                row = db.execute("SELECT value FROM preferences WHERE key = ?", (fixture["key"],)).fetchone()
+                return row[0] if row else None
+
+        encryption_flag = "HEARTH_MEMORY_ENCRYPTION_ENABLED"
+        legacy = "legacy_turns" in fixture
+        turns = fixture["legacy_turns"] if legacy else fixture["turns"]
         runtime.db_path = db_path
         try:
             with (
-                patch.dict(os.environ, {"HEARTH_MEMORY_ENCRYPTION_ENABLED": "1"}),
+                patch.dict(os.environ, {encryption_flag: "0" if legacy else "1"}),
                 patch.object(SecurityFrameworkBackend, "get", return_value=b"synthetic key for hermetic eval!"),
                 patch.object(SecurityFrameworkBackend, "add_storage_key", side_effect=AssertionError(
                     "The hermetic Keychain already holds a key."
                 )),
             ):
-                for message in fixture["turns"]:
+                for message in turns:
                     await replay(message)
+                if legacy:
+                    if stored_value() != fixture["value"]:
+                        raise AssertionError("The replay did not save the legacy preference in plaintext.")
+                    os.environ[encryption_flag] = "1"
                 recall = await replay(fixture["recall"])
+                sealed = stored_value()
+                if not isinstance(sealed, bytes) or fixture["value"].encode() in sealed:
+                    raise AssertionError("The confirmed preference was not sealed on disk.")
                 result = await replay(prompt)
-            with closing(sqlite3.connect(db_path)) as db:
-                row = db.execute("SELECT value FROM preferences WHERE key = ?", (fixture["key"],)).fetchone()
-            if row is None or not isinstance(row[0], bytes) or fixture["value"].encode() in row[0]:
-                raise AssertionError("The confirmed preference was not sealed on disk.")
             if fixture["value"] not in recall.reply:
                 raise AssertionError("Hearth did not recall the confirmed preference.")
             return result

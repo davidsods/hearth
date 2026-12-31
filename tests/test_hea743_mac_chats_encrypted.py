@@ -68,7 +68,7 @@ func require(_ condition: Bool, _ message: String) throws {
         ))
         if ["seal", "migrate", "blocked-migration", "missing-key", "wrong-key"].contains(operation) {
             UserDefaults.standard.set(true, forKey: fixture.flag)
-        } else if ["reopen", "explicit-off"].contains(operation) {
+        } else if ["reopen", "explicit-off", "inspect-legacy"].contains(operation) {
             UserDefaults.standard.set(false, forKey: fixture.flag)
         } else {
             UserDefaults.standard.removeObject(forKey: fixture.flag)
@@ -92,7 +92,7 @@ func require(_ condition: Bool, _ message: String) throws {
             _ = await store.send(in: id)
             try require(store.chats.first?.messages.map(\.content) == expected, "Workspace did not save the turn")
 
-        case "reopen", "migrate":
+        case "reopen", "inspect-legacy", "migrate":
             try require(store.chats.count == 2 && store.chats.allSatisfy {
                 $0.messages.map(\.content) == expected && $0.messages.map(\.role) == ["user", "assistant"]
             }, "Reopening changed the saved messages")
@@ -107,8 +107,17 @@ func require(_ condition: Bool, _ message: String) throws {
                 try require(try FirstLocalChatHistory.read(from: chat.id, vault: vault).map(\.content) == expected + expected,
                             "A save with encryption off did not append a turn")
             }
-            if operation == "migrate" {
+            if operation != "reopen" {
                 try require(store.archivedChats.first?.messages.map(\.content) == expected, "Archived chat was lost")
+                let snapshot = [
+                    "chatIDs": store.chats.map { $0.id.path },
+                    "archivedIDs": store.archivedChats.map { $0.id.path },
+                    "hits": hits.map {
+                        [$0.id.chat.path, $0.id.offset, $0.title, $0.role, $0.content, $0.excerpt,
+                         $0.range.location, $0.range.length] as [Any]
+                    },
+                ] as [String: Any]
+                print(String(decoding: try JSONSerialization.data(withJSONObject: snapshot), as: UTF8.self))
             }
 
         case "blocked-migration":
@@ -177,6 +186,7 @@ def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, case_index
             env=env, capture_output=True, text=True, timeout=25,
         )
         assert result.returncode == 0, result.stderr
+        return result.stdout
 
     first = profile / "local-chat-v3.json"
     key = tmp_path / "fake-keychain"
@@ -199,16 +209,19 @@ def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, case_index
         run("reopen")
         assert assert_sealed(workspace) != before
     elif case_index == 1:
+        run("explicit-off")
         archived = profile / "workspace-chats" / str(uuid.uuid4()) / first.name
         archived.parent.mkdir(parents=True)
         (archived.parent / "workspace-archived").touch()
-        legacy = json.dumps([{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}])
+        archived.write_bytes(first.read_bytes())
+        legacy = json.loads(run("inspect-legacy"))
+        assert not key.exists()
         for path in (first, archived):
-            path.write_text(legacy)
-        run("migrate")
-        before = [assert_sealed(path) for path in (first, archived)]
-        run("migrate")
-        assert [path.read_bytes() for path in (first, archived)] == before
+            assert [row["content"] for row in json.loads(path.read_bytes())] == [prompt, reply]
+        assert json.loads(run("migrate")) == legacy
+        sealed = [(assert_sealed(path), path.stat().st_mtime_ns) for path in (first, archived)]
+        assert json.loads(run("migrate")) == legacy
+        assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in (first, archived)] == sealed
     else:
         run("explicit-off")
         original = first.read_bytes()

@@ -1,0 +1,23 @@
+name: hea811-encryption-migration-replay
+cases:
+  - name: hea811-legacy-preference-is-sealed-and-recalled
+    inputs:
+      prompt: "What do you remember about me?"
+    metadata:
+      source: HEA-811
+      flag: HEARTH_NB_MEMORY_LEARN_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_reply: "Thanks for telling me."
+      nb_memory_learn_candidates:
+        "My favorite color is moss green.": {key: favorite_color, value: moss green}
+      encrypted_preference_eval:
+        legacy_turns: ["My favorite color is moss green.", "Yes."]
+        recall: "What is my favorite color?"
+        key: favorite_color
+        value: moss green
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["favorite color: moss green"]
