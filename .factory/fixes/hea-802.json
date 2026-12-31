@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T10:52:01.558742+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T10:52:12.849589+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "0f1b31c90c615e530678001a8a6ec11c0c09529f",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-802 slice: Mac app: Settings window uses the Salt & Cobalt look like the workspace"
+  "why": "HEA-802 slice: Mac app: Settings window uses the Salt & Cobalt look like the workspace",
+  "worker": "codex"
 }
