@@ -315,10 +315,48 @@ def test_unconfirmed_teardown_keeps_launch_marker(hearth_data, monkeypatch):
     assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
 
 
-def test_non_ascii_profile_path_keeps_launch_marker(hearth_data, monkeypatch):
+def _fake_ps(monkeypatch, listing: bytes):
+    class Ps:
+        returncode = 0
+
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def communicate(self, timeout=None):
+            return listing, b""
+
+    monkeypatch.setattr(profile.subprocess, "Popen", Ps)
+
+
+def test_non_ascii_profile_path_is_released_after_clean_shutdown(hearth_data, monkeypatch):
     monkeypatch.setenv(SIGNED_IN_FLAG, "1")
-    # ps escapes non-ASCII text, so absence of the literal path is not proof.
     monkeypatch.setattr(profile, "signed_in_profile_path", lambda: hearth_data / "profilé")
+    _fake_ps(monkeypatch, b"/bin/ps -axwwo args=\n/usr/bin/other\n")
+    with profile.lock_signed_in_profile() as path:
+        pass
+    assert not (path / profile._LAUNCH_MARKER).exists()
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok")
+
+
+def test_non_ascii_profile_path_in_use_keeps_launch_marker(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    monkeypatch.setattr(profile, "signed_in_profile_path", lambda: hearth_data / "profilé")
+    escaped = str(hearth_data / "profil").encode() + b"\\303\\251"
+    _fake_ps(monkeypatch, b"chromium --user-data-dir=" + escaped + b"\n")
+    with profile.lock_signed_in_profile() as path:
+        pass
+    assert (path / profile._LAUNCH_MARKER).is_dir()
+
+
+def test_unreadable_process_arguments_keep_launch_marker(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    _fake_ps(monkeypatch, b"(Chromium)\n")
     with profile.lock_signed_in_profile() as path:
         pass
     assert (path / profile._LAUNCH_MARKER).is_dir()

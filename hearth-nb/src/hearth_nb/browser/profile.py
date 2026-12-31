@@ -69,11 +69,20 @@ def _profile_in_use(path: Path) -> bool:
                 return True
     except (OSError, subprocess.SubprocessError):
         return True
-    text = str(path)
-    if not (text.isascii() and text.isprintable()):
-        # ps escapes other characters on some systems, so a literal match proves nothing.
+    lines = out.splitlines()
+    if not lines:
+        return True  # ps always lists itself, so empty output is not a real listing.
+    # macOS prints only "(name)" when it cannot read a process's arguments.
+    if any(re.fullmatch(rb"\(.*(?:chrom|headless_shell).*\)", line.strip(), re.I) for line in lines):
         return True
-    return text.encode() in out
+    # ps may show a non-ASCII or unprintable byte literally, as "?", or as an octal escape.
+    parts = []
+    for byte in str(path).encode():
+        if 0x20 <= byte < 0x7F:
+            parts.append(re.escape(bytes([byte])))
+        else:
+            parts.append(b"(?:" + re.escape(bytes([byte])) + b"|\\?|" + re.escape(b"\\%03o" % byte) + b")")
+    return re.search(b"".join(parts), out) is not None
 
 
 @contextmanager
