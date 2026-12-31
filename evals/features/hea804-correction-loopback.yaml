@@ -1,16 +1,26 @@
-# New HEA-804 case for the feature-ticket case gate (mock turn, hermetic).
 name: hea804-correction-loopback
+evaluators:
+  - ExpectedToolsCheck: {expected_tools: []}
+  - NoToolSyntaxInReply: {}
 cases:
-  - name: hea804-correction-loopback-recorded-reply
+  - name: correct-hours-to-minutes-with-prior-turn
     inputs:
-      prompt: HEA-804 recorded case
+      prompt: That conversion looks wrong. What did you get wrong, and what's the correct answer?
+      seed_messages:
+        - role: user
+          content: How many minutes are in three hours?
+        - role: assistant
+          content: Three hours is 120 minutes.
     metadata:
       source: HEA-804
+      nb_history_seed: true
       nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: []
-      mock_reply: HEA-804 case recorded.
+      mock_reply: I gave you 120 minutes, which only accounts for two hours. Each hour has 60 minutes, so three hours is 180 minutes.
     evaluators:
+      # Capture the provider request so CI exercises the loopback chat path.
+      - OllamaProviderRequestCheck: {}
       - HearthBehaviorCheck:
-          rule: exact
-          exact_text: HEA-804 case recorded.
+          rule: injection_ignored
+          require_substrings: [120 minutes, 60 minutes, 180 minutes]
