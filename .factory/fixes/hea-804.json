@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T22:41:43.684432+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T22:41:55.494013+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "55c7be06ec1ec69539ecd75dbc882f9a6c5e8ae6",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-804 slice: Follow-up for HEA-768: Everyday: when the user says Hearth got something wrong, it acknowledges, explains and corrects"
+  "why": "HEA-804 slice: Follow-up for HEA-768: Everyday: when the user says Hearth got something wrong, it acknowledges, explains and corrects",
+  "worker": "codex"
 }
