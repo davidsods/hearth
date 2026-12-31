@@ -30,6 +30,7 @@ struct MacWorkspace: View {
 
     @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = false
     @State private var connectionOrigin: URL?
+    @State private var preferredConnection: FirstLaunchConnection?
     @State private var starterPreview: (chat: URL, response: DaemonManager.MacCheckReply)?
     @State private var activatingStarter = false
     @State private var starterError: String?
@@ -470,6 +471,7 @@ struct MacWorkspace: View {
         case .connections:
             let origin = starterPreviewEnabled && store.checksEnabled ? connectionOrigin : nil
             WorkspaceConnections(support: store.support, status: connectionStatus,
+                                 preferredConnection: preferredConnection,
                                  starterPreviewChat: origin.map(starterChatKey)) {
                 if let origin { loadStarterPreview(in: origin) }
             }
@@ -633,6 +635,13 @@ struct MacWorkspace: View {
                                 }
                             }
                             .id(message.update ?? "message-\(offset)")
+                            if let offer = chat.connectionOffer, offer.replyOffset == offset, !chat.archived {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack { connectionOfferButtons(offer, in: chat.id) }
+                                    VStack(alignment: .leading) { connectionOfferButtons(offer, in: chat.id) }
+                                }
+                                .disabled(chat.sending)
+                            }
                         }
                         if starterPreviewEnabled, store.checksEnabled,
                            let preview = starterPreview, preview.chat == chat.id {
@@ -901,7 +910,15 @@ struct MacWorkspace: View {
         }
     }
 
-    private func openConnections() {
+    @ViewBuilder private func connectionOfferButtons(_ offer: WorkspaceChats.ConnectionOffer, in chat: URL) -> some View {
+        ForEach(offer.sources) { source in
+            Button("Connect \(source.title)") { openConnections(at: source) }
+        }
+        Button("Skip for now") { store.skipConnectionOffer(offer, in: chat) }
+    }
+
+    private func openConnections(at source: FirstLaunchConnection? = nil) {
+        preferredConnection = source
         if case let .chat(id) = destination,
            store.activeChats.contains(where: { $0.id == id && $0.readable }) {
             connectionOrigin = id
@@ -1276,6 +1293,7 @@ private struct BrowserConnection: View {
 private struct WorkspaceConnections: View {
     let support: URL
     let status: FirstLaunchFlow.Permission
+    let preferredConnection: FirstLaunchConnection?
     let starterPreviewChat: String?
     let onStarterConnection: () -> Void
     @State private var scopes = ConnectionScopes()
@@ -1293,6 +1311,11 @@ private struct WorkspaceConnections: View {
 
     private var enforced: Bool { scopeDatabase != nil }
 
+    private var orderedConnections: [FirstLaunchConnection] {
+        guard let preferredConnection else { return FirstLaunchConnection.allCases }
+        return [preferredConnection] + FirstLaunchConnection.allCases.filter { $0 != preferredConnection }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Connections").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
@@ -1304,7 +1327,7 @@ private struct WorkspaceConnections: View {
                         browserConnection
                         Text("Access controls unavailable").font(.headline)
                         Text("Hearth can’t verify your saved access choices. These Mac checks alone don’t confirm which calendars, mailboxes or folders Hearth can use.")
-                        ForEach(FirstLaunchConnection.allCases) { connection in
+                        ForEach(orderedConnections) { connection in
                             let label = fallbackLabel(connection)
                             LabeledContent(connection.title, value: label)
                                 .accessibilityElement(children: .ignore)
@@ -1397,13 +1420,19 @@ private struct WorkspaceConnections: View {
 
     @ViewBuilder private var controls: some View {
         browserConnection
-        picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
-        picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
+        ForEach(orderedConnections.filter { $0 != .notifications }) { connection in
+            switch connection {
+            case .calendar: picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
+            case .email: picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
+            case .files:
+                LabeledContent("Files", value: scopes.folders.isEmpty ? "Disconnected" : "Selected folders")
+                ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
+                Button("Change Folders") { choosingFolders = true }
+                if !scopes.folders.isEmpty { Button("Disconnect Files") { save { $0.folders = [] } } }
+            case .notifications: EmptyView()
+            }
+        }
         Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")
-        LabeledContent("Files", value: scopes.folders.isEmpty ? "Disconnected" : "Selected folders")
-        ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
-        Button("Change Folders") { choosingFolders = true }
-        if !scopes.folders.isEmpty { Button("Disconnect Files") { save { $0.folders = [] } } }
         if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) { notificationsRow }
         else {
             Toggle("Mac notifications", isOn: Binding(get: { scopes.notifications }, set: { enabled in

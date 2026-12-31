@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Substitute only shared services. Exercise the shipping delegate through SwiftUI and AppKit.
+// Substitute only shared services. Exercise the shipping delegate through AppKit.
 @MainActor enum HearthServices {
     static var launched = false
     static let appState: Void = ()
@@ -13,99 +13,130 @@ import SwiftUI
     }
 }
 
-@main @MainActor struct QuitDraftChecks: App {
-    @NSApplicationDelegateAdaptor(HearthAppDelegate.self) var delegate
-    struct Fixture: Decodable {
-        let prompt, other, unsent, failed, reply: String
-    }
+@main @MainActor enum QuitDraftChecks {
+    struct Fixture: Decodable { let prompt, unsent, inFlight, reply: String }
 
-    init() {
-        UserDefaults.standard.register(defaults: [OnboardingStore.completedKey: true, MacWorkspace.flag: false])
-        _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                                                    object: nil, queue: .main) { _ in print("terminated") }
-    }
-
-    var body: some Scene {
-        Window("Fixture", id: "fixture") { EmptyView() }
-            .defaultLaunchBehavior(.suppressed)
-            .onChange(of: true, initial: true) { _, _ in
-                Task { try await verify() }
+    static func main() {
+        UserDefaults.standard.register(defaults: [OnboardingStore.completedKey: true, MacWorkspace.flag: false,
+                                                  WorkspaceChats.stopReplyFlag: false, AppLock.flag: false])
+        let app = NSApplication.shared
+        let delegate = HearthAppDelegate()
+        app.delegate = delegate
+        Task {
+            do { try await verify(delegate) }
+            catch {
+                FileHandle.standardError.write(Data("Fixture failed: \(error)\n".utf8))
+                exit(EXIT_FAILURE)
             }
+        }
+        app.run()
     }
 
-    func verify() async throws {
+    static func verify(_ delegate: HearthAppDelegate) async throws {
+        let args = CommandLine.arguments
+        let root = URL(fileURLWithPath: args[1], isDirectory: true)
+        let mode = args[2]
+        UserDefaults.standard.register(defaults: ["hearth.macChatPendingMessage.enabled": mode == "cancel"])
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
-        let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-        let mode = CommandLine.arguments[2]
-        // Allow the delegate to complete startup with notifications and the checks watcher disabled.
         while !HearthServices.launched { await Task.yield() }
+        // Enable the workspace quit path after startup so the isolated app starts no watcher.
         UserDefaults.standard.register(defaults: [MacWorkspace.flag: true])
-        precondition(MacWorkspace.enabled)
-        var alerts = 0
-        delegate.presentQuitAlert = { alert in
-            precondition(["drafts", "unsent", "failed"].contains(mode))
-            precondition(alert.buttons.map(\.title) == ["Return to Drafts", "Discard and Quit"])
-            precondition(alert.buttons[0].keyEquivalent == "\r" && alert.buttons[1].hasDestructiveAction)
-            let text = alert.messageText + alert.informativeText
-            precondition(!text.contains(fixture.failed) && !text.contains(fixture.unsent))
-            alerts += 1
-            if alerts == 1 { return .alertFirstButtonReturn }
-            precondition(alerts == 2)
-            print("discard")
-            return .alertSecondButtonReturn
-        }
-        var attempts = 0
+        let cancelled = DispatchSemaphore(value: 0)
+        var release: CheckedContinuation<Void, Never>?
         let store = WorkspaceChats(support: root, reply: { messages in
-            precondition(messages.last?.content == fixture.failed)
-            attempts += 1
-            throw URLError(.timedOut)
-        }, guardRoot: nil, python: root, runtime: .init(enabled: { false }))
+            precondition(messages.last?.content == fixture.inFlight)
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { release = $0 }
+                return .init(role: "assistant", content: fixture.reply)
+            } onCancel: {
+                cancelled.signal()
+            }
+        }, guardRoot: URL(fileURLWithPath: args[3]), python: URL(fileURLWithPath: args[4]),
+           runtime: .init(enabled: { false }))
         HearthServices.chats = store
         store.load()
-        if mode == "seed" {
-            for (prompt, answer) in [(fixture.prompt, fixture.reply), (fixture.other, "Use a polar chart.")] {
-                try FirstLocalChatHistory.write([.init(role: "user", content: prompt), .init(role: "assistant", content: answer)],
-                                                to: store.create()!)
-            }
-            // Reload the seeded histories exactly as startup does.
-            print("seeded")
-            NSApp.terminate(nil)
-            return
-        }
-        precondition(store.chats.count == 2)
-        let garden = store.chats.first { $0.title == fixture.prompt }!
-        let map = store.chats.first { $0.title == fixture.other }!
-        precondition(garden.messages.map(\.content) == [fixture.prompt, fixture.reply])
-        precondition(map.messages.map(\.content) == [fixture.other, "Use a polar chart."])
-        precondition(store.chats.allSatisfy { $0.draft.isEmpty && $0.sendIssue == nil } && attempts == 0)
+
         if mode == "reopen" {
-            print("history intact, drafts empty")
+            precondition(store.chats.count == 2)
+            let saved = store.chats.first { !$0.messages.isEmpty }!
+            precondition(saved.messages.map(\.content) == [fixture.prompt, fixture.reply])
+            precondition(saved.draft == fixture.unsent, "The saved chat lost its draft")
+            precondition(store.chats.first { $0.messages.isEmpty }?.draft == fixture.inFlight,
+                         "The draft-only chat lost its input or gained an unfinished turn")
             NSApp.terminate(nil)
             return
         }
-        let unsent = mode == "failed" ? "" : fixture.unsent
-        let failed = mode == "unsent" ? "" : fixture.failed
-        store.setDraft(unsent, in: garden.id)
-        if !failed.isEmpty {
-            store.setDraft(failed, in: map.id)
-            await store.send(in: map.id)
+
+        if mode == "modal" {
+            let alert = NSAlert()
+            alert.messageText = "Synthetic confirmation"
+            alert.addButton(withTitle: "Accept")
+            alert.addButton(withTitle: "Cancel")
+            let observer = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    precondition(!alert.window.isVisible, "Quit left the dialog visible")
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            RunLoop.main.perform(inModes: [.modalPanel]) {
+                MainActor.assumeIsolated {
+                    precondition(NSApp.modalWindow === alert.window)
+                    Self.menuQuit()
+                }
+            }
+            precondition(alert.runModal() != .alertFirstButtonReturn, "Quit accepted the dialog")
+            return
         }
-        func checkDrafts() {
-            precondition(store.chats.first { $0.id == garden.id }?.draft == unsent)
-            precondition(store.chats.first { $0.id == map.id }?.draft == failed)
-            precondition(store.chats.first { $0.id == map.id }?.sendIssue == (failed.isEmpty ? nil : .unfinished))
-            precondition(attempts == (failed.isEmpty ? 0 : 1))
+
+        let saved = store.create()!
+        try FirstLocalChatHistory.write([.init(role: "user", content: fixture.prompt),
+                                         .init(role: "assistant", content: fixture.reply)], to: saved)
+        let draftOnly = store.create()!
+        store.setDraft(fixture.unsent, in: saved)
+        store.setDraft(fixture.inFlight, in: draftOnly)
+
+        if mode == "cancel" {
+            let send = Task { await store.send(in: draftOnly) }
+            while release == nil { await Task.yield() }
+            precondition(store.chats.last?.pendingMessage == fixture.inFlight && store.chats.last?.pendingText == nil)
+            precondition(store.chats.last?.draft.isEmpty == true)
+            // Exercise AppKit's termination decision while letting a late provider result run.
+            precondition(delegate.applicationShouldTerminate(NSApp) == .terminateNow)
+            precondition(cancelled.wait(timeout: .now()) == .success, "Quit did not cancel the reply")
+            release!.resume()
+            _ = await send.value
+            let history = try FirstLocalChatHistory.read(from: draftOnly)
+            precondition(history.isEmpty && store.chats.last?.messages.isEmpty == true)
+            NSApp.terminate(nil)
+            return
         }
-        checkDrafts()
-        let observer = NotificationCenter.default.addObserver(forName: .hearthOpenWorkspace, object: nil,
-                                                              queue: .main) { _ in print("workspace") }
-        print("drafts ready")
-        NSApp.terminate(nil)
-        try await Task.sleep(for: .milliseconds(200))
-        checkDrafts()
-        precondition(alerts == 1)
-        NotificationCenter.default.removeObserver(observer)
-        print("returned")
-        NSApp.terminate(nil)
+
+        let window = NSWindow(contentRect: NSRect(x: 50, y: 50, width: 920, height: 640),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: MacWorkspace(store: store))
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "f",
+            charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3)!
+        let deadline = ContinuousClock.now + .seconds(3)
+        while window.attachedSheet == nil && ContinuousClock.now < deadline {
+            if window.attachedSheet == nil { _ = window.performKeyEquivalent(with: key) }
+            await Task.yield()
+        }
+        precondition(window.attachedSheet != nil, "Find in Chats did not open")
+        _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+            object: nil, queue: .main) { _ in
+            precondition(window.attachedSheet == nil, "Quit left Find in Chats attached")
+        }
+        print("Find in Chats open")
+        fflush(stdout)
+        if mode == "search-menu" { Self.menuQuit() }
+    }
+
+    static func menuQuit() {
+        precondition(NSApp.sendAction(#selector(NSApplication.terminate(_:)), to: NSApp, from: nil))
     }
 }
