@@ -458,12 +458,12 @@ struct StopReplyChecks {
             fatalError("Stop did not leave the composer as first responder")
         }
         precondition(editor.string == prompt)
-        editor.insertText(" people", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
-        try await settle()
         let corrected = prompt + " people"
         let saved = guarded + " people"
+        editor.insertText(" people", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        try await waitUntil { store.chats[0].draft == corrected }
         try await pressReturn(shift: false)
-        precondition(pending[corrected] != nil)
+        try await waitUntil { pending[corrected] != nil }
         store.stopText(in: first, task: stopped)
         precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
         let retry = store.chats[0].pendingText!
