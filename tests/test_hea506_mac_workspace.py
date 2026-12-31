@@ -125,6 +125,29 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
 
 
 @requires_swift
+@pytest.mark.timeout(225)
+def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    dataset = ROOT / "evals/features/hea798-mac-contact-details-default-on.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    prompt, reply = case["inputs"]["prompt"], metadata["mock_reply"]
+    # The redactor already leaves a seven-digit number visible with the preference off.
+    masked = [
+        text.replace(metadata["email"], "<REDACTED_EMAIL>").replace(metadata["full_phone"], "<REDACTED_PHONE>")
+        for text in (prompt, reply)
+    ]
+    result = subprocess.run([
+        str(binary), "contact-details", str(tmp_path / "profile"), str(guards), sys.executable,
+        metadata["flag"], prompt, reply, *masked,
+    ], capture_output=True, text=True, timeout=30, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+    assert result.returncode == 0, result.stderr
+
+
+@requires_swift
 def test_workspace_preserves_unreadable_v3_after_preview_cleanup(workspace_host, workspace_fixture):
     _, binary, guards = workspace_host
     fixture, history = workspace_fixture

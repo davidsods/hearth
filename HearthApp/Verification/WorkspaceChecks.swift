@@ -43,6 +43,10 @@ private struct Fixture: Decodable {
             try await checkEarlyMeeting(arguments)
             return
         }
+        if arguments[0] == "contact-details" {
+            try await checkContactDetails(arguments)
+            return
+        }
         if arguments[0] == "experience" {
             try await checkExperience(arguments)
             return
@@ -733,6 +737,52 @@ private struct Fixture: Decodable {
 
     /// HEA-505: first launch, skip every connection, ask in chat, choose a calendar, approve, and get the update in that chat.
     /// The checks come from the real service (`mac_experience_driver.py`); only the model, calendar and clock are synthetic.
+    @MainActor private static func checkContactDetails(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let guards = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[3])
+        let flag = arguments[4], prompt = arguments[5], reply = arguments[6]
+        let masked = Array(arguments[7...])
+        let defaults = UserDefaults.standard
+        defer { defaults.removeObject(forKey: flag) }
+        defaults.removeObject(forKey: flag)
+        precondition(defaults.object(forKey: flag) == nil, "The default check requires an unset preference.")
+
+        let request: OllamaService.LocalRequest = { path, _ in
+            switch path {
+            case "show": return Data(#"{"model_info":{}}"#.utf8)
+            case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+            case "chat":
+                return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: reply)])
+            default: fatalError("Unexpected model request: \(path)")
+            }
+        }
+        let store = WorkspaceChats(
+            support: support,
+            reply: { try await OllamaService.localReply(
+                model: "synthetic:model", messages: $0, request: request, guardRoot: guards, python: python
+            ) },
+            guardRoot: guards, python: python, runtime: .init(enabled: { false })
+        )
+
+        func checkTurn(expected: [String], mode: String) async throws {
+            let id = store.create()!
+            store.setDraft(prompt, in: id)
+            let sent = await store.send(in: id)
+            let chat = store.chats.first { $0.id == id }!
+            precondition(sent && chat.error == nil, "Workspace send failed for \(mode).")
+            precondition(chat.messages.map(\.role) == ["user", "assistant"])
+            precondition(chat.messages.map(\.content) == expected, "Incorrect bubble content for \(mode).")
+            let reopened = try FirstLocalChatHistory.read(from: id)
+            precondition(reopened.map(\.role) == ["user", "assistant"] && reopened.map(\.content) == expected,
+                         "Saved transcript differs from the expected bubbles for \(mode).")
+        }
+
+        try await checkTurn(expected: [prompt, reply], mode: "unset preference")
+        defaults.set(false, forKey: flag)
+        try await checkTurn(expected: masked, mode: "explicit false")
+    }
+
     @MainActor private static func checkExperience(_ arguments: [String]) async throws {
         struct Reply: Decodable { let reply: String }
         let support = URL(fileURLWithPath: arguments[1], isDirectory: true), python = URL(fileURLWithPath: arguments[3])
