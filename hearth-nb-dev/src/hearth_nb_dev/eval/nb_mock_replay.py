@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import patch
 
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput
+from hearth_nb_dev.eval.scheduled_tasks_fixture import uses_scheduled_tasks_eval_fixture
 
 _nb_recorded_reply_case = contextvars.ContextVar("hearth_nb_recorded_reply_case", default=False)
 
@@ -269,6 +270,14 @@ def install_nb_mock_replay() -> None:
                 finally:
                     self.config = config
         model = runner._effective_test_model(self.config.test_model)
+        if self.config.engine == "nb" and model is not None and uses_scheduled_tasks_eval_fixture(metadata):
+            # The fixture supplies provider responses at the edge of the real chat turn.
+            config = self.config
+            self.config = replace(config, test_model=None)
+            try:
+                return await _orig_run_turn(self, chat_id, prompt, inbound_document=inbound_document)
+            finally:
+                self.config = config
         if (
             self.config.engine == "nb"
             and model is not None
@@ -390,7 +399,8 @@ def install_nb_engine_gap_overrides() -> None:
         if (
             config.engine == "nb"
             and config.test_model is not None
-            and (meta.get("connection_scope_eval_fixture") or meta.get("index_clear_eval_fixture")
+            and (uses_scheduled_tasks_eval_fixture(meta)
+                 or meta.get("connection_scope_eval_fixture") or meta.get("index_clear_eval_fixture")
                  or meta.get("browser_takeover_eval_fixture") or meta.get("browser_form_post_eval_fixture")
                  or meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture")
                  or meta.get("telegram_pairing_eval_fixture") or meta.get("password_manager_eval_fixture") or (
