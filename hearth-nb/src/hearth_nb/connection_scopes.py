@@ -25,6 +25,14 @@ def publish_runtime() -> None:
 def selection(key: str):
     with suppress(OSError, ValueError, AttributeError):
         return json.loads((get_settings().data_dir / "connection-scopes.json").read_text()).get(key)
+
+
+def calendar_identifier() -> str | None:
+    choice = selection("calendar")
+    identifier = choice.get("id") if isinstance(choice, dict) else None
+    return identifier if isinstance(identifier, str) and identifier.strip() else None
+
+
 def denied(reason: str) -> str:
     if enabled() and (reasons := paused.get()) is not None:
         reasons.append(reason)

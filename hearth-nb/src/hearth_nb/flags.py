@@ -121,6 +121,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
     ),
     FlagSpec("HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-658"),
+    FlagSpec("HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-420"),
     FlagSpec("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-426"),
     FlagSpec(
         "HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED",
@@ -129,6 +130,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-524",
         default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
     ),
+    FlagSpec("HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-622"),
     FlagSpec("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-292"),
     FlagSpec("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-576"),
     FlagSpec("HEARTH_NB_BROWSER_TAKEOVER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-424"),
@@ -181,6 +183,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         FlagKind.OPT_IN_EMPTY_STRIP,
         False,
         "HEA-176",
+    ),
+    FlagSpec(
+        "HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-725",
+        description="Record page-fetch request metadata in the configured local egress log.",
     ),
     FlagSpec(
         "HEARTH_NB_EVERYDAY_ENABLED",
@@ -562,6 +571,10 @@ def nb_browser_enabled() -> bool:
 
 def nb_browser_actions_enabled() -> bool:
     return nb_browser_enabled() and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
+
+
+def nb_browser_confirm_handoff_enabled() -> bool:
+    return nb_browser_enabled() and flag_env_value("HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED")
 
 
 def nb_browser_signed_in_profile_enabled() -> bool:

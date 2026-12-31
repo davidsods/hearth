@@ -24,9 +24,11 @@ import httpx
 
 from hearth_nb.egress_hosts import SEARCH_WEB_DDGS_BACKENDS
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
+from hearth_nb.egress_logger import append_egress_record
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.egress_proxy_resolve import ip_literal_forbidden
+from hearth_nb.flags import is_flag_enabled
 from hearth_nb.query_expansion import expand_search_query
 from hearth_nb.research_fixture import (
     fixture_page_text,
@@ -576,6 +578,7 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
     initial_host = host_from_https_url(url)
     if not initial_host or not public_page_host_allowed(initial_host):
         return HttpsFetchResult(ok=False)
+    log_requests = is_flag_enabled("HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED")
     current = url
     with httpx.Client(
         follow_redirects=False,
@@ -589,6 +592,15 @@ def _fetch_page_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
                 return HttpsFetchResult(ok=False)
             # Identity keeps the byte cap meaningful; compressed bodies could expand per chunk.
             with client.stream("GET", current, headers={"Accept-Encoding": "identity"}) as response:
+                if log_requests:
+                    # Tool metadata rows are ignored by the socket audit summary.
+                    append_egress_record({
+                        "kind": "tool",
+                        "phase": "request",
+                        "host": normalize_egress_host(response.url.host),
+                        "reason": "fetch_web_page",
+                        "request_body_bytes": 0,
+                    })
                 if response.status_code not in _REDIRECT_STATUS_CODES:
                     response.raise_for_status()
                     if response.headers.get("content-encoding", "identity").strip().lower() not in {"", "identity"}:

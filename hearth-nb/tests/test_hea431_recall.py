@@ -281,8 +281,16 @@ def test_memory_review_keeps_its_route(chat_settings, monkeypatch, prompt):
     assert "Searched:" not in answer
 
 
+@pytest.fixture
+def connected_mail(local_data):
+    (local_data / "connection-scopes.json").write_text(
+        json.dumps({"email": {"account": "fixture-mail", "label": "Synthetic Mail", "path": ["Inbox"]}})
+    )
+    return local_data
+
+
 @pytest.mark.parametrize("diagnostic", ["Access not authorized for the projector", "Projector code -1743"])
-def test_mail_bridge_keeps_permission_text_inside_successful_json(local_data, monkeypatch, diagnostic):
+def test_mail_bridge_keeps_permission_text_inside_successful_json(connected_mail, monkeypatch, diagnostic):
     monkeypatch.setenv(MAIL_FLAG, "1")
     monkeypatch.setattr(mail_runtime.sys, "platform", "darwin")
     backend = mail_runtime.OsascriptMailBackend()
@@ -293,7 +301,7 @@ def test_mail_bridge_keeps_permission_text_inside_successful_json(local_data, mo
     payload = json.dumps({"messages": messages})
     proc = subprocess.CompletedProcess([], 0, payload, "")
     monkeypatch.setattr(mail_runtime.subprocess, "run", lambda *_a, **_k: proc)
-    answer = _answer(local_data, "What did we decide about the kitchen remodel?")
+    answer = _answer(connected_mail, "What did we decide about the kitchen remodel?")
     assert DECISION in answer
     assert "Mail (Weekly update, 2026-12-12)" in answer
     assert "Searched: Mail." in answer
@@ -308,19 +316,19 @@ def test_mail_bridge_keeps_permission_text_inside_successful_json(local_data, mo
     (0, "Not authorized (-1743)", ""),
     (0, '{"error": "Not authorized (-1743)"}', ""),
 ])
-def test_mail_bridge_still_reports_permission_denied(local_data, monkeypatch, returncode, stdout, stderr):
+def test_mail_bridge_still_reports_permission_denied(connected_mail, monkeypatch, returncode, stdout, stderr):
     monkeypatch.setenv(MAIL_FLAG, "1")
     monkeypatch.setattr(mail_runtime.sys, "platform", "darwin")
     set_mail_backend_for_tests(mail_runtime.OsascriptMailBackend())
     proc = subprocess.CompletedProcess([], returncode, stdout, stderr)
     monkeypatch.setattr(mail_runtime.subprocess, "run", lambda *_a, **_k: proc)
-    answer = _answer(local_data, "What did we decide about the kitchen remodel?")
+    answer = _answer(connected_mail, "What did we decide about the kitchen remodel?")
     assert "I didn't find an answer" in answer
     assert "Mail (permission missing)" in answer
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="JXA is available on macOS")
-def test_mail_jxa_searches_unread_message_bodies_without_accessing_content(local_data, monkeypatch):
+def test_mail_jxa_searches_unread_message_bodies_without_accessing_content(connected_mail, monkeypatch):
     monkeypatch.setenv(MAIL_FLAG, "1")
     set_mail_backend_for_tests(mail_runtime.OsascriptMailBackend())
     source = ("MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n"
@@ -357,7 +365,7 @@ const fakeMail = {
         return run_js([*command[:4], script, command[-1]], **kwargs)
 
     monkeypatch.setattr(mail_runtime.subprocess, "run", fake_run)
-    answer = _answer(local_data, "What did we decide about the kitchen remodel?")
+    answer = _answer(connected_mail, "What did we decide about the kitchen remodel?")
     assert DECISION in answer
     assert "Mail (Weekly update, 2026-12-12)" in answer
     assert "Searched: Mail." in answer

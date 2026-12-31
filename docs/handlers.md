@@ -37,7 +37,7 @@ The last handler is always `agent_loop`, which runs the nanobot `AgentRunner` pa
 1. Create `hearth_nb/turn/handlers/my_feature.py` implementing `Handler`.
 2. Insert the class in `hearth_nb/turn/registry.py` at the correct priority (before `agent_loop`, after more specific shortcuts).
 3. Add a focused test under `hearth-nb/tests/` (match/handle + trace/`/why` if the path can complete without the model).
-4. Keep behavior behind a **default-off** env flag if the feature is user-facing (repo merge-gate policy).
+4. Enable new non-safety features by default once their own eval passes on current main. Keep safety-path features disabled by default pending Forge safety review. See the [merge gate](merge-gate.md).
 
 ## Order (pinned by tests)
 

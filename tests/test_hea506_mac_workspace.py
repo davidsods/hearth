@@ -5,6 +5,7 @@ import os
 import plistlib
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import uuid
@@ -48,6 +49,10 @@ def workspace_host(tmp_path_factory):
         "CFBundlePackageType": "APPL",
     }))
     build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules")
+    return app, binary, stage_workspace_guards(tmp_path)
+
+
+def stage_workspace_guards(tmp_path):
     project_file = PROJECT / "project.pbxproj"
     guards = tmp_path / "chat-guards"
     guard_phase = json.loads(subprocess.check_output(
@@ -60,7 +65,7 @@ def workspace_host(tmp_path_factory):
     subprocess.run([guard_phase["shellPath"], "-c", guard_phase["shellScript"]], env=env, check=True, timeout=15)
     # Keep the staged guards ahead of any hearth_nb package installed in the test venv.
     (guards / "hearth_nb/__init__.py").touch()
-    return app, binary, guards
+    return guards
 
 
 @pytest.fixture
@@ -391,3 +396,285 @@ import Foundation
         subprocess.run([str(binary), operation, str(support), prompt, reply, *flags],
                        check=True, timeout=10, env=env)
     assert history.read_bytes() == original
+
+
+@requires_swift
+def test_hea721_sidebar_renders_bundled_flame_keyhole(workspace_host, tmp_path):
+    fixture_app, fixture_binary, _ = workspace_host
+    dataset = ROOT / "evals/features/hea721-mac-brand-icon-flame-keyhole.yaml"
+    metadata = yaml.safe_load(dataset.read_text())["cases"][0]["metadata"]
+    app = tmp_path / fixture_app.name
+    shutil.copytree(fixture_app, app)
+    binary = app / fixture_binary.relative_to(fixture_app)
+    iconset = tmp_path / "AppIcon.iconset"
+    shutil.copytree(APP / "Hearth/Assets.xcassets/AppIcon.appiconset", iconset,
+                    ignore=shutil.ignore_patterns("Contents.json"))
+    resources = app / "Contents/Resources"
+    resources.mkdir()
+    subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(resources / "AppIcon.icns")],
+                   check=True, timeout=15)
+    info = app / "Contents/Info.plist"
+    info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), CFBundleIconFile="AppIcon")))
+    subprocess.run([
+        str(binary), "sidebar-icon", str(tmp_path), metadata["flag"], metadata["label"],
+        str(metadata["icon_points"]), str(metadata["scale"]),
+    ], check=True, timeout=25, env=dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path)))
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea713_mac_chat_displays_and_copies_markdown_headings(tmp_path):
+    dataset = ROOT / "evals/features/hea713-mac-chat-markdown-headings.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    driver = tmp_path / "HeadingJourney.swift"
+    driver.write_text(r"""
+import AppKit
+
+@main struct HeadingJourney {
+    @MainActor static func main() {
+        let args = CommandLine.arguments
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        let enabled = args[2] == "enabled"
+        let store = WorkspaceChats(support: support, runtime: .init(enabled: { false }))
+        store.load()
+        let chat = store.activeChats[0]
+        let mixed = chat.messages[1]
+        let alone = chat.messages[2]
+        let rendered = ReplyText(mixed)!.bodyText
+        let levels = ["Field notes", "Observations", "Measurements"]
+        let headings = zip(["# ", "## ", "###\t"], levels).map { $0.0 + $0.1 }
+        let markerText = headings.joined(separator: "\n") + "\n"
+        let expectedMixed = enabled ? args[3] : markerText + args[3].split(
+            separator: "\n", maxSplits: 3, omittingEmptySubsequences: false
+        )[3].replacingOccurrences(of: "# Another code comment", with: "~~~\n# Another code comment\n~~~")
+        precondition(rendered.string == expectedMixed, "Visible heading markers or literal text are wrong")
+
+        func font(at text: String) -> NSFont {
+            let range = (rendered.string as NSString).range(of: text)
+            precondition(range.location != NSNotFound, "Missing visible text: \(text)")
+            return rendered.attribute(.font, at: range.location, effectiveRange: nil) as! NSFont
+        }
+
+        let body = font(at: " and ")
+        let sizes = levels.map { font(at: $0).pointSize }
+        if enabled {
+            precondition(sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] > body.pointSize,
+                         "The three heading levels must have distinct sizes above body text")
+            precondition(ReplyText(alone)?.bodyText.string == args[4], "Heading-only reply lost formatting")
+            precondition(font(at: "# Another code comment").isFixedPitch)
+        } else {
+            precondition(sizes.allSatisfy { $0 == body.pointSize })
+            precondition((ReplyText(alone)?.bodyText.string ?? alone.content) == alone.content)
+        }
+        precondition(NSFontManager.shared.traits(of: font(at: "Bold")).contains(.boldFontMask))
+        precondition(NSFontManager.shared.traits(of: font(at: "italic")).contains(.italicFontMask))
+        precondition(font(at: "sample.").isFixedPitch && font(at: "## Code comment").isFixedPitch)
+
+        for (offset, message, expected) in [
+            (1, mixed, expectedMixed), (2, alone, enabled ? args[4] : alone.content)
+        ] {
+            var copied: String?
+            let didCopy = MacWorkspace.copyReply(message, at: offset, in: chat.id,
+                                                 selected: chat.id, chats: store.chats) {
+                copied = $0
+                return true
+            }
+            precondition(didCopy && copied == expected, "Copy reply returned incorrect plain text")
+        }
+    }
+}
+""")
+    binary = tmp_path / "HeadingJourney"
+    build_workspace(driver, binary, tmp_path / "modules")
+    history = tmp_path / "local-chat-v3.json"
+    history.write_text(json.dumps([
+        {"role": "user", "content": case["inputs"]["prompt"]},
+        {"role": "assistant", "content": metadata["mock_reply"]},
+        {"role": "assistant", "content": metadata["heading_only"]},
+    ]))
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path), TMPDIR=str(tmp_path))
+    for mode, flags in (("default", []), ("enabled", ["-" + metadata["flag"], "YES"])):
+        subprocess.run([
+            str(binary), str(tmp_path), mode, metadata["copied_text"], metadata["heading_text"], *flags,
+        ], check=True, timeout=10, env=env)
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea573_card_distinguishes_check_outcomes(tmp_path):
+    """Drive the card handler and actual helper across lost replies and failed history writes."""
+    dataset = ROOT / "evals/features/hea573-check-change-outcome-clarity.yaml"
+    cases = yaml.safe_load(dataset.read_text())["cases"]
+    driver = tmp_path / "CheckOutcome.swift"
+    driver.write_text(r"""
+import Foundation
+
+@main struct CheckOutcome {
+    @MainActor static func main() async throws {
+        let args = CommandLine.arguments
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        let history = FirstLocalChatHistory.file(in: support)
+        let action = MacChecks.Action(rawValue: args[2])!
+        let manager = DaemonManager(paths: HearthPaths(support: support))
+        let store = WorkspaceChats(
+            support: support, guardRoot: URL(fileURLWithPath: args[3]),
+            python: URL(fileURLWithPath: args[4]),
+            runtime: .init(enabled: { manager.macChecksEnabled }, running: { true },
+                           run: { try await manager.macCheck($0) }))
+        await store.refreshChecks()
+        let original = try Data(contentsOf: history)
+        precondition(store.check(in: support)?.state.rawValue == args[5])
+        precondition(store.checksEnabled == (args[6] != "flag-off"))
+        await store.act(action, in: support)
+        let chat = store.chats[0]
+        let saved = try FirstLocalChatHistory.read(from: support)
+        if args[6] == "success" || args[6] == "no-calendar" {
+            precondition(chat.error == nil, chat.error ?? "")
+            precondition(chat.messages.last?.content.contains(args[7]) == true,
+                         "Missing outcome in visible transcript: \(chat.messages.last?.content ?? "")")
+            precondition(saved.suffix(2).first?.content == args[8])
+            precondition(saved.last?.content == chat.messages.last?.content)
+        } else {
+            let expected = args[6] == "flag-off" ? nil : args[7]
+            precondition(chat.error == expected, "Wrong card feedback: \(chat.error ?? "")")
+            let persisted = try Data(contentsOf: history)
+            precondition(persisted == original && chat.messages.count == 1)
+        }
+        let state = args[9].isEmpty ? nil : args[9]
+        precondition(store.check(in: support)?.state.rawValue == state)
+        precondition(store.savedCheck(in: support)?.state.rawValue == state)
+    }
+}
+""")
+    binary = tmp_path / "CheckOutcome"
+    build_workspace(driver, binary, tmp_path / "modules")
+    guards = stage_workspace_guards(tmp_path)
+    failures = {}
+    runs = [(case, case["metadata"]["fixture"]) for case in cases] + [(cases[0], "flag-off")]
+
+    for case, fixture in runs:
+        scenario = case["metadata"]
+        support = tmp_path / fixture
+        data = support / "data"
+        data.mkdir(parents=True)
+        database = data / "check.db"
+        env = {
+            "HOME": str(support), "CFFIXED_USER_HOME": str(support), "TMPDIR": str(support),
+            "XDG_CONFIG_HOME": str(support), "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": os.pathsep.join(str(ROOT / path) for path in ("hearth-nb/src", "src")),
+            "HEARTH_DATA_DIR": str(data), "HEARTH_HEARTH_DB": str(database),
+            "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+            "HEARTH_NB_MAC_CHECKS_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1",
+        }
+        command = [sys.executable, "-m", "hearth_nb", "mac-check"]
+        subprocess.run(command, cwd=support, env=env, input='{"action":"pause","chat":"first"}',
+                       text=True, capture_output=True, check=True, timeout=15)
+        check = {
+            "chat": "first", "state": scenario["before"], "at": "19:00", "before": "09:00",
+            "calendar_id": "synthetic", "calendar": "Work", "next_day": "2030-01-07",
+        }
+        with sqlite3.connect(database) as conn:
+            conn.execute("INSERT INTO mac_checks VALUES (?,?)", ("first", json.dumps(check)))
+            conn.executescript("""
+                CREATE TABLE mutation_audit (chat TEXT);
+                CREATE TRIGGER audit_save AFTER INSERT ON mac_checks
+                    BEGIN INSERT INTO mutation_audit VALUES (new.chat); END;
+                CREATE TRIGGER audit_remove AFTER DELETE ON mac_checks
+                    BEGIN INSERT INTO mutation_audit VALUES (old.chat); END;
+            """)
+        if fixture != "no-calendar":
+            (data / "connection-scopes.json").write_text(json.dumps(
+                {"calendar": {"id": "synthetic", "label": "Work"}}))
+        (data / "mac-checks.json").write_text(json.dumps({"checks": [{
+            "chat": "first", "state": scenario["before"], "summary": "Synthetic rule",
+            "note": "", "next": "", "can_resume": scenario["before"] == "paused",
+        }], "updates": []}))
+        history = support / "local-chat-v3.json"
+        history.write_text('[{"role":"user","content":"Synthetic early meeting"}]')
+
+        # Substitute the helper executable at the process boundary. The real CLI mutates
+        # the fixture database, then this launcher can drop its reply or omit a new field.
+        helper = support / "venv-nb/bin/python"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(f"""#!{sys.executable}
+import json, os, subprocess, sys
+from pathlib import Path
+
+assert sys.argv[1:] == ["-m", "hearth_nb", "mac-check"]
+payload = json.load(sys.stdin)
+with Path("attempts.jsonl").open("a") as attempts:
+    attempts.write(json.dumps(payload) + "\\n")
+result = subprocess.run({command!r}, input=json.dumps(payload), text=True,
+                        env={env!r}, capture_output=True, check=True, timeout=12)
+reply = json.loads(result.stdout.splitlines()[-1])
+Path("helper-reply.json").write_text(json.dumps(reply))
+if {fixture!r} == "timeout":
+    raise SystemExit(124)  # The deadline elapsed before the acknowledgement arrived.
+if {fixture!r} == "legacy":
+    reply.pop("outcome", None)
+if {fixture!r} == "write-failure":
+    os.chmod(".", 0o500)  # Allow history reads, but prevent its atomic replacement.
+print(json.dumps(reply))
+""")
+        helper.chmod(0o700)
+        disabled = fixture == "flag-off"
+        swift_env = dict(env, HEARTH_NB_MAC_CHECKS_ENABLED="0" if disabled else "1")
+        try:
+            result = subprocess.run([
+                str(binary), str(support), scenario["action"], str(guards), sys.executable,
+                scenario["before"], fixture, scenario["mock_reply"], case["inputs"]["prompt"],
+                (scenario["before"] if disabled else scenario["after"]) or "",
+                "-hearth.macWorkspace.enabled", "YES",
+            ], env=swift_env, capture_output=True, text=True, timeout=15, check=False)
+        finally:
+            support.chmod(0o700)
+        if result.returncode != 0:
+            failures[fixture] = result.stderr.splitlines()[0] if result.stderr else result.returncode
+            continue
+
+        attempts = support / "attempts.jsonl"
+        if disabled:
+            assert not attempts.exists()
+        else:
+            assert [json.loads(line) for line in attempts.read_text().splitlines()] == [
+                {"chat": "first", "action": scenario["action"]}]
+            reply = json.loads((support / "helper-reply.json").read_text())
+            if reply.get("outcome") != scenario["outcome"]:
+                failures[fixture] = f"Missing or wrong helper outcome: {reply!r}"
+            assert isinstance(reply["reply"], str) and reply["reply"]
+            if fixture == "no-calendar":
+                assert "Choose a calendar" in reply["reply"]
+        with sqlite3.connect(database) as conn:
+            rows = conn.execute("SELECT body FROM mac_checks").fetchall()
+            expected_state = scenario["before"] if disabled else scenario["after"]
+            assert [json.loads(row[0])["state"] for row in rows] == (
+                [expected_state] if expected_state else [])
+            assert conn.execute("SELECT chat FROM mutation_audit").fetchall() == (
+                [] if disabled else [("first",)] * scenario["mutations"])
+    assert not failures
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea773_mac_connect_offer_in_thread(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    # Keep AppKit usable on runners where LaunchServices rejects synthetic app bundles.
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea773-mac-connect-offer-in-thread.yaml"
+    cases = yaml.safe_load(dataset.read_text())["cases"]
+    ids = [case["name"] for case in cases]
+    assert ids and all(case_id.startswith("hea773-") for case_id in ids)
+    assert len(set(ids)) == len(ids)
+    fixture = tmp_path / "offers.json"
+    fixture.write_text(json.dumps([
+        {"prompt": case["inputs"]["prompt"], **case["metadata"]} for case in cases
+    ]))
+    support = tmp_path / "profile"
+    support.mkdir()
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    for phase in ("first-skip", "second-skip", "relaunch"):
+        subprocess.run([
+            str(executable), "connect-offer", str(support), str(guards), sys.executable, str(fixture), phase,
+        ], check=True, timeout=30, env=env)

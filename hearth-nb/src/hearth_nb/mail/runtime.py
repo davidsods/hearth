@@ -398,12 +398,13 @@ class OsascriptMailBackend:
         if sys.platform != "darwin":
             return MailListResult((), "unavailable", "Mail read requires macOS.")
         scoped = connection_scopes.enabled()
+        choice = connection_scopes.selection("email")
+        path = choice.get("path") if isinstance(choice, dict) else None
+        if not (isinstance(path, list) and path and all(isinstance(part, str) and part.strip() for part in path)
+                and isinstance(choice.get("account"), str) and choice["account"].strip()):
+            detail = connection_scopes.MAIL_MISSING if scoped else "Connect Apple Mail in Connections, then ask again."
+            return MailListResult((), "denied", connection_scopes.denied(detail))
         if scoped:
-            choice = connection_scopes.selection("email")
-            path = choice.get("path") if isinstance(choice, dict) else None
-            if not (isinstance(path, list) and path and all(isinstance(part, str) and part for part in path)
-                    and isinstance(choice.get("account"), str) and choice["account"]):
-                return MailListResult((), "denied", connection_scopes.denied(connection_scopes.MAIL_MISSING))
             if payload.get("mailbox") not in (None, "", path[-1], " › ".join(path)):
                 return MailListResult((), "denied", "That mailbox is outside the selection in Connections.")
             payload = {**payload, "scope": choice}

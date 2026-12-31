@@ -1,22 +1,24 @@
 """Read connected sources once, then keep proposed memories in RAM until confirmed."""
 
-from asyncio import wait_for
+from asyncio import to_thread, wait_for
 import json
 import re
 import unicodedata
 from collections import OrderedDict
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from time import monotonic
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
-from hearth_nb import day_one_ideas
+from hearth_nb import calendar_read, connection_scopes, day_one_ideas
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.document_memory import hearth_db_store
 from hearth_nb.flags import flag_env_value
-from hearth_nb.memory.bootstrap_sources import collect
+from hearth_nb.memory.bootstrap_sources import LIMIT, READER_SECONDS, collect
 from hearth_nb.memory_learn import _is_chat_text, _sensitive
 from hearth_nb.memory_review import handle_memory_turn
 from hearth_nb.notebook.flags import nb_notes_enabled
@@ -35,6 +37,7 @@ from hearth_nb.traces_cli import telegram_owner_chat_id
 
 FLAG = "HEARTH_NB_MEMORY_BOOTSTRAP_ENABLED"
 _MARKER = "memory_bootstrap_complete"
+_NATIVE_MARKER = "first_calendar_memory_review_complete"
 _REQUEST = re.compile(
     r"(?:please )?(?:(?:look|go|scan|search|read|review|check)(?: through)? my (?:stuff|(?:connected )?sources|mail|files|data|notes)"
     r".{0,45}about me|(?:review|refresh|start) (?:my )?memory bootstrap"
@@ -94,9 +97,9 @@ def _source_text(row: str) -> str:
     evidence = "\n".join(filter(None, map(_plain, parts)))
     return evidence if len(evidence) <= 500 else evidence[:501].rpartition("\n")[0]
 
-def _safe_item(text: str, ctx) -> bool:
+def _safe_item(text: str, system_prompt: str | None) -> bool:
     return (4 <= len(text) <= 140 and bool(re.fullmatch(r"[\w .,:'’&()\-–]+", text)) and _safe(text)
-            and not reply_looks_like_system_prompt_leak(text, system_prompt=ctx.system_prompt))
+            and not reply_looks_like_system_prompt_leak(text, system_prompt=system_prompt))
 
 def private_owner_turn(ctx) -> bool:
     if ctx.model_user_text is not None or scheduled_run_active() or not _is_chat_text(ctx.user_text):
@@ -137,16 +140,20 @@ def _confirm(ctx, state: Review | None, scope: tuple, store, command: re.Match |
         return "That number isn’t in the memory summary."
     if command.re is _EDIT:
         wording = _plain(command[2])
-        if not _safe_item(wording, ctx):
+        if not _safe_item(wording, ctx.system_prompt):
             return "I can’t use that wording in the memory summary."
         category, _, source = state.items[number - 1]
         items = state.items[:number - 1] + [(category, wording, source)] + state.items[number:]
         review = replace(state, items=items, message_id=ctx.response_message_id)
         return _stage(ctx, scope, review, text=_summary(review))
     chosen = [text for index, (_, text, _) in enumerate(state.items, 1) if index != number]
-    if not all(_safe_item(text, ctx) for text in chosen):
+    if not all(_safe_item(text, ctx.system_prompt) for text in chosen):
         return "I couldn’t verify that those items are safe to save."
-    saved = sum(save_note(store, body=text, source_message_id=None, source_chat_id=ctx.chat_id)[0] is not None
+    return _save_selected(scope, store, ctx.chat_id, chosen)
+
+
+def _save_selected(scope: tuple, store, chat: str, chosen: list[str]) -> str:
+    saved = sum(save_note(store, body=text, source_message_id=None, source_chat_id=chat)[0] is not None
                 for text in chosen)
     if saved != len(chosen):
         return f"Saved {saved} of {len(chosen)} selected items. You can retry the same reply."
@@ -205,34 +212,15 @@ async def _review(ctx, store, scope: tuple, prefix: str | None) -> str | None:
     if prefix is not None and len(skipped) == len(sources):
         return None
     excerpts = [(source, evidence) for source, rows in sources.items() for row in rows or () if (evidence := _source_text(row))]
-    result = None
-    if excerpts:
-        with suppress(TimeoutError):
-            settings = replace(ctx.settings, ollama_model=QWEN4_BASE_MODEL, ollama_reasoning_effort="none")
-            request = ollama_json_chat(settings, system=_SYSTEM, user=json.dumps(dict(enumerate(excerpts, 1)), ensure_ascii=False),
-                                       schema=Extraction.model_json_schema(), model_cls=Extraction, timeout_seconds=25)
-            result = await wait_for(request, 25)
-        if result is None:
-            return None if prefix is not None else "I couldn’t review your sources with the local model. Try again in a moment."
-    seen = {_plain(note.body).casefold().rstrip(".") for note in list_active_notes(store)}
-    items = []
-    for fact in result.facts if result else ():
-        if fact.record <= len(excerpts):
-            source, evidence = excerpts[fact.record - 1]
-            text = _plain(fact.text)
-            key, cited = text.casefold().removesuffix("."), _plain(fact.quote).casefold().removesuffix(".")
-            wording = re.sub(r"^(i am|i was|i|my) ", lambda match: _PERSPECTIVE[match[1]] + " ", cited)
-            if (key not in seen and key in {cited, wording} and _safe_item(text, ctx)
-                    and any(cited == line.removesuffix(".") for line in evidence.casefold().splitlines())):
-                seen.add(key)
-                items.append((fact.category, text, source))
+    items = await _extract(ctx.settings, store, excerpts, system_prompt=ctx.system_prompt)
+    if items is None:
+        return None if prefix is not None else "I couldn’t review your sources with the local model. Try again in a moment."
     if len(skipped) < len(sources):
         from hearth_nb.memory.knowledge_crawl import protect_bootstrap_contacts
 
         with store._lock, store._conn:
             protect_bootstrap_contacts(store._conn, sources.get("Contacts") or ())
             store._conn.execute("INSERT OR IGNORE INTO storage_meta VALUES (?, 'yes')", (_MARKER,))
-    items.sort(key=lambda item: item[0])
     review = Review(items, skipped, monotonic() + 600, ctx.response_message_id, ctx.source_message_id)
     summary = _summary(review)
     text = "\n\n".join(filter(None, (prefix, summary)))
@@ -247,12 +235,112 @@ async def _review(ctx, store, scope: tuple, prefix: str | None) -> str | None:
         text = "\n\n".join(filter(None, (prefix, ideas, summary)))
     return _stage(ctx, scope, review, text=text)
 
+async def _extract(
+    settings, store, excerpts: list[tuple[str, str]], *, system_prompt: str | None = None,
+) -> list[tuple[str, str, str]] | None:
+    result = None
+    if excerpts:
+        with suppress(TimeoutError):
+            settings = replace(settings, ollama_model=QWEN4_BASE_MODEL, ollama_reasoning_effort="none")
+            request = ollama_json_chat(settings, system=_SYSTEM, user=json.dumps(dict(enumerate(excerpts, 1)), ensure_ascii=False),
+                                       schema=Extraction.model_json_schema(), model_cls=Extraction, timeout_seconds=25)
+            result = await wait_for(request, 25)
+        if result is None:
+            return None
+    seen = {_plain(note.body).casefold().rstrip(".") for note in list_active_notes(store)}
+    items = []
+    for fact in result.facts if result else ():
+        if fact.record <= len(excerpts):
+            source, evidence = excerpts[fact.record - 1]
+            text = _plain(fact.text)
+            key, cited = text.casefold().removesuffix("."), _plain(fact.quote).casefold().removesuffix(".")
+            wording = re.sub(r"^(i am|i was|i|my) ", lambda match: _PERSPECTIVE[match[1]] + " ", cited)
+            if (key not in seen and key in {cited, wording} and _safe_item(text, system_prompt)
+                    and any(cited == line.removesuffix(".") for line in evidence.casefold().splitlines())):
+                seen.add(key)
+                items.append((fact.category, text, source))
+    return sorted(items, key=lambda item: item[0])
+
+
+async def review_first_calendar(settings, chat: str, now: datetime) -> dict:
+    """Review the selected Calendar once, from an explicit native action."""
+    empty = {"reply": ""}
+    if not flag_env_value(FLAG) or not connection_scopes.enabled():
+        return empty
+    choice = connection_scopes.selection("calendar")
+    identifier = choice.get("id") if isinstance(choice, dict) else None
+    if not isinstance(identifier, str) or not identifier.strip():
+        return empty
+    store = hearth_db_store(settings.data_dir)
+    db_path = store.path.resolve()
+    with store._lock:
+        complete = store._conn.execute("SELECT 1 FROM storage_meta WHERE key = ?", (_NATIVE_MARKER,)).fetchone()
+    if complete or db_path in _running:
+        return empty
+    _running.add(db_path)
+    try:
+        query = calendar_read.CalendarQuery(now - timedelta(days=60), now, "recent events", False)
+        try:
+            result = await wait_for(
+                to_thread(calendar_read.list_events_for_query, query, require_complete=True, include_google=False),
+                READER_SECONDS,
+            )
+        except TimeoutError:
+            return {"reply": "I couldn’t review your calendar in time. Try again in a moment."}
+        if (result.permission != "granted" or not connection_scopes.enabled()
+                or not connection_scopes.permits_calendar(identifier)):
+            return empty
+        # Only titles can supply evidence. Notes, locations and people never enter extraction.
+        excerpts = list(dict.fromkeys(
+            ("Calendar", evidence) for event in result.events[-LIMIT:]
+            if not event.declined and (evidence := _source_text(event.title))
+        ))
+        items = await _extract(settings, store, excerpts)
+        if items is None:
+            return {"reply": "I couldn’t review your calendar with the local model. Try again in a moment."}
+        with store._lock, store._conn:
+            store._conn.execute("INSERT OR IGNORE INTO storage_meta VALUES (?, 'yes')", (_NATIVE_MARKER,))
+        if not items:
+            return {"reply": "I found nothing in your calendar to suggest saving."}
+        proposal_id = uuid4().hex
+        review = Review(items, [], monotonic() + 600, proposal_id, None)
+        lines = ["Here’s what I found in your calendar."]
+        lines.extend(f"{number}. {text}" for number, (_, text, _) in enumerate(items, 1))
+        lines.append("Choose the items you’d like Hearth to remember.")
+        text = "\n".join(lines)
+        if block_system_prompt_leak_reply(text) != text:
+            return empty
+        _remember((db_path, "mac-first-calendar", chat), review)
+        return {"reply": text, "proposal_id": proposal_id}
+    finally:
+        _running.discard(db_path)
+
+
+def confirm_calendar_memory(settings, chat: str, proposal_id, selected) -> str:
+    if not flag_env_value(FLAG):
+        return ""
+    store = hearth_db_store(settings.data_dir)
+    scope = (store.path.resolve(), "mac-first-calendar", chat)
+    state = _pending.get(scope)
+    if state is None or monotonic() >= state.expires or proposal_id != state.message_id:
+        return "There’s no current memory summary for that reply."
+    if (not isinstance(selected, list)
+            or any(type(number) is not int or not 1 <= number <= len(state.items) for number in selected)):
+        return "Choose item numbers from the current memory summary."
+    chosen = [text for number, (_, text, _) in enumerate(state.items, 1) if number in selected]
+    return _save_selected(scope, store, chat, chosen)
+
+
+def _remember(scope: tuple, review: Review) -> None:
+    _pending[scope] = review
+    if len(_pending) > 64:
+        _pending.popitem(last=False)
+
+
 def _stage(ctx, scope: tuple, review: Review, *, text: str) -> str:
     safe = block_system_prompt_leak_reply(text, system_prompt=ctx.system_prompt)
     if safe == text and review.items:
-        _pending[scope] = review
-        if len(_pending) > 64:
-            _pending.popitem(last=False)
+        _remember(scope, review)
         if ctx.trace_channel == "telegram":
             review.message_id = None
             summary = Summary(safe)

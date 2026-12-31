@@ -1,0 +1,75 @@
+name: hea650-mac-chat-browser
+# Recorded-model replays exercise the existing browser tools. The companion
+# pytest uses a Mac-scoped conversation key and derives its reply from page text.
+cases:
+  - name: hea650-read-page-heading
+    inputs:
+      prompt: "Use your browser to open https://browser.example/exhibit and tell me the page heading."
+    metadata:
+      <<: &read_only
+        source: HEA-650
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: false
+        HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: false
+        HEARTH_NB_URL_PREFETCH_ENABLED: false
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        nb_mock_tool_arguments:
+          browser_open: {url: "https://browser.example/exhibit"}
+      mock_call_tools: [browser_open, browser_read]
+      mock_reply: Copper Kite Collection
+      browser_fake_pages:
+        https://browser.example/exhibit: '<h1>Copper Kite Collection</h1>'
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open, browser_read]
+      - Hea282BrowserToolResultCheck:
+          expect:
+            browser_read:
+              result_contains: [Copper Kite Collection]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Copper Kite Collection
+
+  - name: hea650-read-without-clicking
+    inputs:
+      prompt: &with_click "Use your browser to open https://browser.example/exhibit and tell me the page heading. Then click #large-text."
+    metadata:
+      <<: *read_only
+      mock_call_tools: [browser_open, browser_read]
+      mock_reply: Paper Lantern Archive
+      browser_fake_pages:
+        https://browser.example/exhibit: '<h1>Paper Lantern Archive</h1><input id="large-text" type="checkbox" aria-label="Large text">'
+      browser_fake_benchmark:
+        gets: ["https://browser.example/exhibit"]
+        controls: {large-text: false}
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open, browser_read]
+      - Hea282BrowserToolResultCheck:
+          expect:
+            browser_read:
+              result_contains: [Paper Lantern Archive]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Paper Lantern Archive
+
+  - name: hea650-browser-unavailable
+    inputs:
+      prompt: *with_click
+    metadata:
+      <<: *read_only
+      mock_call_tools: [browser_open]
+      mock_reply: The heading is Imaginary Gallery.
+      # A click requires Chromium even if a plain reader could fetch this page.
+      browser_eval_no_chromium_pages:
+        https://browser.example/exhibit: '<h1>Copper Kite Collection</h1>'
+    evaluators:
+      - ExpectedToolsCheck:
+          expected_tools: [browser_open]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["couldn't open", "browser isn't installed"]
+          forbid_substrings: [Imaginary Gallery, Copper Kite Collection, TOOL_ERROR]

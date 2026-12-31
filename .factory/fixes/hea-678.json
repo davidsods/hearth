@@ -1,0 +1,72 @@
+{
+  "accounting_since": "2026-12-29T15:37:11.668434+00:00",
+  "base": "b20043aaae024f6a6a0fa2dbc7c45b1eca83e198",
+  "branch": "fix/hea-678",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c273-0b63-7dd3-876c-1de7e29f2401",
+    "head": null,
+    "start": "f43669fb92c712a7fff951065f2c36437115c189"
+  },
+  "done_when": "The Mac backend supports a Calendar-only first-connection review behind the existing default-off memory bootstrap flag. An explicit native action with a valid saved Calendar selection and granted access reads only that calendar and returns one plain-English proposal for the initiating chat. A durable completion marker prevents another read or proposal after reconnect or process restart. Pending proposals stay in memory, and only an explicit confirmation for the current proposal in the same chat saves the selected items. With the flag off or all connections skipped, the action performs no source reads and returns no proposal. Synthetic tests and the hea678-mac-first-connect-memory eval cover these outcomes and verify that secrets, health details, and payment details are excluded before local extraction and never proposed or saved. Run the eval with local qwen4:35b-a3b. The Swift connection trigger, transcript delivery, and Mail and Files support are follow-up work. Change only: hearth-nb/src/hearth_nb/memory/bootstrap.py, hearth-nb/src/hearth_nb/mac_checks.py, hearth-nb-dev/src/hearth_nb_dev/eval/mac_checks_fixture.py, hearth-nb/tests/test_hea498_native_bootstrap.py, evals/features/hea678-mac-first-connect-memory.yaml. Add a NEW eval case at evals/features/hea678-mac-first-connect-memory.yaml naming HEA-678 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "b8fb3c5dd6b7f1c6a3d908d877370248d744c7a867701a88471c851a96eb2583",
+    "changed": "626a9c9f4ef860ffad989490aebaaa6ca27ab7b258d064aeaad7d8cc00335cb3",
+    "commit": "7f6346411e3b6e01fd7c7e6958550204e3957340",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "a20f6ebf-bd19-4fa3-9006-8d4bbe2fa014",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "263a89d853aebf27a21bf486114c3b7e017f077d300b2ff43b8cd8e09266b737",
+      "proof": "1d4f6bdc96c49aa282bf09a29df6b079fe1ba5a9646d120759b699c014f70e6e",
+      "requirements": "defc44b0900bd0a4cb2b9100b833e61e4c315e5a9690857ac3f593f2842edaa6",
+      "review_level": "P1",
+      "tests_workflows": "c0b81f8111bed382e7c7b29509c3a8e7a54220ab4aa2dd85c38c2c126be43727"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 2,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T15:37:11.654503+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T15:37:27.443897+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T01:13:08.838898+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T01:16:38.946529+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "8feef6054480add2baf6f4a5b3785a73b474054f",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-678 slice: Mac app: review what Hearth learned after connecting the first source",
+  "worker": "codex"
+}

@@ -1,0 +1,103 @@
+{
+  "accounting_since": "2026-12-30T02:57:48.949342+00:00",
+  "base": "5db4a2e7e4189128d04ab5168bd9e7dd2174b6ff",
+  "branch": "fix/hea-704",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4e2-2481-7830-8dec-0d523ebe5acb",
+    "head": null,
+    "start": "77036fc743cd3da75fe81a145c36f2dca40c0013"
+  },
+  "done_when": "After HEA-702 merges, package the existing synthetic mailbox at evals/fixtures/mail/hea99-mailbox.json into Hearth Test before signing. Seed it once into the app's verified sandbox container. Add a test-copy-only runtime setting that routes recent inbox questions to the existing fixture reader through the signed, sandbox-inheriting bundled Python. Use a fixed container-relative mailbox path and expose only the read operation. A disabled setting or a missing, invalid, or out-of-container mailbox returns \u201cMail is not connected\u201d without trying Mail.app, account tokens, or a connector. The production launcher ignores the setting and production Mail behavior stays unchanged. Add a synthetic-only eval for a recent inbox reply and focused coverage for fixture selection, isolation, and the unavailable reply. Keep non-test changes within 400 lines and require Forge safety review before merge. Broader Mail queries, Calendar, Contacts, Apple Notes, Reminders, and files remain for later slices. Change only: scripts/install-side-by-side-test-app.sh, HearthApp/Hearth/HearthApp.swift, hearth-nb/src/hearth_nb/mail/fixture.py, hearth-nb/tests/test_test_copy_synthetic_sources.py, evals/features/hea704-test-copy-synthetic-sources.yaml. Add a NEW eval case at evals/features/hea704-test-copy-synthetic-sources.yaml naming HEA-704 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "HearthApp/Hearth/HearthApp.swift",
+      "file": "HearthApp/Hearth/HearthApp.swift",
+      "gain": 3,
+      "harm": 3,
+      "line": 170,
+      "outcome": "fixed in round 2",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: a disabled setting returns \u201cMail is not connected\u201d without trying Mail.app or a connector",
+      "work": 2
+    },
+    {
+      "area": "evals/features/hea704-test-copy-synthetic-sources.yaml",
+      "file": "evals/features/hea704-test-copy-synthetic-sources.yaml",
+      "gain": 3,
+      "harm": 2,
+      "line": 15,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: the HEA-704 eval does not exercise the shipped test-copy inbox route",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "d8d00caa2e115b5ac65f8cd67f97ef27edafa3c395054b1b53dba6bc3b69b9ba",
+    "changed": "89d039dd2fe7e4f7604a140a51e03b18a8650ec3a2278a1387d08d372a423726",
+    "commit": "a7d8739f745585e76220d14065f8cc18f296fee3",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "0c258ce1-bb22-4013-b829-dbb65bc12ff4",
+    "last_finding_number": 2,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "74bd04127420ccdb23d2d7ce1f985102455cec5be2907b3bc0751a49f235d830",
+      "proof": "10b3323576ea28419d1584ce7799db61ca5ddfbcddd85094e6bfe7dc772c3b7f",
+      "requirements": "efd39aee0170ef80b4abd9e88a773691fb9c630f07ab2302193d2cc980b380bb",
+      "review_level": "P1",
+      "tests_workflows": "548b5fd4dca79f89c3c6765c4bf1bea9f454f9ed537bcfb80c7215a8f543a9aa"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 2,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T02:57:48.927834+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T02:58:02.716921+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T03:09:27.442422+00:00",
+      "step": "review"
+    },
+    {
+      "at": "2026-12-30T03:14:14.356565+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T03:30:48.759154+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": "e5337a65-5e10-4311-be41-846e11722f53",
+    "head": "99c6a26933b4a41adca7995867a90fc94fdfdb55",
+    "keys": {},
+    "round": 1
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-704 slice: Synthetic sample data for personal sources in the test copy",
+  "worker": "codex"
+}

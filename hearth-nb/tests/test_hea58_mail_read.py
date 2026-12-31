@@ -116,6 +116,9 @@ def test_reject_forbidden_mail_tools() -> None:
 def test_hea692_refuses_search_over_256_kib_before_launch(monkeypatch, tmp_path):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    (tmp_path / "connection-scopes.json").write_text(
+        json.dumps({"email": {"account": "fixture-mail", "label": "Synthetic Mail", "path": ["Inbox"]}})
+    )
     with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(subprocess, "run") as run:
         run.return_value = subprocess.CompletedProcess([], 0, '{"messages": []}', "")
         run.side_effect = AssertionError("oversized search launched osascript")

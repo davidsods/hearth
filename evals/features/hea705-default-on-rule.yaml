@@ -1,0 +1,31 @@
+# Smoke-test retrieval of the policy that governs three fictional release decisions.
+# The CI provider quotes the excerpt it receives. The policy documents are checked directly.
+name: hea705-default-on-rule
+cases:
+  - name: retrieve-policy-for-synthetic-release-decisions
+    inputs:
+      prompt: >-
+        Which rules in this memo apply to Harbor's read-only display after its eval
+        passes on current main, Orchard's payment and record-editing feature before
+        safety review, and Cedar's finished feature in the test copy with synthetic
+        records versus live records? Quote all three policy sentences verbatim.
+      document:
+        filename: fictional-release-policy.txt
+        kind: text
+        text: |
+          New non-safety user-facing features ship enabled by default once their own eval passes on current main.
+          Features that send, spend, or change data, and other safety-path features, ship disabled by default and require Forge safety review before enabling them by default.
+          The test copy may enable finished features only against synthetic data.
+    metadata:
+      source: HEA-705
+      channel: telegram
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      nb_mock_quote_document: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "ship enabled by default once their own eval passes on current main"
+            - "send, spend, or change data, and other safety-path features"
+            - "ship disabled by default and require Forge safety review"
+            - "test copy may enable finished features only against synthetic data"

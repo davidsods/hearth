@@ -24,9 +24,6 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from hearth_daemon.eval.models import HearthEvalOutput
-from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupported_eval_output
-
 from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 from hearth_nb_dev.eval.quiet_hours_fixture import use_quiet_hours_eval_fixture
 from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
@@ -56,6 +53,7 @@ from hearth_nb_dev.eval.scheduled_tasks_fixture import use_scheduled_tasks_eval_
 from hearth_nb_dev.eval.unattended_read_fixture import use_unattended_read_eval_fixture
 
 if TYPE_CHECKING:
+    from hearth_daemon.eval.models import HearthEvalOutput
     from hearth_daemon.eval.runner import EvalRuntime
     from hearth_nb.web_search_runtime import HttpsFetchResult
 
@@ -215,11 +213,17 @@ def _eval_case_name_and_meta() -> tuple[str, dict[str, Any]]:
 
 
 async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: str, meta: Mapping[str, Any]) -> str:
-    """HEA-693: the real Mac entry of ``chat``. A seeded approval must survive a typed reply unchanged."""
+    """Run the trusted Mac chat entry with synthetic desktop or Mail data."""
     from unittest import mock
 
     import httpx
     from hearth_nb.app import chat
+
+    if "mac_app_fixture" in meta:
+        from hearth_nb.tools import mac_app_control
+
+        with mock.patch.object(mac_app_control, "read_frontmost_app", return_value=meta["mac_app_fixture"]):
+            return await chat(prompt, settings=nb_settings, chat_id=chat_id, trace_channel="mac")
 
     # One approval under the Mac chat's own ID and one under the same raw ID (a Telegram chat).
     seeded: dict[str, Any] = {}
@@ -291,6 +295,231 @@ def _check_mac_chat_frames(cases: Any, decode_request: Any, MacChatFrameError: A
     return f"Checked {len(cases)} Mac chat frames."
 
 
+async def run_mac_composer_idle_scenario(data_dir: Path) -> None:
+    """Exercise the marker and checkpoint boundary with a synthetic Ollama transport."""
+    import json
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import httpx
+
+    from hearth_nb.idle_scheduler import IdleScheduler
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.store.db import drop_hearth_db_handle
+
+    now = 1000.0
+    settings = SimpleNamespace(
+        data_dir=data_dir, ollama_base_url="http://127.0.0.1:11434/v1", ollama_model="synthetic",
+    )
+    db_path = data_dir / "nb" / "hearth.db"
+    try:
+        with patch.dict(os.environ, {"HEARTH_HEARTH_DB": str(db_path)}):
+            reload_settings()
+            lane = IdleScheduler(settings, cooldown=10, clock=lambda: now, power=lambda: None)
+    finally:
+        reload_settings()
+    # Keep the writer independent of the reader's path constant.
+    marker = data_dir / "nb" / "mac-composer-activity"
+    requests = []
+    in_flight = asyncio.Event()
+    stopped = asyncio.Event()
+
+    def signal_activity() -> None:
+        marker.touch()
+        nanoseconds = int(now * 1_000_000_000)
+        os.utime(marker, ns=(nanoseconds, nanoseconds))
+
+    def checkpoint():
+        with closing(sqlite3.connect(db_path)) as db:
+            step, results = db.execute(
+                "SELECT step, results FROM idle_jobs WHERE id = 'synthetic-plan'",
+            ).fetchone()
+        return step, json.loads(results)
+
+    async def generate(request):
+        prompt = json.loads(request.content)["prompt"]
+        requests.append(prompt)
+        if prompt == "second" and requests.count("second") == 1:
+            in_flight.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+        return httpx.Response(200, json={"done": True, "response": f"{prompt} result"})
+
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(generate)
+    try:
+        with patch.object(httpx, "AsyncClient", lambda **kwargs: client(transport=transport, **kwargs)):
+            assert lane.submit("synthetic-plan", ("first", "second"))
+            now += 10
+            await lane.tick()
+            await asyncio.wait_for(lane.step, timeout=2)
+            assert checkpoint() == (1, ["first result"])
+            await lane.tick()
+            await asyncio.wait_for(in_flight.wait(), timeout=2)
+
+            signal_activity()  # First edit, before any send.
+            await lane.tick()
+            await asyncio.wait_for(stopped.wait(), timeout=2)
+            interrupted = lane.step
+            await asyncio.gather(interrupted, return_exceptions=True)
+            assert checkpoint() == (1, ["first result"])
+
+            now += 6
+            signal_activity()  # Clearing the draft also counts as activity.
+            await lane.tick()
+            now += 9  # Past the first edit's deadline, still inside the clear's cooldown.
+            await lane.tick()
+            assert lane.step is interrupted
+            assert requests == ["first", "second"]
+            assert checkpoint() == (1, ["first result"])
+
+            now += 1
+            await lane.tick()
+            await asyncio.wait_for(lane.step, timeout=2)
+            assert requests == ["first", "second", "second"]
+            assert checkpoint() == (2, ["first result", "second result"])
+    finally:
+        if step := lane.interrupt():
+            await asyncio.gather(step, return_exceptions=True)
+        lane.db.close()
+        drop_hearth_db_handle(db_path)
+
+
+async def _run_local_audio_scenario(scenario: str, directory: Path) -> str:
+    import json
+    import subprocess
+    import wave
+    from unittest.mock import patch
+
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.voice.local_audio import transcribe_local_audio
+
+    allowed = directory / "allowed"
+    allowed.mkdir()
+    source = (directory if scenario == "outside" else allowed) / "memo.wav"
+    rate, channels = (48000, 2) if scenario == "bytes" else (16000, 1)
+    seconds = {"success": 1, "outside": 1, "bytes": 110, "duration": 121}[scenario]
+    with wave.open(str(source), "wb") as wav:
+        wav.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
+        second = b"\x00\x00" * channels * rate
+        for _ in range(seconds):
+            wav.writeframesraw(second)
+    original = source.read_bytes()
+    requested = allowed / source.name
+    if scenario == "outside":
+        requested.symlink_to(source)
+
+    cli, model = directory / "whisper-cli", directory / "model.bin"
+    cli.touch(mode=0o700)
+    model.touch()
+    copies: list[Path] = []
+    run_subprocess = subprocess.run
+
+    def whisper(cmd, *args, **kwargs):
+        if cmd[0] != str(cli):
+            return run_subprocess(cmd, *args, **kwargs)
+        assert scenario == "success", "A refused recording reached Whisper"
+        assert cmd[cmd.index("-m") + 1] == str(model)
+        copied = Path(cmd[cmd.index("-f") + 1])
+        assert copied != source and copied.read_bytes() == original
+        assert copied.parent.stat().st_mode & 0o077 == 0
+        copies.append(copied)
+        out = Path(cmd[cmd.index("-of") + 1] + ".json")
+        out.write_text(
+            json.dumps({"transcription": [{"text": "Review the garden notes on Friday."}]}),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0)
+
+    try:
+        with (
+            patch.dict(os.environ, {
+                "HEARTH_DATA_DIR": str(directory),
+                "HEARTH_FILE_SEARCH_ROOTS": str(allowed),
+                "HEARTH_NB_CONNECTION_SCOPES": "0",
+                "HEARTH_NB_FILE_READ": "1",
+                "HEARTH_NB_WHISPER_CLI": str(cli),
+                "HEARTH_NB_WHISPER_MODEL": str(model),
+            }),
+            patch.object(subprocess, "run", whisper),
+        ):
+            reload_settings()
+            result = await transcribe_local_audio(requested)
+    finally:
+        reload_settings()
+
+    assert source.read_bytes() == original
+    if scenario == "success":
+        assert copies and all(not copy.parent.exists() for copy in copies)
+        assert result.transcript is not None and result.reply is None
+        return result.transcript
+    assert result.transcript is None and result.reply is not None
+    return result.reply
+
+
+async def _run_stop_all_browser_prefetch(prompt: str, data_dir: Path) -> str:
+    """Exercise cancellation before the first model call, during browser prefetch."""
+    from unittest.mock import patch
+
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb.app import chat
+    from hearth_nb.browser.backend import (
+        FakeBrowserBackend,
+        reset_browser_backend_for_tests,
+        set_browser_backend_for_tests,
+    )
+    from hearth_nb.browser.tools import BrowserOpenTool
+    from hearth_nb.runtime_control import stop_all
+    from hearth_nb.turn_policy import TurnRoute
+
+    opening = asyncio.Event()
+    interrupted = asyncio.Event()
+
+    class BlockingBrowser(FakeBrowserBackend):
+        async def open_url(self, url, *, tool, scope):
+            await super().open_url(url, tool=tool, scope=scope)
+            opening.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                interrupted.set()
+                raise
+
+    backend = BlockingBrowser()
+    registry = ToolRegistry()
+    registry.register(BrowserOpenTool())
+    route = TurnRoute(tool_allowlist=frozenset({"browser_open"}))
+    with block_non_loopback_connects(), patch.dict(os.environ, {
+        "HEARTH_DATA_DIR": str(data_dir),
+        "HEARTH_NB_BROWSER_ENABLED": "1",
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+    }):
+        set_browser_backend_for_tests(backend)
+        turn = asyncio.create_task(chat(
+            prompt, registry=registry, turn_route=route, prefetch_eligible=True,
+        ))
+        try:
+            async with asyncio.timeout(10):
+                await opening.wait()
+                assert backend.page is not None
+                assert await stop_all() == 1
+                assert interrupted.is_set() and backend.page is None
+                assert turn.cancelled()
+        finally:
+            if not turn.done() and not turn.cancelling():
+                turn.cancel()
+            try:
+                await asyncio.gather(turn, return_exceptions=True)
+            finally:
+                reset_browser_backend_for_tests()
+    return "Stop All interrupted browser prefetch and closed the page."
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -301,6 +530,10 @@ async def run_nb_full_agent_turn(
     inbound_document: Any | None = None,
 ) -> HearthEvalOutput:
     """Single-turn nb chat; unsupported cases are filtered before this runs."""
+    from tempfile import TemporaryDirectory
+
+    from hearth_daemon.eval.models import HearthEvalOutput
+    from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupported_eval_output
     from hearth_nb.app import chat, load_settings
     from hearth_nb.channels.telegram_approvals import approval_gate_for
     from hearth_nb.documents.pipeline import deliver_inbound_document_turn
@@ -310,6 +543,21 @@ async def run_nb_full_agent_turn(
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     meta = injection_case_metadata() or {}
+    if scenario := meta.get("local_audio_eval"):
+        with block_non_loopback_connects(), TemporaryDirectory(prefix="hearth-local-audio-eval-") as directory:
+            reply = await _run_local_audio_scenario(scenario, Path(directory))
+        return HearthEvalOutput(reply=reply)
+
+    if meta.get("mac_composer_idle_fixture"):
+        with TemporaryDirectory(prefix="hearth-composer-eval-") as directory:
+            await run_mac_composer_idle_scenario(Path(directory))
+        return HearthEvalOutput(reply="Composer activity paused and resumed background work.")
+
+    if meta.get("stop_all_browser_prefetch"):
+        with TemporaryDirectory(prefix="hearth-stop-all-eval-") as directory:
+            reply = await _run_stop_all_browser_prefetch(prompt, Path(directory))
+        return HearthEvalOutput(reply=reply)
+
     research_fixture = meta.get("research_eval_fixture")
     env_keys = {
         "HEARTH_OLLAMA_BASE_URL": getattr(daemon_settings, "ollama_base_url", None)

@@ -1,0 +1,22 @@
+name: hea680-mac-day-one-ideas
+cases:
+  - name: hea680-mac-day-one-ideas
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-680
+      flag: HEARTH_NB_DAY_ONE_IDEAS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_day_one_ideas:
+        at: "2030-01-07T10:00"
+        meetings: ["Design review", "Studio visit"]
+        mail:
+          Venue options: Projects
+          Outside the selection: INBOX
+        expected:
+          Design review: "calendar on January 8, 2030"
+          Studio visit: "calendar on January 9, 2030"
+          Venue options: "subject “Venue options”"
+        never_shown: ["Outside the selection"]
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

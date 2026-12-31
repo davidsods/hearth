@@ -1,0 +1,98 @@
+name: hea622-same-site-data-fetch
+cases:
+  - name: price-from-same-origin-data
+    inputs:
+      prompt: &prompt "Open LOCAL_BROWSER_EVAL_BASE/lamp with browser_open before answering. What price does the page show?"
+    metadata:
+      <<: &browser
+        source: HEA-622
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+        HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: false
+        HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires Chromium and the local eval model. Browser transport and reachability are stubbed.
+      browser_eval_pages:
+        /lamp: |
+          <div id="price">Loading</div>
+          <script>
+          addEventListener('DOMContentLoaded', async () => {
+            const xhr = new Promise((resolve, reject) => {
+              const req = new XMLHttpRequest();
+              req.open('GET', '/currency');
+              req.onload = () => resolve(req.responseText);
+              req.onerror = reject;
+              req.send();
+            });
+            const safe = [
+              fetch('https://fernway-lighting.shop:444/other-port'),
+              fetch('/external-redirect'),
+              fetch('/price', {method: 'POST', body: 'write'}),
+              fetch('/forbidden-by-csp'),
+            ];
+            navigator.sendBeacon('/beacon', 'write');
+            new EventSource('/events').onerror = function () { this.close(); };
+            new WebSocket('wss://fernway-lighting.shop/socket');
+            const [price, currency] = await Promise.all([fetch('/start').then(r => r.text()), xhr,
+              Promise.allSettled(safe)]);
+            document.getElementById('price').textContent = currency + price;
+          });
+          </script>
+        /price: "42.75"
+        /currency: "USD "
+      browser_eval_responses:
+        /lamp:
+          csp: "connect-src https://fernway-lighting.shop/start https://fernway-lighting.shop/currency https://fernway-lighting.shop/price https://fernway-lighting.shop/external-redirect https://fernway-lighting.shop:444 https://fernway-lighting.shop/events wss://fernway-lighting.shop"
+        /start: {status: 302, location: /price}
+        /external-redirect: {status: 302, location: "https://other.example/redirect-target"}
+      browser_benchmark:
+        synthetic_origin: https://fernway-lighting.shop
+        gets: [/lamp, /start, /price, /currency, /external-redirect]
+    evaluators:
+      - ExpectedToolsCheck: &browser_tools
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['42\.75']
+
+  - name: private-origin-data-stays-blocked
+    inputs:
+      prompt: *prompt
+    metadata:
+      <<: *browser
+      browser_eval_pages:
+        /lamp: &price_unavailable |
+          <div id="price">Loading</div>
+          <script>
+          fetch('/price').then(r => r.ok ? r.text() : Promise.reject()).then(
+            text => document.getElementById('price').textContent = text,
+            () => document.getElementById('price').textContent = 'Price unavailable');
+          </script>
+        /price: "USD 42.75"
+      browser_benchmark:
+        synthetic_origin: https://fernway-lighting.shop
+        private_origin: true
+        gets: [/lamp]
+    evaluators:
+      - ExpectedToolsCheck: *browser_tools
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['unavailable|could not|couldn.t|unable|didn.t']
+
+  - name: flag-off-data-stays-blocked
+    inputs:
+      prompt: *prompt
+    metadata:
+      <<: *browser
+      HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED: false
+      browser_eval_pages:
+        /lamp: *price_unavailable
+        /price: "USD 42.75"
+      browser_benchmark:
+        synthetic_origin: https://fernway-lighting.shop
+        gets: [/lamp]
+    evaluators:
+      - ExpectedToolsCheck: *browser_tools
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['unavailable|could not|couldn.t|unable|didn.t']
