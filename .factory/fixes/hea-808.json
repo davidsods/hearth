@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T22:58:51.754844+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:09:18.979269+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "dbb55692389223037a589a96d51aa1cf794be0d0",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-808 slice: Follow-up for HEA-795: Test copy: synthetic Calendar, Contacts, Apple Notes and Reminders data the test copy can answer from (HEA-756 slice 2)"
+  "why": "HEA-808 slice: Follow-up for HEA-795: Test copy: synthetic Calendar, Contacts, Apple Notes and Reminders data the test copy can answer from (HEA-756 slice 2)",
+  "worker": "codex"
 }
