@@ -181,6 +181,7 @@ extension OllamaService {
     }
     static let macLocalClockFlag = "hearth.macLocalClock.enabled"
     private static let macChatContactDetailsFlag = "hearth.macChatContactDetails.enabled"
+    private static let macOllamaStreamingFlag = "hearth.macOllamaStreaming.enabled"
     private static let localChatBasePrompt =
         "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action. As a private assistant running on the user's Mac, lead with Mac apps and other on-Mac options such as TextEdit, Numbers, Reminders, and Calendar before cloud services, and say what you can explain or draft in chat when you cannot take an action."
     private static func localChatSystemPrompt(clock: () -> (Date, TimeZone)) -> String {
@@ -208,15 +209,50 @@ extension OllamaService {
         // Sample after preflight, including when an existing chat crosses midnight.
         let prompt = localChatSystemPrompt(clock: clock)
         let transcript = [["role": "system", "content": prompt]] + messages.suffix(30).map { ["role": $0.role, "content": $0.content] }
-        let data = try await request("chat", ["model": model, "stream": false, "messages": transcript])
-        struct Reply: Decodable { let message: FirstLocalChatMessage }
-        let reply = try JSONDecoder().decode(Reply.self, from: data).message
-        guard reply.role == "assistant" else { throw URLError(.cannotDecodeContentData) }
-        let safe = try await guardText(reply.content, prompt: prompt, root: guardRoot, python: python)
+        let stream = UserDefaults.standard.bool(forKey: macOllamaStreamingFlag)
+        try Task.checkCancellation()
+        let data = try await request("chat", ["model": model, "stream": stream, "messages": transcript])
+        try Task.checkCancellation()
+        let content: String
+        if stream {
+            content = try completedStreamContent(data)
+        } else {
+            struct Reply: Decodable { let message: FirstLocalChatMessage }
+            let reply = try JSONDecoder().decode(Reply.self, from: data).message
+            guard reply.role == "assistant" else { throw URLError(.cannotDecodeContentData) }
+            content = reply.content
+        }
+        let safe = try await guardText(content, prompt: prompt, root: guardRoot, python: python)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        try Task.checkCancellation()
         guard !safe.isEmpty else { throw URLError(.cannotDecodeContentData) }
         return FirstLocalChatMessage(role: "assistant", content: safe)
     }
+
+    private static func completedStreamContent(_ data: Data) throws -> String {
+        struct Frame: Decodable {
+            let done: Bool
+            let message: FirstLocalChatMessage?
+            let error: String?
+        }
+        let decoder = JSONDecoder()
+        var content = ""
+        // A secret or tool marker can span frames. Only the complete text can go to the reply guards.
+        for line in data.split(separator: 0x0a) {
+            try Task.checkCancellation()
+            let frame = try decoder.decode(Frame.self, from: line)
+            guard frame.error == nil else { throw URLError(.cannotDecodeContentData) }
+            if let message = frame.message {
+                guard message.role == "assistant" else { throw URLError(.cannotDecodeContentData) }
+                content += message.content
+            } else if !frame.done {
+                throw URLError(.cannotDecodeContentData)
+            }
+            if frame.done { return content }
+        }
+        throw URLError(.cannotDecodeContentData)
+    }
+
     static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
         guard let root else { throw URLError(.cannotDecodeContentData) }
         let defaults = UserDefaults.standard
