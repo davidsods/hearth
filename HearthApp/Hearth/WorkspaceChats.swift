@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Observation
+import OSLog
 import PDFKit
 
 @MainActor @Observable
@@ -27,8 +28,9 @@ final class WorkspaceChats {
         fileprivate(set) var connectionOffer: ConnectionOffer?
         var pendingMessage: String?
         var sending = false
-        fileprivate var stoppableReply: (task: Task<FirstLocalChatMessage, Error>, draftToRestore: String?)?
-        var pendingText: Task<FirstLocalChatMessage, Error>? { stoppableReply?.task }
+        fileprivate var activeReply: (task: Task<FirstLocalChatMessage, Error>, draft: String)?
+        fileprivate var allowsStop = false
+        var pendingText: Task<FirstLocalChatMessage, Error>? { allowsStop ? activeReply?.task : nil }
         var error: String?
         var sendIssue: SendIssue?
         var readable = true
@@ -61,6 +63,7 @@ final class WorkspaceChats {
     private let python: URL
     private let runtime: MacChecks.Runtime
     private var loaded = false
+    private var quitting = false
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
@@ -82,6 +85,7 @@ final class WorkspaceChats {
     private(set) var checksRunning = true
     private(set) var target: Target?
     private(set) var checksEnabled = false
+    private var draftsFile: URL { support.appendingPathComponent("workspace-drafts.json") }
     private var directory: URL { support.appendingPathComponent("workspace-chats", isDirectory: true) }
 
     init(
@@ -102,8 +106,9 @@ final class WorkspaceChats {
         guard !loaded else { return }
         loaded = true
         checksEnabled = runtime.enabled()
-        let history = read(support)
-        if !history.messages.isEmpty || !history.readable { chats.append(history) }
+        let drafts = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: draftsFile))) ?? [:]
+        let history = read(support, draft: drafts[key(support)] ?? "")
+        if !history.messages.isEmpty || !history.draft.isEmpty || !history.readable { chats.append(history) }
         do {
             let keys: Set<URLResourceKey> = [.creationDateKey, .isDirectoryKey]
             let entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))
@@ -113,7 +118,9 @@ final class WorkspaceChats {
                       FileManager.default.fileExists(atPath: FirstLocalChatHistory.file(in: url).path) else { return nil }
                 return (url, values.creationDate ?? .distantPast)
             }
-            chats += sessions.sorted { ($0.1, $0.0.path) < ($1.1, $1.0.path) }.map { read($0.0) }
+            chats += sessions.sorted { ($0.1, $0.0.path) < ($1.1, $1.0.path) }.map { id, _ in
+                read(id, draft: drafts[key(id)] ?? "")
+            }
         } catch CocoaError.fileReadNoSuchFile {
             return
         } catch {
@@ -176,16 +183,40 @@ final class WorkspaceChats {
         }
     }
 
-    // Only the local, tool-free reply can be discarded. The provider may continue working.
+    func prepareToQuit() {
+        guard !quitting else { return }
+        quitting = true
+        // A workspace that was never opened has no edits to save.
+        guard loaded else { return }
+        for index in chats.indices { cancelReply(at: index) }
+        let drafts = Dictionary(uniqueKeysWithValues: chats.filter { !$0.draft.isEmpty }.map { (key($0.id), $0.draft) })
+        do {
+            if !drafts.isEmpty {
+                try JSONEncoder().encode(drafts).write(to: draftsFile, options: .atomic)
+            } else if FileManager.default.fileExists(atPath: draftsFile.path) {
+                try FileManager.default.removeItem(at: draftsFile)
+            }
+        } catch {
+            Logger(subsystem: "com.hearth.app", category: "workspace").error("Could not save chat drafts on quit.")
+        }
+    }
+
+    // Only the local, tool-free reply shows Stop. Quit also cancels work without a Stop button.
     func stopText(in id: URL, task: Task<FirstLocalChatMessage, Error>) {
         guard let index = chats.firstIndex(where: { $0.id == id }),
-              let pending = chats[index].stoppableReply, pending.task == task else { return }
-        chats[index].stoppableReply = nil
+              chats[index].pendingText == task else { return }
+        cancelReply(at: index)
+    }
+
+    private func cancelReply(at index: Int) {
+        guard let pending = chats[index].activeReply else { return }
+        chats[index].activeReply = nil
+        chats[index].allowsStop = false
         chats[index].pendingMessage = nil
-        if let draft = pending.draftToRestore, chats[index].draft.isEmpty { chats[index].draft = draft }
+        if chats[index].draft.isEmpty { chats[index].draft = pending.draft }
         chats[index].sending = false
         chats[index].sendIssue = nil
-        task.cancel()
+        pending.task.cancel()
     }
 
     func skipConnectionOffer(_ offer: ConnectionOffer, in id: URL) {
@@ -234,7 +265,7 @@ final class WorkspaceChats {
 
     @discardableResult
     func send(in id: URL) async -> Bool {
-        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return false }
+        guard !quitting, let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return false }
         // The watcher can change the flag while the helper runs. Its fallback must stay non-stoppable.
         let attachment = chats[index].attachment
         let checksEnabledAtSend = attachment == nil && checksEnabled
@@ -248,20 +279,24 @@ final class WorkspaceChats {
         chats[index].error = nil
         chats[index].attachmentIssue = nil
         chats[index].sendIssue = nil
-        do {
+        if showPendingMessage { chats[index].draft = "" }
+        let task = Task {
+            try Task.checkCancellation()
             if showPendingMessage {
-                chats[index].draft = ""
-                chats[index].pendingMessage = try await OllamaService.guardText(content, root: guardRoot, python: python)
+                let pending = try await OllamaService.guardText(content, root: guardRoot, python: python)
+                try Task.checkCancellation()
+                chats[index].pendingMessage = pending
             }
-            var result: FirstLocalChatMessage
             if !need.sources.isEmpty {
                 let names = need.sources.map(\.title).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
                 let purpose = need.weekly ? "what needs your attention this week" : "this request"
-                result = .init(role: "assistant", content: "Connect \(names) so I can help with \(purpose).")
+                return FirstLocalChatMessage(role: "assistant", content: "Connect \(names) so I can help with \(purpose).")
             } else if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
-                result = .init(role: "assistant", content: answer)
+                try Task.checkCancellation()
                 await refreshChecks()
+                return FirstLocalChatMessage(role: "assistant", content: answer)
             } else {
+                try Task.checkCancellation()
                 // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
                 var messages = chats[index].messages
                 if let attachment {
@@ -279,28 +314,28 @@ final class WorkspaceChats {
                 } else {
                     messages.append(.init(role: "user", content: content))
                 }
-                // Stop is default-off, and never offered once the checks helper has been involved.
-                if attachment != nil || checksEnabledAtSend || !stopReplyEnabled {
-                    result = try await reply(messages)
-                } else {
-                    let task = Task { [reply] in try await reply(messages) }
-                    chats[index].stoppableReply = (task, showPendingMessage ? draft : nil)
-                    let outcome = await task.result
-                    // A stopped task may finish after a retry. It no longer owns any UI or history.
-                    guard chats[index].pendingText == task else { return false }
-                    chats[index].stoppableReply = nil
-                    result = try outcome.get()
-                }
+                try Task.checkCancellation()
+                chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
+                let result = try await reply(messages)
+                try Task.checkCancellation()
                 // A local reply supersedes setup advice, never another chat’s pending draft.
                 for other in chats.indices where other != index && chats[other].attachment == nil
                     && chats[other].sendIssue == .localCheck {
                     chats[other].sendIssue = .unsent
                 }
+                return result
             }
+        }
+        chats[index].activeReply = (task, draft)
+        let outcome = await task.result
+        // A cancelled task can finish after quit or after the user starts a new turn.
+        guard chats[index].activeReply?.task == task else { return false }
+        chats[index].allowsStop = false
+        do {
+            let result = try outcome.get()
             let savedReply = attachment == nil ? result : FirstLocalChatMessage(
                 role: "assistant", content: "The PDF reply was available in the app session that read the file.")
-            chats[index].messages = try await FirstLocalChatHistory.save(
-                user: content, reply: savedReply, to: id, root: guardRoot, python: python)
+            try await saveTurn(user: content, reply: savedReply, at: index)
             if !need.sources.isEmpty, chats[index].messages.last?.content == result.content {
                 chats[index].connectionOffer = ConnectionOffer(replyOffset: chats[index].messages.count - 1,
                                                                sources: need.sources)
@@ -314,21 +349,36 @@ final class WorkspaceChats {
             chats[index].pendingMessage = nil
             chats[index].sendIssue = nil
             if !showPendingMessage { chats[index].draft = "" }
+            chats[index].activeReply = nil
             if need.sources.isEmpty { await ConnectionScopes.notify(in: support) }
         } catch let issue as PDFAttachmentIssue {
             chats[index].attachmentIssue = issue.rawValue
         } catch {
+            guard !quitting else { return false }
             chats[index].pendingMessage = nil
             if showPendingMessage, chats[index].draft.isEmpty { chats[index].draft = draft }
             chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
+        chats[index].activeReply = nil
         chats[index].sending = false
         return true
     }
 
+    private func saveTurn(user: String, reply: FirstLocalChatMessage, at index: Int) async throws {
+        let safe = try await OllamaService.guardText(user, root: guardRoot, python: python)
+        // Check after redaction, then commit on the main actor without yielding to quit.
+        guard !quitting else { throw CancellationError() }
+        let id = chats[index].id
+        let savedReply = safe == "[send request redacted]"
+            ? FirstLocalChatMessage(role: reply.role, content: "[send approval prompt redacted]") : reply
+        let messages = try FirstLocalChatHistory.read(from: id) + [.init(role: "user", content: safe), savedReply]
+        try FirstLocalChatHistory.write(messages, to: id)
+        chats[index].messages = messages
+    }
+
     /// A button on the check card. It names the action itself, so the model never decides an approval.
     func act(_ action: MacChecks.Action, in id: URL) async {
-        guard checksEnabled, let index = chats.firstIndex(where: { $0.id == id }),
+        guard !quitting, checksEnabled, let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].readable, !chats[index].sending else { return }
         chats[index].sending = true
         chats[index].error = nil
@@ -355,9 +405,9 @@ final class WorkspaceChats {
         }
 
         do {
-            chats[index].messages = try await FirstLocalChatHistory.save(
-                user: action.message, reply: .init(role: "assistant", content: message), to: id, root: guardRoot, python: python)
+            try await saveTurn(user: action.message, reply: .init(role: "assistant", content: message), at: index)
         } catch {
+            guard !quitting else { return }
             switch result?.outcome {
             case .changed:
                 chats[index].error = "The check changed, but Hearth couldn’t save its chat record."
@@ -455,10 +505,10 @@ final class WorkspaceChats {
     // Keep the history path and chat key stable for background checks and their notifications.
     private func archiveMarker(in id: URL) -> URL { id.appendingPathComponent("workspace-archived") }
 
-    private func read(_ id: URL) -> Chat {
+    private func read(_ id: URL, draft: String) -> Chat {
         let archived = FileManager.default.fileExists(atPath: archiveMarker(in: id).path)
-        do { return Chat(id: id, messages: try FirstLocalChatHistory.read(from: id), archived: archived) }
-        catch { return Chat(id: id, error: "Hearth couldn’t read this chat.", readable: false, archived: archived) }
+        do { return Chat(id: id, messages: try FirstLocalChatHistory.read(from: id), draft: draft, archived: archived) }
+        catch { return Chat(id: id, draft: draft, error: "Hearth couldn’t read this chat.", readable: false, archived: archived) }
     }
 
     private enum PDFAttachmentIssue: String, Error {
