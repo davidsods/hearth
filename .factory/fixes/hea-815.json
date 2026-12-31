@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-31T23:38:29.172440+00:00",
   "base": "a8146121135716f298dc28daf7d9eee7388a3a12",
   "branch": "fix/hea-815",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2ce78-5708-7fe0-ad69-e692075a14fa",
+    "head": null,
+    "start": "504f47f226654cc8d01d98f20d62cec30f5573d5"
+  },
   "done_when": "Add a synthetic HEA-815 case asking Hearth to monitor a website every weekday. Replay it through the existing native Mac chat fixture with the clock preference off and on. Assert that the outgoing request carries the Mac-first guidance and the instruction against claiming completed actions, and declares no tools. Verify that the recorded reply reaches the caller and offers a weekday Reminders workflow plus help drafting it in chat. Leave production code and feature defaults unchanged. The recorded reply verifies fixture wiring. Change only: HearthApp/Verification/WorkspaceChecks.swift, tests/test_hea506_mac_workspace.py, evals/features/hea815-mac-chat-local-first.yaml. Add a NEW eval case at evals/features/hea815-mac-chat-local-first.yaml naming HEA-815. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
