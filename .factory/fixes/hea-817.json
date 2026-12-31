@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T23:46:27.977741+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:46:39.401185+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "bbf1124418d6de44cc73bb1487e678987eed7ea7",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-817 slice: Follow-up for HEA-790: Reminders in Mac chat: confirm, list and stop reminders safely, one per chat, with fake-clock delivery checks (HEA-649 slice 2)"
+  "why": "HEA-817 slice: Follow-up for HEA-790: Reminders in Mac chat: confirm, list and stop reminders safely, one per chat, with fake-clock delivery checks (HEA-649 slice 2)",
+  "worker": "codex"
 }
