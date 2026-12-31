@@ -295,6 +295,117 @@ def _check_mac_chat_frames(cases: Any, decode_request: Any, MacChatFrameError: A
     return f"Checked {len(cases)} Mac chat frames."
 
 
+async def run_mac_chat_frame_turn_scenario(data_dir: Path, prompt: str) -> None:
+    """Drive the frame adapter and general engine with a synthetic Ollama HTTP edge."""
+    import json
+    from unittest.mock import patch
+
+    import httpx
+
+    from hearth_nb.app import HearthSettings, chat
+    from hearth_nb.mac_chat_channel import MacChatFrameError, run_mac_chat_frame
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.tracing import chat_ref, get_tracing
+
+    chat_id = f"mac-{uuid.uuid4()}"
+    request_id = str(uuid.uuid4())
+    reply_text = "Hello, little robot."
+    model = "fixture"
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1", ollama_model=model,
+        ollama_num_ctx=4096, ollama_api_key="fixture", ollama_keep_alive="0",
+        ollama_preload_on_startup=False, ollama_reasoning_effort=None,
+        data_dir=data_dir, intent_router_mode="regex",
+    )
+
+    def frame(version: int, request_id: str) -> bytes:
+        payload = json.dumps(dict(version=version, chat_id=chat_id, request_id=request_id, text=prompt)).encode()
+        return len(payload).to_bytes(4, "big") + payload
+
+    engine_calls: list[str] = []
+
+    async def run_turn(text: str, *, chat_id: str) -> str:
+        engine_calls.append(chat_id)
+        return await chat(text, chat_id=chat_id, settings=settings)
+
+    in_model = asyncio.Event()
+    cancelled_in_model = asyncio.Event()
+    release_model = asyncio.Event()
+    block_reply = False
+
+    async def ollama_send(_client: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        assert request.url.host == "127.0.0.1" and request.url.port == 11434
+        if request.url.path == "/api/status":
+            return httpx.Response(200, json={"cloud": {"disabled": True}}, request=request)
+        assert request.url.path == "/v1/chat/completions", request.url.path
+        body = json.loads(request.content)
+        assert body["model"] == model
+        assert any(msg["role"] == "user" and msg["content"] == prompt for msg in body["messages"])
+        if block_reply:
+            in_model.set()
+            try:
+                await release_model.wait()
+            except asyncio.CancelledError:
+                cancelled_in_model.set()
+                raise
+        if not body.get("stream"):
+            return httpx.Response(200, request=request, json={
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": reply_text},
+                             "finish_reason": "stop"}],
+            })
+        chunk = {"id": "fixture", "model": model, "object": "chat.completion.chunk", "created": 0,
+                 "choices": [{"index": 0, "delta": {"content": reply_text}, "finish_reason": "stop"}]}
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
+                              text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+    try:
+        with (
+            patch.dict(os.environ, {
+                "HOME": str(data_dir),
+                "XDG_CONFIG_HOME": str(data_dir / "config"),
+                "HEARTH_DATA_DIR": str(data_dir),
+                "HEARTH_HEARTH_DB": str(data_dir / "hearth.db"),
+            }),
+            block_non_loopback_connects(),
+            patch.object(httpx.AsyncClient, "send", ollama_send),
+        ):
+            reload_settings()
+            try:
+                await run_mac_chat_frame(frame(2, request_id), run_turn)
+            except MacChatFrameError as exc:
+                assert exc.reason == "unsupported_version"
+            else:
+                raise AssertionError("The adapter accepted an unsupported frame")
+            assert engine_calls == []
+
+            reply = await run_mac_chat_frame(frame(1, request_id), run_turn)
+            assert (reply.request_id, reply.text) == (request_id, reply_text)
+            assert engine_calls == [f"mac:{chat_id}"]
+            tracing = get_tracing(settings)
+            assert tracing is not None
+            completed = tracing.store.recent_turns()
+            assert any(row["chat_ref"] == chat_ref(f"mac:{chat_id}") and row["final_reply"] == reply_text
+                       for row in completed)
+
+            block_reply = True
+            task = asyncio.create_task(run_mac_chat_frame(frame(1, str(uuid.uuid4())), run_turn))
+            try:
+                await asyncio.wait_for(in_model.wait(), timeout=5)
+                task.cancel()
+                await asyncio.wait({task}, timeout=5)
+                assert task.cancelled() and cancelled_in_model.is_set()
+            finally:
+                release_model.set()
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            assert {row["trace_id"] for row in tracing.store.recent_turns() if row["final_reply"]} == {
+                row["trace_id"] for row in completed if row["final_reply"]
+            }
+    finally:
+        reload_settings()
+
+
 async def run_mac_composer_idle_scenario(data_dir: Path) -> None:
     """Exercise the marker and checkpoint boundary with a synthetic Ollama transport."""
     import json
@@ -547,6 +658,15 @@ async def run_nb_full_agent_turn(
         with block_non_loopback_connects(), TemporaryDirectory(prefix="hearth-local-audio-eval-") as directory:
             reply = await _run_local_audio_scenario(scenario, Path(directory))
         return HearthEvalOutput(reply=reply)
+
+    if meta.get("mac_chat_frame_turn_eval"):
+        with TemporaryDirectory(prefix="hearth-mac-frame-turn-eval-") as directory:
+            await asyncio.wait_for(
+                run_mac_chat_frame_turn_scenario(Path(directory), prompt), timeout=case_timeout_sec
+            )
+        return HearthEvalOutput(
+            reply="Mac frame returned its reply, refused an invalid request, and cancelled an in-flight turn."
+        )
 
     if meta.get("mac_composer_idle_fixture"):
         with TemporaryDirectory(prefix="hearth-composer-eval-") as directory:

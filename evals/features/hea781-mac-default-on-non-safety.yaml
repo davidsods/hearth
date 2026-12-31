@@ -1,0 +1,17 @@
+# The recorded reply seeds the native heading journey. Swift checks the three UI defaults.
+name: hea781-mac-default-on-non-safety
+cases:
+  - name: hea781-mac-default-on-non-safety
+    inputs:
+      prompt: Show a sample level-two Markdown heading.
+    metadata:
+      source: HEA-781
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "## Heading"
+      heading_text: Heading
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "## Heading"

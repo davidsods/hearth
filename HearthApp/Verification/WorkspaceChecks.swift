@@ -268,18 +268,17 @@ private struct Fixture: Decodable {
         let inset = 14 * scale
         let headerRows = (14 * scale)..<(40 * scale)
         let iconColumns = inset..<(inset + side * scale)
-        var blankHeader: NSBitmapImageRep?
+        var defaultHeader: NSBitmapImageRep?
+        render { defaultHeader = $0 }
+
+        UserDefaults.standard.register(defaults: [flag: false])
         render { off in
             let background = off.colorAt(x: inset - 1, y: headerRows.lowerBound)
             precondition(headerRows.allSatisfy { y in
                 iconColumns.allSatisfy { x in off.colorAt(x: x, y: y) == background }
-            }, "The default sidebar header must reserve a blank icon slot")
-            blankHeader = off
-        }
+            }, "Disabling the sidebar icon must reserve a blank icon slot")
 
-        UserDefaults.standard.register(defaults: [flag: true])
-        render { on in
-            let off = blankHeader!
+            let on = defaultHeader!
             var changedRows = Set<Int>()
             var colors = Set<NSColor>()
             for y in headerRows {

@@ -6,6 +6,16 @@ struct ConnectionsAXChecks {
     struct Fixture: Decodable {
         let title, reply: String
         let mixed, fallback, connect: [String]?
+        let files: Files?
+        let personalSources: PersonalSources?
+
+        struct PersonalSources: Decodable {
+            let flag: String
+        }
+
+        struct Files: Decodable {
+            let flag, disconnected, connected, denied, cancelled: String
+        }
     }
 
     struct NoService: LaunchctlRunning {
@@ -95,8 +105,19 @@ struct ConnectionsAXChecks {
         var pauseRequest = false
         var resumeRequest: CheckedContinuation<Void, Never>?
         var opened: [URL] = []
+        var chosenFolders: [URL]?
+        var folderRequests = 0
+        var personalRequests: [PersonalConnection] = []
+        var notesPermission: FirstLaunchOutcome = .denied
         func makeView() -> NSHostingView<AnyView> {
-            NSHostingView(rootView: AnyView(MacWorkspace(store: store) { service, request in
+            NSHostingView(rootView: AnyView(MacWorkspace(store: store, chooseFolders: {
+                folderRequests += 1
+                return chosenFolders
+            }, requestPersonalPermission: { source in
+                personalRequests.append(source)
+                // Contacts already has access. Only an explicit Connect may use that grant.
+                return source == .contacts ? .connected : notesPermission
+            }) { service, request in
                 if request {
                     // Only the Connect button may ask macOS; the answer persists like a real grant.
                     precondition(granting != nil && service == .notifications, "Inspecting Connections must never request access")
@@ -112,7 +133,7 @@ struct ConnectionsAXChecks {
                 return simulated[service] ?? .pending
             }.environment(\.openURL, OpenURLAction { opened.append($0); return .handled })))
         }
-        var view = makeView()
+        let view = makeView()
         // A normal window, like the workspace, so keyboard navigation matches the app.
         let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 480),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -146,6 +167,188 @@ struct ConnectionsAXChecks {
             reads.removeAll()
             rail[connections ? 2 : 1].performClick(nil)
             try await settle()
+        }
+        if fixture.files != nil || fixture.personalSources != nil {
+            let fm = FileManager.default
+            let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
+            precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
+            try fm.createDirectory(at: data, withIntermediateDirectories: true)
+            let defaults = UserDefaults(suiteName: "hea715-\(UUID())")!
+            defaults.register(defaults: [HearthNbCutoverStore.userDefaultsKey: true,
+                                         HearthEngineStore.userDefaultsKey: "nb"])
+            DaemonManager.preferences = defaults
+            let fake = FakeLaunchctlRunner()
+            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = 42"
+            DaemonManager.launchctlRunner = fake
+            let database = data.appendingPathComponent("synthetic-index.sqlite")
+            let indexContents = Data("synthetic index contents".utf8)
+            try indexContents.write(to: database)
+            try JSONEncoder().encode(["42", database.path])
+                .write(to: data.appendingPathComponent("connection-scopes-runtime.json"))
+            simulated = [.calendar: .denied, .email: .denied]
+            var seeded = ConnectionScopes()
+            seeded.calendar = .init(id: "synthetic-calendar", label: "Work")
+            seeded.email = .init(account: "synthetic-account", label: "Work", path: ["Inbox"])
+            seeded.notifications = true
+            try seeded.save(in: support)
+            let scopesFile = ConnectionScopes.file(in: support)
+            let original = try Data(contentsOf: scopesFile)
+            if let personalSources = fixture.personalSources {
+                let contacts = "Contacts", notes = "Apple Notes"
+                let marker = data.appendingPathComponent("connection-scopes-runtime.json")
+                let readyMarker = try Data(contentsOf: marker)
+                let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+                defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+                func expect(_ wanted: [String], absent: [String] = []) async {
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    var seen: [String] = []
+                    repeat {
+                        view.layoutSubtreeIfNeeded()
+                        seen = await Task.detached { inspect() }.value
+                        if wanted.allSatisfy({ w in seen.contains { $0.contains(w) } }) &&
+                            absent.allSatisfy({ a in !seen.contains { $0.contains(a) } }) { return }
+                        await Task.yield()
+                    } while ContinuousClock.now < deadline
+                    preconditionFailure("Wanted \(wanted) without \(absent), saw \(seen)")
+                }
+                func checkSaved(contacts: Bool, notes: Bool) throws {
+                    var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: scopesFile)) as! [String: Any]
+                    for (key, expected) in [("contacts", contacts), ("apple_notes", notes)] {
+                        let value = saved.removeValue(forKey: key)
+                        if expected {
+                            guard let number = value as? NSNumber else { preconditionFailure("Missing \(key)") }
+                            precondition(CFGetTypeID(number) == CFBooleanGetTypeID() && number.boolValue)
+                        } else { precondition(value == nil) }
+                    }
+                    let baseline = try JSONSerialization.jsonObject(with: original) as! NSDictionary
+                    precondition(baseline.isEqual(to: saved), "An unrelated choice changed")
+                }
+                let connectContacts = "Connect Contacts", connectNotes = "Connect Apple Notes"
+                let disconnectContacts = "Disconnect Contacts", disconnectNotes = "Disconnect Apple Notes"
+                try await navigate(connections: true)
+                await expect(["Change Folders"], absent: [contacts + "=", notes + "=", connectContacts, connectNotes])
+                try await navigate(connections: false)
+                UserDefaults.standard.setVolatileDomain(
+                    arguments.merging([personalSources.flag: true]) { _, enabled in enabled },
+                    forName: UserDefaults.argumentDomain)
+                try Data("[]".utf8).write(to: marker, options: .atomic)
+                try await navigate(connections: true)
+                await expect(["Access controls unavailable"], absent: [connectContacts, connectNotes])
+                try readyMarker.write(to: marker, options: .atomic)
+                await expect([contacts + "=Disconnected", notes + "=Disconnected",
+                              "AXButton:" + connectContacts, "AXButton:" + connectNotes], absent: ["(no press)"])
+                try checkSaved(contacts: false, notes: false)
+
+                precondition(personalRequests.isEmpty, "Opening Connections requested access")
+                precondition(Self.press(connectNotes, in: view))
+                await expect([notes + "=Disconnected", "macOS denied access to Apple Notes."])
+                try checkSaved(contacts: false, notes: false)
+
+                try Data("invalid saved choices".utf8).write(to: scopesFile, options: .atomic)
+                precondition(Self.press(connectContacts, in: view))
+                await expect([contacts + "=Disconnected", "Hearth couldn’t save the connection change."])
+                let failedSave = try Data(contentsOf: scopesFile)
+                precondition(failedSave == Data("invalid saved choices".utf8))
+                try original.write(to: scopesFile, options: .atomic)
+
+                precondition(Self.press(connectContacts, in: view))
+                await expect([contacts + "=Connected", "AXButton:" + disconnectContacts, notes + "=Disconnected"])
+                try checkSaved(contacts: true, notes: false)
+                notesPermission = .connected
+                precondition(Self.press(connectNotes, in: view))
+                await expect([notes + "=Connected", "AXButton:" + disconnectNotes])
+                try checkSaved(contacts: true, notes: true)
+
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                await expect([contacts + "=Connected", notes + "=Connected"])
+                precondition(Self.press(disconnectContacts, in: view))
+                await expect([contacts + "=Disconnected", notes + "=Connected", "AXButton:" + connectContacts])
+                try checkSaved(contacts: false, notes: true)
+                precondition(Self.press(disconnectNotes, in: view))
+                await expect([contacts + "=Disconnected", notes + "=Disconnected", "AXButton:" + connectNotes])
+                try checkSaved(contacts: false, notes: false)
+                precondition(personalRequests == [.appleNotes, .contacts, .contacts, .appleNotes])
+                return
+            }
+            guard let files = fixture.files else { preconditionFailure("Missing Files fixture") }
+            let folder = root.appendingPathComponent("Projects")
+            let denied = root.appendingPathComponent("Denied")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try fm.createDirectory(at: denied, withIntermediateDirectories: true,
+                                   attributes: [.posixPermissions: 0])
+            defer { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: denied.path) }
+
+            let connect = "Connect Files", disconnect = "Disconnect Files"
+            let settings = "Open Files Access in System Settings"
+            func expect(_ wanted: [String], absent: [String] = []) async throws {
+                let deadline = ContinuousClock.now + .seconds(6)
+                var seen: [String] = []
+                repeat {
+                    view.layoutSubtreeIfNeeded()
+                    seen = await Task.detached { inspect() }.value
+                    if wanted.allSatisfy({ w in seen.contains { $0.contains(w) } }) &&
+                        absent.allSatisfy({ a in !seen.contains { $0.contains(a) } }) { return }
+                    await Task.yield()
+                } while ContinuousClock.now < deadline
+                preconditionFailure("Wanted \(wanted) without \(absent), saw \(seen)")
+            }
+            func verifySaved(_ paths: [String]) {
+                let saved = ConnectionScopes.load(in: support)
+                precondition(saved.folders.map(\.path) == paths)
+                precondition(saved.calendar == seeded.calendar && saved.email == seeded.email && saved.notifications)
+            }
+
+            try await navigate(connections: true)
+            try await expect(["AXButton:Change Folders"], absent: ["AXButton:" + connect, "AXButton:" + disconnect])
+            precondition(folderRequests == 0)
+            // The inherited app preferences domain can outlive the synthetic HOME.
+            // Set the rollout flag in memory so another process always sees the default.
+            let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            var enabledArguments = arguments
+            enabledArguments[files.flag] = true
+            UserDefaults.standard.setVolatileDomain(enabledArguments, forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect(["Files=" + files.disconnected, "AXButton:" + connect],
+                             absent: ["Change Folders", disconnect, "(no press)"])
+            precondition(folderRequests == 0)
+
+            chosenFolders = [folder, denied]
+            precondition(Self.press(connect, in: view))
+            try await expect(["Files=" + files.disconnected, files.denied, "AXLink:" + settings])
+            precondition(Self.press(settings, role: .link, in: view))
+            let linkDeadline = ContinuousClock.now + .seconds(2)
+            while opened.isEmpty && ContinuousClock.now < linkDeadline { await Task.yield() }
+            precondition(opened == [FirstLaunchConnection.files.settingsURL])
+            let afterDenial = try Data(contentsOf: scopesFile)
+            precondition(afterDenial == original && folderRequests == 1)
+
+            chosenFolders = nil
+            precondition(Self.press(connect, in: view))
+            try await expect(["Files=" + files.disconnected, files.cancelled, "AXButton:" + connect], absent: [settings, files.denied])
+            let afterCancellation = try Data(contentsOf: scopesFile)
+            precondition(afterCancellation == original && folderRequests == 2)
+
+            chosenFolders = [folder]
+            precondition(Self.press(connect, in: view))
+            let path = folder.resolvingSymlinksInPath().path
+            try await expect(["Files=" + files.connected, "AXButton:" + disconnect, path], absent: ["AXButton:" + connect])
+            verifySaved([path])
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect(["Files=" + files.connected, "AXButton:" + disconnect])
+            precondition(folderRequests == 3)
+            precondition(Self.press(disconnect, in: view))
+            try await expect(["Files=" + files.disconnected, "AXButton:" + connect], absent: [disconnect, path])
+            verifySaved([])
+            try await navigate(connections: false)
+            try await navigate(connections: true)
+            try await expect(["Files=" + files.disconnected, "AXButton:" + connect], absent: [disconnect])
+            let indexAfterDisconnect = try Data(contentsOf: database)
+            precondition(indexAfterDisconnect == indexContents && folderRequests == 3)
+            return
         }
         if let connect = fixture.connect {
             // connect: Disconnected and Connected row values, denial and cancellation guidance.

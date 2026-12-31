@@ -1,9 +1,9 @@
-"""Wire format for one Mac chat turn (HEA-694 slice; not wired to any caller yet).
+"""Wire format and internal turn adapter for Mac chat.
 
 A request frame is a 4-byte big-endian length followed by that many bytes of UTF-8 JSON
 with exactly four fields: ``version``, ``chat_id`` (``mac-<uuid>``), ``request_id`` (uuid)
 and ``text``. The advertised length is checked before the payload is read. Peer
-authentication, replay protection across connections and engine wiring are later slices.
+authentication, replay protection across connections and production wiring are later slices.
 """
 
 from __future__ import annotations
@@ -12,9 +12,9 @@ import json
 import math
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 PROTOCOL_VERSION = 1
 LENGTH_PREFIX_BYTES = 4
@@ -36,6 +36,27 @@ class MacChatRequest:
     chat_id: str
     request_id: str
     text: str
+
+
+@dataclass(frozen=True)
+class MacChatReply:
+    request_id: str
+    text: str
+
+
+class _TurnRunner(Protocol):
+    def __call__(self, text: str, /, *, chat_id: str) -> Awaitable[str]: ...
+
+
+async def run_mac_chat_frame(frame: bytes, run_turn: _TurnRunner) -> MacChatReply:
+    """Decode one frame from a trusted caller and await its general chat turn.
+
+    The caller owns peer authentication and selects the runner. A decoding error
+    or cancellation propagates to the caller without producing a reply.
+    """
+    request = decode_request(frame)
+    reply = await run_turn(request.text, chat_id=f"mac:{request.chat_id}")
+    return MacChatReply(request_id=request.request_id, text=reply)
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
