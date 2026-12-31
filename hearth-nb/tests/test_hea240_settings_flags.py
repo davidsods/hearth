@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from hearth_nb.flags import FLAG_REGISTRY, default_on_flags, flag_env_value
+from hearth_nb.flags import FLAG_REGISTRY, FlagKind, FlagSpec, default_on_flags, flag_env_value
 from hearth_nb.settings import get_settings, reload_settings
 
 _HISTORY_FLAG = "HEARTH_NB_HISTORY_ENABLED"
@@ -63,6 +63,44 @@ def test_flag_default_when_unset(
     assert flag_env_value(name) is expected
     monkeypatch.setenv(name, "0")
     assert flag_env_value(name) is False
+
+
+@pytest.mark.parametrize(
+    "kind,blank_enabled,other_enabled",
+    [
+        (FlagKind.OPT_IN_STRICT, None, False),
+        (FlagKind.OPT_OUT_UNSET, True, False),
+        (FlagKind.OPT_IN_EMPTY_STRIP, False, False),
+        (FlagKind.OPT_IN_NOT_OFF, None, True),
+        (FlagKind.FETCH_RELEVANCE, False, False),
+        (FlagKind.FILE_SEARCH, False, True),
+        (FlagKind.WHY, False, False),
+        (FlagKind.OPT_OUT_NEGATION, True, True),
+    ],
+    ids=[kind.value for kind in FlagKind],
+)
+@pytest.mark.parametrize("default", [False, True], ids=["default-off", "default-on"])
+def test_flag_env_value_honors_registry_default(
+    kind: FlagKind,
+    blank_enabled: bool | None,
+    other_enabled: bool,
+    default: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = "HEARTH_TEST_FLAG"
+    monkeypatch.setitem(FLAG_REGISTRY, name, FlagSpec(name, kind, default, "HEA-706"))
+    monkeypatch.delenv(name, raising=False)
+    assert flag_env_value(name) is default
+
+    for value, expected in [
+        (" OFF ", False),
+        (" ON ", True),
+        ("", default if blank_enabled is None else blank_enabled),
+        (" \t", default if blank_enabled is None else blank_enabled),
+        ("other", other_enabled),
+    ]:
+        monkeypatch.setenv(name, value)
+        assert flag_env_value(name) is expected, repr(value)
 
 
 def test_registry_lists_all_default_on_nb_flags() -> None:

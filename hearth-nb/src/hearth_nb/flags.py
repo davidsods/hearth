@@ -616,6 +616,8 @@ def flag_env_value(name: str) -> bool:
     spec = FLAG_REGISTRY.get(name)
     if spec is None:
         raise KeyError(f"unknown feature flag: {name}")
+    if name not in os.environ:
+        return spec.default
     return _evaluate_kind(spec.kind, name, default=spec.default)
 
 
