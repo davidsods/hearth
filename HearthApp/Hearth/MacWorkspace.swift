@@ -601,13 +601,48 @@ struct MacWorkspace: View {
 
     // A retained action must still refer to this exact displayed turn when activated.
     static func copyReply(_ message: FirstLocalChatMessage, at offset: Int, in chat: URL,
-                          selected: URL?, chats: [WorkspaceChats.Chat], write: (String) -> Bool) -> Bool {
+                          selected: URL?, chats: [WorkspaceChats.Chat], draft: String? = nil,
+                          write: (String) -> Bool) -> Bool {
         guard selected == chat, let current = chats.first(where: { $0.id == chat }), current.readable,
               current.messages.indices.contains(offset) else { return false }
         let row = current.messages[offset]
         guard message.role == "assistant", row.role == message.role, row.update == message.update,
               row.content.utf8.elementsEqual(message.content.utf8) else { return false }
-        return write(ReplyText(row)?.bodyText.string ?? row.content)
+        return write(draft ?? ReplyText(row)?.bodyText.string ?? row.content)
+    }
+
+    private func copyButton(_ message: FirstLocalChatMessage, at offset: Int, in chat: URL,
+                            draft: String? = nil) -> some View {
+        let id = SearchHit.ID(chat: chat, offset: offset)
+        let failed = failedCopy == id
+        let title = draft == nil ? "Copy reply" : "Copy draft"
+        let item = draft == nil ? "message" : "draft in message"
+        return Button(failed ? "Copy failed · Retry" : title) {
+            guard case let .chat(selected) = destination else { return }
+            let copied = Self.copyReply(message, at: offset, in: chat, selected: selected,
+                                        chats: store.chats, draft: draft, write: writeReply)
+            failedCopy = copied ? nil : id
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .accessibilityLabel(failed ? "Copy failed, retry \(item) \(offset + 1)" : "\(title), message \(offset + 1)")
+    }
+
+    @ViewBuilder
+    private func draftText(_ text: String, literal: Bool = false, matching match: String?) -> some View {
+        if !text.isEmpty {
+            let row = FirstLocalChatMessage(role: "assistant", content: text)
+            let formatted = literal ? nil : ReplyText(row)
+            let visible = formatted?.bodyText.string ?? text
+            if let match, let range = visible.range(of: match) {
+                ReplyText(row, highlighting: NSRange(range, in: visible), literal: literal)
+                    .accessibilityLabel(Text(verbatim: visible))
+            } else if let formatted {
+                formatted.accessibilityLabel(Text(verbatim: formatted.spoken))
+            } else {
+                Text(verbatim: text).textSelection(.enabled)
+            }
+        }
     }
 
     private struct TranscriptResize: ViewModifier {
@@ -728,10 +763,29 @@ struct MacWorkspace: View {
                             ForEach(chat.stoppedReplies[offset, default: []]) { reply in
                                 streamedReplyBubble(reply, stopped: true)
                             }
+                            let draft = chat.attachmentReplies[offset] == nil ? MessageDraft(message) : nil
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role == "user" ? "You" : "Hearth").font(.callout.weight(.semibold))
                                 if let localReply = chat.attachmentReplies[offset] {
                                     Text(verbatim: localReply).textSelection(.enabled)
+                                } else if let draft {
+                                    let match = passage.flatMap { hit -> String? in
+                                        guard hit.id == SearchHit.ID(chat: chat.id, offset: offset),
+                                              hit.isCurrent(in: store.chats) else { return nil }
+                                        let visible = ReplyText(message)?.bodyText.string ?? message.content
+                                        return Range(hit.range, in: visible).map { String(visible[$0]) }
+                                    }
+                                    draftText(draft.before, matching: match)
+                                    GroupBox {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            draftText(draft.text, literal: true, matching: match)
+                                            if chat.readable {
+                                                copyButton(message, at: offset, in: chat.id, draft: draft.text)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    draftText(draft.after, matching: match)
                                 } else if let hit = passage, hit.id == SearchHit.ID(chat: chat.id, offset: offset),
                                    hit.isCurrent(in: store.chats) {
                                     let reply = ReplyText(message, highlighting: hit.range)
@@ -744,23 +798,13 @@ struct MacWorkspace: View {
                                     Text(message.content).textSelection(.enabled)
                                 }
                             }
-                            .accessibilityElement(children: .combine)
+                            .accessibilityElement(children: draft == nil ? .combine : .contain)
                             .accessibilityFocused($focusedHit, equals: SearchHit.ID(chat: chat.id, offset: offset))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .overlay(alignment: .topTrailing) {
-                                if chat.readable, message.role == "assistant", chat.attachmentReplies[offset] == nil {
-                                    let id = SearchHit.ID(chat: chat.id, offset: offset)
-                                    let failed = failedCopy == id
-                                    Button(failed ? "Copy failed · Retry" : "Copy reply") {
-                                        guard case let .chat(selected) = destination else { return }
-                                        let copied = Self.copyReply(message, at: offset, in: chat.id,
-                                                                    selected: selected, chats: store.chats, write: writeReply)
-                                        failedCopy = copied ? nil : id
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .controlSize(.small)
-                                    .accessibilityLabel(failed ? "Copy failed, retry message \(offset + 1)" :
-                                                                "Copy reply, message \(offset + 1)")
+                                if draft == nil, chat.readable, message.role == "assistant",
+                                   chat.attachmentReplies[offset] == nil {
+                                    copyButton(message, at: offset, in: chat.id)
                                 }
                             }
                             .id(message.update ?? "message-\(offset)")
@@ -1138,6 +1182,74 @@ struct MacWorkspace: View {
     }
 }
 
+// A nearby draft introduction scopes the cue to one block. Skip entire code
+// fences so a quoted passage or draft label inside a sample stays literal.
+private struct MessageDraft {
+    let before, text, after: String
+
+    private static let introduction = #/
+        (?:(?:here(?:'s|’s|\ is)|below\ is)\s+)?
+        (?:(?:an?|the|one|my|your)\s+)?
+        (?:
+            (?:email|e-mail|text(?:\ message)?|sms)\s+draft
+          | draft\s+(?:email|e-mail|text(?:\ message)?|sms)
+          | (?:email|e-mail|text(?:\ message)?|sms)\s+you\ (?:can|could)\ send
+        )\b
+        (?:\s+(?:to|for|about|asking|saying)\b[^:]*)?:?
+        /#
+
+    init?(_ message: FirstLocalChatMessage) {
+        guard message.role == "assistant" else { return nil }
+        let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var cursor = 0
+        var context = false
+        while cursor < lines.count {
+            let start = cursor
+            let line = lines[cursor]
+            var draftLines: [Substring] = []
+            if let marker = ["```", "~~~"].first(where: { line.hasPrefix($0) }) {
+                let fence = line.prefix { $0 == marker.first }
+                let tag = line.dropFirst(fence.count).trimmingCharacters(in: .whitespaces).lowercased()
+                cursor += 1
+                let bodyStart = cursor
+                while cursor < lines.count,
+                      lines[cursor].trimmingCharacters(in: .whitespaces) != fence {
+                    cursor += 1
+                }
+                guard cursor < lines.count else { return nil }
+                if ["draft", "email-draft", "text-draft", "sms-draft"].contains(tag) ||
+                    (context && ["", "text", "plaintext", "email", "sms"].contains(tag)) {
+                    draftLines = Array(lines[bodyStart..<cursor])
+                }
+                cursor += 1
+            } else if line.hasPrefix(">") {
+                while cursor < lines.count, lines[cursor].hasPrefix(">") {
+                    let body = lines[cursor].dropFirst()
+                    if context { draftLines.append(body.first == " " ? body.dropFirst() : body) }
+                    cursor += 1
+                }
+            } else {
+                cursor += 1
+                if line.allSatisfy(\.isWhitespace) { continue }
+                let cue = line.trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "*_# "))
+                    .lowercased()
+                context = cue.wholeMatch(of: Self.introduction) != nil
+                continue
+            }
+            let payload = draftLines.joined(separator: "\n")
+            if payload.contains(where: { !$0.isWhitespace }) {
+                before = lines[..<start].joined(separator: "\n").trimmingCharacters(in: .newlines)
+                text = payload
+                after = lines[cursor...].joined(separator: "\n").trimmingCharacters(in: .newlines)
+                return
+            }
+            context = false
+        }
+        return nil
+    }
+}
+
 // Deliberately small display grammar. Build only text, fonts and paragraph
 // attributes, never HTML, attachments, link actions or interpreted destinations.
 struct ReplyText: NSViewRepresentable {
@@ -1145,8 +1257,8 @@ struct ReplyText: NSViewRepresentable {
     let bodyText: NSAttributedString
     let spoken: String
 
-    init(_ message: FirstLocalChatMessage, highlighting range: NSRange) {
-        let formatted = ReplyText(message)
+    init(_ message: FirstLocalChatMessage, highlighting range: NSRange, literal: Bool = false) {
+        let formatted = literal ? nil : ReplyText(message)
         let text = NSMutableAttributedString(attributedString: formatted?.bodyText ??
             NSAttributedString(string: message.content, attributes: [
                 .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
