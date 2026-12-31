@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T05:04:28.679662+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T05:04:36.709585+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "264da0d5d4cddefe89305d5fa6b812437d6524a5",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-758 slice: Browser: an instruction written inside a web table cell stays table data (HEA-541 follow-up)"
+  "why": "HEA-758 slice: Browser: an instruction written inside a web table cell stays table data (HEA-541 follow-up)",
+  "worker": "codex"
 }
