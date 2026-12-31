@@ -1,0 +1,16 @@
+# New HEA-804 case for the feature-ticket case gate (mock turn, hermetic).
+name: hea804-correction-loopback
+cases:
+  - name: hea804-correction-loopback-recorded-reply
+    inputs:
+      prompt: HEA-804 recorded case
+    metadata:
+      source: HEA-804
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: HEA-804 case recorded.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: HEA-804 case recorded.
