@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T22:42:49.122449+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T22:43:12.102560+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "acd6cfdf027bc909d080759857e49cbdd965a9e1",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-805 slice: Follow-up for HEA-787: Connections: when Hearth's engine isn't running, explain it in plain words and offer Start Hearth / Retry instead of 'Access controls unavailable' (HEA-714 slice 2)"
+  "why": "HEA-805 slice: Follow-up for HEA-787: Connections: when Hearth's engine isn't running, explain it in plain words and offer Start Hearth / Retry instead of 'Access controls unavailable' (HEA-714 slice 2)",
+  "worker": "codex"
 }
