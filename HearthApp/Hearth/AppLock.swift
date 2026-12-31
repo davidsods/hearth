@@ -16,12 +16,12 @@ enum AppLock {
         return defaults.bool(forKey: flag) && defaults.bool(forKey: preference)
     }
 
-    @MainActor static func authenticate() async -> Outcome {
+    @MainActor static func authenticate(reason: String) async -> Outcome {
         let context = LAContext()
         let policy = LAPolicy.deviceOwnerAuthentication
         guard context.canEvaluatePolicy(policy, error: nil) else { return .unavailable }
         do {
-            let accepted = try await context.evaluatePolicy(policy, localizedReason: "Unlock your Hearth workspace")
+            let accepted = try await context.evaluatePolicy(policy, localizedReason: reason)
             return accepted ? .unlocked : .failed
         } catch let error as LAError {
             switch error.code {

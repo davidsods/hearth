@@ -691,3 +691,29 @@ def test_hea773_mac_connect_offer_in_thread(workspace_host, tmp_path):
         subprocess.run([
             str(executable), "connect-offer", str(support), str(guards), sys.executable, str(fixture), phase,
         ], check=True, timeout=30, env=env)
+
+
+@requires_swift
+@pytest.mark.timeout(255)
+def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(workspace_host, tmp_path):
+    app, binary, guards = workspace_host
+    # Give the saved preference a unique domain while keeping it across process launches.
+    fixture_app = tmp_path / app.name
+    shutil.copytree(app, fixture_app)
+    executable = fixture_app / binary.relative_to(app)
+    case = yaml.safe_load((ROOT / "evals/features/hea744-app-lock-setting.yaml").read_text())["cases"][0]
+    prompt, reply = case["inputs"]["prompt"], case["metadata"]["mock_reply"]
+    history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}]
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text(json.dumps({"messages": [], "replyPrefix": "", "history": history}))
+    support = tmp_path / "profile"
+    support.mkdir()
+    (support / "local-chat-v3.json").write_text(json.dumps(history))
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path),
+               TMPDIR=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path))
+    for phase in ("flag-off", "enable", "disable", "disabled"):
+        flags = [] if phase == "flag-off" else ["-" + case["metadata"]["flag"], "YES"]
+        subprocess.run([
+            str(executable), "app-lock-setting", str(fixture), str(support), str(guards),
+            sys.executable, phase, *flags,
+        ], check=True, timeout=15, env=env)

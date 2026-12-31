@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "app-lock-setting"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -78,6 +78,8 @@ private struct Fixture: Decodable {
             checkPalette()
         case "reopen":
             await checkLaunchLock(store, fixture: fixture, arguments: arguments)
+        case "app-lock-setting":
+            await checkAppLockSetting(store, fixture: fixture, phase: arguments[5])
         case "unreadable":
             store.load()
             precondition(store.chats.count == 1)
@@ -883,7 +885,7 @@ private struct Fixture: Decodable {
         }
         func pressUnlock() {
             // An in-process AX press invokes the SwiftUI button on the caller's thread.
-            precondition(workspaceAccessibility(pressUnlock: true).pressed, "Unlock action was unavailable")
+            precondition(workspaceAccessibility(press: "Unlock").pressed, "Unlock action was unavailable")
         }
         await assertLocked(["Hearth is locked"])
         for notice in ["Couldn’t unlock Hearth. Try again.", "Unlock cancelled. Try again when you’re ready.",
@@ -897,11 +899,109 @@ private struct Fixture: Decodable {
         reopen(store, fixture: fixture)
     }
 
+    @MainActor private static func checkAppLockSetting(_ store: WorkspaceChats, fixture: Fixture, phase: String) async {
+        func panel() -> NSPanel {
+            let panel = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                                styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.ignoresMouseEvents = true
+            return panel
+        }
+        let settings = panel(), workspace = panel()
+        defer {
+            for window in [settings, workspace] {
+                window.orderOut(nil)
+                window.contentView = nil
+            }
+        }
+        let toggle = "Lock Hearth with Touch ID"
+        let refusals: [(AppLock.Outcome, String)] = [
+            (.failed, "Couldn’t change the app lock. Try again."),
+            (.cancelled, "App lock change cancelled."),
+            (.unavailable, "Mac authentication is unavailable. Try again."),
+        ]
+        let changesPreference = phase == "enable" || phase == "disable"
+        var outcomes = changesPreference ? refusals.map(\.0) + [.unlocked] : []
+        settings.contentView = NSHostingView(rootView: SettingsContent(
+            available: true, onboarding: false, openConnections: {}, perform: { _ in },
+            authenticate: {
+                precondition(!outcomes.isEmpty, "Unexpected Settings authentication")
+                return outcomes.removeFirst()
+            }
+        ))
+        settings.orderBack(nil)
+
+        func waitFor(_ expected: Set<String>, toggleValue: Bool? = nil) async -> Set<String> {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var state: (labels: Set<String>, pressed: Bool, toggleValue: Bool?)
+            repeat {
+                state = await Task.detached { workspaceAccessibility(toggle: toggle) }.value
+                if expected.isSubset(of: state.labels), toggleValue == nil || state.toggleValue == toggleValue {
+                    return state.labels
+                }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(expected.subtracting(state.labels).sorted()) or wrong toggle value \(String(describing: state.toggleValue)); labels \(state.labels.sorted())")
+        }
+        if phase == "flag-off" {
+            let labels = await waitFor(["Hearth settings"])
+            precondition(!labels.contains(toggle))
+            return
+        }
+
+        let startsEnabled = phase == "disable"
+        let defaults = UserDefaults.standard
+        _ = await waitFor([toggle], toggleValue: startsEnabled)
+        precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
+        let screenCenter = NotificationCenter()
+        let workspaceLabels: Set<String> = ["Chat sidebar", "Find in Chats", "Hearth, " + fixture.history.last!.content]
+        workspace.contentView = NSHostingView(rootView: MacWorkspace(store: store, authenticate: {
+            .unlocked
+        }, screenLockCenter: screenCenter))
+        workspace.orderBack(nil)
+
+        func verifyUnlocked() async {
+            let labels = await waitFor(workspaceLabels)
+            precondition(!labels.contains("Unlock"), "Workspace showed Unlock while unlocked")
+        }
+        func verifyLockedThenUnlock() async {
+            let labels = await waitFor(["Hearth is locked", "Unlock"])
+            precondition(labels.isDisjoint(with: workspaceLabels), "Locked workspace exposed chat content")
+            precondition(workspaceAccessibility(press: "Unlock").pressed, "Unlock action was unavailable")
+            await verifyUnlocked()
+        }
+
+        if startsEnabled { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+
+        if changesPreference {
+            for (_, notice) in refusals {
+                precondition(workspaceAccessibility(press: toggle, toggle: toggle).pressed, "Setting was unavailable")
+                _ = await waitFor([notice], toggleValue: startsEnabled)
+                precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled, "Refused change was saved")
+            }
+            precondition(workspaceAccessibility(press: toggle, toggle: toggle).pressed, "Setting was unavailable")
+            _ = await waitFor([toggle], toggleValue: !startsEnabled)
+            precondition(outcomes.isEmpty, "Changing Settings skipped authentication")
+            precondition(defaults.bool(forKey: AppLock.preference) != startsEnabled, "Successful change was not saved")
+        }
+
+        for (center, event) in [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
+            (screenCenter, Notification.Name("com.apple.screenIsLocked")),
+        ] {
+            center.post(name: event, object: nil)
+            if phase == "enable" { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+        }
+    }
+
     // Read this process's accessibility tree off the main thread so AppKit can serve AX requests.
-    nonisolated private static func workspaceAccessibility(pressUnlock: Bool = false) -> (labels: Set<String>, pressed: Bool) {
+    nonisolated private static func workspaceAccessibility(
+        press: String? = nil, toggle: String? = nil
+    ) -> (labels: Set<String>, pressed: Bool, toggleValue: Bool?) {
         var labels: Set<String> = []
         var pressed = false
+        var toggleValue: Bool?
         func visit(_ element: AXUIElement) {
+            guard !pressed else { return }
             func read(_ name: String) -> CFTypeRef? {
                 var value: CFTypeRef?
                 AXUIElementCopyAttributeValue(element, name as CFString, &value)
@@ -909,13 +1009,24 @@ private struct Fixture: Decodable {
             }
             let text = ["AXTitle", "AXDescription", "AXValue"].compactMap { read($0) as? String }
             labels.formUnion(text)
-            if pressUnlock, !pressed, text.contains("Unlock"), read("AXRole") as? String == "AXButton" {
+            let role = read("AXRole") as? String
+            if let toggle, text.contains(toggle), role == "AXCheckBox",
+               (read("AXEnabled") as? NSNumber)?.boolValue == true {
+                toggleValue = (read("AXValue") as? NSNumber)?.boolValue
+            }
+            if let press, text.contains(press), role == "AXButton" || role == "AXCheckBox" {
                 pressed = AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+                if pressed { return }
             }
             for child in read("AXChildren") as? [AXUIElement] ?? [] { visit(child) }
         }
-        visit(AXUIElementCreateApplication(getpid()))
-        return (labels, pressed)
+        let application = AXUIElementCreateApplication(getpid())
+        if toggle != nil {
+            // Bound AX calls as well as the polling loop when AppKit is busy rebuilding a window.
+            AXUIElementSetMessagingTimeout(application, 0.25)
+        }
+        visit(application)
+        return (labels, pressed, toggleValue)
     }
 
     @MainActor private static func reopen(_ store: WorkspaceChats, fixture: Fixture) {
