@@ -519,6 +519,7 @@ class EventKitCalendarBackend:
             )
         try:
             store = EventKit.EKEventStore.alloc().init()
+            # EventKit assigns 3 to full access (formerly authorized) and 4 to write-only access.
             if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) != 3:
                 return CalendarListResult((), "denied", connection_scopes.denied(_calendar_denied_copy()))
             calendar = store.calendarWithIdentifier_(identifier)

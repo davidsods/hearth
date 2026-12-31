@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from hearth_nb import calendar_read
+from hearth_nb import calendar_read, calendar_write
 from hearth_nb.calendar_read import (
     CalendarEvent,
     FakeCalendarBackend,
@@ -127,7 +127,7 @@ def test_routing_flag_gating(monkeypatch: pytest.MonkeyPatch) -> None:
         (True, 3, "1", "Choose a Mac calendar in Connections"),
         ({"id": "stale"}, 3, "1", "Choose a Mac calendar in Connections"),
         ({"id": "selected"}, 2, "1", "System Settings"),
-        ({"id": "selected"}, 4, "1", "System Settings"),
+        ({"id": "selected"}, 4, "1", "System Settings"),  # Write-only access.
         ({"id": "selected"}, 3, "0", "can't read your calendar"),
     ],
 )
@@ -144,6 +144,8 @@ def test_agenda_reads_only_the_saved_calendar(monkeypatch, tmp_path, selection, 
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
     monkeypatch.setenv("HEARTH_EGRESS_EVAL_MODE", "1")
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:1/v1")
+    write_backend = Mock()
+    monkeypatch.setattr(calendar_write, "_backend", write_backend)
     if selection is not None:
         (tmp_path / "connection-scopes.json").write_text(json.dumps({"calendar": selection}))
     tomorrow = datetime.now(ZoneInfo("UTC")).date() + timedelta(days=1)
@@ -185,6 +187,7 @@ def test_agenda_reads_only_the_saved_calendar(monkeypatch, tmp_path, selection, 
 
     assert expected in str(reply)
     assert "Unselected meeting" not in str(reply)
+    write_backend.assert_not_called()
     if expected == "Selected workshop":
         assert store.mock_calls == [
             call.calendarWithIdentifier_("selected"),
