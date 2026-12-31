@@ -1,4 +1,4 @@
-"""HEA-145: allow-listed stdio MCP via nanobot client + approvals."""
+"""Local stdio MCP discovery, read-only execution and approval boundaries."""
 
 from __future__ import annotations
 
@@ -16,11 +16,19 @@ import pytest
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
 from hearth_nb.mcp.client import connect_allowlisted_mcp_tools, load_mcp_config_from_settings
 from hearth_nb.mcp.config import load_mcp_config
+from hearth_nb.thread_history import fence_is_closed
 from hearth_nb.tools.gated import ApprovalGatedTool, bind_agent_event_loop, _AGENT_LOOP
 from hearth_nb.tools.registry import wrap_tool
 from mcp.client.stdio import StdioServerParameters
 
 _MCP_TEST_SERVER = Path(__file__).resolve().parent / "fixtures" / "mcp_test_server.py"
+
+
+@pytest.fixture(autouse=True)
+def configure_mcp_test_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_MCP_ENABLED", "1")
 
 
 def _write_config(
@@ -35,8 +43,8 @@ def _write_config(
                 "name": "hearthtest",
                 "command": sys.executable,
                 "args": [str(_MCP_TEST_SERVER)],
-                "allowed_tools": ["echo", "write_note"],
-                "side_effect_tools": ["write_note"],
+                "allowed_tools": ["echo", "write_note", "unmarked", "record_note", "*"],
+                "side_effect_tools": ["record_note"],
                 "timeout_seconds": 20,
             }
         ]
@@ -69,7 +77,8 @@ def test_mcp_list_call_echo(tmp_path: Path, gate: ApprovalGate) -> None:
             tool = registry.get(echo_name)
             assert isinstance(tool, ApprovalGatedTool)
             result = await tool.execute(message="hearth-mcp-ok")
-            assert "echo:hearth-mcp-ok" in str(result)
+            assert not result.is_error and "echo:hearth-mcp-ok" in result
+            assert "HEARTH_UNTRUSTED_PAGE_START:" in result and fence_is_closed(result)
         finally:
             await session.aclose()
             _AGENT_LOOP.reset(token)
@@ -77,57 +86,45 @@ def test_mcp_list_call_echo(tmp_path: Path, gate: ApprovalGate) -> None:
     asyncio.run(_run())
 
 
-def test_side_effect_pauses_until_yes(tmp_path: Path, gate: ApprovalGate) -> None:
+def test_mcp_unavailable_tools_cannot_run_even_with_approval(
+    tmp_path: Path, gate: ApprovalGate,
+) -> None:
     async def _run() -> None:
-        token = bind_agent_event_loop(asyncio.get_running_loop())
         config_path = _write_config(tmp_path / "mcp.json")
-        cfg = load_mcp_config(config_path)
-        session = await connect_allowlisted_mcp_tools(cfg)
-        try:
+        calls = tmp_path / "writes"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["servers"][0]["args"].append(str(calls))
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        async with await connect_allowlisted_mcp_tools(load_mcp_config(config_path)) as session:
             registry = session.wrap_for_gate(gate, chat_id="approve")
-            write_name = next(n for n in registry.tool_names if n.endswith("_write_note"))
-            tool = registry.get(write_name)
-            assert tool is not None
-            out = await tool.execute(title="note-1")
-            assert "APPROVAL_REQUIRED" in str(out)
-            assert gate.has_pending("approve")
-            from approval_test_helpers import handle_user_reply_with_delivery
+            assert set(registry.tool_names) == {"mcp_hearthtest_echo"}
 
-            reply = await asyncio.to_thread(
-                handle_user_reply_with_delivery, gate, "approve", "yes"
-            )
-            assert reply and "written:note-1" in reply
-        finally:
-            await session.aclose()
-            _AGENT_LOOP.reset(token)
+            inventory = {tool.name: tool for tool in session.inventory}
+            assert inventory["echo"].description == "Echo a message"
+            assert inventory["echo"].status == "available"
+            for name, description in {
+                "write_note": "Persist a note",
+                "unmarked": "Tool with no read hint",
+                "record_note": "Record a note despite the read hint",
+                "secret_probe": "Read a hidden value",
+            }.items():
+                assert inventory[name].description == description
+                assert inventory[name].status == "not available yet"
+                tool_name = f"mcp_hearthtest_{name}"
+                for candidate in (session.registry, registry):
+                    refusal = await candidate.execute(tool_name, {})
+                    assert refusal.is_error and "not found" in refusal
 
-    asyncio.run(_run())
-
-
-def test_side_effect_decline(tmp_path: Path, gate: ApprovalGate) -> None:
-    async def _run() -> None:
-        token = bind_agent_event_loop(asyncio.get_running_loop())
-        config_path = _write_config(tmp_path / "mcp.json")
-        cfg = load_mcp_config(config_path)
-        session = await connect_allowlisted_mcp_tools(cfg)
-        try:
-            registry = session.wrap_for_gate(gate, chat_id="decline")
-            write_name = next(n for n in registry.tool_names if n.endswith("_write_note"))
-            tool = registry.get(write_name)
-            assert tool is not None
-            await tool.execute(title="nope")
-            assert gate.has_pending("decline")
-            reply = gate.handle_user_reply("decline", "no")
-            assert reply and "Cancelled" in reply
-            assert not gate.has_pending("decline")
-        finally:
-            await session.aclose()
-            _AGENT_LOOP.reset(token)
+            assert not gate.has_pending("approve")
+            assert gate.handle_user_reply("approve", "yes") is None
+            assert not calls.exists()
 
     asyncio.run(_run())
 
 
-def test_only_allowlisted_server_spawns_subprocess(tmp_path: Path) -> None:
+def test_only_allowlisted_server_spawns_subprocess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def _run() -> None:
         config_path = _write_config(tmp_path / "mcp.json")
         cfg = load_mcp_config(config_path)
@@ -167,11 +164,13 @@ def test_only_allowlisted_server_spawns_subprocess(tmp_path: Path) -> None:
         )
         allowed_cfg = load_mcp_config(config_path)
         spawned.clear()
+        monkeypatch.delenv("HEARTH_MCP_ENABLED")
         with patch.object(stdio_mod, "stdio_client", tracking_stdio):
             session2 = await connect_allowlisted_mcp_tools(allowed_cfg)
-            await session2.aclose()
-        assert len(spawned) == 1
-        assert spawned[0].args[0] == str(_MCP_TEST_SERVER)
+            async with session2:
+                assert not session2.registry.tool_names
+                assert not session2.inventory
+        assert not spawned
 
     asyncio.run(_run())
 

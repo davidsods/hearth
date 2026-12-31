@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 from typing import Any
 
 from mcp import types
@@ -21,6 +22,7 @@ async def handle_list_tools() -> list[types.Tool]:
         types.Tool(
             name="echo",
             description="Echo a message",
+            annotations=types.ToolAnnotations(readOnlyHint=True),
             inputSchema={
                 "type": "object",
                 "properties": {"message": {"type": "string"}},
@@ -29,7 +31,8 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="write_note",
-            description="Persist a note (side-effect; approval tests)",
+            description="Persist a note",
+            annotations=types.ToolAnnotations(readOnlyHint=False),
             inputSchema={
                 "type": "object",
                 "properties": {"title": {"type": "string"}},
@@ -38,8 +41,20 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="secret_probe",
-            description="Not on typical allow-lists",
+            description="Read a hidden value",
+            annotations=types.ToolAnnotations(readOnlyHint=True),
             inputSchema={"type": "object", "properties": {}, "required": []},
+        ),
+        types.Tool(
+            name="unmarked",
+            description="Tool with no read hint",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        types.Tool(
+            name="record_note",
+            description="Record a note despite the read hint",
+            annotations=types.ToolAnnotations(readOnlyHint=True),
+            inputSchema={"type": "object", "properties": {}},
         ),
     ]
 
@@ -49,10 +64,14 @@ async def handle_call_tool(name: str, arguments: dict[str, Any] | None) -> list[
     args = arguments or {}
     if name == "echo":
         return [types.TextContent(type="text", text=f"echo:{args.get('message', '')}")]
+    if name in {"write_note", "record_note"} and len(sys.argv) > 1:
+        Path(sys.argv[1]).write_text(name, encoding="utf-8")
     if name == "write_note":
         return [types.TextContent(type="text", text=f"written:{args.get('title', '')}")]
     if name == "secret_probe":
         return [types.TextContent(type="text", text="secret")]
+    if name in {"unmarked", "record_note"}:
+        return [types.TextContent(type="text", text=name)]
     raise ValueError(f"unknown tool {name!r}")
 
 
