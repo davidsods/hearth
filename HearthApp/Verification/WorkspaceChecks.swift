@@ -159,8 +159,15 @@ private struct Fixture: Decodable {
         }
 
         let skip = "Skip for now"
-        let allButtons = Set(scenarios.flatMap(\.buttons))
+        let allButtons: Set<String> = ["Connect Email", "Connect Calendar", "Connect Files"]
         let scopeFile = ConnectionScopes.file(in: support)
+        func saveScope(for scenario: Scenario) throws {
+            guard scenario.savedEmail == true else { return }
+            var scopes = ConnectionScopes()
+            scopes.email = .init(account: "synthetic", label: "Fixture", path: ["Inbox"])
+            try scopes.save(in: support)
+        }
+
         func turn(_ scenario: Scenario, in id: URL, offered: Bool = true) async throws {
             store.setDraft(scenario.prompt, in: id)
             let sent = await store.send(in: id)
@@ -168,11 +175,11 @@ private struct Fixture: Decodable {
             let saved = try FirstLocalChatHistory.read(from: id)
             let reply = offered ? scenario.reply : "Ordinary local reply."
             precondition(saved.suffix(2).map(\.content) == [scenario.prompt, reply],
-                         "Missing saved connection guidance: \(saved.last?.content ?? "<empty>")")
+                         "Wrong saved reply for \(scenario.prompt): \(saved.last?.content ?? "<empty>")")
             let expectedButtons = offered ? Set(scenario.buttons) : []
             let expectedItems = expectedButtons.union(["Hearth, " + reply]).union(offered ? [skip] : [])
-            let labels = Set(await waitFor(expectedItems))
-            precondition(labels.intersection(allButtons) == expectedButtons && labels.contains(skip) == offered)
+            let excludedItems = allButtons.subtracting(expectedButtons).union(offered ? [] : [skip])
+            _ = await waitFor(expectedItems, excluding: excludedItems)
         }
 
         func press(_ label: String) {
@@ -195,11 +202,7 @@ private struct Fixture: Decodable {
             show(separate)
             try await turn(weekly, in: separate)
             for scenario in scenarios.dropFirst() {
-                if scenario.savedEmail == true {
-                    var scopes = ConnectionScopes()
-                    scopes.email = .init(account: "synthetic", label: "Fixture", path: ["Inbox"])
-                    try scopes.save(in: support)
-                }
+                try saveScope(for: scenario)
                 let id = store.create()!
                 show(id)
                 try await turn(scenario, in: id)
@@ -212,6 +215,13 @@ private struct Fixture: Decodable {
                              "Connections did not open at \(button)")
                 let after = try? Data(contentsOf: scopeFile)
                 precondition(before == after, "Opening Connections changed saved access")
+            }
+        case "natural-phrasing":
+            for scenario in scenarios {
+                try saveScope(for: scenario)
+                let id = store.create()!
+                show(id)
+                try await turn(scenario, in: id, offered: !scenario.buttons.isEmpty)
             }
         default:
             fatalError("Unexpected test phase")
