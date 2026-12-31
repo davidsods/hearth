@@ -101,6 +101,22 @@ def _scheduled(check: Check, now: datetime) -> Check:
     return replace(check, next_day=day.isoformat(), retry_at=0, note="")
 
 
+def next_weekday_slot(now: datetime, at: str) -> str:
+    """Return the local date of the first weekday slot strictly after now."""
+    day = now.date()
+    while day.weekday() >= 5 or _slot(day, at, now.tzinfo).timestamp() <= now.timestamp():
+        day += timedelta(days=1)
+    return day.isoformat()
+
+
+def weekday_due(now: datetime, at: str, next_day: str) -> str | None:
+    """Skip missed dates and return today's date if today's weekday slot is due."""
+    today = now.date()
+    if today.weekday() >= 5 or today < date.fromisoformat(next_day):
+        return None
+    return today.isoformat() if now.timestamp() >= _slot(today, at, now.tzinfo).timestamp() else None
+
+
 def run_id(chat: str, day: str) -> str:
     """One day's look for one chat, from the calendar read to the notification. It says nothing about either."""
     return hashlib.sha256(f"{chat}/{day}".encode()).hexdigest()[:12]
