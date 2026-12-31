@@ -1,10 +1,11 @@
-"""Fill a synthetic Hearth, export it through chat, then open the ZIP and look for planted secrets (HEA-543)."""
+"""Export synthetic Hearth data through chat (HEA-543) or to a chosen folder (HEA-769)."""
 
 import json
 import os
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 _SECRETS = {"HEARTH_TELEGRAM_BOT_TOKEN": "123456789:AAFixtureFixtureFixtureFixtureFixtur", "FIXTURE_API_KEY": "plain-looking-fixture-value"}
@@ -37,7 +38,47 @@ def _read(path):
     assert sorted(files) == manifest["files"]
     for key, count in manifest["counts"].items():
         assert count == len(json.loads(files.get(f"data/{key}.json", "[]"))), key
-    return manifest, everything
+    return manifest, files
+
+
+def _export_to_chosen_folder(chat_id, script, root):
+    from hearth_nb.data_export import save_export_to_folder
+
+    data_dir = root / "hearth"
+    destination = root / "Chosen folder"
+    destination.mkdir()
+    database = root / "hearth.db"
+    unreadable = b"not a SQLite database"
+    database.write_bytes(unreadable)
+    owner = {"chat_id": chat_id, "user_id": chat_id, "library": f"mac:{chat_id}"}
+    # A data read before either destination check would raise a SQLite error.
+    assert save_export_to_folder(data_dir, **owner) is None
+    missing = root / "Missing folder"
+    try:
+        save_export_to_folder(data_dir, destination=missing, **owner)
+    except FileNotFoundError as exc:
+        assert Path(exc.filename) == missing
+    else:
+        raise AssertionError("the export accepted a missing folder")
+    assert set(root.iterdir()) == {destination, database}
+    assert not list(destination.iterdir()) and database.read_bytes() == unreadable
+
+    database.unlink()
+    _fill(data_dir, chat_id, script)
+    first = save_export_to_folder(data_dir, destination=destination, **owner)
+    assert first is not None and first.parent == destination and first.suffix == ".zip"
+    original = first.read_bytes()
+    second = save_export_to_folder(data_dir, destination=destination, **owner)
+    assert second is not None and second.parent == destination and second.suffix == ".zip"
+    assert first != second and set(destination.iterdir()) == {first, second}
+    assert first.read_bytes() == original and not (data_dir / "files").exists()
+    expected = script["chosen_folder"]
+    for path in (first, second):
+        manifest, files = _read(path)
+        assert manifest["entries_with_hidden_values"] >= 2
+        assert expected["password"] not in "\n".join(files.values())
+        assert expected["note"] in files["readable/notes.md"]
+        assert expected["note"] in [note["text"] for note in json.loads(files["data/notes.json"])]
 
 
 @contextmanager
@@ -45,6 +86,25 @@ def use_data_export_eval_fixture(metadata):
     script = metadata.get("data_export")
     if not script:
         yield None
+        return
+
+    if "chosen_folder" in script:
+        from hearth_nb.settings import reload_settings
+        from hearth_nb.store.db import drop_hearth_db_handle
+
+        async def replay_folder(_settings, _gate, chat_id):
+            with TemporaryDirectory(prefix="hearth-export-eval-") as folder:
+                root = Path(folder)
+                database = root / "hearth.db"
+                try:
+                    with patch.dict(os.environ, {**_SECRETS, "HEARTH_HEARTH_DB": str(database)}):
+                        reload_settings()
+                        _export_to_chosen_folder(chat_id, script, root)
+                finally:
+                    drop_hearth_db_handle(database)
+                    reload_settings()
+
+        yield replay_folder
         return
 
     from hearth_nb.app import chat
@@ -66,7 +126,8 @@ def use_data_export_eval_fixture(metadata):
                 seen |= new
                 assert len(new) == bool(turn.get("saved")), new
                 for path in new:
-                    manifest, everything = _read(path)
+                    manifest, files = _read(path)
+                    everything = "\n".join(files.values())
                     assert manifest["total"] and all(text in everything for text in turn["saved"]), everything
                     assert not any(item in everything for _name, item in script.get("other_chat_lists", [])), everything
                 if (now := gate.get_pending(chat_id)) and now != pending:
