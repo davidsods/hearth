@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T23:47:40.586353+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:47:52.388433+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "2e1c9dd97012361252d58e210c88acb6e6fcd8d1",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-819 slice: Follow-up for HEA-788: Mac chat: show my message right away and give a Stop button while Hearth replies, on by default (HEA-781 slice 2)"
+  "why": "HEA-819 slice: Follow-up for HEA-788: Mac chat: show my message right away and give a Stop button while Hearth replies, on by default (HEA-781 slice 2)",
+  "worker": "codex"
 }
