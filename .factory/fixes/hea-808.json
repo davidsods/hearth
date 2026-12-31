@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-31T22:58:51.982399+00:00",
+  "base": "a8146121135716f298dc28daf7d9eee7388a3a12",
+  "branch": "fix/hea-808",
+  "done_when": "Complete cross-family Forge safety review before running both full macOS Xcode packaging workflows on the reviewed PR commit. Verify that the normal package excludes the isolated launcher and HEA-795 fixture, and that the side-by-side package contains the isolated launcher and both bundled engines. Use the existing installer tests to verify that the synthetic fixture is staged before signing on both installer paths. Keep both existing opt-ins as implemented. Add four HEA-808 cases that ask the local model to answer from explicitly supplied synthetic Calendar, Contacts, Apple Notes, and Reminders records. Require a real Ollama request, the expected facts, and zero tool calls in each case. After merge, run the focused pytest tests and feature_eval_run.py on the same main commit containing the change. Require all four new cases to pass 5/5 with local qwen4:35b-a3b and live search disabled. The existing native pytest replay verifies the unchanged HEA-795 cases and confirms that Hearth Test answers them without invoking the model or accessing real accounts. Change only: .github/workflows/macos-build.yml, .github/workflows/side-by-side-test-build.yml, evals/features/hea808-test-copy-package-verification.yaml. Add a NEW eval case at evals/features/hea808-test-copy-package-verification.yaml naming HEA-808. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-31T22:58:51.754844+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-808 slice: Follow-up for HEA-795: Test copy: synthetic Calendar, Contacts, Apple Notes and Reminders data the test copy can answer from (HEA-756 slice 2)"
+}
