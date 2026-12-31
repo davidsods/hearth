@@ -1,20 +1,15 @@
-"""Verify native chat copy actions with the HEA-774 synthetic feature cases."""
+"""Build and run the Swift checks for the HEA-774 synthetic feature cases."""
 
 import json
-import shutil
 import subprocess
-import sys
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.timeout(240)
-@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
-def test_hea774_mac_draft_clipboard(tmp_path):
+def run_copy_draft_checks(tmp_path):
     dataset = ROOT / "evals/features/hea774-mac-copy-draft.yaml"
     cases = yaml.safe_load(dataset.read_text())["cases"]
     fixtures = [
