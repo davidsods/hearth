@@ -1,0 +1,23 @@
+# The native Connections AX journey consumes the rollout fixture below.
+name: hea805-connections-rollout
+cases:
+  - name: hea805-connections-rollout
+    inputs:
+      prompt: "Synthetic chat for Connections recovery and notification consent"
+    metadata:
+      source: HEA-805
+      engineRecovery:
+        flag: hearth.macWorkspace.startEngineFromConnections.enabled
+        notificationsFlag: hearth.macWorkspace.connectNotifications.enabled
+        syntheticDefaults: true
+        stopped: "Hearth’s engine isn’t running."
+        waiting: "Hearth’s engine is running and is still checking your saved access choices."
+        failed: "Hearth couldn’t start its engine."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

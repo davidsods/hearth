@@ -21,6 +21,8 @@ struct ConnectionsAXChecks {
 
         struct EngineRecovery: Decodable {
             let flag, stopped, waiting, failed: String
+            let notificationsFlag: String?
+            let syntheticDefaults: Bool?
         }
         let personalSources: PersonalSources?
 
@@ -245,10 +247,25 @@ struct ConnectionsAXChecks {
             let retry = "AXButton:Retry"
             let start = "AXButton:Start Hearth"
             let managed = "macOS grants full Calendar access"
+            let preferences = UserDefaults.standard
+            if let notificationsFlag = recovery.notificationsFlag {
+                // Exercise the rollout in this disposable profile while production defaults await approval.
+                if recovery.syntheticDefaults == true {
+                    preferences.register(defaults: [recovery.flag: true, notificationsFlag: true])
+                }
+                try await navigate(connections: true)
+                try await expect([recovery.stopped, retry, start], absent: [managed])
+                try await navigate(connections: false)
+                preferences.set(false, forKey: recovery.flag)
+            }
             try await navigate(connections: true)
             try await expect([recovery.stopped, retry], absent: [start, managed])
             try await navigate(connections: false)
-            UserDefaults.standard.register(defaults: [recovery.flag: true])
+            if recovery.notificationsFlag == nil {
+                preferences.register(defaults: [recovery.flag: true])
+            } else {
+                preferences.removeObject(forKey: recovery.flag)
+            }
             try await navigate(connections: true)
             try await expect([recovery.stopped, retry, start], absent: [managed])
             precondition(press("Start Hearth", in: view))
@@ -264,9 +281,61 @@ struct ConnectionsAXChecks {
             try await expect([recovery.waiting, retry], absent: [recovery.failed, start, managed], seconds: 2)
 
             // The existing refresh observes the matching runtime marker without another press.
+            if recovery.notificationsFlag != nil { preferences.set(false, forKey: recovery.flag) }
             try JSONEncoder().encode([pid, database]).write(to: marker, options: .atomic)
             try await expect([managed], absent: [retry, start])
             precondition(requests.isEmpty && personalRequests.isEmpty && folderRequests == 0)
+            if let notificationsFlag = recovery.notificationsFlag {
+                let disconnected = "Notifications=Disconnected"
+                let connected = "Notifications=Connected"
+                let connect = "AXButton:Connect Notifications"
+                let disconnect = "AXButton:Disconnect Notifications"
+                let denied = "macOS blocked notifications for Hearth."
+                func saved() -> Bool { ConnectionScopes.load(in: support).notifications }
+
+                // The Start Hearth rollback still allows notification connections after recovery.
+                try await expect([disconnected, connect], absent: [disconnect])
+                simulated[.notifications] = .denied
+                NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApplication.shared)
+                try await expect([disconnected, connect, denied])
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                try await expect([disconnected, connect, denied])
+                precondition(requests.isEmpty && !saved(), "Opening, refreshing or reopening requested authorization or saved a preference")
+
+                simulated[.notifications] = .pending
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                try await expect([disconnected, connect], absent: [denied])
+                granting = .denied
+                precondition(press("Connect Notifications", in: view))
+                try await expect([disconnected, denied], absent: [disconnect])
+                precondition(requests == [.notifications] && !saved(), "Denial should leave Notifications disconnected after one request")
+
+                granting = .connected
+                precondition(press("Connect Notifications", in: view))
+                try await expect([connected, disconnect], absent: [connect, denied])
+                precondition(requests == [.notifications, .notifications] && saved(), "Grant should save after one more request")
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                try await expect([connected, disconnect], absent: [connect])
+                precondition(press("Disconnect Notifications", in: view))
+                try await expect([disconnected, connect], absent: [disconnect])
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                try await expect([disconnected, connect], absent: [disconnect])
+                precondition(requests == [.notifications, .notifications] && !saved(), "Disconnect should clear the saved preference without requesting authorization")
+
+                try await navigate(connections: false)
+                preferences.removeObject(forKey: recovery.flag)
+                preferences.set(false, forKey: notificationsFlag)
+                try await navigate(connections: true)
+                try await expect([managed], absent: [connect, disconnect])
+                try await navigate(connections: false)
+                fake.responses.removeValue(forKey: service)
+                try await navigate(connections: true)
+                try await expect([recovery.stopped, start, retry], absent: [managed])
+            }
             return
         }
         if fixture.files != nil || fixture.personalSources != nil || fixture.calendarEmail != nil || fixture.defaultRows != nil {
