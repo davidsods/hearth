@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer", "privacy-history", "app-lock-setting"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "app-lock-setting", "settings-appearance"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -79,6 +79,8 @@ private struct Fixture: Decodable {
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: config))
         let store = makeStore(fixture, arguments: arguments)
         switch arguments[0] {
+        case "settings-appearance":
+            await checkSettingsAppearance(store)
         case "telegram-link":
             try await checkTelegramLink(store, fixture: fixture)
         case "seed":
@@ -1223,6 +1225,101 @@ private struct Fixture: Decodable {
             precondition(chat.messages.map(\.role) == ["user", "assistant"])
             precondition(chat.draft.isEmpty && chat.error == nil)
         }
+    }
+
+    @MainActor private static func checkSettingsAppearance(_ store: WorkspaceChats) async {
+        let app = NSApplication.shared
+        app.appearance = NSAppearance(named: .darkAqua)
+        precondition(app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        app.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let suite = "hearth.settings-fixture.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let navigation = SettingsNavigation()
+        func panel<Content: View>(_ content: Content) -> NSPanel {
+            let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                                 styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.ignoresMouseEvents = true
+            window.contentView = NSHostingView(rootView: content.defaultAppStorage(defaults))
+            return window
+        }
+        let workspace = panel(MacWorkspace(store: store, navigation: navigation) { _, request in
+            precondition(!request)
+            return .pending
+        })
+        let settings = panel(SettingsContent(available: true, onboarding: false, openConnections: {
+            navigation.openConnections(available: true) { workspace.orderFront(nil) }
+        }, perform: { _ in preconditionFailure("The fixture stops before running any Settings command") }))
+        settings.orderFront(nil)
+        defer {
+            settings.close()
+            workspace.close()
+        }
+
+        func nodes(in window: NSWindow) -> [NSObject] {
+            let view = window.contentView!
+            view.layoutSubtreeIfNeeded()
+            return descendants(view)
+        }
+        func label(_ node: NSObject) -> String? {
+            attribute(node, "accessibilityLabel") as? String
+        }
+        func waitFor(_ window: NSWindow, _ expected: String) async {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var labels: [String]
+            repeat {
+                labels = nodes(in: window).flatMap { node in
+                    ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                        attribute(node, $0) as? String
+                    }
+                }
+                if labels.contains(expected) { return }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(expected) in \(labels)")
+        }
+        func press(_ title: String) {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            guard let button = nodes(in: settings).first(where: {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && label($0) == title
+            }), button.responds(to: action) else { preconditionFailure("Missing Settings button label: \(title)") }
+            _ = button.perform(action)
+        }
+        func verifyPalette(_ window: NSWindow, name: String, colors: [UInt32]) {
+            precondition(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua,
+                         "\(name) must use the light appearance")
+            let view = window.contentView!
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            var missing = Set(colors)
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let channels = [pixel.redComponent, pixel.greenComponent, pixel.blueComponent]
+                    missing = missing.filter { rgb in
+                        let expected = [rgb >> 16, (rgb >> 8) & 255, rgb & 255]
+                        // Allow for display color-space conversion when AppKit caches the view.
+                        return zip(channels, expected).contains { abs($0.0 * 255 - CGFloat($0.1)) > 6 }
+                    }
+                    if missing.isEmpty { return }
+                }
+            }
+            preconditionFailure("\(name) did not render palette colors \(missing.map { String($0, radix: 16) })")
+        }
+
+        await waitFor(settings, "Hearth settings")
+        verifyPalette(settings, name: "Settings", colors: [0xF1F1F0])
+        press("Open Connections")
+        await waitFor(workspace, "Review Privacy & Security")
+        precondition(workspace.isVisible && navigation.request == nil, "Connections did not open in the workspace")
+        verifyPalette(workspace, name: "Workspace", colors: [0xF1F1F0, 0xDADBE2])
+        press("Advanced…")
+        await waitFor(settings, "Show .env in Finder")
+        press("Back to Settings")
+        await waitFor(settings, "Hearth settings")
+        press("Uninstall options…")
+        await waitFor(settings, "Uninstall, keep my data…")
+        await waitFor(settings, "Remove everything…")
     }
 
     @MainActor private static func checkPalette() {
