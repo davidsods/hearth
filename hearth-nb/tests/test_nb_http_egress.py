@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import socket
 import ssl
 import threading
@@ -685,3 +686,108 @@ def test_live_pinned_https_rejects_certificate_from_untrusted_ca(
     retried = fetch_https_page_sync_result(f"https://{_ALPHA}:{server.port}/ok")
     assert retried.ok and retried.text == "alpha body"
     assert server.requests == [(_ALPHA, f"{_ALPHA}:{server.port}", "/ok")]
+
+
+@pytest.mark.parametrize("proxied", [False, True], ids=["direct", "proxy"])
+def test_hea725_page_fetch_records_only_public_response_hops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, proxied: bool,
+) -> None:
+    from hearth_nb.egress_policy import count_failures_in_window
+
+    flag = "HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED"
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    monkeypatch.delenv("HEARTH_NB_RESEARCH_FIXTURE", raising=False)
+    monkeypatch.delenv(flag, raising=False)
+    if proxied:
+        monkeypatch.setenv("HEARTH_NB_EGRESS_PROXY_PORT", "18443")
+    else:
+        monkeypatch.delenv("HEARTH_NB_EGRESS_PROXY_PORT", raising=False)
+
+    start = "https://private-user:private-password@Example.COM./private-start?token=private-token"
+    final = "https://CDN.Example.COM:8443/private-article"
+    seen: list[tuple[str, str, str | None]] = []
+
+    def resolve(host, port, *, type):
+        assert host in {"example.com.", "cdn.example.com"}
+        return _dns_answers(["93.184.216.34"], port)
+
+    def send(_transport, request):
+        assert request.method == "GET" and request.read() == b""
+        seen.append((
+            request.url.path,
+            request.headers.get("authorization", ""),
+            request.headers.get("cookie"),
+        ))
+        if request.url.path == "/private-start":
+            return httpx.Response(302, headers={
+                "Location": "/private-next", "Set-Cookie": "sid=private-cookie",
+            })
+        if request.url.path == "/private-next":
+            return httpx.Response(307, headers={"Location": final})
+        if request.url.path == "/to-loopback":
+            return httpx.Response(302, headers={"Location": "https://127.0.0.2/private-loopback"})
+        assert request.url.path == "/private-article"
+        return httpx.Response(200, text="private-response-body")
+
+    def records() -> list[dict[str, object]]:
+        if not log.exists():
+            return []
+        return [
+            row
+            for line in log.read_text(encoding="utf-8").splitlines()
+            if (row := json.loads(line)).get("phase") == "request"
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", send)
+
+    assert fetch_https_page_sync_result(start).text == "private-response-body"
+    assert records() == []
+
+    monkeypatch.setenv(flag, "1")
+    seen.clear()
+    before = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    result = fetch_https_page_sync_result(start)
+    assert result.ok and result.text == "private-response-body"
+    assert result.final_url == "https://cdn.example.com:8443/private-article"
+    assert [path for path, _, _ in seen] == ["/private-start", "/private-next", "/private-article"]
+    assert seen[0][1].startswith("Basic ")
+    assert seen[1][2] == "sid=private-cookie"
+
+    denied = fetch_https_page_sync_result("https://example.com./to-loopback")
+    assert not denied.ok and denied.status_code == 302
+    after = dt.datetime.now(dt.timezone.utc)
+    logged = records()
+    assert [row["host"] for row in logged] == [
+        "example.com", "example.com", "cdn.example.com", "example.com",
+    ]
+    for row in logged:
+        timestamp = dt.datetime.fromisoformat(str(row["ts"]))
+        assert before <= timestamp <= after
+        assert row == {
+            "kind": "tool",
+            "phase": "request",
+            "host": row["host"],
+            "reason": "fetch_web_page",
+            "request_body_bytes": 0,
+            "ts": row["ts"],
+        }
+    assert count_failures_in_window(log, since_ts=before.timestamp(), until_ts=after.timestamp()) == 0
+
+    seen.clear()
+    assert not fetch_https_page_sync_result("https://[::1]/local").ok
+    fixture = tmp_path / "pages.json"
+    local_url = "https://fixture.example/report"
+    fixture.write_text(json.dumps([{
+        "anchors": "garden",
+        "keywords": "report",
+        "pages": {local_url: {"title": "Garden", "body": "Synthetic garden report."}},
+    }]), encoding="utf-8")
+    monkeypatch.setenv("HEARTH_NB_RESEARCH_FIXTURE", str(fixture))
+    monkeypatch.setenv("HEARTH_NB_TEST_DAEMON", "1")
+    assert fetch_https_page_sync_result(local_url).text == "Title: Garden\n\nSynthetic garden report."
+    assert seen == []
+    assert records() == logged

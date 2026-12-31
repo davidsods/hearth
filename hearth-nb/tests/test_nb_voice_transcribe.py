@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ from hearth_nb.voice.telegram_voice import (
 )
 from hearth_nb.voice.transcribe import (
     AFCONVERT_PATH,
+    MAX_VOICE_BYTES,
     VoiceConversionFailed,
     VoiceConversionUnavailable,
     WhisperCliTranscriber,
@@ -45,7 +47,12 @@ def _settings(tmp_path: Path) -> HearthSettings:
 
 
 def _patch_run(monkeypatch: pytest.MonkeyPatch, handler) -> None:
-    monkeypatch.setattr("hearth_nb.voice.transcribe.subprocess.run", lambda cmd, **kw: handler(cmd, **kw))
+    def run(cmd, **kwargs):
+        if Path(cmd[0]).name == "afinfo":
+            return _afinfo_result()
+        return handler(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
 
 
 @pytest.mark.parametrize(
@@ -116,6 +123,81 @@ def test_convert_ogg_afconvert_wav_skip_and_ffmpeg(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr("hearth_nb.voice.transcribe.shutil.which", lambda n: "/bin/ffmpeg" if n == "ffmpeg" else None)
     convert_to_whisper_wav(ogg)
     assert calls[0] == _ffmpeg_convert_cmd("/bin/ffmpeg", ogg, wav_out)
+
+
+@pytest.mark.parametrize("local_only", [False, True], ids=["actions-off", "actions-on"])
+@pytest.mark.parametrize(
+    ("kind", "file_type", "duration"),
+    [
+        ("remote", "WAVE", "1"),
+        ("directory", "WAVE", "1"),
+        ("unsupported", "AIFF", "1"),
+        ("oversized", "WAVE", "1"),
+        ("overlong", "WAVE", "120.001"),
+        ("unverified", "WAVE", ""),
+        ("valid", "WAVE", "120"),
+    ],
+)
+def test_hea599_afconvert_requires_verified_local_audio(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    local_only: bool, kind: str, file_type: str, duration: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    source = tmp_path / "note.m4a"
+    if kind == "remote":
+        source = Path("https://example.invalid/note.m4a")
+        source.parent.mkdir(parents=True)
+    if kind == "directory":
+        source.mkdir()
+    else:
+        source.write_bytes(b"synthetic audio")
+    if kind == "oversized":
+        with source.open("r+b") as audio:
+            audio.truncate(MAX_VOICE_BYTES + 1)
+    if kind == "valid":
+        with source.open("r+b") as audio:
+            audio.truncate(MAX_VOICE_BYTES)
+
+    commands = []
+
+    def run(cmd, **_kwargs):
+        commands.append(Path(cmd[0]).name)
+        if Path(cmd[0]).name == "afinfo":
+            return _afinfo_result(file_type, duration)
+        assert cmd[0] == str(AFCONVERT_PATH)
+        assert cmd[1:7] == ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]
+        with wave.open(cmd[-1], "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(bytes(32))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    # Stand in for the system audio binaries, including discovery on non-Mac CI.
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda path: path == AFCONVERT_PATH or is_file(path))
+    monkeypatch.setattr(subprocess, "run", run)
+    if kind == "valid":
+        wav_path, cleanup = convert_to_whisper_wav(source, local_only=local_only)
+        assert commands == ["afinfo", "afconvert"]
+        assert cleanup == wav_path
+        with wave.open(str(wav_path), "rb") as wav:
+            assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 16000)
+    else:
+        with pytest.raises(VoiceConversionFailed, match="audio conversion failed"):
+            convert_to_whisper_wav(source, local_only=local_only)
+        assert "afconvert" not in commands
+        assert not source.with_suffix(".whisper.wav").exists()
+
+
+def _afinfo_result(file_type: str = "Oggf", duration: str = "1") -> SimpleNamespace:
+    return SimpleNamespace(
+        returncode=0,
+        stdout=f"""<audio_info xmlns="http://apple.com/core_audio/audio_info">
+          <audio_file><file_type>'{file_type}'</file_type><tracks>
+            <track><duration units="sec">{duration}</duration></track>
+          </tracks></audio_file>
+        </audio_info>""",
+    )
 
 
 def test_convert_no_tool_vs_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
