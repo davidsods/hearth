@@ -136,26 +136,25 @@ private enum SideBySideTest {
         .flatMap { try? String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
         .flatMap { $0.isEmpty ? nil : $0 } ?? "Not stamped"
 
-    static func engineEnvironment(
-        bundleID: String?, launcherMarker: String?, storageIsolated: Bool, parent: [String: String]
+    static func rewriteEnvironment(
+        bundle: Bundle = .main,
+        storageIsolated: Bool = SideBySideTest.storageIsolated,
+        parent: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String]? {
-        guard bundleID == "com.hearth.app.sidebyside-test",
-              launcherMarker == Self.launcherMarker, storageIsolated else { return nil }
+        // Verify the same executable marker checked by the side-by-side installer.
+        guard storageIsolated,
+              bundle.bundleIdentifier == "com.hearth.app.sidebyside-test",
+              bundle.object(forInfoDictionaryKey: "HearthSideBySideTest") as? Bool == true,
+              let executable = bundle.executableURL,
+              let bytes = try? Data(contentsOf: executable, options: .mappedIfSafe),
+              bytes.range(of: Data(launcherMarker.utf8)) != nil else { return nil }
         // Allow only this feature into the child and preserve any explicit override.
         let rewrite = "HEARTH_NB_REWRITE_ENABLED"
         return [rewrite: parent[rewrite] ?? "1"]
     }
 
-    static var rewriteEnvironment: [String: String]? {
-        let testKey = Bundle.main.object(forInfoDictionaryKey: "HearthSideBySideTest") as? Bool
-        return engineEnvironment(
-            bundleID: Bundle.main.bundleIdentifier, launcherMarker: testKey == true ? launcherMarker : nil,
-            storageIsolated: storageIsolated, parent: ProcessInfo.processInfo.environment
-        )
-    }
-
     static func rewritePrompt(
-        for text: String, resources: URL?, environment: [String: String]? = rewriteEnvironment
+        for text: String, resources: URL?, environment: [String: String]? = rewriteEnvironment()
     ) async -> String? {
         guard let environment, let resources, let python = engineExecutable(in: resources),
               let input = try? JSONEncoder().encode(text) else { return nil }
@@ -246,6 +245,7 @@ private struct SideBySideTestChat: View {
             do {
                 let rewrite = await SideBySideTest.rewritePrompt(for: text, resources: Bundle.main.resourceURL)
                 let turn = FirstLocalChatMessage(role: "user", content: rewrite ?? text)
+                // Rewrites are stateless. Send only the current turn and its supplied source text.
                 let reply = try await OllamaService.localReply(
                     model: SideBySideTest.model, messages: rewrite == nil ? messages + [turn] : [turn])
                 messages = try await FirstLocalChatHistory.save(user: text, reply: reply, to: SideBySideTest.support)
