@@ -508,7 +508,7 @@ with (
     start_and_check(published=True)
     calendar, mail = read_sources()
     assert (calendar.permission, calendar.events) == ("denied", ())
-    assert "Choose an available calendar in Connections" in calendar.detail
+    assert "Connect Mac Calendar in Connections" in calendar.detail
     assert (mail.permission, mail.messages) == ("denied", ())
     assert "Choose a mailbox in Connections" in mail.detail
     assert path_allowed_for_read(document, [tmp_path]) is None
