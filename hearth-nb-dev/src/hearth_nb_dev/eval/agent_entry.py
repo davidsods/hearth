@@ -268,6 +268,95 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
     return reply
 
 
+def run_mac_chat_peer_auth_scenario(prompt: str) -> None:
+    """Exercise the connection gate with a real byte stream and synthetic OS credentials."""
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from hearth_nb.mac_chat_channel import MacChatConnectionGate, MacChatFrameError, MacChatRequest
+
+    team_id = "ABCDEF1234"
+    valid_token = b"S" * 32
+    expected_requirement = (
+        'identifier "com.hearth.app" and info[CFBundleIdentifier] = "com.hearth.app"'
+        ' and anchor apple generic and certificate leaf[subject.OU] = "ABCDEF1234"'
+        ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    )
+
+    class PeerSecurity:
+        def __init__(self, uid: int, token: bytes) -> None:
+            self.uid = uid
+            self.token = token
+
+        def peer_uid(self, connection: socket.socket) -> int:
+            return self.uid
+
+        def audit_token(self, connection: socket.socket) -> bytes:
+            return self.token
+
+        def verify(self, token: bytes, requirement: str) -> bool:
+            if requirement != expected_requirement:
+                raise AssertionError("The verifier did not receive the Hearth signing requirement")
+            if token == b"E" * 32:
+                raise OSError("synthetic verification error")
+            return token == valid_token
+
+    request_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    chat_id = "mac-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    changed_chat = "mac-cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+    def attempt(
+        gate: MacChatConnectionGate,
+        *,
+        text: str = prompt,
+        chat: str = chat_id,
+        expected: str | None = None,
+        unread: bool = False,
+        ready: Barrier | None = None,
+    ) -> MacChatRequest | None:
+        payload = json.dumps(dict(version=1, request_id=request_id, chat_id=chat, text=text)).encode()
+        frame = len(payload).to_bytes(4, "big") + payload
+        engine, peer = socket.socketpair()
+        with engine, peer:
+            engine.settimeout(2)
+            peer.sendall(frame)
+            if ready is not None:
+                ready.wait(timeout=2)
+            try:
+                return gate.accept_request(engine)
+            except MacChatFrameError as exc:
+                if exc.reason != expected or str(exc) != expected:
+                    raise
+                if unread and engine.recv(len(frame), socket.MSG_PEEK) != frame:
+                    raise AssertionError("Authentication consumed incoming bytes")
+                return None
+
+    uid = os.geteuid()
+    for team, peer_uid, token in (
+        (None, uid, valid_token),
+        (team_id, uid + 1, valid_token),
+        (team_id, uid, b"U" * 32),  # unsigned
+        (team_id, uid, b"M" * 32),  # mismatched signature
+        (team_id, uid, b"E" * 32),  # verification error
+        (team_id, uid, b""),        # unavailable audit token
+    ):
+        gate = MacChatConnectionGate(team, peer_security=PeerSecurity(peer_uid, token))
+        if attempt(gate, expected="peer_refused", unread=True) is not None:
+            raise AssertionError("An unauthenticated connection handed off a request")
+
+    gate = MacChatConnectionGate(team_id, peer_security=PeerSecurity(uid, valid_token))
+    ready = Barrier(2)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(attempt, gate, expected="replayed_request", ready=ready) for _ in range(2)]
+        outcomes = [job.result() for job in pending]
+    original = MacChatRequest(chat_id=chat_id, request_id=request_id, text=prompt)
+    if outcomes.count(original) != 1 or None not in outcomes:
+        raise AssertionError("Exactly one authenticated connection must hand off the original request")
+    if attempt(gate, text="Changed text", chat=changed_chat, expected="replayed_request") is not None:
+        raise AssertionError("The request ID was reusable after handoff")
+
+
 async def _run_eval_mac_chat_frames(cases: Any) -> str:
     """HEA-694: synthetic frames through the real decoder. No chat, no inference."""
     from unittest import mock
@@ -769,6 +858,10 @@ async def run_nb_full_agent_turn(
         with block_non_loopback_connects(), TemporaryDirectory(prefix="hearth-local-audio-eval-") as directory:
             reply = await _run_local_audio_scenario(scenario, Path(directory))
         return HearthEvalOutput(reply=reply)
+
+    if meta.get("mac_chat_peer_auth_eval"):
+        run_mac_chat_peer_auth_scenario(prompt)
+        return HearthEvalOutput(reply="Mac chat refused untrusted peers and handed off the signed request once.")
 
     if meta.get("mac_chat_step_progress_eval"):
         with TemporaryDirectory(prefix="hearth-mac-step-progress-eval-") as directory:
