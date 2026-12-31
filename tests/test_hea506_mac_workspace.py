@@ -108,6 +108,7 @@ def test_workspace_reopens_separate_v3_chats_and_matches_palette(workspace_host,
 
 
 @requires_swift
+@pytest.mark.timeout(240)  # Allow the shared Swift build, guard staging, and recovery journey.
 def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     dataset = ROOT / "evals/features/hea550-mac-chat-recovery.yaml"
