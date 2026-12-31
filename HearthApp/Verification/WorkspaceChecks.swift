@@ -917,11 +917,22 @@ private struct Fixture: Decodable {
         let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
         let snapshot = support.appendingPathComponent("data/mac-checks.json")
         let dueID = arguments[5], dueText = arguments[6]
+        let otherKey = arguments.count > 7 ? arguments[7] : nil
         var posted: [String] = []
+
+        func run(_ payload: [String: String]) async throws -> String {
+            let line = try await MacChecks.output(
+                executable: URL(fileURLWithPath: arguments[3]), arguments: ["-m", "hearth_nb", "mac-check"],
+                environment: ProcessInfo.processInfo.environment, directory: support,
+                input: JSONEncoder().encode(payload)
+            )
+            return try JSONDecoder().decode(DaemonManager.MacCheckReply.self, from: line).reply
+        }
+
         func make() -> WorkspaceChats {
-            WorkspaceChats(support: support,
+            WorkspaceChats(support: support, reply: { _ in .init(role: "assistant", content: "Ordinary reply") },
                            guardRoot: URL(fileURLWithPath: arguments[2]), python: URL(fileURLWithPath: arguments[3]),
-                           runtime: .init(enabled: { true }, running: { true }, notify: { _, update in
+                           runtime: .init(enabled: { true }, running: { true }, run: { try await run($0) }, notify: { _, update in
                                posted.append("\(update.chat):\(update.id)")
                                return .posted
                            }))
@@ -930,7 +941,13 @@ private struct Fixture: Decodable {
         let origin = "Watering schedule"
         let second = "Separate chat"
         try FirstLocalChatHistory.write([.init(role: "user", content: origin)], to: support)
-        let other = make().create()!
+        let other: URL
+        if let otherKey {
+            other = support.appendingPathComponent("workspace-chats", isDirectory: true)
+                .appendingPathComponent(otherKey, isDirectory: true)
+        } else {
+            other = make().create()!
+        }
         try FirstLocalChatHistory.write([.init(role: "user", content: second)], to: other)
         let otherFile = FirstLocalChatHistory.file(in: other)
         let otherBytes = try Data(contentsOf: otherFile)
@@ -955,6 +972,36 @@ private struct Fixture: Decodable {
         try verify(restarted)
         await restarted.refreshChecks()
         try verify(restarted)
+
+        guard otherKey != nil else { return }
+
+        func send(_ text: String, in chat: URL, expecting phrase: String) async {
+            restarted.setDraft(text, in: chat)
+            let sent = await restarted.send(in: chat)
+            precondition(sent, "Could not send \(text)")
+            let reply = restarted.chats.first { $0.id == chat }?.messages.last
+            precondition(reply?.role == "assistant" && reply?.content.contains(phrase) == true,
+                         "Expected \(phrase) after \(text), got \(reply?.content ?? "no reply")")
+        }
+        await send("List reminders", in: support, expecting: "water the basil")
+        await send("List reminders", in: other, expecting: "stretch wrists")
+        let beforeStop = restarted.chats.first { $0.id == other }!.messages.map(\.content)
+        await send("Stop reminder basil", in: support, expecting: "Stopped")
+        await send("List reminders", in: support, expecting: "no confirmed reminder")
+        await restarted.refreshChecks()
+        precondition(restarted.chats.first { $0.id == other }?.messages.map(\.content) == beforeStop)
+        await send("Stop reminder stretch wrists", in: other, expecting: "Stopped")
+
+        func transcripts(_ workspace: WorkspaceChats) -> [URL: [String]] {
+            Dictionary(uniqueKeysWithValues: workspace.chats.map { ($0.id, $0.messages.map(\.content)) })
+        }
+        let expected = transcripts(restarted)
+        let reloaded = make()
+        reloaded.load()
+        await reloaded.refreshChecks()
+        precondition(transcripts(reloaded) == expected)
+        precondition(reloaded.chats.first { $0.id == support }?.messages.filter { $0.update == dueID }.map(\.content) == [dueText])
+        precondition(posted == ["first:\(dueID)"])
     }
 
     /// One chat turns a check on, gets its update once, and a notification opens that update.

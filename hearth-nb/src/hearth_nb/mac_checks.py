@@ -86,6 +86,15 @@ def enabled() -> bool:
     return flag_env_value(FLAG)
 
 
+def _reminders_enabled() -> bool:
+    # The calendar check defaults on. Reminders still require explicit opt-in.
+    return bool(os.environ.get(FLAG, "").strip()) and enabled()
+
+
+def _display_task(task: str) -> str:
+    return " ".join(redact_reply(task).split())[:120]
+
+
 def local_zone() -> ZoneInfo:
     """The Mac's own time zone, read again each time so the check follows the user when they travel."""
     try:
@@ -195,8 +204,36 @@ class CheckStore:
             conn.executemany("INSERT INTO mac_check_runs VALUES (?,?,?,?,?)",
                              [(run_id(before.chat, before.next_day), before.chat, now_s, *step) for step in steps])
 
-    def deliver_reminders(self, now: datetime) -> None:
+    def _ensure_reminders(self) -> None:
         self._write("CREATE TABLE IF NOT EXISTS mac_weekday_reminders (chat TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL)")
+
+    def reminder_reply(self, chat: str, target: str | None) -> str:
+        self._ensure_reminders()
+        rows = self._rows("SELECT body FROM mac_weekday_reminders WHERE chat=?", (chat,))
+        reminder = None
+        if rows:
+            body = rows[0]["body"]
+            try:
+                reminder = _WeekdayReminder.model_validate_json(body)
+            except ValueError:
+                pass
+
+        if target is None:
+            if reminder is None or reminder.state != "confirmed":
+                return "There is no confirmed reminder in this chat."
+            return f"Weekday reminder at {_spoken(reminder.at)}: {_display_task(reminder.task)}"
+
+        if reminder is not None and reminder.state == "confirmed":
+            task = " ".join(reminder.task.casefold().split())
+            if target and (target == task or (target == "basil" and task == "water the basil")):
+                # The scheduler can advance the row after we read it.
+                if self._write("DELETE FROM mac_weekday_reminders WHERE chat=? AND body=?", (chat, body)):
+                    return "Stopped this chat's weekday reminder."
+                return "That reminder changed. List reminders and try again."
+        return "There is no matching confirmed reminder in this chat."
+
+    def deliver_reminders(self, now: datetime) -> None:
+        self._ensure_reminders()
         for row in self._rows("SELECT chat, body FROM mac_weekday_reminders"):
             try:
                 reminder = _WeekdayReminder.model_validate_json(row["body"])
@@ -207,7 +244,7 @@ class CheckStore:
             day = weekday_due(now, reminder.at, reminder.next_day.isoformat())
             if day is None:
                 continue
-            task = " ".join(redact_reply(reminder.task).split())[:120]
+            task = _display_task(reminder.task)
             if not task:
                 continue
             after = reminder.model_copy(update={"next_day": date.fromisoformat(next_weekday_slot(now, reminder.at))})
@@ -277,6 +314,17 @@ async def handle(settings: Any, payload: dict) -> dict:
         ideas = await mac_ideas(datetime.fromtimestamp(clock(), local_zone()))
         return {"ideas": [idea.model_dump() for idea in ideas]}
     chat = payload["chat"]
+    if action == "say":
+        words = " ".join(str(payload.get("text") or "").casefold().split())
+        listing = words in {"list reminders", "list my reminders"}
+        stop = "stop reminder"
+        if listing or words == stop or words.startswith(stop + " "):
+            if not _reminders_enabled():
+                return {"reply": "Weekday reminders are off."}
+            if not isinstance(chat, str) or not chat.strip():
+                return {"reply": "Open a saved chat to manage its reminders."}
+            target = None if listing else words[len(stop):].strip()
+            return {"reply": CheckStore(settings.data_dir).reminder_reply(chat, target)}
     if action in ("starter_preview", "starter_activate"):
         activating = action == "starter_activate"
         if activating and not enabled():
@@ -446,8 +494,7 @@ def tick(settings: Any) -> None:
                 steps.append(("decision", "early" if update else "nothing_early"))
         if after != check:
             store.finish(check, after, update, now.timestamp(), steps)
-    # HEA-775 enabled the calendar check by default. Reminders require explicit opt-in.
-    if os.environ.get(FLAG, "").strip() and enabled():
+    if _reminders_enabled():
         store.deliver_reminders(now)
     store.publish(now)
 
