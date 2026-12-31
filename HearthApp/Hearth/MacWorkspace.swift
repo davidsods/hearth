@@ -25,6 +25,7 @@ struct MacWorkspace: View {
     private static let sidebarIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         .flatMap { NSImage(contentsOf: $0) }
 
+    static let connectFilesFlag = "hearth.macWorkspace.connectFiles.enabled"
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
     static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
 
@@ -62,6 +63,8 @@ struct MacWorkspace: View {
         }
         func updateNSView(_ view: NSView, context: Context) { reference.view = view }
     }
+    typealias FolderChooser = @MainActor () async -> [URL]?
+    private let chooseFolders: FolderChooser
     private let connectionStatus: FirstLaunchFlow.Permission
 
     @State private var failedCopy: SearchHit.ID?
@@ -76,11 +79,21 @@ struct MacWorkspace: View {
 
     init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
          authenticate: @escaping AppLock.Authenticate = AppLock.authenticate,
+         chooseFolders: @escaping FolderChooser = MacWorkspace.openFolderChooser,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
         self.navigation = navigation
         self.authenticate = authenticate
         self.connectionStatus = connectionStatus
+        self.chooseFolders = chooseFolders
+    }
+
+    @MainActor static func openFolderChooser() async -> [URL]? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        return await panel.begin() == .OK ? panel.urls : nil
     }
 
     var body: some View {
@@ -470,7 +483,7 @@ struct MacWorkspace: View {
             if let chat = store.chats.first(where: { $0.id == id }) { conversation(chat) }
         case .connections:
             let origin = starterPreviewEnabled && store.checksEnabled ? connectionOrigin : nil
-            WorkspaceConnections(support: store.support, status: connectionStatus,
+            WorkspaceConnections(support: store.support, status: connectionStatus, chooseFolders: chooseFolders,
                                  preferredConnection: preferredConnection,
                                  starterPreviewChat: origin.map(starterChatKey)) {
                 if let origin { loadStarterPreview(in: origin) }
@@ -1293,6 +1306,7 @@ private struct BrowserConnection: View {
 private struct WorkspaceConnections: View {
     let support: URL
     let status: FirstLaunchFlow.Permission
+    let chooseFolders: MacWorkspace.FolderChooser
     let preferredConnection: FirstLaunchConnection?
     let starterPreviewChat: String?
     let onStarterConnection: () -> Void
@@ -1301,7 +1315,10 @@ private struct WorkspaceConnections: View {
     @State private var catalog = (calendars: [ConnectionScopes.Calendar](), mailboxes: [ConnectionScopes.Mailbox]())
     @State private var error: String?
     @State private var scopeDatabase: String?
+    @AppStorage(MacWorkspace.connectFilesFlag) private var connectFilesEnabled = false
     @State private var choosingFolders = false
+    @State private var connectingFiles = false
+    @State private var folderSelectionOutcome: FirstLaunchOutcome?
     @State private var confirmedIndexDatabase: String?
     @State private var confirmingIndexClear = false
     @State private var clearingIndex = false
@@ -1365,7 +1382,7 @@ private struct WorkspaceConnections: View {
         }
         .fileImporter(isPresented: $choosingFolders, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
             guard enforced, let urls = try? result.get() else { return }
-            let folders = urls.compactMap(ConnectionScopes.Folder.init)
+            let folders = urls.compactMap { ConnectionScopes.Folder($0) }
             guard folders.count == urls.count else { error = "A selected folder is unavailable."; return }
             save { $0.folders = folders }
         }
@@ -1387,6 +1404,58 @@ private struct WorkspaceConnections: View {
             Text("This removes Hearth’s folder index entries and cached file contents on this Mac. Your original files, mail, calendar events, drafts, and connection choices stay in place.")
         }
     }
+    private var filesRow: some View {
+        let connected = !scopes.folders.isEmpty
+        let label = connected ? "Connected" : "Disconnected"
+        return Group {
+            LabeledContent("Files", value: label)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Files")
+                .accessibilityValue(label)
+                .accessibilityAddTraits(.isStaticText)
+            ForEach(scopes.folders, id: \.self) {
+                LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable")
+            }
+            if connected {
+                Button("Disconnect Files") { save { $0.folders = [] } }
+            } else {
+                Button("Connect Files", action: connectFiles).disabled(connectingFiles)
+            }
+            if folderSelectionOutcome == .denied {
+                Text("Allow Hearth to access the folder in System Settings, then try again.")
+                Link("Open Files Access in System Settings", destination: FirstLaunchConnection.files.settingsURL)
+            } else if folderSelectionOutcome == .skipped {
+                Text("Folder selection was cancelled. Choose Connect Files to try again.")
+            }
+        }
+    }
+
+    private func connectFiles() {
+        guard let database = scopeDatabase, !connectingFiles else { return }
+        connectingFiles = true
+        folderSelectionOutcome = nil
+        error = nil
+        Task {
+            defer { connectingFiles = false }
+            guard let urls = await chooseFolders(), !urls.isEmpty else {
+                folderSelectionOutcome = .skipped
+                return
+            }
+            guard await DaemonManager.shared.connectionScopeDatabase() == database else {
+                error = "Hearth couldn’t verify access controls. Reopen Connections and try again."
+                return
+            }
+            do {
+                let folders = try urls.map { try ConnectionScopes.Folder(validating: $0) }
+                save { $0.folders = folders }
+            } catch let failure as POSIXError where failure.code == .EACCES || failure.code == .EPERM {
+                folderSelectionOutcome = .denied
+            } catch {
+                self.error = "A selected folder is unavailable. Choose Connect Files to try again."
+            }
+        }
+    }
+
     private func fallbackLabel(_ connection: FirstLaunchConnection) -> String {
         switch outcomes[connection] {
         case nil: return "Checking…"
@@ -1425,10 +1494,13 @@ private struct WorkspaceConnections: View {
             case .calendar: picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
             case .email: picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
             case .files:
-                LabeledContent("Files", value: scopes.folders.isEmpty ? "Disconnected" : "Selected folders")
-                ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
-                Button("Change Folders") { choosingFolders = true }
-                if !scopes.folders.isEmpty { Button("Disconnect Files") { save { $0.folders = [] } } }
+                if connectFilesEnabled { filesRow }
+                else {
+                    LabeledContent("Files", value: scopes.folders.isEmpty ? "Disconnected" : "Selected folders")
+                    ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
+                    Button("Change Folders") { choosingFolders = true }
+                    if !scopes.folders.isEmpty { Button("Disconnect Files") { save { $0.folders = [] } } }
+                }
             case .notifications: EmptyView()
             }
         }
@@ -1592,9 +1664,14 @@ struct ConnectionScopes: Codable {
         let path: String
         let device, inode: UInt64
         init?(_ url: URL) {
+            try? self.init(validating: url)
+        }
+        init(validating url: URL) throws {
             let path = url.resolvingSymlinksInPath().path
             var info = stat()
-            guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, access(path, R_OK | X_OK) == 0 else { return nil }
+            guard stat(path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            guard info.st_mode & S_IFMT == S_IFDIR else { throw POSIXError(.ENOTDIR) }
+            guard access(path, R_OK | X_OK) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             (self.path, device, inode) = (path, UInt64(UInt32(bitPattern: info.st_dev)), info.st_ino)
         }
         var available: Bool { Self(URL(fileURLWithPath: path)) == self }
