@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T02:56:13.781287+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T02:56:21.331900+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "542d9062a043923ad51d4f913cca7ce7609ee35a",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-782 slice: Mac chat: match natural missing-source phrasing for Connect offers (HEA-773 follow-up)"
+  "why": "HEA-782 slice: Mac chat: match natural missing-source phrasing for Connect offers (HEA-773 follow-up)",
+  "worker": "codex"
 }
