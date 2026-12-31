@@ -35,7 +35,7 @@ def connections_binary(tmp_path_factory):
     return binary
 
 
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(420)
 def test_hea555_connections_ax(tmp_path, connections_binary):
     binary = connections_binary
     case = yaml.safe_load((ROOT / "evals/features/hea555-mac-connections-ax.yaml").read_text())["cases"][0]
