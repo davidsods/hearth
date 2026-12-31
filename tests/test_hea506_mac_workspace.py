@@ -1028,6 +1028,48 @@ def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
 
 
 @requires_swift
+@pytest.mark.timeout(240)  # Allow the native workspace build from a cold Swift cache.
+def test_hea767_activity_opens_and_only_reads_the_local_journal(workspace_host, tmp_path):
+    _, binary, _ = workspace_host
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea767-mac-activity-log.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    assert case["name"].startswith("hea767-")
+    fixture = case["metadata"]
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    for state in ("populated", "empty", "unavailable"):
+        support = tmp_path / state
+        journal = support / "data/nb/hearth.db"
+        journal.parent.mkdir(parents=True)
+        with sqlite3.connect(journal) as db:
+            if state != "unavailable":
+                db.execute("""CREATE TABLE action_journal (
+                    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, action_type TEXT NOT NULL,
+                    forward_json TEXT NOT NULL, inverse_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                    undone_at TEXT, source_message_id TEXT, undoable INTEGER NOT NULL DEFAULT 1
+                )""")
+                if state == "populated":
+                    db.executemany(
+                        """INSERT INTO action_journal
+                           (id, chat_id, action_type, forward_json, inverse_json, created_at)
+                           VALUES (?, 'synthetic-chat', ?, ?, ?, ?)""",
+                        [(str(index), row["action"], json.dumps(row["forward"]),
+                          json.dumps(row.get("inverse", {})), row["at"])
+                         for index, row in enumerate(fixture["rows"])],
+                    )
+            else:
+                db.execute("CREATE TABLE unrelated (value TEXT)")
+        db.close()
+        before = journal.read_bytes()
+        scenario = support / "activity.json"
+        scenario.write_text(json.dumps({"spoken": fixture[state], "hidden": fixture["hidden"]}))
+        subprocess.run([str(executable), "activity", str(support), str(scenario),
+                        "-AppleLocale", "en_US"], env=env, check=True, timeout=30)
+        assert journal.read_bytes() == before, f"Opening {state} Activity changed the database"
+
+
+@requires_swift
 @pytest.mark.timeout(325)
 def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(app_lock_driver, tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea744-app-lock-setting.yaml").read_text())["cases"][0]
