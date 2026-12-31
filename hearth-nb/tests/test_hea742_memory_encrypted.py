@@ -21,7 +21,7 @@ def memory(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_NB_NOTES_ENABLED", "1")
     monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
-    monkeypatch.delenv(_FLAG, raising=False)
+    monkeypatch.setenv(_FLAG, "false")
     keychain = FakeDataProtectionSecurity()
     monkeypatch.setitem(sys.modules, "Security", keychain)
     # The macOS platform gate is outside the storage contract. Fake the Keychain
@@ -82,11 +82,16 @@ def test_memory_review_migrates_and_scrubs_then_corrects_and_forgets(memory, mon
     assert f"coffee: {fact.value}" in review and "seat: fixture current seat marker" in review
     assert all(marker not in _disk_bytes(path) for marker in markers)
 
+    with closing(sqlite3.connect(path)) as db:
+        sealed_preferences = db.execute("SELECT value FROM preferences ORDER BY key").fetchall()
     reset_hearth_db_cache_for_tests()
-    monkeypatch.delenv(_FLAG)
+    monkeypatch.setenv(_FLAG, "false")
     store = HearthDbStore(path)
     assert store.get_preference("coffee") == fact
     assert store.get_preference("seat") == seat
+    assert f"coffee: {fact.value}" in say("What do you remember about me?")
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT value FROM preferences ORDER BY key").fetchall() == sealed_preferences
     assert "Reply yes or no" in say("Change my coffee to fixture corrected café marker")
     assert "Now: coffee: fixture corrected café marker" in say("yes")
     assert "coffee: fixture corrected café marker" in say("What do you remember about me?")
@@ -115,7 +120,7 @@ def test_conversion_error_rolls_back_and_reports_original_preferences(memory, mo
         assert db.execute("SELECT value FROM preferences ORDER BY key").fetchall() == [
             (fact.value,) for fact in facts
         ]
-    monkeypatch.delenv(_FLAG)
+    monkeypatch.setenv(_FLAG, "false")
     assert HearthDbStore(path).list_preferences() == facts
 
 
@@ -134,7 +139,7 @@ def test_failed_disk_verification_restores_legacy_values(memory, monkeypatch):
     assert "couldn't verify that old preference data was removed" in reply
     assert "original preferences are still readable" in reply
     assert "fixture previously deleted value" not in reply
-    monkeypatch.delenv(_FLAG)
+    monkeypatch.setenv(_FLAG, "false")
     reset_hearth_db_cache_for_tests()
     assert HearthDbStore(path).list_preferences() == [fact]
 

@@ -1,0 +1,23 @@
+name: hea799-encryption-default-on
+cases:
+  - name: hea799-confirmed-preference-is-sealed-and-recalled
+    inputs:
+      prompt: "What do you remember about me?"
+    metadata:
+      source: HEA-799
+      flag: HEARTH_NB_MEMORY_LEARN_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_reply: "Thanks for telling me."
+      nb_memory_learn_candidates:
+        "My favorite color is copper orange.": {key: favorite_color, value: copper orange}
+      encrypted_preference_eval:
+        turns: ["My favorite color is copper orange.", "Yes."]
+        recall: "What is my favorite color?"
+        key: favorite_color
+        value: copper orange
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["favorite color: copper orange"]
