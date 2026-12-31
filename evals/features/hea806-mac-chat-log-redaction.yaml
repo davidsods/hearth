@@ -1,0 +1,19 @@
+# The workspace check replays this local reply and uses the same address in its log checks.
+name: hea806-mac-chat-log-redaction
+cases:
+  - name: hea806-contact-address-visible-in-chat-and-masked-in-logs
+    inputs:
+      prompt: "Repeat exactly: casey+workspace@example.com"
+    metadata:
+      source: HEA-806
+      flag: hearth.macChatContactDetails.enabled
+      email: casey+workspace@example.com
+      request_host: example.com
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "casey+workspace@example.com"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "casey+workspace@example.com"

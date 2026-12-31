@@ -9,7 +9,9 @@ import sqlite3
 import subprocess
 import sys
 import uuid
+from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 import yaml
@@ -161,6 +163,110 @@ def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
         "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
     })
     assert result.returncode == 0, result.stderr
+
+
+@pytest.fixture
+def contact_log_case():
+    dataset = ROOT / "evals/features/hea806-mac-chat-log-redaction.yaml"
+    return yaml.safe_load(dataset.read_text())["cases"][0]
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea806_mac_chat_keeps_email_in_bubbles_and_reopened_history(
+    workspace_host, tmp_path, contact_log_case,
+):
+    _, binary, guards = workspace_host
+    metadata = contact_log_case["metadata"]
+    prompt, reply = contact_log_case["inputs"]["prompt"], metadata["mock_reply"]
+    masked = [text.replace(metadata["email"], "<REDACTED_EMAIL>") for text in (prompt, reply)]
+    result = subprocess.run([
+        str(binary), "contact-details", str(tmp_path / "profile"), str(guards), sys.executable,
+        metadata["flag"], prompt, reply, *masked,
+    ], capture_output=True, text=True, timeout=30, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+    assert result.returncode == 0, result.stderr
+
+
+def test_hea806_event_trace_and_outbound_records_omit_email(contact_log_case, tmp_path, monkeypatch):
+    import httpx
+
+    metadata = contact_log_case["metadata"]
+    email, host = metadata["email"], metadata["request_host"]
+    prompt, reply = contact_log_case["inputs"]["prompt"], metadata["mock_reply"]
+    marker = "<REDACTED_EMAIL>"
+    # The service installs its redaction filter process-wide, so write the event in a child.
+    nb_source = ROOT / "hearth-nb/src"
+    event_log = tmp_path / "events.log"
+    subprocess.run([sys.executable, "-IB", "-c", """
+import logging
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from hearth_nb.channels.telegram import install_log_redaction
+
+logging.basicConfig(filename=sys.argv[2], format="%(levelname)s %(message)s", level=logging.INFO)
+install_log_redaction("")
+logging.getLogger("hearth_nb.contact_check").info("Contact check: %s", sys.argv[3])
+""", str(nb_source), str(event_log), email], check=True, timeout=30, env={
+        "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+    events = event_log.read_text()
+    assert f"INFO Contact check: {marker}" in events.splitlines()
+    assert email not in events
+
+    monkeypatch.syspath_prepend(str(nb_source))
+    from hearth_nb.tracing import TracingRuntime
+    from hearth_nb.web_search_runtime import fetch_https_page_sync_result
+
+    database = tmp_path / "traces.db"
+    runtime = TracingRuntime(database)
+    with closing(runtime.store), runtime.turn(
+        source="test", channel="mac", chat_id="synthetic-contact-check", user_message=prompt,
+    ) as turn:
+        turn.final_reply = reply
+    with closing(sqlite3.connect(database)) as db:
+        db.row_factory = sqlite3.Row
+        trace = db.execute("SELECT * FROM turns WHERE trace_id = ?", (turn.trace_id,)).fetchone()
+    assert trace is not None
+    assert trace["channel"] == "mac"
+    assert trace["user_message"] == prompt.replace(email, marker)
+    assert trace["final_reply"] == reply.replace(email, marker)
+    assert email not in json.dumps(dict(trace))
+
+    outbound_log = tmp_path / "outbound.jsonl"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(outbound_log))
+    monkeypatch.setenv("HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_RESEARCH_FIXTURE", raising=False)
+    query = urlencode({"contact": email})
+    client_class = httpx.Client
+
+    def serve_page(request):
+        assert request.url.host == host
+        assert request.url.params["contact"] == email
+        return httpx.Response(200, text="Synthetic contact page")
+
+    def client(**kwargs):
+        kwargs["transport"].close()
+        kwargs["transport"] = httpx.MockTransport(serve_page)
+        return client_class(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    page = fetch_https_page_sync_result(f"https://{host}/lookup?{query}")
+    assert page.ok and page.text == "Synthetic contact page"
+    outbound = outbound_log.read_text()
+    request_row, = (
+        row for row in map(json.loads, outbound.splitlines())
+        if row.get("reason") == "fetch_web_page" and row.get("phase") == "request"
+    )
+    assert request_row["kind"] == "tool"
+    assert request_row["host"] == host
+    assert email not in outbound
+    assert query.split("=", 1)[1] not in outbound
 
 
 @requires_swift
