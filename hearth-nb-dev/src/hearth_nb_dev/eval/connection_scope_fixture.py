@@ -120,6 +120,13 @@ async def _run_native_read_fixture(data_dir: Path) -> str:
         return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
 
     notes = Mock(side_effect=notes_boundary)
+    run_process = subprocess.run
+
+    def run_with_notes_spy(command, **kwargs):
+        if Path(command[0]).name == "osascript":
+            return notes(command, **kwargs)
+        return run_process(command, **kwargs)
+
     search = SearchAppleNotesTool()
     read = ReadAppleNoteTool()
     scope_file = data_dir / "connection-scopes.json"
@@ -152,7 +159,7 @@ async def _run_native_read_fixture(data_dir: Path) -> str:
             with (
                 patch.dict(sys.modules, Contacts=contacts),
                 patch.object(sys, "platform", "darwin"),
-                patch.object(subprocess, "run", notes),
+                patch.object(subprocess, "run", run_with_notes_spy),
             ):
                 for scopes in ("0", "1"):
                     with patch.dict(os.environ, HEARTH_NB_CONNECTION_SCOPES=scopes):
