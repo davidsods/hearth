@@ -62,14 +62,18 @@ def lock_signed_in_profile() -> Iterator[Path]:
 
 def _profile_in_use(path: Path) -> bool:
     try:
-        with subprocess.Popen(["/bin/ps", "-axo", "args="], stdout=subprocess.PIPE, env={},
+        with subprocess.Popen(["/bin/ps", "-axwwo", "args="], stdout=subprocess.PIPE, env={},
                               stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as ps:
             out, _ = ps.communicate(timeout=10)
             if ps.returncode != 0:
                 return True
     except (OSError, subprocess.SubprocessError):
         return True
-    return str(path).encode() in out
+    text = str(path)
+    if not (text.isascii() and text.isprintable()):
+        # ps escapes other characters on some systems, so a literal match proves nothing.
+        return True
+    return text.encode() in out
 
 
 @contextmanager
@@ -258,13 +262,21 @@ def _normalize_domain(host_key: object) -> str | None:
 # whole cookie rows, never enters Hearth's process. The authorizer limits what
 # SQL may return; the process boundary limits what is loaded at all.
 _READER = r"""
-import json, sqlite3, sys
+import json, os, sqlite3, sys
 now = int(sys.argv[2])
 def deny(action, table, column, *_):
     if action == sqlite3.SQLITE_READ and table == "cookies" and column not in {"host_key", "expires_utc"}:
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
-db = sqlite3.connect("file:/dev/fd/" + sys.argv[1] + "?mode=ro&immutable=1", uri=True)
+with os.fdopen(int(sys.argv[1]), "rb") as store:
+    data = bytearray(store.read())
+if len(data) < 100 or data[:16] != b"SQLite format 3\0":
+    raise SystemExit(1)
+# The parent verified there is no WAL sidecar; an in-memory copy cannot be WAL.
+data[18] = data[19] = 1
+db = sqlite3.connect(":memory:")
+db.deserialize(data)
+del data
 db.execute("PRAGMA query_only=ON")
 db.execute("PRAGMA trusted_schema=OFF")
 table = db.execute("PRAGMA main.table_list('cookies')").fetchone()
@@ -282,11 +294,15 @@ json.dump([r[0] for r in rows if isinstance(r[0], str)], sys.stdout)
 
 
 def _read_host_keys(store_fd: int, now: int) -> list[object]:
-    result = subprocess.run(
-        [sys.executable, "-I", "-c", _READER, str(store_fd), str(now)],
-        pass_fds=(store_fd,), env={}, stdin=subprocess.DEVNULL, capture_output=True,
-        timeout=15, check=False,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", _READER, str(store_fd), str(now)],
+            pass_fds=(store_fd,), env={}, stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=15, check=False,
+        )
+    except OSError:
+        # A reader that cannot start is not an absent profile.
+        raise OSError("Chromium cookie reader could not start") from None
     if result.returncode != 0 or len(result.stdout) > _MAX_COOKIE_DB_BYTES:
         raise OSError("Chromium cookie metadata could not be read")
     hosts = json.loads(result.stdout)
@@ -310,7 +326,7 @@ def list_signed_in_sites() -> SiteInventory:
                 return SiteInventory("ok")
             now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
             # A child process reads only host and expiry from the verified
-            # descriptor, read-only and immutable; see _READER.
+            # descriptor itself, loaded as an in-memory copy; see _READER.
             host_keys = _read_host_keys(store_fd, now)
     except FileNotFoundError:
         return SiteInventory("ok")

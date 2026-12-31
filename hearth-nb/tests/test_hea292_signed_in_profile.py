@@ -315,6 +315,23 @@ def test_unconfirmed_teardown_keeps_launch_marker(hearth_data, monkeypatch):
     assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
 
 
+def test_non_ascii_profile_path_keeps_launch_marker(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    # ps escapes non-ASCII text, so absence of the literal path is not proof.
+    monkeypatch.setattr(profile, "signed_in_profile_path", lambda: hearth_data / "profilé")
+    with profile.lock_signed_in_profile() as path:
+        pass
+    assert (path / profile._LAUNCH_MARKER).is_dir()
+
+
+def test_missing_reader_executable_is_unavailable(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    monkeypatch.setattr(profile.sys, "executable", str(hearth_data / "missing-python"))
+    assert profile.list_signed_in_sites() == profile.SiteInventory("unavailable")
+
+
 def test_unverifiable_process_list_keeps_launch_marker(hearth_data, monkeypatch):
     monkeypatch.setenv(SIGNED_IN_FLAG, "1")
 
