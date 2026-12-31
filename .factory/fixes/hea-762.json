@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T00:34:30.717834+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T00:35:17.515084+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "ed5542c8ad0c1721332651171c3fca6c4de4ce90",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-762 slice: Mac app: quits cleanly when asked, even with a sheet or dialog open"
+  "why": "HEA-762 slice: Mac app: quits cleanly when asked, even with a sheet or dialog open",
+  "worker": "codex"
 }
