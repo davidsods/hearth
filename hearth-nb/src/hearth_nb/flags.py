@@ -357,6 +357,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-173",
         default_on_approval="HEA-203",
     ),
+    FlagSpec("HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-660"),
     FlagSpec("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-482"),
     FlagSpec(
         "HEARTH_NB_PROGRESS_ENABLED",
