@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T05:48:21.652883+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T05:48:33.776049+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "df5faeeef9e9eb074d3b2b0d1611cbdee50003f4",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-778 slice: Mac chat: show the reply as it is written"
+  "why": "HEA-778 slice: Mac chat: show the reply as it is written",
+  "worker": "codex"
 }
