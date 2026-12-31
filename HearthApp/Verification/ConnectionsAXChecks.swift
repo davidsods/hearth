@@ -9,6 +9,11 @@ struct ConnectionsAXChecks {
         let engineRecovery: EngineRecovery?
         let files: Files?
         let calendarEmail: CalendarEmail?
+        let defaultRows: DefaultRows?
+
+        struct DefaultRows: Decodable {
+            let wholeServiceFlag, personalSourcesFlag: String
+        }
 
         struct CalendarEmail: Decodable {
             let flag, calendarDenied, emailCancelled: String
@@ -131,7 +136,8 @@ struct ConnectionsAXChecks {
                 if request {
                     // Only the Connect button may ask macOS; the answer persists like a real grant.
                     precondition(granting != nil && (service == .notifications ||
-                                 (fixture.calendarEmail != nil && (service == .calendar || service == .email))), "Inspecting Connections must never request access")
+                                 ((fixture.calendarEmail != nil || fixture.defaultRows != nil) &&
+                                  (service == .calendar || service == .email))), "Inspecting Connections must never request access")
                     requests.append(service)
                     if pauseRequest { await withCheckedContinuation { resumeRequest = $0 } }
                     simulated[service] = granting
@@ -229,7 +235,7 @@ struct ConnectionsAXChecks {
             precondition(requests.isEmpty && personalRequests.isEmpty && folderRequests == 0)
             return
         }
-        if fixture.files != nil || fixture.personalSources != nil || fixture.calendarEmail != nil {
+        if fixture.files != nil || fixture.personalSources != nil || fixture.calendarEmail != nil || fixture.defaultRows != nil {
             let fm = FileManager.default
             let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
             precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
@@ -246,6 +252,132 @@ struct ConnectionsAXChecks {
             try indexContents.write(to: database)
             try JSONEncoder().encode([String(getpid()), database.path])
                 .write(to: data.appendingPathComponent("connection-scopes-runtime.json"))
+            func attribute(_ name: String, of node: NSObject) -> Any? {
+                let selector = NSSelectorFromString(name)
+                guard node.responds(to: selector) else { return nil }
+                return node.perform(selector)?.takeUnretainedValue()
+            }
+
+            func accessibilityText(_ node: NSObject) -> [String] {
+                let role = attribute("accessibilityRole", of: node) as? String
+                let label = attribute("accessibilityLabel", of: node) as? String ?? ""
+                let children = attribute("accessibilityChildren", of: node) as? [NSObject] ?? []
+                var lines: [String] = []
+                if role == "AXStaticText" {
+                    let value = attribute("accessibilityValue", of: node)
+                    let text = (value as? NSAttributedString)?.string ?? (value as? String) ?? ""
+                    lines.append(label + "=" + text)
+                } else if let role {
+                    let title = attribute("accessibilityTitle", of: node) as? String ?? ""
+                    lines.append(role + ":" + (label.isEmpty ? title : label))
+                }
+                return lines + children.flatMap(accessibilityText)
+            }
+
+            if let flags = fixture.defaultRows {
+                let preferences = UserDefaults.standard
+                let arguments = preferences.volatileDomain(forName: UserDefaults.argumentDomain)
+                defer { preferences.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+                for key in [flags.wholeServiceFlag, flags.personalSourcesFlag] {
+                    precondition(preferences.object(forKey: key) == nil, "Expected unset preference: \(key)")
+                }
+                let wholeServices = ["Files", "Calendar", "Email"]
+                let personalServices = ["Contacts", "Apple Notes"]
+                let services = wholeServices + personalServices
+                let scopesFile = ConnectionScopes.file(in: support)
+                func labels(_ names: [String], connected: Bool = false) -> [String] {
+                    names.flatMap {
+                        ["\($0)=\(connected ? "Connected" : "Disconnected")",
+                         "AXButton:\(connected ? "Disconnect" : "Connect") \($0)"]
+                    }
+                }
+                func expect(_ wanted: [String], absent: [String] = []) async {
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    var seen: [String] = []
+                    repeat {
+                        view.layoutSubtreeIfNeeded()
+                        seen = accessibilityText(view)
+                        if wanted.allSatisfy({ w in seen.contains { $0.contains(w) } }) &&
+                            absent.allSatisfy({ a in !seen.contains { $0.contains(a) } }) { return }
+                        await Task.yield()
+                    } while ContinuousClock.now < deadline
+                    preconditionFailure("Wanted \(wanted) without \(absent), saw \(seen)")
+                }
+                func noRequests() {
+                    precondition(requests.isEmpty && personalRequests.isEmpty && folderRequests == 0)
+                }
+
+                notesPermission = .connected
+                granting = .connected
+                let folder = root.appendingPathComponent("Projects")
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                chosenFolders = [folder]
+
+                try await navigate(connections: true)
+                _ = await Task.detached { inspect() }.value // Activate SwiftUI's AX hierarchy.
+                await expect(labels(services), absent: services.map { "Disconnect " + $0 })
+                noRequests()
+
+                // Check the default layout first so the old layout cannot enumerate real OS catalogs.
+                simulated = [.files: .connected, .calendar: .connected, .email: .connected]
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                await expect(labels(services))
+                noRequests()
+                reads.removeAll()
+                NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+                let deadline = ContinuousClock.now + .seconds(2)
+                while !reads.contains(.notifications) && ContinuousClock.now < deadline { await Task.yield() }
+                precondition(reads.contains(.notifications), "Connections did not refresh")
+                await expect(labels(services))
+                noRequests()
+                precondition(!fm.fileExists(atPath: scopesFile.path), "Opening Connections saved a choice")
+
+                for (index, name) in services.enumerated() {
+                    precondition(press("Connect " + name, in: view), "Cannot press Connect \(name)")
+                    await expect(labels([name], connected: true), absent: ["AXButton:Connect " + name])
+                    precondition(folderRequests == 1 && requests == Array([FirstLaunchConnection.calendar, .email].prefix(index)) &&
+                                 personalRequests == Array([PersonalConnection.contacts, .appleNotes].prefix(max(0, index - 2))),
+                                 "Connect \(name) used the wrong permission or chooser")
+                }
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                await expect(labels(services, connected: true))
+                let saved = ConnectionScopes.load(in: support)
+                precondition(saved.folders.map(\.path) == [folder.resolvingSymlinksInPath().path] &&
+                             saved.calendarChoice?.wholeServiceEnabled == true && saved.emailChoice?.wholeServiceEnabled == true &&
+                             saved.contacts == true && saved.appleNotes == true)
+
+                for name in services {
+                    precondition(press("Disconnect " + name, in: view))
+                    await expect(labels([name]), absent: ["AXButton:Disconnect " + name])
+                }
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                await expect(labels(services))
+                let disconnected = ConnectionScopes.load(in: support)
+                precondition(disconnected.folders.isEmpty && disconnected.calendarChoice == nil &&
+                             disconnected.emailChoice == nil && disconnected.contacts == nil && disconnected.appleNotes == nil)
+
+                // The legacy pickers must use synthetic denied statuses to avoid the real OS catalogs.
+                simulated = [.calendar: .denied, .email: .denied]
+                try await navigate(connections: false)
+                preferences.setVolatileDomain(arguments.merging([flags.wholeServiceFlag: false]) { _, value in value },
+                                              forName: UserDefaults.argumentDomain)
+                try await navigate(connections: true)
+                await expect(["Change Folders", "Calendar ·", "Email ·"] + labels(personalServices),
+                             absent: wholeServices.map { "Connect " + $0 })
+
+                try await navigate(connections: false)
+                preferences.setVolatileDomain(arguments.merging([flags.personalSourcesFlag: false]) { _, value in value },
+                                              forName: UserDefaults.argumentDomain)
+                try await navigate(connections: true)
+                await expect(labels(wholeServices), absent: ["Change Folders", "Calendar ·", "Email ·",
+                                                             "Contacts=", "Apple Notes=", "Connect Contacts", "Connect Apple Notes"])
+                precondition(folderRequests == 1 && requests == [.calendar, .email] &&
+                             personalRequests == [.contacts, .appleNotes])
+                return
+            }
             simulated = [.calendar: .denied, .email: .denied]
             var seeded = ConnectionScopes()
             seeded.calendar = .init(id: "synthetic-calendar", label: "Work")
@@ -255,28 +387,6 @@ struct ConnectionsAXChecks {
             let scopesFile = ConnectionScopes.file(in: support)
             let original = try Data(contentsOf: scopesFile)
             if let services = fixture.calendarEmail {
-                func attribute(_ name: String, of node: NSObject) -> Any? {
-                    let selector = NSSelectorFromString(name)
-                    guard node.responds(to: selector) else { return nil }
-                    return node.perform(selector)?.takeUnretainedValue()
-                }
-
-                func accessibilityText(_ node: NSObject) -> [String] {
-                    let role = attribute("accessibilityRole", of: node) as? String
-                    let label = attribute("accessibilityLabel", of: node) as? String ?? ""
-                    let children = attribute("accessibilityChildren", of: node) as? [NSObject] ?? []
-                    var lines: [String] = []
-                    if role == "AXStaticText" {
-                        let value = attribute("accessibilityValue", of: node)
-                        let text = (value as? NSAttributedString)?.string ?? (value as? String) ?? ""
-                        lines.append(label + "=" + text)
-                    } else if let role, role == "AXButton" || role == "AXLink" {
-                        let title = attribute("accessibilityTitle", of: node) as? String ?? ""
-                        lines.append(role + ":" + (label.isEmpty ? title : label))
-                    }
-                    return lines + children.flatMap(accessibilityText)
-                }
-
                 func expect(_ wanted: [String], absent: [String] = []) async throws {
                     let deadline = ContinuousClock.now + .seconds(6)
                     var seen: [String] = []
@@ -294,16 +404,8 @@ struct ConnectionsAXChecks {
 
                 try await navigate(connections: true)
                 // An AX client first activates SwiftUI’s accessibility hierarchy.
-                let initial = await Task.detached { inspect() }.value
-                precondition(initial.contains("AXButton:Change Folders") &&
-                             !initial.contains("AXButton:Connect Calendar") && !initial.contains("AXButton:Connect Email"))
-                let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-                var enabled = arguments
-                enabled[services.flag] = true
-                UserDefaults.standard.setVolatileDomain(enabled, forName: UserDefaults.argumentDomain)
-                defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
-                try await navigate(connections: false)
-                try await navigate(connections: true)
+                _ = await Task.detached { inspect() }.value
+                precondition(UserDefaults.standard.object(forKey: services.flag) == nil)
                 try await expect(["Calendar=Disconnected", "Email=Disconnected",
                                   "AXButton:Connect Calendar", "AXButton:Connect Email"],
                                  absent: ["Calendar ·", "Email ·", "Disconnect Calendar", "Disconnect Email"])
@@ -389,8 +491,7 @@ struct ConnectionsAXChecks {
                 let contacts = "Contacts", notes = "Apple Notes"
                 let marker = data.appendingPathComponent("connection-scopes-runtime.json")
                 let readyMarker = try Data(contentsOf: marker)
-                let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-                defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+                precondition(UserDefaults.standard.object(forKey: personalSources.flag) == nil)
                 func expect(_ wanted: [String], absent: [String] = []) async {
                     let deadline = ContinuousClock.now + .seconds(5)
                     var seen: [String] = []
@@ -417,12 +518,6 @@ struct ConnectionsAXChecks {
                 }
                 let connectContacts = "Connect Contacts", connectNotes = "Connect Apple Notes"
                 let disconnectContacts = "Disconnect Contacts", disconnectNotes = "Disconnect Apple Notes"
-                try await navigate(connections: true)
-                await expect(["Change Folders"], absent: [contacts + "=", notes + "=", connectContacts, connectNotes])
-                try await navigate(connections: false)
-                UserDefaults.standard.setVolatileDomain(
-                    arguments.merging([personalSources.flag: true]) { _, enabled in enabled },
-                    forName: UserDefaults.argumentDomain)
                 try Data("[]".utf8).write(to: marker, options: .atomic)
                 try await navigate(connections: true)
                 await expect(["Hearth’s engine is running and is still checking your saved access choices."], absent: [connectContacts, connectNotes])
@@ -491,17 +586,7 @@ struct ConnectionsAXChecks {
                 precondition(saved.calendar == seeded.calendar && saved.email == seeded.email && saved.notifications)
             }
 
-            try await navigate(connections: true)
-            try await expect(["AXButton:Change Folders"], absent: ["AXButton:" + connect, "AXButton:" + disconnect])
-            precondition(folderRequests == 0)
-            // The inherited app preferences domain can outlive the synthetic HOME.
-            // Set the rollout flag in memory so another process always sees the default.
-            let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-            var enabledArguments = arguments
-            enabledArguments[files.flag] = true
-            UserDefaults.standard.setVolatileDomain(enabledArguments, forName: UserDefaults.argumentDomain)
-            defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
-            try await navigate(connections: false)
+            precondition(UserDefaults.standard.object(forKey: files.flag) == nil)
             try await navigate(connections: true)
             try await expect(["Files=" + files.disconnected, "AXButton:" + connect],
                              absent: ["Change Folders", disconnect, "(no press)"])
@@ -543,6 +628,12 @@ struct ConnectionsAXChecks {
             return
         }
         if let connect = fixture.connect {
+            // This Notifications journey also exercises the legacy Files selection.
+            let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            UserDefaults.standard.setVolatileDomain(
+                arguments.merging([MacWorkspace.connectFilesFlag: false]) { _, value in value },
+                forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
             // connect: Disconnected and Connected row values, denial and cancellation guidance.
             precondition(connect.count == 4, "Missing expected Connect rows")
             let (off, on, denial, cancelled) = (connect[0], connect[1], connect[2], connect[3])
