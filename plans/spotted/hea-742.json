@@ -1,0 +1,48 @@
+{
+  "items": [
+    {
+      "key": "bug\thearth-nb/src/hearth_nb/data_export.py\tPersonal data export reads raw preference bytes and needs to use the preference store before it can export a sealed database.",
+      "kind": "bug",
+      "path": "hearth-nb/src/hearth_nb/data_export.py",
+      "line": 315,
+      "text": "Personal data export reads raw preference bytes and needs to use the preference store before it can export a sealed database.",
+      "from": "worker",
+      "item": "hea-742",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\thearth-nb/src/hearth_nb/action_journal.py\tExisting undo records can hold prior preference values outside the preferences table.",
+      "kind": "edge",
+      "path": "hearth-nb/src/hearth_nb/action_journal.py",
+      "line": 253,
+      "text": "Existing undo records can hold prior preference values outside the preferences table.",
+      "from": "worker",
+      "item": "hea-742",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "edge\thearth-nb/src/hearth_nb/document_memory.py\tData export emits raw sealed preference bytes once encryption is on",
+      "kind": "edge",
+      "path": "hearth-nb/src/hearth_nb/document_memory.py",
+      "line": 204,
+      "text": "Data export emits raw sealed preference bytes once encryption is on",
+      "from": "review",
+      "item": "hea-742",
+      "status": "open",
+      "closed_by": null
+    },
+    {
+      "key": "improve\thearth-nb/src/hearth_nb/document_memory.py\tFailed migration re-runs VACUUM and journal-mode switching on every preference access",
+      "kind": "improve",
+      "path": "hearth-nb/src/hearth_nb/document_memory.py",
+      "line": 99,
+      "text": "Failed migration re-runs VACUUM and journal-mode switching on every preference access",
+      "from": "review",
+      "item": "hea-742",
+      "status": "open",
+      "closed_by": null
+    }
+  ]
+}
