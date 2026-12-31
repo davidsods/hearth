@@ -1,0 +1,18 @@
+# The native Connections accessibility test drives this synthetic case.
+name: hea741-connections-contacts-notes
+cases:
+  - name: contacts-and-apple-notes-connect-independently
+    inputs:
+      prompt: "Synthetic chat for Contacts and Apple Notes connections."
+    metadata:
+      source: HEA-741
+      personal_sources:
+        flag: hearth.macWorkspace.connectContactsAndNotes.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."
