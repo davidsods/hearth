@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
@@ -95,14 +96,40 @@ struct KeychainVault {
         try requireSuccess(system.delete(selector(id: id)))
     }
 
+    func chatHistoryKey(createIfMissing: Bool) throws -> SymmetricKey {
+        let selector = try selector(service: "com.hearth.app.chat-history", account: "aes-gcm-v1")
+        var query = selector
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var (status, value) = system.copy(query)
+        if status == errSecItemNotFound, createIfMissing {
+            let key = SymmetricKey(size: .bits256)
+            var item = selector
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            item[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+            status = system.add(item)
+            if status == errSecSuccess { return key }
+            if status != errSecDuplicateItem { try requireSuccess(status) }
+            // Another writer stored its key first. Use the stored key for every record.
+            (status, value) = system.copy(query)
+        }
+        try requireSuccess(status)
+        guard let data = value as? Data, data.count == 32 else { throw Failure.storageFailed }
+        return SymmetricKey(data: data)
+    }
+
     private func selector(id: UUID) throws -> [String: Any] {
+        try selector(service: "com.hearth.app.local-passwords", account: id.uuidString)
+    }
+
+    private func selector(service: String, account: String) throws -> [String: Any] {
         // The app's own signed identifier selects its private group even if it
         // gains shared Keychain groups later. The OS enforces group membership.
         guard let appIdentifier = system.appIdentifier() else { throw Failure.unavailable }
         return [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.hearth.app.local-passwords",
-            kSecAttrAccount as String: id.uuidString,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: appIdentifier,
             kSecUseDataProtectionKeychain as String: true,
             kSecAttrSynchronizable as String: false,
