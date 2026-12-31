@@ -119,6 +119,40 @@ def test_conversion_error_rolls_back_and_reports_original_preferences(memory, mo
     assert HearthDbStore(path).list_preferences() == facts
 
 
+def test_failed_disk_verification_restores_legacy_values(memory, monkeypatch):
+    path, store, say, _ = memory
+    fact = store.set_preference("coffee", "fixture legacy coffee", source="confirmed")
+    read_bytes = type(path).read_bytes
+
+    def read_with_residue(file):
+        image = read_bytes(file)
+        return image + b"fixture previously deleted value" if file == path else image
+
+    monkeypatch.setattr(type(path), "read_bytes", read_with_residue)
+    monkeypatch.setenv(_FLAG, "1")
+    reply = say("What do you remember about me?")
+    assert "couldn't verify that old preference data was removed" in reply
+    assert "original preferences are still readable" in reply
+    assert "fixture previously deleted value" not in reply
+    monkeypatch.delenv(_FLAG)
+    reset_hearth_db_cache_for_tests()
+    assert HearthDbStore(path).list_preferences() == [fact]
+
+
+def test_busy_database_leaves_originals_readable_and_can_retry(memory, monkeypatch):
+    path, store, _, _ = memory
+    fact = store.set_preference("coffee", "fixture original coffee")
+    store._conn.execute("PRAGMA busy_timeout = 0")
+    monkeypatch.setenv(_FLAG, "1")
+    with closing(sqlite3.connect(path)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(StorageCryptoError, match="original preferences are still readable"):
+            store.get_preference("coffee")
+        assert other.execute("SELECT value FROM preferences").fetchone() == (fact.value,)
+    assert store.get_preference("coffee") == fact
+    assert fact.value.encode() not in _disk_bytes(path)
+
+
 @pytest.mark.parametrize("missing", [True, False], ids=["missing-key", "wrong-key"])
 def test_sealed_preferences_fail_closed(memory, monkeypatch, caplog, missing):
     path, store, say, keychain = memory
