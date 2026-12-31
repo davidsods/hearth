@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T23:20:31.069859+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:20:42.022796+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "88136570b1a7d32e73ef65d1b0c32b4b3ac3d0f6",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-811 slice: Follow-up for HEA-799: Security: turn on encryption of Hearth's memory, preferences and Mac chats by default"
+  "why": "HEA-811 slice: Follow-up for HEA-799: Security: turn on encryption of Hearth's memory, preferences and Mac chats by default",
+  "worker": "codex"
 }
