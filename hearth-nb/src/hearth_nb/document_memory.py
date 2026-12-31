@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import threading
+from _thread import RLock
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cached_property
 from itertools import count
 from pathlib import Path
 from time import monotonic
@@ -15,7 +20,9 @@ from time import monotonic
 from hearth_nb import connection_scopes
 from hearth_nb.documents.draft import source_drafting_enabled
 from hearth_nb.documents.types import StoredDocument
+from hearth_nb.keychain.security_framework import STORAGE_KEY_ITEM, SecurityFrameworkBackend
 from hearth_nb.secret_redaction import redact_credentials
+from hearth_nb.storage_crypto import StorageCrypto, StorageCryptoError
 from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
 logger = logging.getLogger(__name__)
@@ -69,20 +76,194 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-class HearthDbStore:
+PREFERENCE_ENCRYPTION_ENV = "HEARTH_MEMORY_ENCRYPTION_ENABLED"
+_PREFERENCE_SEAL = "preferences_sealed_v1"
+_SEAL_PROOF = b"Hearth preferences v1"
+
+
+class _ExistingStorageKey(SecurityFrameworkBackend):
+    @cached_property
+    def _storage_key(self) -> bytes | None:
+        return super().get(*STORAGE_KEY_ITEM)
+
+    def get(self, service: str, account: str) -> bytes | None:
+        return self._storage_key if (service, account) == STORAGE_KEY_ITEM else super().get(service, account)
+
+    def add_storage_key(self, value: bytes) -> None:
+        # StorageCrypto.seal normally provisions a key. Once sealed, losing the
+        # original key must never result in provisioning a replacement.
+        raise StorageCryptoError("The Hearth storage key is missing from macOS Keychain.")
+
+
+class PreferenceStore:
+    """Own preference values on a Hearth database connection shared with other stores."""
+
+    def __init__(self, conn: sqlite3.Connection, lock: RLock) -> None:
+        self._conn = conn
+        self._lock = lock
+
+    def _seal_proof(self) -> bytes | None:
+        row = self._conn.execute(
+            "SELECT value FROM storage_meta WHERE key = ?", (_PREFERENCE_SEAL,)
+        ).fetchone()
+        return None if row is None else row[0]
+
+    @contextmanager
+    def _preferences(self, *, write: bool = False) -> Iterator[StorageCrypto | None]:
+        with self._lock:
+            enabled = os.environ.get(PREFERENCE_ENCRYPTION_ENV, "").strip().lower() in {
+                "1", "true", "yes", "on",
+            }
+            if enabled and self._seal_proof() is None:
+                self._migrate_preferences()
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                proof = self._seal_proof()
+                yield self._verified_crypto(proof) if proof is not None else None
+
+    @staticmethod
+    def _verified_crypto(proof: bytes) -> StorageCrypto:
+        crypto = StorageCrypto(_ExistingStorageKey())
+        if not isinstance(proof, bytes) or crypto.open(proof) != _SEAL_PROOF:
+            raise StorageCryptoError("Hearth could not verify the sealed preference store.")
+        return crypto
+
+    def _migrate_preferences(self) -> None:
+        db = self._conn
+        journal_mode = db.execute("PRAGMA journal_mode").fetchone()[0]
+        secure_delete = db.execute("PRAGMA secure_delete").fetchone()[0]
+        try:
+            # Hold the file lock across VACUUM and conversion. Switching out of
+            # WAL removes old frames. TRUNCATE retains crash rollback without
+            # leaving old pages in a persistent rollback journal after commit.
+            db.execute("PRAGMA locking_mode = EXCLUSIVE")
+            if db.execute("PRAGMA journal_mode = TRUNCATE").fetchone()[0] != "truncate":
+                raise sqlite3.OperationalError("Could not leave WAL mode")
+            with db:
+                db.execute("BEGIN EXCLUSIVE")
+                if self._seal_proof() is not None:
+                    return
+            # Remove historical free pages before the atomic update. On rollback
+            # the compacted database still holds every original preference.
+            db.execute("VACUUM")
+            db.execute("PRAGMA secure_delete = ON")
+            with db:
+                db.execute("BEGIN EXCLUSIVE")
+                rows = db.execute("SELECT key, value FROM preferences ORDER BY key").fetchall()
+                if any(not isinstance(value, str) for _, value in rows):
+                    raise StorageCryptoError("Hearth found an invalid legacy preference.")
+                proof = StorageCrypto().seal(_SEAL_PROOF)
+                crypto = self._verified_crypto(proof)
+                db.executemany(
+                    "UPDATE preferences SET value = ? WHERE key = ?",
+                    ((crypto.seal(value.encode("utf-8")), key) for key, value in rows),
+                )
+                db.execute("INSERT INTO storage_meta VALUES (?, ?)", (_PREFERENCE_SEAL, proof))
+        except (sqlite3.Error, StorageCryptoError, UnicodeError):
+            raise StorageCryptoError(
+                "Hearth couldn't encrypt your preferences. Your original preferences are still readable "
+                "with preference encryption turned off."
+            ) from None
+        finally:
+            db.execute(f"PRAGMA secure_delete = {secure_delete}")
+            db.execute("PRAGMA locking_mode = NORMAL")
+            try:
+                db.execute(f"PRAGMA journal_mode = {journal_mode}").fetchone()
+            except sqlite3.Error:
+                logger.warning("Hearth could not restore the previous database journal mode.")
+
+    @staticmethod
+    def _encode(value: str, crypto: StorageCrypto | None) -> str | bytes:
+        return value if crypto is None else crypto.seal(value.encode("utf-8"))
+
+    @staticmethod
+    def _fact(row: sqlite3.Row, crypto: StorageCrypto | None) -> PreferenceFact:
+        value = row["value"]
+        if crypto is not None:
+            if not isinstance(value, bytes):
+                raise StorageCryptoError("Hearth found an unsealed value in the sealed preference store.")
+            try:
+                value = crypto.open(value).decode("utf-8")
+            except UnicodeError:
+                raise StorageCryptoError("Hearth could not read a sealed preference.") from None
+        elif not isinstance(value, str):
+            raise StorageCryptoError("Hearth could not verify the sealed preference store.")
+        return PreferenceFact(str(row["key"]), value, str(row["source"]), str(row["updated_at"]))
+
+    def set_preference(self, key: str, value: str, *, source: str = "user") -> PreferenceFact:
+        cleaned_key = key.strip().lower().replace(" ", "_")
+        if not cleaned_key:
+            raise ValueError("Preference key must not be empty")
+        cleaned_value = value.strip()
+        if not cleaned_value:
+            raise ValueError("Preference value must not be empty")
+        updated = _utc_now()
+        with self._preferences(write=True) as crypto:
+            self._conn.execute(
+                """
+                INSERT INTO preferences (key, value, source, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (cleaned_key, self._encode(cleaned_value, crypto), source, updated),
+            )
+        return PreferenceFact(
+            key=cleaned_key, value=cleaned_value, source=source, updated_at=updated
+        )
+
+    def correct_preference(self, key: str, value: str) -> bool:
+        with self._preferences(write=True) as crypto:
+            cur = self._conn.execute(
+                "UPDATE preferences SET value = ?, source = 'user', updated_at = ? WHERE key = ?",
+                (self._encode(value, crypto), _utc_now(), key),
+            )
+            return cur.rowcount > 0
+
+    def delete_preference(self, key: str) -> bool:
+        cleaned_key = key.strip().lower().replace(" ", "_")
+        if not cleaned_key:
+            return False
+        with self._preferences(write=True):
+            cur = self._conn.execute("DELETE FROM preferences WHERE key = ?", (cleaned_key,))
+            return cur.rowcount > 0
+
+    def get_preference(self, key: str) -> PreferenceFact | None:
+        cleaned_key = key.strip().lower().replace(" ", "_")
+        with self._preferences() as crypto:
+            row = self._conn.execute(
+                "SELECT key, value, source, updated_at FROM preferences WHERE key = ?",
+                (cleaned_key,),
+            ).fetchone()
+            return self._fact(row, crypto) if row is not None else None
+
+    def list_preferences(self) -> list[PreferenceFact]:
+        with self._preferences() as crypto:
+            rows = self._conn.execute(
+                "SELECT key, value, source, updated_at FROM preferences ORDER BY key ASC"
+            )
+            return [self._fact(row, crypto) for row in rows]
+
+    def format_preferences_block(self) -> str:
+        prefs = self.list_preferences()
+        if not prefs:
+            return "(none yet)"
+        return "\n".join(f"- {p.key}: {p.value}" for p in prefs)
+
+
+class HearthDbStore(PreferenceStore):
     """SQLite store for nb ``hearth.db`` (documents + preferences)."""
 
     def __init__(self, db_path: Path) -> None:
         from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 
         self.path = db_path.expanduser()
+        open_hearth_connection(self.path)
         shared = lookup_hearth_handle(self.path)
-        if shared is not None:
-            self._conn = shared.conn
-            self._lock = shared.lock
-        else:
-            self._conn = open_hearth_connection(self.path)
-            self._lock = threading.RLock()
+        assert shared is not None
+        super().__init__(shared.conn, shared.lock)
         with self._lock:
             if self._conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'draft_uploads'").fetchone():
                 secure_delete = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
@@ -247,73 +428,6 @@ class HearthDbStore:
             table=table,
         )
 
-    def set_preference(self, key: str, value: str, *, source: str = "user") -> PreferenceFact:
-        cleaned_key = key.strip().lower().replace(" ", "_")
-        if not cleaned_key:
-            raise ValueError("Preference key must not be empty")
-        cleaned_value = value.strip()
-        if not cleaned_value:
-            raise ValueError("Preference value must not be empty")
-        updated = _utc_now()
-        with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO preferences (key, value, source, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    source = excluded.source,
-                    updated_at = excluded.updated_at
-                """,
-                (cleaned_key, cleaned_value, source, updated),
-            )
-            self._conn.commit()
-        return PreferenceFact(
-            key=cleaned_key, value=cleaned_value, source=source, updated_at=updated
-        )
-
-    def delete_preference(self, key: str) -> bool:
-        cleaned_key = key.strip().lower().replace(" ", "_")
-        if not cleaned_key:
-            return False
-        with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM preferences WHERE key = ?", (cleaned_key,)
-            )
-            self._conn.commit()
-            return cur.rowcount > 0
-
-    def get_preference(self, key: str) -> PreferenceFact | None:
-        cleaned_key = key.strip().lower().replace(" ", "_")
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT key, value, source, updated_at FROM preferences WHERE key = ?",
-                (cleaned_key,),
-            ).fetchone()
-        if row is None:
-            return None
-        return PreferenceFact(
-            key=str(row["key"]),
-            value=str(row["value"]),
-            source=str(row["source"]),
-            updated_at=str(row["updated_at"]),
-        )
-
-    def list_preferences(self) -> list[PreferenceFact]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT key, value, source, updated_at FROM preferences ORDER BY key ASC"
-            ).fetchall()
-        return [
-            PreferenceFact(
-                key=str(row["key"]),
-                value=str(row["value"]),
-                source=str(row["source"]),
-                updated_at=str(row["updated_at"]),
-            )
-            for row in rows
-        ]
-
     def upsert_thread_photo(
         self,
         chat_id: str,
@@ -373,11 +487,6 @@ class HearthDbStore:
             updated_at=str(row["updated_at"]),
         )
 
-    def format_preferences_block(self) -> str:
-        prefs = self.list_preferences()
-        if not prefs:
-            return "(none yet)"
-        return "\n".join(f"- {p.key}: {p.value}" for p in prefs)
 
 
 # Backward-compatible alias for document pipeline imports.
