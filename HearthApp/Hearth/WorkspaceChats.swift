@@ -248,11 +248,19 @@ final class WorkspaceChats {
             let scope = ConnectionScopes.load(in: support)
             return (true, [scope.email == nil ? .email : nil, scope.calendar == nil ? .calendar : nil].compactMap { $0 })
         }
-        // ponytail: recognize explicit read requests only. Broader intent belongs in the chat router.
-        let source = #"(?:my |the )?(?:e-?mails?|mail|calendar|files?)\b"#
-        let prefix = #"^(?:please )?(?:(?:can|could|would) you )?(?:read|check|search(?: through)?|look (?:at|through)|show(?: me)?|review|summarize) "#
-        let separator = #"(?: *, *(?:and )?| and )"#
-        guard let range = text.range(of: prefix + source + "(?:" + separator + source + ")*",
+        // ponytail: match read requests and attention questions with named sources.
+        let source = #"(?:e-?mails?|mail|calendar|files?)\b"#
+        let read = #"^(?:please )?(?:(?:can|could|would) you )?(?:read|check|search(?: through)?|look (?:at|through)|show(?: me)?|review|summarize) "#
+        let attention = #"what needs (?:my )?attention"#
+        let urgency = #"(?:(?:is there )?anything|what(?:'s|’s| is)) (?:urgent|important)"#
+        let timeframe = #"(?: (?:today|tomorrow|this week))?"#
+        let location = #"(?:in|on|from|across) "#
+        let questionPrefix = "^(?:" + attention + "|" + urgency + ")" + timeframe + " " + location + "my "
+        let separator = #"(?: *, *(?:(?:and|or) )?| (?:and|or) )"#
+        let firstSource = "(?:" + read + #"(?:my |the )?|"# + questionPrefix + ")"
+        let sourceList = firstSource + #"(?:personal |local )?"# + source
+            + "(?:" + separator + "(?:" + location + #")?(?:my |the )?(?:personal |local )?"# + source + ")*"
+        guard let range = text.range(of: sourceList,
                                      options: .regularExpression) else { return (false, []) }
         let words = Set(text[range].split(whereSeparator: { !$0.isLetter && $0 != "-" }).map(String.init))
         let scope = ConnectionScopes.load(in: support)
