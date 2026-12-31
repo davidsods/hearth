@@ -12,6 +12,7 @@ from hearth_nb.keychain.types import HEARTH_KEYCHAIN_ITEMS, KeychainError, valid
 _ERR_SEC_SUCCESS = 0
 _ERR_SEC_ITEM_NOT_FOUND = -25300
 _ERR_SEC_DUPLICATE_ITEM = -25299
+STORAGE_KEY_ITEM = ("hearth-storage-encryption", "aes-256-gcm-v1")
 
 
 def resolve_trusted_executable_path(explicit: str | None = None) -> str:
@@ -171,7 +172,7 @@ class SecurityFrameworkBackend:
     def get(self, service: str, account: str) -> bytes | None:
         Security = self._security()
         query = _base_query(Security, service, account)
-        if self._use_data_protection():
+        if (service, account) == STORAGE_KEY_ITEM or self._use_data_protection():
             if not all(hasattr(Security, attr) for attr in ("kSecUseAuthenticationUI", "kSecUseAuthenticationUIFail")):
                 raise KeychainError(
                     operation="get", service=service, account=account, detail="kSecUseAuthenticationUIFail unavailable",
@@ -203,6 +204,10 @@ class SecurityFrameworkBackend:
         )
 
     def set(self, service: str, account: str, value: bytes) -> None:
+        if (service, account) == STORAGE_KEY_ITEM:
+            raise KeychainError(
+                operation="set", service=service, account=account, detail="storage keys are create-only",
+            )
         Security = self._security()
         if self._use_data_protection():
             if (service, account) not in HEARTH_KEYCHAIN_ITEMS:
@@ -253,6 +258,17 @@ class SecurityFrameworkBackend:
             account=account,
             detail="SecItemAdd failed",
         )
+
+    def add_storage_key(self, value: bytes) -> None:
+        """Create the device-only storage key and preserve any existing key."""
+        Security = self._security()
+        service, account = STORAGE_KEY_ITEM
+        attrs = _base_query(Security, service, account) | _data_protection_attributes(Security)
+        attrs[Security.kSecValueData] = value
+        attrs[Security.kSecAttrAccessible] = Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        status = _sec_item_add(Security, attrs)
+        if status != _ERR_SEC_DUPLICATE_ITEM:
+            _raise_on_status(status, operation="add", service=service, account=account, detail="SecItemAdd failed")
 
     def delete(self, service: str, account: str) -> bool:
         Security = self._security()

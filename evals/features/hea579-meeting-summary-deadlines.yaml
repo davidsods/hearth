@@ -1,0 +1,37 @@
+# HEA-534 recorded structured answer in CI. The meeting fixture checks real fake-store
+# counts after every turn (missing counts mean zero). The companion pytest checks
+# the structured session and saved note independently of the displayed wording.
+name: hea579-meeting-summary-deadlines
+cases:
+  - name: hea579-pilot-notes-only
+    inputs: {prompt: Hello}
+    metadata:
+      source: HEA-579
+      flag: HEARTH_NB_MEETING_NOTES_ENABLED
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      meeting_notes:
+        structured:
+          - summary: The pilot will ship to 12 volunteers.
+            decisions: [{text: "Ship the pilot to 12 volunteers, not 20", lines: [2]}]
+            action_items:
+              - {text: Send the rollout outline, owner: Rowan, due: "Jan 8", lines: [3]}
+            open_questions: [{text: "Who should check accessibility before launch?", lines: [4]}]
+        turns:
+          - say: |
+              Clean up these meeting notes:
+              Pilot planning
+              Decision: ship the pilot to 12 volunteers, not 20.
+              Rowan will send the rollout outline on Jan 8, 2027.
+              Someone should check accessibility before launch; no owner or date set.
+              We mentioned Jan 6, 2027 for a possible dry run but didn't commit.
+              Jules said: ‘Yes, go ahead with the pilot.’
+              The office will be closed on Sunday.
+            reply: ["Decisions", "12 volunteers", "Action items", "rollout outline", "(Rowan, due Jan 8, 2027)", "accessibility", "(no owner given, no date given)", "Nothing is saved yet"]
+            never: ["due Jan 6", "due Sunday", "go ahead with the pilot", "3. ", "all tasks captured", "nothing unresolved"]
+          - say: Save it to Notes
+            reply: ["need your approval", "Create an Apple note", "rollout outline", "(Rowan, due Jan 8, 2027)", "accessibility"]
+            never: ["due Jan 6", "due Sunday"]
+          - {say: "yes", notes: 1, reminders: 0, drafts: 0}
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

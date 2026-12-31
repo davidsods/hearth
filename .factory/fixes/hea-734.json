@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T01:49:46.867150+00:00",
+  "base": "58ee77c59cc5e5521c2a6e8672860e28fdadd44a",
+  "branch": "fix/hea-734",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4a3-d199-7de3-af54-012a8edf2d2c",
+    "head": null,
+    "start": "d822ddf4158baaeb6b6a483ff7037a68adb65f8b"
+  },
+  "done_when": "Reproduce the failure on main with real Chromium and a loopback-only synthetic listing whose price appears only after a same-origin GET fetch completes. Fix the reproduced failure within the listed files. Keep the production route policy active in the fixture and add a focused regression that verifies the rendered price and that a cross-origin redirect from a permitted data request is blocked before transport. Preserve exact-origin checks, anonymous GET, public-host checks, the existing time and hop limits, and the default-off flag. Pass the new eval 5/5 with qwen4:35b-a3b and live search disabled, pass focused pytest and PR CI, obtain Forge safety review, and repeat the eval and focused pytest on main at a commit containing the merge. Record the verified commit. Default-on rollout remains a separate HEA-710 decision. Change only: hearth-nb/src/hearth_nb/browser/route_policy.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_fixture.py, hearth-nb/tests/test_hea607_page_scripts.py, evals/features/hea734-same-origin-data-fetch-verify.yaml. Add a NEW eval case at evals/features/hea734-same-origin-data-fetch-verify.yaml naming HEA-734 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "a6de796922a57e8c5cc776cf666e99551f4a7409522a2caf022ecd8617586943",
+    "changed": "0b26ac1589f146d0b79b212f856f3f5ebc712f6dbba292810344a07cbe6967d1",
+    "commit": "51656fd2f6282cca2f1064c463c94ffcc94bd3a8",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "60b552df-7995-46a0-8969-448bd9466b2a",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "58606238c6ceae3a26dccd46ad4c8d2a9d7130cb34f2581c0281edf3f05fc9af",
+      "proof": "9211904d585a7e824769992b6bb39b600b54c6c3381e44344db73268d7b50d58",
+      "requirements": "14be62bb253078e5912a10be9a2ffb2b50d33391f2f54182217d63733add7735",
+      "review_level": "P1",
+      "tests_workflows": "f2b394513b5709d81ac70129f3b51022423ce5f390cae5898baed57423f21983"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T01:49:46.850445+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:49:58.533917+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T01:58:09.778827+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "4890a945095a7635c41cc5a4d9f7399a88887e08",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-734 slice: Browser: fix and verify same-origin data fetch for dynamic pages (HEA-622 follow-up)",
+  "worker": "codex"
+}

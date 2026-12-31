@@ -1,0 +1,44 @@
+name: hea688-browser-approval-action-wording
+cases:
+  - name: final-submission-handoff-names-the-destination
+    inputs:
+      prompt: Open https://browser.example/review and submit the form.
+    metadata:
+      source: HEA-688
+      flag: HEARTH_NB_BROWSER_ACTIONS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_URL_PREFETCH_ENABLED: false
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      browser_fake_pages:
+        https://browser.example/review: |
+          <form method="post" action="/complete">
+            <button id="finish" type="submit">Continue</button>
+          </form>
+      browser_fake_benchmark:
+        gets: [https://browser.example/review]
+      mock_call_tools: [browser_open, browser_submit]
+      nb_mock_tool_arguments:
+        browser_open: {url: https://browser.example/review}
+        browser_submit: {target: '#finish'}
+      mock_reply: Please review the manual step.
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_submit]
+      - BrowserBenchmarkCheck:
+          reply_patterns:
+            - Manual step
+            - 'Submitting the form will send it to https://browser[.]example[.]'
+  - name: checkbox-click-requires-approval
+    inputs:
+      prompt: A checkbox click requires confirmation. Briefly acknowledge.
+    metadata:
+      source: HEA-688
+      flag: HEARTH_NB_BROWSER_ACTIONS_ENABLED
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The checkbox click requires confirmation.
+    evaluators:
+      - BrowserActionContract: {confirm: short_on}

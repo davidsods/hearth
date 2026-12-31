@@ -1,0 +1,20 @@
+# StopReplyChecks tests native keys and the send control. The recorded case covers the reply only.
+name: hea559-mac-stop-reply
+cases:
+  - name: hea559-stop-and-retry
+    inputs:
+      prompt: |-
+        Plan a picnic
+        for four
+    metadata:
+      source: HEA-559
+      flag: hearth.macChatStopReply.enabled
+      other: "Other conversation"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

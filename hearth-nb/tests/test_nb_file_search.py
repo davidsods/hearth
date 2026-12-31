@@ -81,6 +81,7 @@ def test_sanitize_search_term_strips_metacharacters() -> None:
 
 
 def test_name_and_content_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
     (tmp_path / "notes-budget.txt").write_text("plain", encoding="utf-8")
     (tmp_path / "memo.txt").write_text("contains quarterly budget figures", encoding="utf-8")
@@ -93,6 +94,7 @@ def test_name_and_content_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 def test_denylisted_paths_never_returned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
     secret_dir = tmp_path / ".hearth"
     secret_dir.mkdir()
@@ -112,6 +114,7 @@ def test_denylisted_paths_never_returned(
 
 
 def test_symlink_and_traversal_denied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
     outside = tmp_path.parent / "outside-budget.txt"
     outside.write_text("x", encoding="utf-8")
@@ -126,6 +129,7 @@ def test_symlink_and_traversal_denied(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_caps_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
     for i in range(30):
         (tmp_path / f"budget-{i}.txt").write_text("x", encoding="utf-8")
@@ -157,6 +161,7 @@ def test_flag_on_registers_full_search_tool(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_injection_snippet_is_untrusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
     path = tmp_path / "memo.txt"
     path.write_text(

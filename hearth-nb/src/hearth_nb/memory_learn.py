@@ -18,7 +18,6 @@ from pydantic import BaseModel, Field
 from hearth_nb.approvals import current_approval_user_id
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import flag_env_value
-from hearth_nb.notebook.store import contains_secret
 from hearth_nb.reminders.runtime import ReminderTurnContext, get_reminder_turn_context
 from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
@@ -44,8 +43,18 @@ _SKIP = re.compile(
 )
 _SENSITIVE = re.compile(
     r"\b(?:pass(?:word|code|phrase)|api[ _-]key|(?:access|auth|refresh)[ _-]token|"
-    r"secret[ _-]key|account[ _-](?:number|no)|routing[ _-]number|"
-    r"social[ _-]security|ssn|pin[ _-](?:code|number))\b|\b\d(?:[ -]?\d){7,}\b"
+    r"secret[ _-]key|routing[ _-]number|"
+    r"social[ _-]security|ssn|cvv|pin(?:[ _-](?:code|number)|\s*is)|"
+    r"passport[\s_-]+(?:number|no|num|id)|"
+    r"driv(?:er(?:['’]s|s)?|ing)[\s_-]+licen[cs]e|"
+    r"(?:government(?:[\s_-]+issued)?|national|state|taxpayer|tax)[\s_-]+id)\b"
+    r"|\bpassport\s*(?:[:=#]|\bis\b)"
+    # Generic labels need a nearby digit-bearing value, even if it is only one digit long.
+    r"|\b(?:account|acct|a/c|card|passport|licen[cs]e|dl|id|pin)\b"
+    r"(?:[.\s_-]+(?:number|no|num|id)\b)?\.?"
+    r"(?:\s*(?:\b(?:is|was)\b(?:\s*[:=#-])?|[:=#-])\s*|\s+)"
+    r"(?:\(\s*)?['\"‘“]?[a-z0-9_-]*\d"
+    r"|\b\d(?:[\s-]?\d){7,}\b"
     r"|(?<!\w)(?=[\w!@$%#-]{8,}(?![\w!@$%#-]))"
     r"(?=[\w!@$%#-]*[A-Za-z])(?=[\w!@$%#-]*\d)[\w!@$%#-]*[!@$%#]", re.I,
 )
@@ -260,7 +269,7 @@ def _is_chat_text(text: str) -> bool:
 
 
 def _sensitive(text: str) -> bool:
-    return contains_secret(text) or redact_secrets(text) != text or bool(_SENSITIVE.search(text))
+    return bool(_SENSITIVE.search(text)) or redact_secrets(text) != text
 
 
 async def stage_offer(
@@ -331,6 +340,8 @@ async def stage_offer(
                 return None
         extracted = candidate.key, grounded[0].strip(" .!")
     key, value = extracted
+    if _sensitive(f"{key.replace('_', ' ')} {value}"):
+        return None
     if person := person_fact(source_text, value):
         key = person[0]
         if nb_notes_enabled() and person_fact_is_known(HearthDbNotebookBackend(memory), person[1]):

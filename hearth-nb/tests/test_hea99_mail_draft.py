@@ -141,6 +141,7 @@ def test_lost_draft_is_not_duplicated(tmp_path: Path) -> None:
 
 def _fake_osascript(monkeypatch: pytest.MonkeyPatch, *, timeout_on_save: bool = False) -> list:
     calls: list = []
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
 
     def run(argv, **kwargs):
         assert argv[:4] == ["osascript", "-l", "JavaScript", "-e"]

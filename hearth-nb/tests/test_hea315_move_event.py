@@ -57,6 +57,7 @@ def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeCal
             return NOW.astimezone(tz)
 
     monkeypatch.delenv(PERSISTED_APPROVALS_FLAG, raising=False)
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("hearth_nb.reminders.runtime.default_user_timezone", lambda: USER_TZ.key)

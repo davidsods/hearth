@@ -5,8 +5,10 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+import yaml
 
 from hearth_nb import app
 from hearth_nb.tools import apple_notes as notes
@@ -15,6 +17,23 @@ from hearth_nb.tools import apple_notes as notes
 @pytest.fixture
 def enabled(monkeypatch):
     monkeypatch.setenv(notes.FLAG, "1")
+
+
+@pytest.fixture
+def connected_notes(tmp_path, monkeypatch):
+    (tmp_path / "connection-scopes.json").write_text(json.dumps({"apple_notes": True}))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+
+
+def test_hea739_native_reads_follow_saved_choices(tmp_path):
+    from hearth_nb_dev.eval.connection_scope_fixture import run_connection_scope_fixture
+
+    dataset = Path(__file__).resolve().parents[2] / "evals/features/hea739-connect-before-read-contacts-notes.yaml"
+    [case] = yaml.safe_load(dataset.read_text())["cases"]
+    fixture = case["metadata"]["connection_scope_eval_fixture"]
+    [evaluator] = case["evaluators"]
+    reply = asyncio.run(run_connection_scope_fixture(tmp_path, fixture))
+    assert reply == evaluator["HearthBehaviorCheck"]["exact_text"]
 
 
 @pytest.fixture
@@ -115,32 +134,32 @@ def test_read_results(enabled, monkeypatch, response, expected):
     ("execution error: Not authorized to send Apple events to Notes. (-1743)", "Automation"),
     ("execution error: internal detail (-1728)", "couldn't read"),
 ])
-def test_osascript_errors_are_honest(enabled, monkeypatch, stderr, expected):
+def test_osascript_errors_are_honest(enabled, connected_notes, monkeypatch, stderr, expected):
     def run(command, **kwargs):
         assert json.loads(command[-1])["query"] == '"quoted"'
         assert command[:5] == ["/usr/bin/osascript", "-l", "JavaScript", "-e", notes._SCRIPT]
         assert kwargs["timeout"] == 30
         return subprocess.CompletedProcess(command, 1, stdout="", stderr=stderr)
 
-    monkeypatch.setattr(notes, "sys", type("Mac", (), {"platform": "darwin"}))
-    monkeypatch.setattr(notes.subprocess, "run", run)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(subprocess, "run", run)
     result = asyncio.run(notes.SearchAppleNotesTool().execute(query='"quoted"'))
     assert result.is_error and expected in result and stderr not in result
 
 
-def test_osascript_timeout_is_honest(enabled, monkeypatch):
+def test_osascript_timeout_is_honest(enabled, connected_notes, monkeypatch):
     def run(command, **kwargs):
         assert kwargs["timeout"] == 30
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
-    monkeypatch.setattr(notes, "sys", type("Mac", (), {"platform": "darwin"}))
-    monkeypatch.setattr(notes.subprocess, "run", run)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(subprocess, "run", run)
     result = asyncio.run(notes.SearchAppleNotesTool().execute(query="binoculars"))
     assert result.is_error and notes.UNAVAILABLE in result
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="JXA is available on macOS")
-def test_jxa_bulk_search_and_direct_read(monkeypatch):
+def test_jxa_bulk_search_and_direct_read(connected_notes, monkeypatch):
     # Use osascript only as the JS engine. All Apple Events go through the fake.
     fake_app = """
 const calls = [];
@@ -194,7 +213,7 @@ run = argv => JSON.stringify({data: JSON.parse(runBridge(argv)), calls});
         calls[:] = result["calls"]
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result["data"]), stderr="")
 
-    monkeypatch.setattr(notes.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     search = notes._invoke({"query": "BINOCULARS", "limit": 1})
     assert len(search["rows"]) == search["locked"] == 1
     assert search["rows"][0]["id"] == "visible"

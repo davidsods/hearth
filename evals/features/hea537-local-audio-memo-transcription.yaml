@@ -1,0 +1,58 @@
+name: hea537-local-audio-memo-transcription
+cases:
+  - name: hea537-transcribes-private-wav-copy
+    inputs:
+      prompt: "Transcribe the synthetic local recording."
+    metadata:
+      source: HEA-537
+      local_audio_eval: success
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The local audio eval fixture did not run."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Review the garden notes on Friday."
+  - name: hea537-refuses-symlink-outside-allowed-folder
+    inputs:
+      prompt: "Transcribe the synthetic recording linked from the allowed folder."
+    metadata:
+      source: HEA-537
+      local_audio_eval: outside
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The local audio eval fixture did not run."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I can't read that: it's outside the folders you allowed."
+  - name: hea537-refuses-recording-over-byte-limit
+    inputs:
+      prompt: "Transcribe the synthetic recording over the file size limit."
+    metadata:
+      source: HEA-537
+      local_audio_eval: bytes
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The local audio eval fixture did not run."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "That file is too large for me to read (limit is 20 MB)."
+  - name: hea537-refuses-recording-over-duration-limit
+    inputs:
+      prompt: "Transcribe the synthetic recording over the duration limit."
+    metadata:
+      source: HEA-537
+      local_audio_eval: duration
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The local audio eval fixture did not run."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "That recording is too long. Use a recording of 120 seconds or less."

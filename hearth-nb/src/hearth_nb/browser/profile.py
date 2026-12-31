@@ -16,16 +16,17 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from fcntl import LOCK_EX, LOCK_NB, flock
+from ipaddress import IPv6Address
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
+from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.flags import nb_browser_signed_in_profile_enabled, nb_browser_takeover_enabled
 from hearth_nb.settings import SIGNED_IN_PROFILE_NAME, get_settings
 
 _PROFILE_PREFIX = "hearth-browser-"
 _PROFILE_LOCKS: dict[Path, int] = {}
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-_LAUNCH_MARKER = ".hearth-launch-in-progress"
 
 
 def signed_in_profile_path() -> Path:
@@ -38,51 +39,7 @@ def lock_signed_in_profile() -> Iterator[Path]:
     with _signed_in_profile_lock(create=True) as (path, fd):
         os.fchmod(fd, 0o700)
         _set_profile_preferences(path, fd)
-        with suppress(FileExistsError):
-            os.mkdir(_LAUNCH_MARKER, 0o700, dir_fd=fd)
-        # An interrupted launcher (BaseException) leaves the marker; a later
-        # session or the inventory releases it once no process names the profile.
-        try:
-            yield path
-        except Exception:
-            _release_launch_marker(path, fd)
-            raise
-        _release_launch_marker(path, fd)
-
-
-def _release_launch_marker(path: Path, fd: int) -> None:
-    """Drop the marker only when a clean process listing shows no Chromium for this profile.
-
-    An exception or a failed teardown does not prove the browser exited.
-    """
-    if not _profile_in_use(path):
-        with suppress(FileNotFoundError):
-            os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
-
-
-def _profile_in_use(path: Path) -> bool:
-    try:
-        with subprocess.Popen(["/bin/ps", "-axwwo", "args=", "-U", str(os.getuid())],
-                              stdout=subprocess.PIPE, env={},
-                              stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as ps:
-            out, _ = ps.communicate(timeout=10)
-            if ps.returncode != 0:
-                return True
-    except (OSError, subprocess.SubprocessError):
-        return True
-    lines = out.splitlines()
-    if not lines:
-        return True  # ps always lists itself, so empty output is not a real listing.
-    # macOS prints only "(name)" when it cannot read a process's arguments. Only
-    # this user's processes are listed, so such an entry could be this browser.
-    if any(re.fullmatch(rb"\(.*(?:chrom|headless_shell).*\)", line.strip(), re.I) for line in lines):
-        return True
-    # ps may render a non-ASCII or control byte literally, as "?", as an octal
-    # escape, or in strvis form ("^A", "M-C"); any 1-4 characters stand for it.
-    parts = []
-    for byte in str(path).encode():
-        parts.append(re.escape(bytes([byte])) if 0x20 <= byte < 0x7F else b".{1,4}")
-    return re.search(b"".join(parts), out, re.S) is not None
+        yield path
 
 
 @contextmanager
@@ -194,167 +151,303 @@ def cleanup_stale_browser_profiles() -> None:
                 remove_ephemeral_browser_profile_dir(path)
 
 
-_COOKIE_FILES = (("Default", "Network", "Cookies"), ("Default", "Cookies"))
-_MAX_COOKIE_DB_BYTES = 64 * 1024 * 1024
-_CHROMIUM_EPOCH_OFFSET_US = 11_644_473_600 * 1_000_000
-_DOMAIN = re.compile(r"[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*")
-SiteInventoryStatus = Literal["ok", "unavailable", "busy", "disabled"]
-
-
 @dataclass(frozen=True)
 class SiteInventory:
-    """Signed-in site domains, or a generic status that never carries a reason or cookie data."""
-
-    status: SiteInventoryStatus
+    """Domains or a generic status for callers of the local inventory."""
+    status: Literal["ok", "disabled", "busy", "unavailable"]
     domains: tuple[str, ...] = ()
 
 
-def _open_cookie_store(profile_fd: int, cleanup: ExitStack) -> int | None:
-    # The snapshot relies on Hearth's exclusive ownership and on there being
-    # no transaction sidecars to recover or replay.
-    def check_directory(fd: int) -> None:
-        info = os.fstat(fd)
-        if info.st_uid != os.getuid() or info.st_mode & 0o022:
-            raise PermissionError("Unsafe Chromium cookie directory")
-
-    check_directory(profile_fd)
-    if True:  # keeps the loop's indentation; the caller owns ``cleanup``
-        for *folders, name in _COOKIE_FILES:
-            fd = profile_fd
-            try:
-                for folder in folders:
-                    fd = os.open(folder, _DIRECTORY_FLAGS, dir_fd=fd)
-                    cleanup.callback(os.close, fd)
-                    check_directory(fd)
-            except FileNotFoundError:
-                continue
-            for suffix in ("-journal", "-wal", "-shm"):
-                try:
-                    os.stat(name + suffix, dir_fd=fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                raise OSError("Chromium cookie store has transaction sidecars")
-            try:
-                store_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-            except FileNotFoundError:
-                continue
-            cleanup.callback(os.close, store_fd)
-            info = os.fstat(store_fd)
-            if (
-                not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
-                or info.st_nlink != 1 or info.st_size > _MAX_COOKIE_DB_BYTES
-            ):
-                raise OSError("Unsafe Chromium cookie file")
-            return store_fd
-    return None
+_MAX_COOKIE_DB_SIZE = 64 * 1024 * 1024
+_CHROMIUM_EPOCH_US = 11_644_473_600_000_000
+_DOMAIN = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*")
 
 
-def _require_idle_browser(path: Path, profile_fd: int) -> None:
-    # Chromium's lock can be a dangling symlink. Its presence is enough to
-    # defer; inventory never resolves it or attempts to clear stale locks.
-    for marker in ("SingletonLock", "SingletonSocket", _LAUNCH_MARKER):
+def _process_executable(pid: int) -> bytes:
+    if sys.platform == "darwin":
+        import ctypes
+
+        # proc_pidpath reports the executable even when ps cannot read argv.
+        buffer = ctypes.create_string_buffer(4096)
+        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, buffer, len(buffer)) <= 0:
+            raise BlockingIOError("Cannot identify possible Playwright driver")
+        return buffer.value
+    return os.readlink(b"/proc/%d/exe" % pid)
+
+
+def _process_snapshot() -> bytes:
+    # Kernel command names contain neither argv nor the profile path.
+    command = "ucomm" if sys.platform == "darwin" else "comm"
+    return subprocess.run(
+        ["/bin/ps", "-ww", "-U", str(os.getuid()), "-o", "pid=", "-o", f"{command}="],
+        capture_output=True, stdin=subprocess.DEVNULL, env={}, timeout=3, check=True,
+    ).stdout
+
+
+def _require_idle_browser(fd: int) -> None:
+    if any(_entry_exists(fd, name) for name in ("SingletonLock", "SingletonSocket", "SingletonCookie")):
+        raise BlockingIOError("Chromium owns the profile")
+    # Chromium or its Playwright driver can outlive Hearth's directory lock.
+    rows = (line.split(maxsplit=1) for line in _process_snapshot().splitlines())
+    processes = {int(pid): name.lower().strip(b"()") for pid, name in rows}
+    if os.getpid() not in processes:
+        raise BlockingIOError("Cannot verify browser ownership")
+    override = os.environ.get("PLAYWRIGHT_NODEJS_PATH")
+    driver_path = os.fsencode(Path(override).resolve()) if override else b""
+    driver_names = {b"node", b"nodejs", os.path.basename(driver_path).lower()} - {b""}
+    for pid, name in processes.items():
+        if name.startswith((b"chromium", b"headless_shell", b"chrome-headless")):
+            raise BlockingIOError("Chromium may own the profile")
+        if name in driver_names:
+            executable = _process_executable(pid)
+            if executable.removesuffix(b" (deleted)").endswith(b"/playwright/driver/node") or executable == driver_path:
+                raise BlockingIOError("Playwright may still be launching Chromium")
+
+
+def _entry_exists(fd: int, name: str) -> bool:
+    with suppress(FileNotFoundError):
+        os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return True
+    return False
+
+
+def _owned_directory(fd: int) -> None:
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise PermissionError("Unsafe browser directory")
+
+
+def _require_no_sidecars(fd: int) -> None:
+    if any(_entry_exists(fd, "Cookies" + suffix) for suffix in ("-wal", "-shm", "-journal")):
+        raise ValueError("Uncheckpointed cookie store")
+
+
+def _read_signed_in_sites(profile_fd: int) -> tuple[str, ...]:
+    _owned_directory(profile_fd)
+    _require_idle_browser(profile_fd)
+    with ExitStack() as cleanup:
         try:
-            os.stat(marker, dir_fd=profile_fd, follow_symlinks=False)
+            default = os.open("Default", _DIRECTORY_FLAGS, dir_fd=profile_fd)
         except FileNotFoundError:
-            continue
-        raise BlockingIOError("Chromium profile ownership is uncertain")
-    # Read-only: a stale marker is never cleared here; the next browser session does that.
-    if _profile_in_use(path):
-        raise BlockingIOError("Chromium profile is in use")
-
-
-def _normalize_domain(host_key: object) -> str | None:
-    if not isinstance(host_key, str):
-        return None
-    domain = host_key.strip().lstrip(".").rstrip(".").lower()
-    return domain if len(domain) <= 253 and _DOMAIN.fullmatch(domain) else None
-
-
-# Runs in a short-lived child interpreter with an empty environment. It reads
-# the verified descriptor itself and hands the bytes to SQLite as an in-memory
-# database, so no pathname can be swapped between the check and the open.
-# The file pages, which hold cookie values, are in the child's memory; SQL
-# cannot avoid them. The authorizer limits what a query returns and the child
-# prints only host keys, so values never reach Hearth's process.
-_READER = r"""
-import json, os, sqlite3, sys
-now = int(sys.argv[2])
-fd = int(sys.argv[1])
-size = os.fstat(fd).st_size
-if size > int(sys.argv[3]):
-    raise SystemExit(1)
-data = b""
-while len(data) < size:
-    chunk = os.pread(fd, size - len(data), len(data))
-    if not chunk:
-        raise SystemExit(1)
-    data += chunk
-def deny(action, table, column, *_):
-    if action == sqlite3.SQLITE_READ and table == "cookies" and column not in {"host_key", "expires_utc"}:
-        return sqlite3.SQLITE_DENY
-    return sqlite3.SQLITE_OK
-if len(data) > 19 and data[18:20] == b"\x02\x02":
-    # WAL header flag with no sidecar (the parent checked): read as a plain file.
-    data = data[:18] + b"\x01\x01" + data[20:]
-db = sqlite3.connect(":memory:")
-db.deserialize(data)
-del data
-db.execute("PRAGMA query_only=ON")
-db.execute("PRAGMA trusted_schema=OFF")
-table = db.execute("PRAGMA main.table_list('cookies')").fetchone()
-if table is None or table[:3] != ("main", "cookies", "table") or table[4] != 0:
-    raise SystemExit(1)
-columns = {n: (t.upper(), h) for _, n, t, _, _, _, h in db.execute("PRAGMA main.table_xinfo('cookies')")
-           if n in {"host_key", "expires_utc"}}
-if columns != {"host_key": ("TEXT", 0), "expires_utc": ("INTEGER", 0)}:
-    raise SystemExit(1)
-db.set_authorizer(deny)
-rows = db.execute("SELECT host_key FROM main.cookies "
-                  "WHERE typeof(expires_utc) = 'integer' AND expires_utc > ?", (now,)).fetchall()
-json.dump([r[0] for r in rows if isinstance(r[0], str)], sys.stdout)
-"""
-
-
-def _read_host_keys(store_fd: int, now: int) -> list[object]:
-    try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-c", _READER, str(store_fd), str(now), str(_MAX_COOKIE_DB_BYTES)],
-            pass_fds=(store_fd,), env={}, stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=15, check=False,
-        )
-    except OSError:
-        # A reader that cannot start is not an absent profile.
-        raise OSError("Chromium cookie reader could not start") from None
-    if result.returncode != 0 or len(result.stdout) > _MAX_COOKIE_DB_BYTES:
-        raise OSError("Chromium cookie metadata could not be read")
-    hosts = json.loads(result.stdout)
-    if not isinstance(hosts, list):
-        raise ValueError("Unexpected cookie metadata")
-    return hosts
+            return ()
+        cleanup.callback(os.close, default)
+        _owned_directory(default)
+        network = default
+        with suppress(FileNotFoundError):
+            network = os.open("Network", _DIRECTORY_FLAGS, dir_fd=default)
+            cleanup.callback(os.close, network)
+            _owned_directory(network)
+        for folder in dict.fromkeys((network, default)):
+            _require_no_sidecars(folder)
+            try:
+                fd = os.open("Cookies", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            except FileNotFoundError:
+                continue
+            cleanup.callback(os.close, fd)
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                    info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size > _MAX_COOKIE_DB_SIZE):
+                raise PermissionError("Unsafe cookie store")
+            domains = _CookieMetadata(fd, info.st_size).domains(time.time_ns() // 1000 + _CHROMIUM_EPOCH_US)
+            _require_no_sidecars(folder)
+            current = os.stat("Cookies", dir_fd=folder, follow_symlinks=False)
+            if not os.path.samestat(current, info) or (
+                current.st_size, current.st_mtime_ns, current.st_ctime_ns
+            ) != (info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+                raise ValueError("Cookie store changed during inventory")
+            return domains
+    return ()
 
 
 def list_signed_in_sites() -> SiteInventory:
-    """List domains with unexpired stored cookies, reading only host and expiry columns.
-
-    Needs the signed-in profile flag and the profile lock, so a running browser yields ``busy``.
-    """
+    """Read stored cookie domains and expiry under exclusive profile ownership."""
     if not nb_browser_signed_in_profile_enabled():
         return SiteInventory("disabled")
     try:
-        with _signed_in_profile_lock(create=False) as (path, profile_fd), ExitStack() as cleanup:
-            _require_idle_browser(path, profile_fd)
-            store_fd = _open_cookie_store(profile_fd, cleanup)
-            if store_fd is None:
-                return SiteInventory("ok")
-            now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
-            # A child process reads only host and expiry from the verified
-            # descriptor itself; see _READER.
-            host_keys = _read_host_keys(store_fd, now)
-    except FileNotFoundError:
-        return SiteInventory("ok")
+        with _signed_in_profile_lock(create=False) as (_, fd):
+            return SiteInventory("ok", _read_signed_in_sites(fd))
     except BlockingIOError:
         return SiteInventory("busy")
     except (OSError, ValueError, subprocess.SubprocessError):
         return SiteInventory("unavailable")
-    domains = {domain for host_key in host_keys if (domain := _normalize_domain(host_key))}
-    return SiteInventory("ok", tuple(sorted(domains)))
+
+
+class _Record(NamedTuple):
+    start: int
+    size: int
+    local: int  # Bytes stored in the cell before the overflow link.
+
+
+class _CookieMetadata:
+    """Read SQLite rowid-table structures and selected fields using exact byte ranges.
+
+    Chromium's index lacks expiry. SQLite page reads would load cookie values
+    along with metadata. Here record headers locate the two fields and overflow
+    links let us skip intervening bytes. See https://sqlite.org/fileformat.html.
+    """
+
+    def __init__(self, fd: int, size: int):
+        self.fd = fd
+        self.size = size
+        header = self.read(0, 100)
+        self.page_size = int.from_bytes(header[16:18]) if header[16:18] != b"\x00\x01" else 65536
+        self.usable = self.page_size - header[20]
+        if (header[:16] != b"SQLite format 3\x00" or header[18:20] not in (b"\x01\x01", b"\x02\x02")
+                or not 512 <= self.page_size <= 65536 or self.page_size & (self.page_size - 1)
+                or self.usable < 480 or size % self.page_size or header[56:60] != b"\0\0\0\1"
+                or header[24:28] != header[92:96] or int.from_bytes(header[28:32]) != size // self.page_size):
+            raise ValueError("Unsupported cookie database header")
+
+    def read(self, offset: int, length: int) -> bytes:
+        if not 0 <= offset <= offset + length <= self.size:
+            raise ValueError("Invalid cookie database offset")
+        data = os.pread(self.fd, length, offset) if length else b""
+        if len(data) != length:
+            raise ValueError("Incomplete cookie database")
+        return data
+
+    def page(self, number: int) -> int:
+        if not 1 <= number <= self.size // self.page_size:
+            raise ValueError("Invalid page number")
+        return (number - 1) * self.page_size
+
+    def varint(self, offset: int, limit: int) -> tuple[int, int]:
+        value = 0
+        for width in (7,) * 8 + (8,):
+            if offset >= limit:
+                break
+            byte = self.read(offset, 1)[0]
+            offset += 1
+            value = (value << width) | (byte & (255 if width == 8 else 127))
+            if byte < 128 or width == 8:
+                return value, offset
+        raise ValueError("Truncated SQLite varint")
+
+    def records(self, root: int) -> Iterator[_Record]:
+        pending = [root]
+        visited = set()
+        while pending:
+            number = pending.pop()
+            if number in visited:
+                raise ValueError("Repeated table page")
+            visited.add(number)
+            base = self.page(number)
+            start = base + (100 if number == 1 else 0)
+            header = self.read(start, 8)
+            kind = header[0]
+            if kind not in (5, 13):
+                raise ValueError("Expected a SQLite table page")
+            pointer_start = start + (12 if kind == 5 else 8)
+            count = int.from_bytes(header[3:5])
+            cell_start = int.from_bytes(header[5:7]) or 65536
+            if not pointer_start + 2 * count <= base + cell_start <= base + self.usable:
+                raise ValueError("Invalid SQLite cell area")
+            pointers = self.read(pointer_start, 2 * count)
+            cells = sorted(base + int.from_bytes(pointers[i:i + 2]) for i in range(0, len(pointers), 2))
+            if kind == 5:
+                pending.append(int.from_bytes(self.read(start + 8, 4)))
+            for cell, end in zip(cells, cells[1:] + [base + self.usable]):
+                if not base + cell_start <= cell < end or (kind == 5 and cell + 4 >= end):
+                    raise ValueError("Invalid SQLite cell pointer")
+                if kind == 5:
+                    pending.append(int.from_bytes(self.read(cell, 4)))
+                    continue
+                size, rowid = self.varint(cell, end)
+                _, payload = self.varint(rowid, end)
+                local = size
+                if size > self.usable - 35:
+                    minimum = (self.usable - 12) * 32 // 255 - 23
+                    local = minimum + (size - minimum) % (self.usable - 4)
+                    if local > self.usable - 35:
+                        local = minimum
+                if not 0 < size <= self.size or payload + local + (4 if local < size else 0) > end:
+                    raise ValueError("Invalid SQLite payload length")
+                yield _Record(payload, size, local)
+
+    def fields(self, record: _Record, count: int) -> list[tuple[int, int, int]]:
+        length, offset = self.varint(record.start, record.start + record.local)
+        end = record.start + length
+        if not offset <= end <= record.start + record.local or length > count * 9 + 9:
+            raise ValueError("Invalid SQLite record header")
+        fields = []
+        position = length
+        while offset < end:
+            serial, offset = self.varint(offset, end)
+            if serial in (10, 11):
+                raise ValueError("Reserved SQLite field type")
+            size = (serial - 12) // 2 if serial >= 12 else (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)[serial]
+            fields.append((serial, position, size))
+            position += size
+        if len(fields) != count or position != record.size:
+            raise ValueError("SQLite record does not match schema")
+        return fields
+
+    def field_bytes(self, record: _Record, offset: int, length: int) -> bytes:
+        position, capacity, start = 0, record.local, record.start
+        result = b""
+        visited = {(record.start // self.page_size) + 1, 1}
+        while length:
+            within = max(0, offset - position)
+            if within < capacity:
+                count = min(length, capacity - within)
+                result += self.read(start + within, count)
+                offset += count
+                length -= count
+                if not length:
+                    break
+            link = start + capacity if position == 0 else start - 4
+            number = int.from_bytes(self.read(link, 4))
+            if number in visited:
+                raise ValueError("Invalid overflow link")
+            visited.add(number)
+            position += capacity
+            start, capacity = self.page(number) + 4, self.usable - 4
+        return result
+
+    def integer(self, record: _Record, field: tuple[int, int, int]) -> int:
+        serial, offset, length = field
+        if 1 <= serial <= 6:
+            return int.from_bytes(self.field_bytes(record, offset, length), signed=True)
+        if serial in (8, 9):
+            return serial - 8
+        raise ValueError("Expected a SQLite integer")
+
+    def string(self, record: _Record, field: tuple[int, int, int], maximum: int) -> str:
+        serial, offset, length = field
+        if serial < 13 or not serial % 2 or length > maximum:
+            raise ValueError("Expected a SQLite text field")
+        return self.field_bytes(record, offset, length).decode("utf-8")
+
+    def domains(self, now: int) -> tuple[str, ...]:
+        for record in self.records(1):
+            kind, name, _, root, sql = self.fields(record, 5)
+            if self.string(record, kind, 8) != "table" or self.string(record, name, 255) != "cookies":
+                continue
+            schema = self.string(record, sql, 8192)
+            match = re.fullmatch(r'CREATE TABLE\s+"?cookies"?\s*\(([^()]*)\)', schema, re.I)
+            if not match:
+                break
+            declarations = [column.strip().lower().split() for column in match[1].split(",")]
+            if any(len(column) < 2 or column[2:] not in ([], ["not", "null"]) for column in declarations):
+                break
+            columns = [column[0] for column in declarations]
+            types = {column[0]: column[1] for column in declarations}
+            required = {"host_key": "text", "expires_utc": "integer", "value": "text", "encrypted_value": "blob"}
+            if len(types) != len(columns) or any(types.get(name) != kind for name, kind in required.items()):
+                break
+            host_index, expiry_index = columns.index("host_key"), columns.index("expires_utc")
+            root_page = self.integer(record, root)
+            if root_page <= 1:
+                break
+            domains = set()
+            for cookie in self.records(root_page):
+                fields = self.fields(cookie, len(columns))
+                if self.integer(cookie, fields[expiry_index]) > now:
+                    host = normalize_egress_host(self.string(cookie, fields[host_index], 255).removeprefix("."))
+                    if len(host) <= 253 and _DOMAIN.fullmatch(host):
+                        domains.add(host)
+                    elif ":" in host and "%" not in host:
+                        with suppress(ValueError):
+                            domains.add(str(IPv6Address(host)))
+            return tuple(sorted(domains))
+        raise ValueError("Unsupported Chromium cookie schema")

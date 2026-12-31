@@ -40,6 +40,7 @@ def _event(start: datetime, end: datetime, *, busy: bool = True) -> CalendarEven
 
 @pytest.fixture
 def calendar(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", "1")
     monkeypatch.delenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", raising=False)
     monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "0")

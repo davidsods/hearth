@@ -1,3 +1,4 @@
+import AppKit
 import EventKit
 import OSAKit
 import SwiftUI
@@ -20,10 +21,24 @@ struct MacWorkspace: View {
     static let flag = "hearth.macWorkspace.enabled"
     static let windowID = "mac-workspace"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: flag) }
+    static let sidebarIconFlag = "hearth.macWorkspace.sidebarIcon.enabled"
+    private static let sidebarIcon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap { NSImage(contentsOf: $0) }
+
+    static let connectFilesFlag = "hearth.macWorkspace.connectFiles.enabled"
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
+    static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
+
+    @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = false
+    @State private var connectionOrigin: URL?
+    @State private var preferredConnection: FirstLaunchConnection?
+    @State private var starterPreview: (chat: URL, response: DaemonManager.MacCheckReply)?
+    @State private var activatingStarter = false
+    @State private var starterError: String?
 
     private enum Destination: Hashable { case chat(URL), connections, debug }
 
+    @State private var locked = AppLock.requiredAtLaunch
     @State private var store: WorkspaceChats
     @State private var destination: Destination?
     @State private var showArchived = false
@@ -48,6 +63,8 @@ struct MacWorkspace: View {
         }
         func updateNSView(_ view: NSView, context: Context) { reference.view = view }
     }
+    typealias FolderChooser = @MainActor () async -> [URL]?
+    private let chooseFolders: FolderChooser
     private let connectionStatus: FirstLaunchFlow.Permission
 
     @State private var failedCopy: SearchHit.ID?
@@ -58,15 +75,36 @@ struct MacWorkspace: View {
     }
 
     private let navigation: SettingsNavigation?
+    private let authenticate: AppLock.Authenticate
 
     init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
+         authenticate: @escaping AppLock.Authenticate = AppLock.authenticate,
+         chooseFolders: @escaping FolderChooser = MacWorkspace.openFolderChooser,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
         self.navigation = navigation
+        self.authenticate = authenticate
         self.connectionStatus = connectionStatus
+        self.chooseFolders = chooseFolders
+    }
+
+    @MainActor static func openFolderChooser() async -> [URL]? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        return await panel.begin() == .OK ? panel.urls : nil
     }
 
     var body: some View {
+        if locked {
+            WorkspaceUnlockScreen(authenticate: authenticate) { locked = false }
+        } else {
+            workspace
+        }
+    }
+
+    private var workspace: some View {
         HStack(spacing: 0) {
             rail
             Divider()
@@ -97,7 +135,7 @@ struct MacWorkspace: View {
             }
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
-            navigation?.consume(request) { destination = .connections }
+            navigation?.consume(request) { openConnections() }
         }
         .alert(WorkspaceChats.ArchiveActiveCheckPrompt.title, isPresented: Binding(
             get: { archivePrompt != nil },
@@ -330,8 +368,18 @@ struct MacWorkspace: View {
             Label {
                 Text("Hearth").font(.headline)
             } icon: {
-                RoundedRectangle(cornerRadius: 3).strokeBorder(lineWidth: 1.5)
-                    .frame(width: 15, height: 15).accessibilityHidden(true)
+                Group {
+                    if UserDefaults.standard.object(forKey: Self.sidebarIconFlag) as? Bool ?? true, let icon = Self.sidebarIcon {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: 15, height: 15)
+                .accessibilityHidden(true)
             }
             .padding(.vertical, 4)
             HStack {
@@ -404,7 +452,8 @@ struct MacWorkspace: View {
         let selected = destination == target
         let name = position?.spokenTitle(title) ?? title
         return Button {
-            destination = target
+            if target == .connections { openConnections() }
+            else { destination = target }
         } label: {
             HStack(spacing: 6) {
                 Label(title, systemImage: working ? "hourglass" : draft ? "pencil" : icon)
@@ -433,7 +482,12 @@ struct MacWorkspace: View {
         case let .chat(id):
             if let chat = store.chats.first(where: { $0.id == id }) { conversation(chat) }
         case .connections:
-            WorkspaceConnections(support: store.support, status: connectionStatus)
+            let origin = starterPreviewEnabled && store.checksEnabled ? connectionOrigin : nil
+            WorkspaceConnections(support: store.support, status: connectionStatus, chooseFolders: chooseFolders,
+                                 preferredConnection: preferredConnection,
+                                 starterPreviewChat: origin.map(starterChatKey)) {
+                if let origin { loadStarterPreview(in: origin) }
+            }
         case .debug:
             #if DEBUG
             MacDebug(support: store.support, status: connectionStatus)
@@ -529,7 +583,7 @@ struct MacWorkspace: View {
                             Text("Choose New Chat to start a separate conversation.")
                                 .font(.callout)
                                 .fixedSize(horizontal: false, vertical: true)
-                        } else if chat.messages.isEmpty, store.checksEnabled {
+                        } else if chat.messages.isEmpty, chat.pendingMessage == nil, store.checksEnabled {
                             let question = "Why do leaves change color in autumn?"
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Ask a question without connecting an account.").font(.callout)
@@ -560,7 +614,9 @@ struct MacWorkspace: View {
                         ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role == "user" ? "You" : "Hearth").font(.callout.weight(.semibold))
-                                if let hit = passage, hit.id == SearchHit.ID(chat: chat.id, offset: offset),
+                                if let localReply = chat.attachmentReplies[offset] {
+                                    Text(verbatim: localReply).textSelection(.enabled)
+                                } else if let hit = passage, hit.id == SearchHit.ID(chat: chat.id, offset: offset),
                                    hit.isCurrent(in: store.chats) {
                                     let reply = ReplyText(message, highlighting: hit.range)
                                     reply
@@ -576,7 +632,7 @@ struct MacWorkspace: View {
                             .accessibilityFocused($focusedHit, equals: SearchHit.ID(chat: chat.id, offset: offset))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .overlay(alignment: .topTrailing) {
-                                if chat.readable, message.role == "assistant" {
+                                if chat.readable, message.role == "assistant", chat.attachmentReplies[offset] == nil {
                                     let id = SearchHit.ID(chat: chat.id, offset: offset)
                                     let failed = failedCopy == id
                                     Button(failed ? "Copy failed · Retry" : "Copy reply") {
@@ -592,6 +648,43 @@ struct MacWorkspace: View {
                                 }
                             }
                             .id(message.update ?? "message-\(offset)")
+                            if let offer = chat.connectionOffer, offer.replyOffset == offset, !chat.archived {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack { connectionOfferButtons(offer, in: chat.id) }
+                                    VStack(alignment: .leading) { connectionOfferButtons(offer, in: chat.id) }
+                                }
+                                .disabled(chat.sending)
+                            }
+                        }
+                        if starterPreviewEnabled, store.checksEnabled,
+                           let preview = starterPreview, preview.chat == chat.id {
+                            GroupBox("Starter checks you could try") {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if let starter = preview.response.starter {
+                                        Text(verbatim: starter.summary)
+                                        Button(activatingStarter ? "Turning on…" : "Turn on early-meeting check") {
+                                            activateStarter(starter, in: chat.id)
+                                        }
+                                        .disabled(activatingStarter || chat.sending)
+                                    }
+                                    if !preview.response.reply.isEmpty {
+                                        Text("More ideas to try later").font(.callout)
+                                        Text(verbatim: preview.response.reply)
+                                    }
+                                    if let starterError { Text(verbatim: starterError).font(.callout) }
+                                    Button("Skip suggestions") { starterPreview = nil }
+                                        .disabled(activatingStarter)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        if let pending = chat.pendingMessage {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("You").font(.callout.weight(.semibold))
+                                Text(verbatim: pending).textSelection(.enabled)
+                            }
+                            .accessibilityElement(children: .combine)
+                            Text("Replying…").font(.callout)
                         }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
                     }
@@ -599,12 +692,18 @@ struct MacWorkspace: View {
                 }
                 .modifier(TranscriptResize(hasTarget: store.target != nil || jump != nil,
                                            count: chat.messages.count, isUpdate: chat.messages.last?.update != nil))
+                .onChange(of: chat.pendingMessage != nil) { _, pending in
+                    if pending { reader.scrollTo("latest", anchor: .bottom) }
+                }
                 .onChange(of: chat.messages.count, initial: true) { old, new in
                     guard jump == nil, store.target == nil else { return }
                     // Initial display and the user's own exchanges still reveal the latest turn.
                     if old == new || chat.messages.last?.update == nil {
                         reader.scrollTo("latest", anchor: .bottom)
                     }
+                }
+                .onChange(of: starterPreview?.chat) { _, origin in
+                    if origin == chat.id { reader.scrollTo("latest", anchor: .bottom) }
                 }
                 .background {
                     GeometryReader { viewport in
@@ -635,8 +734,34 @@ struct MacWorkspace: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 8)
             }
+            if let issue = chat.attachmentIssue {
+                Label(issue, systemImage: "info.circle")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let attachment = chat.attachment {
+                HStack {
+                    Text(verbatim: attachment.lastPathComponent)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(attachment.lastPathComponent)
+                    Button("Remove attachment", systemImage: "xmark.circle") {
+                        store.setAttachment(nil, in: chat.id)
+                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityLabel("Remove attachment")
+                    .disabled(chat.sending)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.callout)
+            }
             if chat.readable {
                 HStack {
+                    if store.attachmentsEnabled {
+                        Button("Attach", systemImage: "paperclip") { choosePDF(in: chat.id) }
+                            .disabled(chat.archived || chat.sending || chat.attachment != nil)
+                            .help("Attach one text-based PDF")
+                    }
                     TextField("Message Hearth", text: Binding(
                         get: { store.chats.first(where: { $0.id == chat.id })?.draft ?? "" },
                         set: { store.setDraft($0, in: chat.id) }
@@ -667,10 +792,23 @@ struct MacWorkspace: View {
                         return .handled
                     }
                     .onSubmit { send(chat.id) }
-                    Button(chat.sending ? "Replying…" : "Send") { send(chat.id) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(WorkspacePalette.cobalt)
-                        .disabled(!chat.canSend)
+                    if let task = chat.pendingText {
+                        Button("Stop waiting") {
+                            guard destination == .chat(chat.id) else { return }
+                            store.stopText(in: chat.id, task: task)
+                            composerFocused = true
+                        }
+                        .keyboardShortcut(".", modifiers: .command)
+                        // Rebind the keyboard action when switching between two pending replies.
+                        .id(task)
+                        .help("Discard this reply and edit your message. The model may keep running.")
+                        .accessibilityHint("Discards this reply and restores editing. The model may keep running.")
+                    } else {
+                        Button(chat.sending && chat.pendingMessage == nil ? "Replying…" : "Send") { send(chat.id) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(WorkspacePalette.cobalt)
+                            .disabled(!chat.canSend)
+                    }
                 }
                 .padding(10)
                 .background(WorkspacePalette.slate, in: RoundedRectangle(cornerRadius: 9))
@@ -680,6 +818,19 @@ struct MacWorkspace: View {
         .frame(maxWidth: 680)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity)
+    }
+
+    private func choosePDF(in id: URL) {
+        guard let window = composerAnchor.reference.view?.window else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Attach"
+        panel.message = "Choose one text-based PDF."
+        panel.beginSheetModal(for: window) { response in
+            if response == .OK, let file = panel.url { store.setAttachment(file, in: id) }
+        }
     }
 
     private func requestArchive(_ chat: WorkspaceChats.Chat) {
@@ -772,6 +923,66 @@ struct MacWorkspace: View {
         }
     }
 
+    @ViewBuilder private func connectionOfferButtons(_ offer: WorkspaceChats.ConnectionOffer, in chat: URL) -> some View {
+        ForEach(offer.sources) { source in
+            Button("Connect \(source.title)") { openConnections(at: source) }
+        }
+        Button("Skip for now") { store.skipConnectionOffer(offer, in: chat) }
+    }
+
+    private func openConnections(at source: FirstLaunchConnection? = nil) {
+        preferredConnection = source
+        if case let .chat(id) = destination,
+           store.activeChats.contains(where: { $0.id == id && $0.readable }) {
+            connectionOrigin = id
+        } else if destination != .connections {
+            connectionOrigin = nil
+        }
+        destination = .connections
+    }
+
+    private func starterChatKey(_ id: URL) -> String {
+        id == store.support ? "first" : id.lastPathComponent
+    }
+
+    private func loadStarterPreview(in chat: URL) {
+        let scopes = ConnectionScopes.load(in: store.support)
+        Task {
+            let payload = ["chat": starterChatKey(chat), "action": "starter_preview"]
+            guard let response = try? await DaemonManager.shared.macStarter(payload),
+                  !response.reply.isEmpty || response.starter != nil else { return }
+            let current = ConnectionScopes.load(in: store.support)
+            guard scopes.calendar == current.calendar, scopes.email == current.email else { return }
+            starterError = nil
+            starterPreview = (chat, response)
+        }
+    }
+
+    private func activateStarter(_ starter: DaemonManager.MacCheckReply.Starter, in chat: URL) {
+        guard starterPreviewEnabled, DaemonManager.shared.macChecksEnabled, !activatingStarter,
+              destination == .chat(chat), starterPreview?.chat == chat,
+              store.activeChats.contains(where: { $0.id == chat && $0.readable && !$0.sending }) else { return }
+        activatingStarter = true
+        starterError = nil
+        Task {
+            defer { activatingStarter = false }
+            do {
+                let result = try await DaemonManager.shared.macStarter([
+                    "action": "starter_activate", "chat": starterChatKey(chat),
+                    "suggestion": starter.suggestion, "calendar_id": starter.calendarID
+                ])
+                if result.outcome != nil {
+                    await store.refreshChecks()
+                    starterPreview = nil
+                } else {
+                    starterError = result.reply
+                }
+            } catch {
+                starterError = "Hearth couldn't confirm the check. Try again."
+            }
+        }
+    }
+
     private func act(_ action: MacChecks.Action, _ id: URL) {
         Task { await store.act(action, in: id) }
     }
@@ -784,7 +995,7 @@ struct MacWorkspace: View {
 
     private func send(_ id: URL) {
         Task {
-            await store.send(in: id)
+            guard await store.send(in: id) else { return }
             if destination == .chat(id) { composerFocused = true }
         }
     }
@@ -793,6 +1004,7 @@ struct MacWorkspace: View {
 // Deliberately small display grammar. Build only text, fonts and paragraph
 // attributes, never HTML, attachments, link actions or interpreted destinations.
 struct ReplyText: NSViewRepresentable {
+    private static let headingsFlag = "hearth.macChatMarkdownHeadings.enabled"
     let bodyText: NSAttributedString
     let spoken: String
 
@@ -809,28 +1021,32 @@ struct ReplyText: NSViewRepresentable {
     }
 
     init?(_ message: FirstLocalChatMessage) {
-        guard message.role == "assistant",
-              message.content.contains(where: { "*_-+.)[`".contains($0) }) else { return nil }
+        guard message.role == "assistant" else { return nil }
+        let headingsEnabled = UserDefaults.standard.object(forKey: Self.headingsFlag) as? Bool ?? true
+        guard message.content.contains(where: { "*_-+.)[`".contains($0) || (headingsEnabled && "#~".contains($0)) })
+        else { return nil }
         let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let body = NSMutableAttributedString()
         var labels = [String]()
-        var code = false
+        var fence: String?
         var formatted = false
-        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let mono = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
-        let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        let bodyFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let mono = NSFont.monospacedSystemFont(ofSize: bodyFont.pointSize, weight: .regular)
         for line in lines {
-            if line.hasPrefix("```") {
+            let fenceMarker = fence ?? (headingsEnabled && line.hasPrefix("~~~") ? "~~~" : "```")
+            if line.hasPrefix(fenceMarker) {
                 let suffix = line.dropFirst(3)
-                guard code ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
+                guard fence != nil ? suffix.isEmpty : suffix.allSatisfy({ $0.isLetter || $0.isNumber || "+#-".contains($0) })
                 else { return nil }
-                code.toggle()
+                fence = fence == nil ? fenceMarker : nil
                 formatted = true
                 continue
             }
+            let code = fence != nil
             if !labels.isEmpty { body.append(NSAttributedString(string: "\n")) }
             let start = body.length
             var text = line
+            var font = bodyFont
             var marker = ""
             if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
                 let prefix = text[..<token]
@@ -844,6 +1060,17 @@ struct ReplyText: NSViewRepresentable {
                 if !marker.isEmpty {
                     text = text[text.index(after: token)...]
                     body.append(NSAttributedString(string: marker + "\t"))
+                    formatted = true
+                }
+            }
+            if headingsEnabled, !code, marker.isEmpty, text.first == "#" {
+                let hashes = text.prefix { $0 == "#" }
+                let remainder = text[hashes.endIndex...]
+                let heading = remainder.drop(while: \.isWhitespace)
+                if (1...3).contains(hashes.count), remainder.first?.isWhitespace == true, !heading.isEmpty {
+                    let sizeIncrease: [CGFloat] = [7, 4, 2]
+                    font = NSFont.boldSystemFont(ofSize: bodyFont.pointSize + sizeIncrease[hashes.count - 1])
+                    text = heading
                     formatted = true
                 }
             }
@@ -885,7 +1112,14 @@ struct ReplyText: NSViewRepresentable {
                         append(plain, font)
                         break
                     }
-                    let face = first == "`" ? mono : bold ? NSFont.boldSystemFont(ofSize: font.pointSize) : italic
+                    let face: NSFont
+                    if first == "`" {
+                        face = NSFontManager.shared.convert(mono, toSize: font.pointSize)
+                    } else if bold {
+                        face = NSFont.boldSystemFont(ofSize: font.pointSize)
+                    } else {
+                        face = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                    }
                     append(rest[..<end.lowerBound], face)
                     text = rest[end.upperBound...]
                     formatted = true
@@ -903,7 +1137,7 @@ struct ReplyText: NSViewRepresentable {
             let number = marker.isEmpty || marker == "•" ? "" : String(marker.dropLast()) + " "
             labels.append(number + body.mutableString.substring(from: contentStart))
         }
-        guard !code, formatted, body.length > 0 else { return nil }
+        guard fence == nil, formatted, body.length > 0 else { return nil }
         body.addAttribute(.foregroundColor, value: NSColor(WorkspacePalette.ink), range: NSRange(location: 0, length: body.length))
         bodyText = body
         spoken = labels.joined(separator: "\n")
@@ -972,15 +1206,119 @@ struct ReplyText: NSViewRepresentable {
     @Published var saveError: String?
 }
 
+@MainActor final class MacBrowserInstallation: ObservableObject {
+    static let flag = "hearth.macWorkspace.browserInstall.enabled"
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: flag) }
+    static let shared = MacBrowserInstallation(daemon: .shared)
+
+    enum State: Equatable {
+        case checking, missing, installing, installed, failed, unavailable
+
+        var status: String {
+            switch self {
+            case .checking: "Checking…"
+            case .missing: "Not installed"
+            case .installing: "Installing…"
+            case .installed: "Installed"
+            case .failed: "Hearth couldn’t install the browser. Check your connection and try again."
+            case .unavailable: "Hearth couldn’t check the browser."
+            }
+        }
+
+        var action: String? {
+            switch self {
+            case .missing: "Install Hearth Browser"
+            case .failed: "Retry"
+            default: nil
+            }
+        }
+
+        var downloadSize: String? {
+            guard self == .missing else { return nil }
+            return "Approximate download size: \(MacBrowserInstallation.downloadMB) MB"
+        }
+    }
+
+    // Playwright 1.49.1 CDN archive sizes, rounded in decimal MB. Includes
+    // Chromium 1148, headless shell 1148 and FFmpeg 1010 for the bundled Python architecture.
+    nonisolated private static var downloadMB: Int {
+        #if arch(arm64)
+        210
+        #else
+        220
+        #endif
+    }
+
+    @Published private(set) var state: State = .checking
+    private let daemon: DaemonManager
+    private var checking = false
+
+    init(daemon: DaemonManager) { self.daemon = daemon }
+
+    func refresh() async {
+        guard !checking, state != .installing else { return }
+        checking = true
+        defer { checking = false }
+        let failed = state == .failed
+        state = .checking
+        do {
+            state = try await daemon.browserIsInstalled() ? .installed : (failed ? .failed : .missing)
+        } catch {
+            state = failed ? .failed : .unavailable
+        }
+    }
+
+    func install() async {
+        guard Self.enabled, state == .missing || state == .failed else { return }
+        state = .installing
+        do {
+            try await daemon.installBrowser()
+            state = try await daemon.browserIsInstalled() ? .installed : .failed
+        } catch {
+            state = .failed
+        }
+    }
+}
+
+private struct BrowserConnection: View {
+    @ObservedObject var installation: MacBrowserInstallation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Hearth browser", value: installation.state.status)
+            if let size = installation.state.downloadSize {
+                Text(size)
+                    .foregroundStyle(.secondary)
+            }
+            if installation.state == .installing {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Installing Hearth Browser")
+            }
+            if let action = installation.state.action {
+                Button(action) { Task { await installation.install() } }
+            }
+        }
+        .task { await installation.refresh() }
+    }
+}
+
 private struct WorkspaceConnections: View {
     let support: URL
     let status: FirstLaunchFlow.Permission
+    let chooseFolders: MacWorkspace.FolderChooser
+    let preferredConnection: FirstLaunchConnection?
+    let starterPreviewChat: String?
+    let onStarterConnection: () -> Void
     @State private var scopes = ConnectionScopes()
     @State private var outcomes: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var catalog = (calendars: [ConnectionScopes.Calendar](), mailboxes: [ConnectionScopes.Mailbox]())
     @State private var error: String?
     @State private var scopeDatabase: String?
+    @AppStorage(MacWorkspace.connectFilesFlag) private var connectFilesEnabled = false
     @State private var choosingFolders = false
+    @State private var connectingFiles = false
+    @State private var folderSelectionOutcome: FirstLaunchOutcome?
     @State private var confirmedIndexDatabase: String?
     @State private var confirmingIndexClear = false
     @State private var clearingIndex = false
@@ -990,6 +1328,11 @@ private struct WorkspaceConnections: View {
 
     private var enforced: Bool { scopeDatabase != nil }
 
+    private var orderedConnections: [FirstLaunchConnection] {
+        guard let preferredConnection else { return FirstLaunchConnection.allCases }
+        return [preferredConnection] + FirstLaunchConnection.allCases.filter { $0 != preferredConnection }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Connections").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
@@ -998,9 +1341,10 @@ private struct WorkspaceConnections: View {
             else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        browserConnection
                         Text("Access controls unavailable").font(.headline)
                         Text("Hearth can’t verify your saved access choices. These Mac checks alone don’t confirm which calendars, mailboxes or folders Hearth can use.")
-                        ForEach(FirstLaunchConnection.allCases) { connection in
+                        ForEach(orderedConnections) { connection in
                             let label = fallbackLabel(connection)
                             LabeledContent(connection.title, value: label)
                                 .accessibilityElement(children: .ignore)
@@ -1012,9 +1356,7 @@ private struct WorkspaceConnections: View {
                             .foregroundStyle(.secondary)
                         Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
                         Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
-                        if TelegramConnection.enabled(in: support) {
-                            TelegramConnection(store: .init(support: support))
-                        }
+                        telegramSetup
                     }
                 }
             }
@@ -1040,7 +1382,7 @@ private struct WorkspaceConnections: View {
         }
         .fileImporter(isPresented: $choosingFolders, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
             guard enforced, let urls = try? result.get() else { return }
-            let folders = urls.compactMap(ConnectionScopes.Folder.init)
+            let folders = urls.compactMap { ConnectionScopes.Folder($0) }
             guard folders.count == urls.count else { error = "A selected folder is unavailable."; return }
             save { $0.folders = folders }
         }
@@ -1062,6 +1404,58 @@ private struct WorkspaceConnections: View {
             Text("This removes Hearth’s folder index entries and cached file contents on this Mac. Your original files, mail, calendar events, drafts, and connection choices stay in place.")
         }
     }
+    private var filesRow: some View {
+        let connected = !scopes.folders.isEmpty
+        let label = connected ? "Connected" : "Disconnected"
+        return Group {
+            LabeledContent("Files", value: label)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Files")
+                .accessibilityValue(label)
+                .accessibilityAddTraits(.isStaticText)
+            ForEach(scopes.folders, id: \.self) {
+                LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable")
+            }
+            if connected {
+                Button("Disconnect Files") { save { $0.folders = [] } }
+            } else {
+                Button("Connect Files", action: connectFiles).disabled(connectingFiles)
+            }
+            if folderSelectionOutcome == .denied {
+                Text("Allow Hearth to access the folder in System Settings, then try again.")
+                Link("Open Files Access in System Settings", destination: FirstLaunchConnection.files.settingsURL)
+            } else if folderSelectionOutcome == .skipped {
+                Text("Folder selection was cancelled. Choose Connect Files to try again.")
+            }
+        }
+    }
+
+    private func connectFiles() {
+        guard let database = scopeDatabase, !connectingFiles else { return }
+        connectingFiles = true
+        folderSelectionOutcome = nil
+        error = nil
+        Task {
+            defer { connectingFiles = false }
+            guard let urls = await chooseFolders(), !urls.isEmpty else {
+                folderSelectionOutcome = .skipped
+                return
+            }
+            guard await DaemonManager.shared.connectionScopeDatabase() == database else {
+                error = "Hearth couldn’t verify access controls. Reopen Connections and try again."
+                return
+            }
+            do {
+                let folders = try urls.map { try ConnectionScopes.Folder(validating: $0) }
+                save { $0.folders = folders }
+            } catch let failure as POSIXError where failure.code == .EACCES || failure.code == .EPERM {
+                folderSelectionOutcome = .denied
+            } catch {
+                self.error = "A selected folder is unavailable. Choose Connect Files to try again."
+            }
+        }
+    }
+
     private func fallbackLabel(_ connection: FirstLaunchConnection) -> String {
         switch outcomes[connection] {
         case nil: return "Checking…"
@@ -1078,14 +1472,39 @@ private struct WorkspaceConnections: View {
         }
     }
 
+    @ViewBuilder private var browserConnection: some View {
+        if MacBrowserInstallation.enabled {
+            BrowserConnection(installation: .shared)
+        }
+    }
+
+    @ViewBuilder private var telegramSetup: some View {
+        if TelegramConnection.enabled(in: support) {
+            if UserDefaults.standard.object(forKey: MacWorkspace.sleepNoticeFlag) as? Bool ?? true {
+                Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")
+            }
+            TelegramConnection(store: .init(support: support))
+        }
+    }
+
     @ViewBuilder private var controls: some View {
-        picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
-        picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
+        browserConnection
+        ForEach(orderedConnections.filter { $0 != .notifications }) { connection in
+            switch connection {
+            case .calendar: picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
+            case .email: picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
+            case .files:
+                if connectFilesEnabled { filesRow }
+                else {
+                    LabeledContent("Files", value: scopes.folders.isEmpty ? "Disconnected" : "Selected folders")
+                    ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
+                    Button("Change Folders") { choosingFolders = true }
+                    if !scopes.folders.isEmpty { Button("Disconnect Files") { save { $0.folders = [] } } }
+                }
+            case .notifications: EmptyView()
+            }
+        }
         Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")
-        LabeledContent("Files", value: scopes.folders.isEmpty ? "Disconnected" : "Selected folders")
-        ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
-        Button("Change Folders") { choosingFolders = true }
-        if !scopes.folders.isEmpty { Button("Disconnect Files") { save { $0.folders = [] } } }
         if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) { notificationsRow }
         else {
             Toggle("Mac notifications", isOn: Binding(get: { scopes.notifications }, set: { enabled in
@@ -1104,7 +1523,7 @@ private struct WorkspaceConnections: View {
         }
         .disabled(clearingIndex)
         if let indexClearStatus { Text(indexClearStatus) }
-        if TelegramConnection.enabled(in: support) { TelegramConnection(store: .init(support: support)) }
+        telegramSetup
     }
 
     // Pressing Connect is the only path that asks macOS for notification permission.
@@ -1175,14 +1594,16 @@ private struct WorkspaceConnections: View {
         let value = ConnectionScopes.message(selected: selected != nil, present: selected.map(choices.contains) ?? false, permission: permission)
         return Menu("\(source.title) · \(value)") {
             if let selected { Text(label(selected)) }
-            ForEach(choices, id: \.self) { choice in Button(label(choice)) { save { $0[keyPath: key] = choice } } }
+            ForEach(choices, id: \.self) { choice in
+                Button(label(choice)) { save(offerStarter: permission == .connected) { $0[keyPath: key] = choice } }
+            }
             if selected != nil { Button("Disconnect") { save { $0[keyPath: key] = nil } } }
             Button("Check Access") { Task { await refresh(source) } }
             if permission != .connected { Link("Open System Settings", destination: source.settingsURL) }
         }
     }
     @discardableResult
-    private func save(_ change: (inout ConnectionScopes) -> Void) -> Bool {
+    private func save(offerStarter: Bool = false, _ change: (inout ConnectionScopes) -> Void) -> Bool {
         // Another Connections pane may have saved while this one was open, so apply the change to what is on disk now,
         // whatever the flag says. Only a missing file means no saved choices yet. Any other read or decode failure leaves the file alone.
         var next: ConnectionScopes
@@ -1194,8 +1615,20 @@ private struct WorkspaceConnections: View {
             self.error = "Hearth couldn’t save the connection change."
             return false
         }
+        let previous = next
         change(&next)
-        do { try next.save(in: support); scopes = next; error = nil; connectFlight.saveError = nil; return true }
+        let starterChat = offerStarter && previous.starterPreviewChat == nil &&
+            ((previous.calendar == nil && next.calendar != nil) || (previous.email == nil && next.email != nil))
+            ? starterPreviewChat : nil
+        if let starterChat { next.starterPreviewChat = starterChat }
+        do {
+            try next.save(in: support)
+            scopes = next
+            error = nil
+            connectFlight.saveError = nil
+            if starterChat != nil { onStarterConnection() }
+            return true
+        }
         catch { self.error = "Hearth couldn’t save the connection change."; return false }
     }
     private func refresh(_ request: FirstLaunchConnection? = nil) async {
@@ -1231,9 +1664,14 @@ struct ConnectionScopes: Codable {
         let path: String
         let device, inode: UInt64
         init?(_ url: URL) {
+            try? self.init(validating: url)
+        }
+        init(validating url: URL) throws {
             let path = url.resolvingSymlinksInPath().path
             var info = stat()
-            guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, access(path, R_OK | X_OK) == 0 else { return nil }
+            guard stat(path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            guard info.st_mode & S_IFMT == S_IFDIR else { throw POSIXError(.ENOTDIR) }
+            guard access(path, R_OK | X_OK) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             (self.path, device, inode) = (path, UInt64(UInt32(bitPattern: info.st_dev)), info.st_ino)
         }
         var available: Bool { Self(URL(fileURLWithPath: path)) == self }
@@ -1242,6 +1680,7 @@ struct ConnectionScopes: Codable {
     var email: Mailbox?
     var folders: [Folder] = []
     var notifications = false
+    var starterPreviewChat: String?
     static func file(in support: URL) -> URL { support.appendingPathComponent("data/connection-scopes.json") }
     static func load(in support: URL) -> Self {
         (try? JSONDecoder().decode(Self.self, from: Data(contentsOf: file(in: support)))) ?? Self()

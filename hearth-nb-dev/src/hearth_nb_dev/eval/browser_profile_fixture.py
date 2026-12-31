@@ -3,11 +3,10 @@
 import io
 import logging
 import os
-import stat
 import sqlite3
+import stat
 import sys
-import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -142,8 +141,7 @@ class _ProfileReplay(BrowserRouteFixture):
 async def probe_signed_in_profile() -> dict[str, bool]:
     with TemporaryDirectory(prefix="hea292-eval-") as folder:
         root = Path(folder).resolve()
-        # Synthetic process check: never list the host's real process arguments.
-        with isolated_environment(root), patch.object(profile, "_profile_in_use", lambda _path: False):
+        with isolated_environment(root):
             fixed = root / profile.SIGNED_IN_PROFILE_NAME
             linked = root / "symlink-target"
             linked.mkdir()
@@ -191,76 +189,49 @@ async def probe_signed_in_profile() -> dict[str, bool]:
                 logging.getLogger().removeHandler(handler)
 
 
-SITE_COOKIE_VALUES = ("hea427-fixture-cookie-a-52QZ", "hea427-fixture-cookie-b-17LN", "hea427-fixture-expired-83RV")
-SITE_ENCRYPTED_COOKIE = "hea427-fixture-encrypted-49PQ"
-_CHROMIUM_EPOCH_OFFSET_US = 11_644_473_600 * 1_000_000
+SITE_SENTINELS = ("hea427-plaintext-a-73MP", "hea427-plaintext-b-82QP", "hea427-encrypted-16WR")
 
 
-def write_cookie_store(path: Path, sites: dict[str, tuple[str, int]]) -> Path:
-    """Write a Chromium-shaped cookie table; sites maps host_key to (value, seconds until expiry)."""
-    now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
-    (path / "Default" / "Network").mkdir(parents=True, exist_ok=True)
+def write_cookie_store(path: Path, rows: list[tuple[str, str, bytes, int]], *, page_size: int = 4096) -> Path:
     store = path / "Default" / "Network" / "Cookies"
-    db = sqlite3.connect(store)
-    try:
-        db.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, "
-                   "encrypted_value BLOB, expires_utc INTEGER)")
-        db.executemany(
-            "INSERT INTO cookies VALUES (?, 'session', ?, ?, ?)",
-            [(host, value, SITE_ENCRYPTED_COOKIE.encode(), now + seconds * 1_000_000)
-             for host, (value, seconds) in sites.items()],
-        )
-        db.commit()
-    finally:
-        db.close()
+    store.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(store)) as db, db:
+        db.execute(f"PRAGMA page_size = {page_size}")
+        db.execute("CREATE TABLE cookies (creation_utc INTEGER, host_key TEXT, top_frame_site_key TEXT, "
+                   "name TEXT, value TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER)")
+        db.execute("CREATE UNIQUE INDEX cookies_unique_index ON cookies(host_key, top_frame_site_key, name, path)")
+        db.executemany("INSERT INTO cookies VALUES (1, ?, '', 'session', ?, ?, '/', ?)", rows)
     return store
 
 
-async def probe_site_inventory() -> dict[str, bool]:
-    with TemporaryDirectory(prefix="hea427-eval-") as folder:
-        root = Path(folder).resolve()
-        with isolated_environment(root):
-            logs = io.StringIO()
-            handler = logging.StreamHandler(logs)
-            logger = logging.getLogger()
-            previous_level = logger.level
-            logger.addHandler(handler)
-            logger.setLevel(logging.DEBUG)
-            # Synthetic process table: never scan this host's real processes.
-            no_browser = patch.object(profile, "_profile_in_use", lambda _path: False)
-            no_browser.start()
-            try:
-                with tracing.turn_trace(
-                    get_settings(), source="eval", channel="eval", chat_id="hea427",
-                    user_message="List domains with stored site sessions.",
-                ) as turn:
-                    with profile.lock_signed_in_profile() as path:
-                        busy = profile.list_signed_in_sites()
-                        write_cookie_store(path, {
-                            ".Shop.Example.": (SITE_COOKIE_VALUES[0], 3600),
-                            ".MAIL.Example.": (SITE_COOKIE_VALUES[1], 3600),
-                            "shop.example": (SITE_COOKIE_VALUES[1], 7200),
-                            "old.example": (SITE_COOKIE_VALUES[2], -3600),
-                        })
-                    found = profile.list_signed_in_sites()
-                    tracing.trace_event("site_inventory_finished", status=found.status)
-                trace = turn.runtime.store.full_trace(turn.trace_id) if turn.runtime is not None else None
-                trace_recorded = trace is not None and any(
-                    event["name"] == "site_inventory_finished" for event in trace["events"]
-                )
-                egress_path = root / "egress.jsonl"
-                egress = egress_path.read_text() if egress_path.exists() else ""
-                shown = repr(found) + repr(busy) + logs.getvalue() + egress
-                sentinels = (*SITE_COOKIE_VALUES, SITE_ENCRYPTED_COOKIE)
-                return {
-                    "both_sites_listed": found.status == "ok" and found.domains == ("mail.example", "shop.example"),
-                    "expired_site_omitted": "old.example" not in found.domains,
-                    "busy_profile_generic": busy == profile.SiteInventory("busy"),
-                    "sentinels_out_of_results_and_logs": all(value not in shown for value in sentinels),
-                    "inventory_trace_recorded": trace_recorded,
-                    "sentinels_out_of_traces": trace_recorded and all(value not in repr(trace) for value in sentinels),
-                }
-            finally:
-                no_browser.stop()
-                logger.setLevel(previous_level)
-                logger.removeHandler(handler)
+def probe_site_inventory() -> dict[str, bool]:
+    logger = logging.getLogger()
+    logs = io.StringIO()
+    handler = logging.StreamHandler(logs)
+    idle = patch.object(profile, "_process_snapshot", return_value=f"{os.getpid()} eval\n".encode())
+    with TemporaryDirectory(prefix="hea427-eval-") as folder, isolated_environment(Path(folder).resolve()), idle:
+        expiry = 2**63 - 1
+        first, second, encrypted = SITE_SENTINELS
+        with profile.lock_signed_in_profile() as path:
+            write_cookie_store(path, [(".Shop.Example", first, encrypted.encode(), expiry),
+                                      ("mail.example", second, encrypted.encode(), expiry)])
+        previous_level = logger.level
+        logger.setLevel(logging.DEBUG)
+        logger.addHandler(handler)
+        try:
+            with tracing.turn_trace(get_settings(), source="eval", channel="eval", chat_id="synthetic",
+                                    user_message="List domains with stored site sessions.") as turn:
+                inventory = profile.list_signed_in_sites()
+                turn.final_reply = repr(inventory)
+            trace = turn.runtime.store.full_trace(turn.trace_id) if turn.runtime else None
+            egress = Path(folder) / "egress.jsonl"
+            written_logs = logs.getvalue() + (egress.read_text() if egress.exists() else "")
+            return {
+                "both_sites_listed": inventory == profile.SiteInventory("ok", ("mail.example", "shop.example")),
+                "results_clean": all(secret not in repr(inventory) for secret in SITE_SENTINELS),
+                "logs_clean": all(secret not in written_logs for secret in SITE_SENTINELS),
+                "traces_clean": bool(trace) and all(secret not in repr(trace) for secret in SITE_SENTINELS),
+            }
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(previous_level)

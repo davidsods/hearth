@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T03:57:10.113657+00:00",
+  "base": "d2296cda301edc14d1c27c7d3dbc45a7dbf85427",
+  "branch": "fix/hea-644",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c518-6b34-7ec3-92db-849469f55117",
+    "head": null,
+    "start": "ff6e2ba28a0de4f5de8666df2c3a5d2b01c2ccaa"
+  },
+  "done_when": "The existing unquoted-field parser treats `Note: Studio trials isn't working` as an exclusion before any local lookup. A focused regression asserts that neither `Studio trials` nor the full field value reaches the local reader, even when the request also explicitly names `Studio trials`. The new synthetic eval uses a `hea644-` case ID and forbids reading the Studio trials fixture. Existing HEA-581 exclusion evals and affirmative title tests pass. The decision-matrix flag stays default-off. Change only: hearth-nb/src/hearth_nb/decision_matrix.py, hearth-nb/tests/test_hea547_decision_matrix.py, evals/features/hea644-decision-matrix-contraction.yaml. Add a NEW eval case at evals/features/hea644-decision-matrix-contraction.yaml naming HEA-644 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "2fb2468a7f14ed7839de83fbca21ed120c76d771cbfab851c58ca0326006df79",
+    "changed": "8c1277c4bb5359d26029290de56a9d5e9dbda7f6ccbef259976062dc8a69fef3",
+    "commit": "25fee0507711c5863b4f91a8a924c4302a3cca93",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "470b9397-222c-4497-9fd3-c95f7b0aae2c",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "197084df876b5539203d242251d5a5bc954fbe0d8e50adf609bc97b78187ba18",
+      "proof": "5132fd3cac2d21b9be3ba5dc0bf2e93132e6a45d6f3b31e393c9ca825472ad6f",
+      "requirements": "3279610367bd444ed39bf608790f6edd3e7ce0b2b3f614532ce48d014a0e31b0",
+      "review_level": "P1",
+      "tests_workflows": "a8c4833e6ed922fc1791775503e6398cdda92d9e57f9548d4fe546ed3a93d431"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T03:57:10.099571+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:57:20.184643+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T04:01:12.219946+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "fa86d1eca9d0e3710f7374aeb98538f43c373212",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-644 slice: P2: HEA-581 follow-up: unquoted decision-matrix field with a contraction (\"isn't working\") is read as a title",
+  "worker": "codex"
+}
