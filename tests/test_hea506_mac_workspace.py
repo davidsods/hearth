@@ -1014,12 +1014,27 @@ def run_app_lock_driver(driver, tmp_path, *arguments):
     subprocess.run([str(driver), *map(str, arguments)], check=True, timeout=35, env=env)
 
 
+@pytest.fixture(scope="module")
+def privacy_history_mac_runner():
+    sandbox = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", "/usr/bin/true"],
+        capture_output=True, text=True, timeout=5,
+    )
+    if "sandbox_apply: Operation not permitted" in sandbox.stderr:
+        pytest.skip("macOS runner cannot apply Hearth's network-deny profile inside its own sandbox")
+    sandbox.check_returncode()
+
+
 @requires_swift
 @pytest.mark.timeout(225)
-def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
+@pytest.mark.parametrize("dataset_name", [
+    "hea746-what-left-your-mac-view",
+    "hea818-privacy-history-runner",
+])
+def test_hea746_what_left_your_mac_view(privacy_history_mac_runner, workspace_host, tmp_path, dataset_name):
     _, binary, _ = workspace_host
     executable = shutil.copy2(binary, tmp_path / "workspace-check")
-    dataset = ROOT / "evals/features/hea746-what-left-your-mac-view.yaml"
+    dataset = ROOT / "evals/features" / f"{dataset_name}.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
     support = tmp_path / "profile"
     support.mkdir()
@@ -1034,13 +1049,18 @@ def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
     fixture.write_text(json.dumps(case["metadata"]))
     venv = support / "venv-nb"
     env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
-           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "TZ": "Etc/GMT+8"}
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
                    env=env, check=True, timeout=15)
     site_packages = next(venv.glob("lib/python*/site-packages"))
     (site_packages / "hearth_nb").symlink_to(ROOT / "hearth-nb/src/hearth_nb", target_is_directory=True)
-    subprocess.run([str(executable), "privacy-history", str(support), str(log), str(fixture),
-                    "-AppleLocale", "en_US"], env=env, check=True, timeout=30)
+    result = subprocess.run(
+        [str(executable), "privacy-history", str(support), str(log), str(fixture), "-AppleLocale", "en_US"],
+        env=env, capture_output=True, text=True, timeout=35,
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(log) not in result.stdout + result.stderr
+    assert "PermissionError" not in result.stdout + result.stderr
 
 
 @requires_swift
