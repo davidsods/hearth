@@ -103,6 +103,11 @@ struct ConnectionsAXChecks {
     static func verify() async throws {
         DaemonManager.launchctlRunner = NoService()
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        if fixture.engineRecovery != nil || fixture.files != nil || fixture.personalSources != nil ||
+            fixture.calendarEmail != nil || fixture.defaultRows != nil {
+            // Materialize SwiftUI's accessibility nodes without a round trip through the AX server.
+            NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        }
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         // Connect phases are separate launches that share one support folder.
         let phase = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "first"
@@ -202,14 +207,16 @@ struct ConnectionsAXChecks {
                 lines.append(label + "=" + text)
             } else if let role {
                 let title = attribute("accessibilityTitle", of: node) as? String ?? ""
-                lines.append(role + ":" + (label.isEmpty ? title : label))
+                let cannotPress = (role == "AXButton" || role == "AXLink") &&
+                    (!node.responds(to: NSSelectorFromString("accessibilityPerformPress")) ||
+                     (node.responds(to: NSSelectorFromString("isAccessibilityEnabled")) &&
+                      node.value(forKey: "accessibilityEnabled") as? Bool == false))
+                lines.append(role + ":" + (label.isEmpty ? title : label) + (cannotPress ? " (no press)" : ""))
             }
             return lines + children.flatMap(accessibilityText)
         }
 
         if let recovery = fixture.engineRecovery {
-            // Materialize SwiftUI's accessibility nodes for this test process.
-            NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
             let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
             precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
             try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
@@ -319,8 +326,7 @@ struct ConnectionsAXChecks {
                 chosenFolders = [folder]
 
                 try await navigate(connections: true)
-                _ = await Task.detached { inspect() }.value // Activate SwiftUI's AX hierarchy.
-                await expect(labels(services), absent: services.map { "Disconnect " + $0 })
+                await expect(labels(services), absent: services.flatMap { ["Disconnect " + $0, "Connect " + $0 + " (no press)"] })
                 noRequests()
 
                 // Check the default layout first so the old layout cannot enumerate real OS catalogs.
@@ -408,8 +414,6 @@ struct ConnectionsAXChecks {
                 }
 
                 try await navigate(connections: true)
-                // An AX client first activates SwiftUI’s accessibility hierarchy.
-                _ = await Task.detached { inspect() }.value
                 precondition(UserDefaults.standard.object(forKey: services.flag) == nil)
                 try await expect(["Calendar=Disconnected", "Email=Disconnected",
                                   "AXButton:Connect Calendar", "AXButton:Connect Email"],
@@ -502,7 +506,7 @@ struct ConnectionsAXChecks {
                     var seen: [String] = []
                     repeat {
                         view.layoutSubtreeIfNeeded()
-                        seen = await Task.detached { inspect() }.value
+                        seen = accessibilityText(view)
                         if wanted.allSatisfy({ w in seen.contains { $0.contains(w) } }) &&
                             absent.allSatisfy({ a in !seen.contains { $0.contains(a) } }) { return }
                         await Task.yield()
@@ -528,7 +532,8 @@ struct ConnectionsAXChecks {
                 await expect(["Hearth’s engine is running and is still checking your saved access choices."], absent: [connectContacts, connectNotes])
                 try readyMarker.write(to: marker, options: .atomic)
                 await expect([contacts + "=Disconnected", notes + "=Disconnected",
-                              "AXButton:" + connectContacts, "AXButton:" + connectNotes], absent: ["(no press)"])
+                              "AXButton:" + connectContacts, "AXButton:" + connectNotes],
+                             absent: [connectContacts + " (no press)", connectNotes + " (no press)"])
                 try checkSaved(contacts: false, notes: false)
 
                 precondition(personalRequests.isEmpty, "Opening Connections requested access")
@@ -578,7 +583,7 @@ struct ConnectionsAXChecks {
                 var seen: [String] = []
                 repeat {
                     view.layoutSubtreeIfNeeded()
-                    seen = await Task.detached { inspect() }.value
+                    seen = accessibilityText(view)
                     if wanted.allSatisfy({ w in seen.contains { $0.contains(w) } }) &&
                         absent.allSatisfy({ a in !seen.contains { $0.contains(a) } }) { return }
                     await Task.yield()
@@ -594,7 +599,7 @@ struct ConnectionsAXChecks {
             precondition(UserDefaults.standard.object(forKey: files.flag) == nil)
             try await navigate(connections: true)
             try await expect(["Files=" + files.disconnected, "AXButton:" + connect],
-                             absent: ["Change Folders", disconnect, "(no press)"])
+                             absent: ["Change Folders", disconnect, connect + " (no press)"])
             precondition(folderRequests == 0)
 
             chosenFolders = [folder, denied]
