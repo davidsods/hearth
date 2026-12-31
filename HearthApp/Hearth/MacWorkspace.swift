@@ -39,7 +39,7 @@ struct MacWorkspace: View {
     @State private var activatingStarter = false
     @State private var starterError: String?
 
-    private enum Destination: Hashable { case chat(URL), connections, privacyHistory, debug }
+    private enum Destination: Hashable { case chat(URL), connections, activity, privacyHistory, debug }
 
     @State private var locked = AppLock.requiredAtLaunch
     @State private var store: WorkspaceChats
@@ -459,6 +459,7 @@ struct MacWorkspace: View {
             }
             Divider()
             row("Connections", icon: "link", target: .connections)
+            row("Activity", icon: "clock", target: .activity)
             if privacyHistoryEnabled {
                 row(PrivacyHistory.title, icon: "network", target: .privacyHistory)
             }
@@ -526,6 +527,8 @@ struct MacWorkspace: View {
                                  starterPreviewChat: origin.map(starterChatKey)) {
                 if let origin { loadStarterPreview(in: origin) }
             }
+        case .activity:
+            Activity(support: store.support)
         case .privacyHistory:
             if privacyHistoryEnabled { PrivacyHistory(support: store.support) }
         case .debug:
@@ -537,6 +540,43 @@ struct MacWorkspace: View {
         case nil:
             ContentUnavailableView("Start a chat", systemImage: "bubble",
                                    description: Text("Choose New Chat to message Hearth."))
+        }
+    }
+
+    private struct Activity: View {
+        let support: URL
+        @State private var journal: Result<[HearthActivityEntry], Error>?
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Activity").font(.title2).accessibilityHeading(.h1)
+                switch journal {
+                case nil:
+                    ProgressView("Loading activity…")
+                case .failure:
+                    ContentUnavailableView("Activity is unavailable", systemImage: "exclamationmark.circle")
+                case .success(let entries) where entries.isEmpty:
+                    ContentUnavailableView("Hearth hasn't done anything for you yet.", systemImage: "clock")
+                case .success(let entries):
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(entries) { entry in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: entry.sentence)
+                                    Text(entry.timestamp.formatted(date: .abbreviated, time: .shortened))
+                                    Text(entry.approval)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(24)
+            .task {
+                journal = await Task.detached { Result { try HearthActivityJournal.read(in: support) } }.value
+            }
         }
     }
 

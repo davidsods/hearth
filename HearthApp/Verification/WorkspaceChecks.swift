@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer", "privacy-history", "app-lock-setting"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "activity", "app-lock-setting"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -67,6 +67,10 @@ private struct Fixture: Decodable {
             try await checkDebug(arguments)
             return
         }
+        if arguments[0] == "activity" {
+            try await checkActivity(arguments)
+            return
+        }
         if arguments[0] == "privacy-history" {
             try await checkPrivacyHistory(arguments)
             return
@@ -109,6 +113,66 @@ private struct Fixture: Decodable {
         let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
         return [node] + children.flatMap(descendants)
     }
+    @MainActor private static func checkActivity(_ args: [String]) async throws {
+        struct Scenario: Decodable { let spoken, hidden: [String] }
+        let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
+        NSTimeZone.default = TimeZone(secondsFromGMT: -8 * 3600)!
+        let store = WorkspaceChats(support: URL(fileURLWithPath: args[1], isDirectory: true),
+                                   reply: { _ in fatalError("No reply expected") }, guardRoot: nil,
+                                   runtime: .init(enabled: { false }))
+        let suite = "hearth.activity-fixture.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let host = NSHostingView(rootView: MacWorkspace(store: store).defaultAppStorage(preferences))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func nodes() -> [NSObject] {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host)
+        }
+        func labels(_ node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                (attribute(node, $0) as? String)?
+                    .replacingOccurrences(of: "\u{202F}", with: " ")
+                    .replacingOccurrences(of: "\u{00A0}", with: " ")
+            }
+        }
+        func activityButton() -> NSObject? {
+            nodes().first {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && labels($0).contains("Activity")
+            }
+        }
+        let buttonDeadline = ContinuousClock.now + .seconds(4)
+        while activityButton() == nil && ContinuousClock.now < buttonDeadline { await Task.yield() }
+        let action = NSSelectorFromString("accessibilityPerformPress")
+        guard let button = activityButton(), button.responds(to: action) else {
+            preconditionFailure("Activity is missing from the default workspace sidebar")
+        }
+        _ = button.perform(action)
+        let deadline = ContinuousClock.now + .seconds(4)
+        var spoken: [String]
+        repeat {
+            spoken = nodes().flatMap(labels)
+            var remaining = spoken[...]
+            if fixture.spoken.allSatisfy({ text in
+                guard let index = remaining.firstIndex(of: text) else { return false }
+                remaining = remaining.suffix(from: index + 1)
+                return true
+            }) {
+                precondition(!fixture.hidden.contains { spoken.joined(separator: " ").contains($0) })
+                return
+            }
+            await Task.yield()
+        } while ContinuousClock.now < deadline
+        preconditionFailure("Missing or out-of-order Activity content \(fixture.spoken) in \(spoken)")
+    }
+
     @MainActor private static func checkPrivacyHistory(_ args: [String]) async throws {
         struct Scenario: Decodable { let spoken, hidden: [String] }
         let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[3])))
