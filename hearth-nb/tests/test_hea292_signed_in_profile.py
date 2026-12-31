@@ -30,7 +30,7 @@ from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.tools.file_search import path_allowed_for_read
 from hearth_nb_dev.eval.browser_profile_fixture import (
     COOKIE, EXTRACT_SELECTORS, ORDER, ORDERS_HTML, PASSWORD, SECRETS, TOKEN, isolated_environment,
-    probe_signed_in_profile, read_orders,
+    probe_signed_in_profile, probe_site_inventory, read_orders, write_cookie_store,
 )
 
 REAL_HOME = str(Path.home())
@@ -174,6 +174,176 @@ def test_daemon_disables_tab_restore_before_chromium_launch(hearth_data, monkeyp
 def test_profile_fixture_survives_restart_without_disclosing_secrets():
     checks = asyncio.run(probe_signed_in_profile())
     assert all(checks.values()), checks
+
+
+@pytest.fixture
+def site_inventory_enabled(hearth_data, monkeypatch):
+    for flag in REQUIRED_FLAGS:
+        monkeypatch.setenv(flag, "1")
+    snapshot = Mock(return_value=f"{os.getpid()} python\n".encode())
+    monkeypatch.setattr(profile, "_process_snapshot", snapshot)
+    return snapshot
+
+
+def test_site_inventory_eval_fixture():
+    checks = probe_site_inventory()
+    assert all(checks.values()), checks
+
+
+def test_site_inventory_reads_chromium_v24_schema(site_inventory_enabled):
+    import sqlite3
+    from contextlib import closing
+
+    # Use Chromium's v24 column order and unique index with synthetic data.
+    with profile.lock_signed_in_profile() as path:
+        store = path / "Default" / "Cookies"
+        with closing(sqlite3.connect(store)) as db, db:
+            db.executescript("""
+                CREATE TABLE cookies (
+                    creation_utc INTEGER NOT NULL, host_key TEXT NOT NULL,
+                    top_frame_site_key TEXT NOT NULL, name TEXT NOT NULL,
+                    value TEXT NOT NULL, encrypted_value BLOB NOT NULL,
+                    path TEXT NOT NULL, expires_utc INTEGER NOT NULL,
+                    is_secure INTEGER NOT NULL, is_httponly INTEGER NOT NULL,
+                    last_access_utc INTEGER NOT NULL, has_expires INTEGER NOT NULL,
+                    is_persistent INTEGER NOT NULL, priority INTEGER NOT NULL,
+                    samesite INTEGER NOT NULL, source_scheme INTEGER NOT NULL,
+                    source_port INTEGER NOT NULL, last_update_utc INTEGER NOT NULL,
+                    source_type INTEGER NOT NULL, has_cross_site_ancestor INTEGER NOT NULL
+                );
+                CREATE UNIQUE INDEX cookies_unique_index ON cookies (
+                    host_key, top_frame_site_key, has_cross_site_ancestor, name, path, source_scheme, source_port
+                );
+            """)
+            db.execute("INSERT INTO cookies VALUES (1, '.SHOP.Example', '', 'session', '', ?, '/', ?, "
+                       "1, 1, 1, 1, 1, 1, -1, 2, 443, 1, 0, 0)", (b"synthetic-cookie-value", 2**63 - 1))
+
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("shop.example",))
+
+
+def test_site_inventory_opt_in_precedes_profile_access(site_inventory_enabled, monkeypatch):
+    monkeypatch.delenv(SIGNED_IN_FLAG)
+    assert profile.list_signed_in_sites() == profile.SiteInventory("disabled")
+    site_inventory_enabled.assert_not_called()
+    assert not profile.signed_in_profile_path().exists()
+
+
+@pytest.mark.parametrize("page_size,value_size,wal", [(4096, 32, False), (512, 620, True), (4096, 8300, False)])
+def test_site_inventory_never_reads_cookie_value_ranges(site_inventory_enabled, monkeypatch, page_size, value_size, wal):
+    import re
+    import sqlite3
+    from contextlib import closing
+
+    expires = 14_000_000_000_000_000
+    monkeypatch.setattr(profile.time, "time_ns", lambda: (expires - 11_644_473_600_000_000) * 1000)
+    raw_rows = [(".SHOP.Example", "~" * value_size, b"\xfe" * value_size, expires + 1),
+                ("shop.example", "~" * value_size, b"\xfe" * value_size, expires + 1),
+                ("mail.example", "~" * value_size, b"\xfe" * value_size, expires + 1),
+                ("expired.example", "~" * value_size, b"\xfe" * value_size, expires),
+                ("session.example", "~" * value_size, b"\xfe" * value_size, 0)]
+    with profile.lock_signed_in_profile() as path:
+        store = write_cookie_store(path, raw_rows, page_size=page_size)
+        if wal:
+            with closing(sqlite3.connect(store)) as db:
+                assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
+    before = store.read_bytes()
+    prefs = path / "Default" / "Preferences"
+    preferences = prefs.stat()
+    secret_ranges = [match.span() for match in re.finditer(rb"~{4,}|\xfe{4,}", before)]
+    assert len(secret_ranges) >= 10
+    real_pread = os.pread
+    reads = []
+
+    def observed_read(fd, count, offset):
+        assert os.fstat(fd).st_ino == store.stat().st_ino
+        reads.append((offset, offset + count))
+        return real_pread(fd, count, offset)
+
+    monkeypatch.setattr(profile.os, "pread", observed_read)
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("mail.example", "shop.example"))
+    assert reads and all(end <= lo or start >= hi for start, end in reads for lo, hi in secret_ranges)
+    assert store.read_bytes() == before
+    assert prefs.stat().st_mtime_ns == preferences.st_mtime_ns
+
+
+@pytest.mark.parametrize("hazard", ["SingletonLock", "Cookies-wal", "symlink", "hardlink", "malformed"])
+def test_site_inventory_refuses_unsafe_store(site_inventory_enabled, monkeypatch, hazard):
+    with profile.lock_signed_in_profile() as path:
+        store = write_cookie_store(path, [])
+        if hazard == "SingletonLock":
+            (path / hazard).symlink_to("synthetic-dead-pid")
+        elif hazard == "Cookies-wal":
+            store.with_name(hazard).touch()
+        elif hazard in ("symlink", "hardlink"):
+            moved = store.rename(store.with_name("other"))
+            if hazard == "symlink":
+                store.symlink_to(moved)
+            else:
+                os.link(moved, store)
+        else:
+            store.write_bytes(b"not sqlite")
+    read = Mock(wraps=os.pread)
+    monkeypatch.setattr(profile.os, "pread", read)
+    expected = "busy" if hazard == "SingletonLock" else "unavailable"
+    assert profile.list_signed_in_sites() == profile.SiteInventory(expected)
+    if hazard != "malformed":
+        read.assert_not_called()
+
+
+def test_inventory_recovers_after_ordinary_sign_in_failure(site_inventory_enabled, monkeypatch):
+    def missing_executable():
+        raise FileNotFoundError("synthetic Chromium")
+
+    monkeypatch.setattr(sign_in, "chromium_executable", missing_executable)
+    with pytest.raises(FileNotFoundError):
+        sign_in.open_sign_in_window()
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok")
+
+
+def test_inventory_rejects_cookie_store_replacement(site_inventory_enabled, monkeypatch):
+    with profile.lock_signed_in_profile() as path:
+        store = write_cookie_store(path, [])
+    previous_inode = store.stat().st_ino
+    real_pread = os.pread
+
+    def replace_then_read(fd, count, offset):
+        assert os.fstat(fd).st_ino == previous_inode
+        if offset == 0:
+            store.rename(store.with_name("old-store"))
+            store.write_bytes(b"synthetic replacement")
+        return real_pread(fd, count, offset)
+
+    monkeypatch.setattr(profile.os, "pread", replace_then_read)
+    assert profile.list_signed_in_sites() == profile.SiteInventory("unavailable")
+
+
+def test_macos_process_snapshot_uses_kernel_names(monkeypatch):
+    monkeypatch.setattr(profile, "sys", SimpleNamespace(platform="darwin"))
+    run = Mock(return_value=SimpleNamespace(stdout=b"42 Chromium\n"))
+    monkeypatch.setattr(profile.subprocess, "run", run)
+    assert profile._process_snapshot() == b"42 Chromium\n"
+    assert run.call_args.args[0][-4:] == ["-o", "pid=", "-o", "ucomm="]
+
+
+@pytest.mark.parametrize("process", [b"Chromium", b"(Chromium)", b"node", b""])
+def test_inventory_refuses_after_failed_driver_teardown(site_inventory_enabled, hearth_data, monkeypatch, process):
+    root = hearth_data / "synthetic-\u00e9"
+    root.mkdir()
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(root))
+    session = backend.PlaywrightBrowserBackend(signed_in=True)
+    session._profile_lock.enter_context(profile.lock_signed_in_profile())
+    session._playwright = SimpleNamespace(stop=AsyncMock(side_effect=RuntimeError("synthetic teardown failure")))
+    with pytest.raises(RuntimeError, match="Could not close the signed-in Hearth browser securely"):
+        asyncio.run(session.close())
+    if process:
+        site_inventory_enabled.return_value += b"84 " + process + b"\n"
+    else:
+        site_inventory_enabled.return_value = b""
+    monkeypatch.setattr(profile, "_process_executable", lambda pid: b"/synthetic/playwright/driver/node")
+    assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
+    site_inventory_enabled.return_value = f"{os.getpid()} python\n".encode()
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok")
 
 
 @pytest.mark.parametrize(
