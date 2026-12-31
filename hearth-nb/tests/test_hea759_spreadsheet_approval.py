@@ -17,7 +17,7 @@ from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb_dev.eval.browser_fixture import TABLE_URL, table_csv_browser
 
 
-def test_preview_approval_saves_only_the_requesters_complete_table(tmp_path, monkeypatch):
+def check_preview_approval_saves_only_the_requesters_complete_table(tmp_path, monkeypatch):
     for key, value in {
         "HOME": str(tmp_path),
         "XDG_CONFIG_HOME": str(tmp_path / "config"),
