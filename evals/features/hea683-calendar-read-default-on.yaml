@@ -1,0 +1,16 @@
+# New HEA-683 case for the feature-ticket case gate (mock turn, hermetic).
+name: hea683-calendar-read-default-on
+cases:
+  - name: hea683-calendar-read-default-on-recorded-reply
+    inputs:
+      prompt: HEA-683 recorded case
+    metadata:
+      source: HEA-683
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: HEA-683 case recorded.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: HEA-683 case recorded.
