@@ -2,6 +2,13 @@
   "accounting_since": "2026-12-31T00:34:30.741484+00:00",
   "base": "8269482bb6f571ca13a2429f30da7ff75c048445",
   "branch": "fix/hea-762",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c985-d090-79a1-9a5d-2474efd3bb37",
+    "head": null,
+    "start": "d6db7efc363809448b4ccda0b2bcae3b3e2b0758"
+  },
   "done_when": "Menu Quit and scripted Quit share the AppKit termination path. Replace the current discard-or-cancel prompt, dismiss attached sheets or modal dialogs without accepting their actions, and complete termination within five seconds. Save and restore unsent composer text for each chat in the local workspace, including draft-only chats, without changing the transcript format. Cancel app-owned reply work during quit even when the Stop button is disabled, preserve its input, and prevent late results from committing an unfinished turn. Reuse the existing quit harness with synthetic fixtures and hea762- case IDs. Verify that AppleScript returns success and the isolated app exits with Find in Chats open, or use the allowed hermetic Swift termination check when Apple Events are unavailable. Verify draft restoration in a fresh process and cancellation with a synthetic in-flight reply. The full ticket is covered by this slice. Change only: HearthApp/Hearth/HearthAppDelegate.swift, HearthApp/Hearth/WorkspaceChats.swift, HearthApp/Verification/QuitDraftChecks.swift, tests/test_hea560_quit_drafts.py, evals/features/hea762-mac-quit-with-sheet-open.yaml. Add a NEW eval case at evals/features/hea762-mac-quit-with-sheet-open.yaml naming HEA-762 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
