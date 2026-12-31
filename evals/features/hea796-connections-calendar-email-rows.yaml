@@ -1,0 +1,21 @@
+# The native Connections accessibility test drives the Calendar and Email journey.
+name: hea796-connections-calendar-email-rows
+cases:
+  - name: hea796-calendar-and-email-connect-and-disconnect
+    inputs:
+      prompt: "Synthetic chat for connection settings."
+    metadata:
+      source: HEA-796
+      nb_hermetic_router_intent: question_no_tools
+      calendarEmail:
+        flag: hearth.macWorkspace.connectFiles.enabled
+        calendarDenied: "macOS denied Calendar access. Allow Hearth in Privacy & Security → Calendars in System Settings, then try again."
+        emailCancelled: "Email connection was cancelled. Allow Hearth in Privacy & Security → Automation in System Settings, then try again."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

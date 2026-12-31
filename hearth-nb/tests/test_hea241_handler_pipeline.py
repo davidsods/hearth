@@ -116,6 +116,7 @@ def test_handler_order_pinned() -> None:
         "recall_early",
         "notebook_early",
         "weather_early",
+        "browser_table_csv",
         "research_early",
         "preference_setup",
         "everyday_early",
@@ -378,6 +379,10 @@ async def _exercise_handler(
     if handler_name == "notebook_early":
         ctx.user_text = "List notes"
         monkeypatch.setattr(f"{handler_module}.try_notebook_early_reply", lambda *_a, **_kw: fixture_reply)
+    if handler_name == "browser_table_csv":
+        monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_NB_BROWSER_TABLE_CSV_ENABLED", raising=False)
+        ctx.user_text = "Use the browser to show the table at https://example.com/ as CSV"
     if handler_name in {"weather_early", "research_early"}:
         monkeypatch.setenv("HEARTH_NB_RESEARCH_ENABLED", "1")
         ctx.user_text = "Research the history of the Golden Gate Bridge" if handler_name == "research_early" else "What's the weather?"

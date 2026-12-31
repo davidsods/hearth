@@ -367,11 +367,17 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_page_evaluators is not None:
                 # The existing HEA-72 case explicitly exercises context truncation.
                 meta = {HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV: "1", **meta}
+            table_csv = next((ev for ev in self.case.evaluators if isinstance(ev, BrowserTableCsvContract)), None)
+            if table_csv is not None:
+                # Allow the synthetic browser even when live web research is disabled.
+                meta = {
+                    **meta,
+                    "HEARTH_NB_BROWSER_ENABLED": "1",
+                    "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "0",
+                    "nb_mock_full_turn": True,
+                }
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
-            for evaluator in self.case.evaluators:
-                if isinstance(evaluator, BrowserTableCsvContract):
-                    await evaluator.prepare()
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
             self._nb_contacts_fixture = apply_contacts_eval_fixture(meta)
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)
@@ -379,7 +385,19 @@ def install_stub_flag_lifecycle() -> None:
             # HEA-416: a page given to the web fetch is the same page when Hearth opens it in the browser.
             inputs = self.case.inputs if isinstance(self.case.inputs, dict) else {}
             web_page = {key: inputs[key] for key in ("web_fixture_url", "web_fixture_html") if inputs.get(key)}
-            self._nb_browser_fixture = apply_browser_eval_fixture({**web_page, **meta})
+            if table_csv is not None:
+                from hearth_nb_dev.eval.browser_fixture import TABLE_URL
+
+                table_csv.install_browser()
+                self._nb_browser_fixture = True
+                if meta.get("source") == "HEA-541":
+                    # Run the historical fixture through chat instead of its old control prompt.
+                    self._nb_browser_inputs = self.case.inputs
+                    self.case.inputs = {
+                        **inputs, "prompt": f"Use the browser to show the table at {TABLE_URL} as CSV",
+                    }
+            else:
+                self._nb_browser_fixture = apply_browser_eval_fixture({**web_page, **meta})
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)
             self._nb_shortcuts_fixture = apply_shortcuts_eval_fixture(meta)
             self._nb_apple_reminders_fixture = apply_apple_reminders_eval_fixture(meta)

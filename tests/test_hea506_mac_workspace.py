@@ -125,6 +125,29 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
 
 
 @requires_swift
+@pytest.mark.timeout(225)
+def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    dataset = ROOT / "evals/features/hea798-mac-contact-details-default-on.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    prompt, reply = case["inputs"]["prompt"], metadata["mock_reply"]
+    # The redactor already leaves a seven-digit number visible with the preference off.
+    masked = [
+        text.replace(metadata["email"], "<REDACTED_EMAIL>").replace(metadata["full_phone"], "<REDACTED_PHONE>")
+        for text in (prompt, reply)
+    ]
+    result = subprocess.run([
+        str(binary), "contact-details", str(tmp_path / "profile"), str(guards), sys.executable,
+        metadata["flag"], prompt, reply, *masked,
+    ], capture_output=True, text=True, timeout=30, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+    assert result.returncode == 0, result.stderr
+
+
+@requires_swift
 def test_workspace_preserves_unreadable_v3_after_preview_cleanup(workspace_host, workspace_fixture):
     _, binary, guards = workspace_host
     fixture, history = workspace_fixture
@@ -678,13 +701,25 @@ print(json.dumps(reply))
 @requires_swift
 @pytest.mark.timeout(225)
 def test_hea773_mac_connect_offer_in_thread(workspace_host, tmp_path):
+    run_connect_offer_cases(workspace_host, tmp_path, "hea773-mac-connect-offer-in-thread",
+                            ("first-skip", "second-skip", "relaunch"))
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea782_mac_connect_offer_natural_phrasing(workspace_host, tmp_path):
+    run_connect_offer_cases(workspace_host, tmp_path, "hea782-mac-connect-offer-natural-phrasing",
+                            ("natural-phrasing",))
+
+
+def run_connect_offer_cases(workspace_host, tmp_path, dataset_name, phases):
     _, binary, guards = workspace_host
     # Keep AppKit usable on runners where LaunchServices rejects synthetic app bundles.
     executable = shutil.copy2(binary, tmp_path / "workspace-check")
-    dataset = ROOT / "evals/features/hea773-mac-connect-offer-in-thread.yaml"
+    dataset = ROOT / "evals/features" / f"{dataset_name}.yaml"
     cases = yaml.safe_load(dataset.read_text())["cases"]
     ids = [case["name"] for case in cases]
-    assert ids and all(case_id.startswith("hea773-") for case_id in ids)
+    assert ids and all(case_id.startswith(dataset_name.split("-", 1)[0] + "-") for case_id in ids)
     assert len(set(ids)) == len(ids)
     fixture = tmp_path / "offers.json"
     fixture.write_text(json.dumps([
@@ -694,7 +729,33 @@ def test_hea773_mac_connect_offer_in_thread(workspace_host, tmp_path):
     support.mkdir()
     env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
            "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
-    for phase in ("first-skip", "second-skip", "relaunch"):
+    for phase in phases:
         subprocess.run([
             str(executable), "connect-offer", str(support), str(guards), sys.executable, str(fixture), phase,
         ], check=True, timeout=30, env=env)
+
+
+@requires_swift
+@pytest.mark.timeout(255)
+def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(workspace_host, tmp_path):
+    app, binary, guards = workspace_host
+    # Give the saved preference a unique domain while keeping it across process launches.
+    fixture_app = tmp_path / app.name
+    shutil.copytree(app, fixture_app)
+    executable = fixture_app / binary.relative_to(app)
+    case = yaml.safe_load((ROOT / "evals/features/hea744-app-lock-setting.yaml").read_text())["cases"][0]
+    prompt, reply = case["inputs"]["prompt"], case["metadata"]["mock_reply"]
+    history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}]
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text(json.dumps({"messages": [], "replyPrefix": "", "history": history}))
+    support = tmp_path / "profile"
+    support.mkdir()
+    (support / "local-chat-v3.json").write_text(json.dumps(history))
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path),
+               TMPDIR=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path))
+    for phase in ("flag-off", "enable", "disable", "disabled"):
+        flags = [] if phase == "flag-off" else ["-" + case["metadata"]["flag"], "YES"]
+        subprocess.run([
+            str(executable), "app-lock-setting", str(fixture), str(support), str(guards),
+            sys.executable, phase, *flags,
+        ], check=True, timeout=15, env=env)

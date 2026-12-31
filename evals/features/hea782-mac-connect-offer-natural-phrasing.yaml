@@ -1,0 +1,84 @@
+# Native Mac pytest checks the saved reply and rendered actions in metadata.
+# The Python feature gate checks the existing backend replies for the same prompts.
+name: hea782-mac-connect-offer-natural-phrasing
+cases:
+  - name: hea782-attention-in-email-and-calendar
+    inputs:
+      prompt: "What needs my attention this week in my email and calendar?"
+    metadata:
+      <<: &recorded
+        source: HEA-782
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: []
+        mock_reply: &ordinary "Ordinary local reply."
+      buttons: &both [Connect Email, Connect Calendar]
+      reply: &offer "Connect Email and Calendar so I can help with this request."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: &mail_unavailable "I can't send or search email yet — Mail isn't available in this beta. I can search files on your Mac or look things up on the web."
+  - name: hea782-urgent-in-email-and-calendar
+    inputs:
+      prompt: "Is there anything urgent in my email or on my calendar?"
+    metadata:
+      <<: *recorded
+      buttons: *both
+      reply: *offer
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *mail_unavailable
+  - name: hea782-calendar-tomorrow
+    inputs:
+      prompt: "Check my calendar for tomorrow"
+    metadata:
+      <<: *recorded
+      HEARTH_NB_CALENDAR_READ_ENABLED: "0"
+      buttons: &calendar_button [Connect Calendar]
+      reply: &calendar_offer "Connect Calendar so I can help with this request."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I can't read your calendar yet — Calendar integration isn't wired up. I can remember preferences or search the web if that helps."
+  - name: hea782-look-through-personal-files
+    inputs:
+      prompt: "Could you look through my personal files for the lease?"
+    metadata:
+      <<: *recorded
+      buttons: [Connect Files]
+      reply: "Connect Files so I can help with this request."
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *ordinary}
+  - name: hea782-draft-email
+    inputs:
+      prompt: "Draft an email to my landlord"
+    metadata:
+      <<: *recorded
+      buttons: []
+      reply: *ordinary
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *mail_unavailable
+  - name: hea782-general-calendar-question
+    inputs:
+      prompt: "What is the difference between lunar and solar calendars?"
+    metadata:
+      <<: *recorded
+      buttons: []
+      reply: *ordinary
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *ordinary}
+  - name: hea782-omit-connected-email
+    inputs:
+      prompt: "Is there anything urgent in my email or on my calendar?"
+    metadata:
+      <<: *recorded
+      savedEmail: true
+      buttons: *calendar_button
+      reply: *calendar_offer
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *mail_unavailable

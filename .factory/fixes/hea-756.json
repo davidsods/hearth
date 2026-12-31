@@ -1,0 +1,77 @@
+{
+  "accounting_since": "2026-12-30T07:26:44.000937+00:00",
+  "base": "163ee69c52244f092caa4c60091b66e7ade83ce0",
+  "branch": "fix/hea-756",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c5d8-4931-78a3-82f1-f3b9f163dd10",
+    "head": null,
+    "start": "251fed616adf5732b42ea44940f454097c688e3d"
+  },
+  "done_when": "Cover one read-only document question in Hearth Test. Package the existing evals/fixtures/research/hea360-trip-constraints.json before signing and seed it into a fixed documents folder in the verified test container. Extend the HEA-704 Debug setting to gate an explicit question about the sample trip document. Answer with a value read from the seeded document after verifying it matches the signed resource. If the setting is off or the document is missing, unreadable, linked, or altered, reply 'Files are not connected' without searching elsewhere or asking the model. Keep the setting and route out of the normal app build. Add installer and native chat regression coverage using only synthetic data, and require the new hea756- eval to pass 5/5. The route is deterministic and does not need a model. Calendar, contacts, Apple Notes, reminders, and broader document lookup remain for later slices. Change only: HearthApp/Hearth/HearthApp.swift, scripts/install-side-by-side-test-app.sh, hearth-nb/tests/test_test_copy_synthetic_sources.py, evals/features/hea756-test-copy-synthetic-files.yaml. Add a NEW eval case at evals/features/hea756-test-copy-synthetic-files.yaml naming HEA-756 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "83698109699dbd47aadd9509f04c43a1cad71d95a9d0eec7bef3465b378ef6e2",
+    "changed": "a1f7f15ac462e7cc2440f9664e99f04ec1408151b606a3aba87b088e05e2e59c",
+    "commit": "1550490ac86eacfb9f328064b48e891a59ebc748",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "0272b47a-69cf-4cd5-8ef0-0d1594f09531",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "bfa5b964ec2ff9ec5b0e7adf25b597f6c9f12057e255a4e300eb215b4475c40e",
+      "proof": "9236a5ed186f58b9dd5e862b7aef0106f7ded43c2bfb4de9499ae24d1c0d1cd1",
+      "requirements": "fe61990432ea2a749850c56813df921f3113f3207b3b46f9ccd018fee9d26e29",
+      "review_level": "P1",
+      "tests_workflows": "a0dc0bec965c77c9d66b3e8278b574c88f96da183453129d33619aa5dc6c7ce3"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 3,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T07:26:43.984357+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T07:26:54.431147+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T07:55:26.681649+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T00:34:07.691002+00:00",
+      "round": 3,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T00:38:07.034019+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "c8f47e0c8e0e74e03e4f53a49e9cf35416352a70",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-756 slice: Test copy: synthetic calendar, contacts, notes, reminders and files (HEA-704 slice 2)",
+  "worker": "codex"
+}
