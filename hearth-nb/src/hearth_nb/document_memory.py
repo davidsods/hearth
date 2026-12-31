@@ -7,7 +7,6 @@ import logging
 import os
 import sqlite3
 import threading
-from _thread import RLock
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -99,7 +98,7 @@ class _ExistingStorageKey(SecurityFrameworkBackend):
 class PreferenceStore:
     """Own preference values on a Hearth database connection shared with other stores."""
 
-    def __init__(self, conn: sqlite3.Connection, lock: RLock) -> None:
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock) -> None:
         self._conn = conn
         self._lock = lock
 
