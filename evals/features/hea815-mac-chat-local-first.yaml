@@ -8,6 +8,8 @@ cases:
       source: HEA-815
       nb_recorded_reply: true
       nb_mock_full_turn: true
+      # The URL is the reminder target in this replay.
+      HEARTH_NB_URL_PREFETCH_ENABLED: false
       mock_call_tools: []
       mock_reply: "In Reminders on your Mac, create a reminder that repeats every weekday morning. Put the website link in the reminder so you can open it in Safari and check for changes. I can help draft the reminder right here in chat."
     evaluators:

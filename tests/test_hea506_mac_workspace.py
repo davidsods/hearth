@@ -182,11 +182,17 @@ def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
 
 @requires_swift
 @pytest.mark.timeout(240)
-@pytest.mark.parametrize("dataset_name", [
-    "hea800-mac-chat-context",
-    "hea815-mac-chat-local-first",
-])
-def test_mac_chat_context(workspace_host, tmp_path, dataset_name):
+def test_hea800_mac_chat_context(workspace_host, tmp_path):
+    check_mac_chat_context(workspace_host, tmp_path, "hea800-mac-chat-context")
+
+
+@requires_swift
+@pytest.mark.timeout(240)
+def test_hea815_mac_chat_local_first(workspace_host, tmp_path):
+    check_mac_chat_context(workspace_host, tmp_path, "hea815-mac-chat-local-first")
+
+
+def check_mac_chat_context(workspace_host, tmp_path, dataset_name):
     _, binary, guards = workspace_host
     dataset = ROOT / "evals/features" / f"{dataset_name}.yaml"
     for case in yaml.safe_load(dataset.read_text())["cases"]:
