@@ -51,6 +51,7 @@ def settings(tmp_path):
 
 @pytest.fixture
 def conversation(monkeypatch, tmp_path, settings):
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(settings.data_dir))
     for name in ("HEARTH_HEARTH_DB", "HEARTH_NB_MEMORY_LEARN_ENABLED", "HEARTH_NB_THREAD_HISTORY_ENABLED"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HEARTH_NB_NOTES_ENABLED", "0")
@@ -90,6 +91,7 @@ def conversation(monkeypatch, tmp_path, settings):
     monkeypatch.setattr(probe, "_TEST_BACKEND", probe.FakePermissionProbeBackend({
         "automation_mail": "granted", "automation_notes": "granted", "calendars": "granted", "contacts": "granted",
     }))
+    (settings.data_dir / "connection-scopes.json").write_text(json.dumps({"contacts": True}))
     relation = SimpleNamespace(label=lambda: "_$!<Sister>!$_", value=lambda: SimpleNamespace(name=lambda: "Ada Reed"))
     contact = SimpleNamespace(contactRelations=lambda: [relation])
     store_class = SimpleNamespace(alloc=lambda: SimpleNamespace(init=lambda: SimpleNamespace(

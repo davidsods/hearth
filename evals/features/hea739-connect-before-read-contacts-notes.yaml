@@ -1,0 +1,13 @@
+name: hea739-connect-before-read-contacts-notes
+cases:
+  - name: hea739-native-reads-follow-saved-choices
+    inputs:
+      prompt: Find the synthetic contact and Apple note.
+    metadata:
+      source: HEA-739
+      connection_scope_eval_fixture:
+        native_reads: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Contacts and Apple Notes only read with saved choices.
