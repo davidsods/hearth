@@ -693,7 +693,7 @@ private struct Fixture: Decodable {
         func lastMessages(_ chat: URL) -> [String] { store.chats.first { $0.id == chat }!.messages.map(\.content) }
         let before = log.notified.count
         func others(_ s: WorkspaceChats) -> [String: [String]] {
-            Dictionary(uniqueKeysWithValues: s.chats.filter { $0.id != reminders }.map { ($0.id.lastPathComponent, $0.messages.map(\.content)) })
+            Dictionary(uniqueKeysWithValues: s.chats.filter { $0.id != reminders }.map { ($0.id.lastPathComponent, $0.messages.map { "\($0.role)|\($0.update ?? "-")|\($0.content)" }) })
         }
         let baseline = others(store)
         precondition(baseline.count >= 2 && baseline.values.contains { !$0.isEmpty })
