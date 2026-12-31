@@ -367,7 +367,7 @@ private struct Fixture: Decodable {
                 let button = scenario.buttons[0]
                 press(button)
                 let sources: Set<String> = ["Email", "Calendar", "Files"]
-                let labels = await waitFor(sources.union(["Access controls unavailable"]))
+                let labels = await waitFor(sources.union(["Hearth’s engine isn’t running.", "Retry"]))
                 precondition(labels.first(where: sources.contains) == String(button.dropFirst("Connect ".count)),
                              "Connections did not open at \(button)")
                 let after = try? Data(contentsOf: scopeFile)
