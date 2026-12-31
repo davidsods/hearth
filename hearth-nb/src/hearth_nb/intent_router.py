@@ -87,6 +87,99 @@ _PUBLIC_WEB_PHRASE = re.compile(
 )
 
 
+# Require a request shape as well as a time-sensitive topic. The older freshness
+# cue also matches timeless questions such as "How are credit scores calculated?"
+_CURRENT_PUBLIC_REQUEST = re.compile(
+    r"^(?:(?:can|could|would|will) you\s+)?(?:please\s+)?(?:"
+    r"(?:search|look (?:it |that |this )?up|check)\s+(?:on\s+)?(?:the web|the internet|online)\b"
+    r"|google\s+\S"
+    r"|(?:will it (?:rain|snow)|is it (?:raining|snowing))\b"
+    r"|(?:what(?:'s| is| will be)|how(?:'s| is| will))\s+[^.!?\n]*\b(?:weather|forecast)\b"
+    r"[^.!?\n]*\b(?:in|for|today|tomorrow|tonight|now)\b"
+    r"|(?:what(?:'s| is)\s+[^.!?\n]*\b(?:score|price)\b[^.!?\n]*"
+    r"|(?:who won\s+[^.!?\n]+|did\s+[^.!?\n]+\bwin\b[^.!?\n]*))"
+    r"\b(?:today|tonight|now|yesterday|last night|right now|so far)\b"
+    r"|how much is\s+[^.!?\n]+\b(?:trading for|worth (?:now|today))\b"
+    r"|(?P<release>when (?:does|will|is)\s+[^.!?\n]+\b(?:come out|be released|coming out|release[ds]?)\b"
+    r"|what(?:'s| is)\s+[^.!?\n]*\b(?:latest|upcoming|next)\s+[^.!?\n]*\brelease(?: date)?\b)"
+    r"|(?P<hours>what time (?:does|will)\s+[^.!?\n]+\b(?:open|close)\b"
+    r"|is\s+[^.!?\n]+\bopen\s+(?:now|today|tomorrow|tonight)\b"
+    r"|what(?:'s| is)\s+[^.!?\n]*\bopening hours\b)"
+    r")",
+    re.IGNORECASE,
+)
+_INTERNAL_RELEASE_OR_HOURS = re.compile(
+    r"\b(?:services?|teams?|stand[- ]?ups?|sprints?|repo(?:s|sitory|sitories)?|builds?|deploy(?:s|ments?)?)\b",
+    re.IGNORECASE,
+)
+_PUBLIC_RELEASE_SUBJECT = re.compile(
+    r"\b(?:movies?|films?|tv shows?|video games?|albums?|novels?)\b"
+    # A capitalized title with a sequel number and consumer release phrasing.
+    r"|^when (?:does|will|is)\s+(?-i:[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)+)"
+    r"\s+(?:[2-9]|[1-9][0-9]+)\s+(?:come out|coming out|be released)\b",
+    re.IGNORECASE,
+)
+_PUBLIC_HOURS_SUBJECT = re.compile(
+    r"\b(?:librar(?:y|ies)|markets?|museums?|stores?|shops?|restaurants?|caf[eé]s?|"
+    r"supermarkets?|pharmacies|pharmacy|zoos?|airports?)\b",
+    re.IGNORECASE,
+)
+_CURRENT_SEARCH_RESTRICTED = re.compile(
+    r"\b(?:offline only|on-device only|local(?:ly)? only|use local sources? only|only use local sources?"
+    r"|(?:after|once|until) I approve|(?:after|pending|until you (?:get|have)) (?:my )?(?:approval|permission)"
+    r"|according to (?:my|our) notes?"
+    r"|(?:not|no|without (?:searching|browsing|using|accessing|checking))"
+    r" (?:on |using )?(?:the )?(?:web|internet|online))\b",
+    re.IGNORECASE,
+)
+_CURRENT_SEARCH_UNCERTAIN = re.compile(
+    r"\b(?:my|our|private|confidential|internal|intranet|offline|on-device|local sources?"
+    r"|on (?:this|the) (?:mac|device|computer)|approval|approve|permission"
+    r"|without (?:searching|browsing|using|accessing|checking)"
+    r"|(?:and|then)\s+(?:send|post|buy|book|order|submit|fill|click|pay|delete))\b",
+    re.IGNORECASE,
+)
+
+
+def _current_public_search_decision(text: str) -> bool | None:
+    """Allow clear recovery, veto explicit restrictions, or defer to normal routing."""
+    from hearth_nb.turn_policy import _LOCAL_TARGET, _LOOK_UP_PRIVATE_TARGET, _LOOKUP_CANCEL, _LOOKUP_CLAUSE_BREAK
+
+    unquoted = _unquoted_lookup(text)
+    clauses = [clause.strip() for clause in _LOOKUP_CLAUSE_BREAK.split(unquoted)]
+    if not any(_CURRENT_PUBLIC_REQUEST.match(clause) for clause in clauses):
+        return None
+    lookup_vetoed = web_lookup_vetoed(text)
+    if (
+        _CURRENT_SEARCH_RESTRICTED.search(unquoted)
+        or _PRIVATE_SOURCE_LOCATION.search(unquoted)
+        or (lookup_vetoed and not _negated_lookup_left_to_model(text))
+    ):
+        return False
+    request = _CURRENT_PUBLIC_REQUEST.match(unquoted)
+    if request is None:
+        return None
+    if request.lastgroup in ("release", "hours") and _INTERNAL_RELEASE_OR_HOURS.search(unquoted):
+        return False
+    # These cues may also describe a public topic, so defer to the existing router.
+    if (
+        lookup_vetoed
+        or _private_source_referenced(text)
+        or _LOOK_UP_PRIVATE_TARGET.search(text)
+        or _LOCAL_TARGET.search(text)
+        or _CURRENT_SEARCH_UNCERTAIN.search(text)
+        or _LOOKUP_NEGATED.search(unquoted)
+        or any(_LOOKUP_CANCEL.match(clause) for clause in clauses)
+    ):
+        return None
+    # Require a public-facing subject for release dates and hours.
+    if request.lastgroup in ("release", "hours"):
+        public_subject = _PUBLIC_RELEASE_SUBJECT if request.lastgroup == "release" else _PUBLIC_HOURS_SUBJECT
+        if not public_subject.search(clauses[0]):
+            return None
+    return True
+
+
 def _public_freshness_question(text: str) -> bool:
     """HEA-144: news/score/price style question with nothing private or negated in it."""
     from hearth_nb.turn_policy import _IMPLICIT_WEB_FRESHNESS, _LOOK_UP_PRIVATE_TARGET
@@ -118,7 +211,7 @@ def _private_target_on_router_failure(text: str) -> bool:
 from enum import Enum
 from typing import Any
 
-from hearth_nb.flags import nb_semantic_preference_routing_enabled
+from hearth_nb.flags import flag_env_value, nb_semantic_preference_routing_enabled
 from hearth_nb.preference_reply import has_memory_cue, maybe_extract_preference, preference_save_request_clauses
 from hearth_nb.tool_prepare import (
     FILE_INTENT_TOOLS,
@@ -129,6 +222,7 @@ from hearth_nb.tool_prepare import (
     EVERYDAY_INTENT_TOOLS,
     SKILL_INTENT_TOOLS,
     ToolProfile,
+    WEB_INTENT_TOOLS,
     web_research_tool_allowlist,
 )
 from hearth_nb.capabilities_help import user_message_requests_capabilities_help
@@ -705,6 +799,14 @@ async def resolve_turn_route(
         # private/internal lookup target can be told apart from a public web topic.
         if mode == "hybrid" and det not in (TurnIntent.QUESTION_NO_TOOLS, TurnIntent.WEB_RESEARCH):
             return build_turn_route(user_text, det)
+        public_search = None
+        recover_public_search = False
+        if mode == "hybrid" and flag_env_value("HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED"):
+            public_search = _current_public_search_decision(stripped)
+            # Browser actions and URL fetches have their own routes and permissions.
+            recover_public_search = (
+                public_search is True and web_research_tool_allowlist(stripped) == WEB_INTENT_TOOLS
+            )
         if mode == "hybrid" and det == TurnIntent.WEB_RESEARCH:
             from hearth_nb.browser.flags import nb_browser_enabled
             from hearth_nb.turn_policy import user_message_wants_browser_read_turn_no_url
@@ -720,6 +822,7 @@ async def resolve_turn_route(
         if (
             mode == "hybrid"
             and det == TurnIntent.WEB_RESEARCH
+            and public_search is not False
             and web_lookup_override(stripped) is True
             and _EXPLICIT_WEB_LOOKUP.search(stripped)
             and not _LOOKUP_NEGATED.search(_unquoted_lookup(stripped))
@@ -757,12 +860,18 @@ async def resolve_turn_route(
                 # private hint stays on web_research.
                 ollama_intent = det
             if (ollama_intent or det) == TurnIntent.WEB_RESEARCH:
+                if public_search is False:
+                    return _ambiguous_no_tools_route()
                 from hearth_nb.turn_policy import _LOOK_UP_PRIVATE_TARGET
 
                 if (web_lookup_vetoed(stripped) and _LOOK_UP_PRIVATE_TARGET.search(stripped)) or _chat_redirect(
                     stripped
                 ):
                     ollama_intent = TurnIntent.QUESTION_NO_TOOLS
+            if recover_public_search and (ollama_intent or det) in (
+                TurnIntent.QUESTION_NO_TOOLS, TurnIntent.CHITCHAT_NO_TOOLS,
+            ):
+                return build_turn_route(user_text, TurnIntent.WEB_RESEARCH)
             if ollama_intent is not None:
                 return build_turn_route(user_text, ollama_intent)
         # HEA-380: the model router timed out or returned invalid/low-confidence JSON.

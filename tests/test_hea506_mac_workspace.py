@@ -48,12 +48,17 @@ def workspace_host(tmp_path_factory):
         "CFBundleName": "Hearth Workspace Fixture",
         "CFBundlePackageType": "APPL",
     }))
-    # HEA-787 replaced the stopped-engine message that the Connect offer driver expects.
     driver = tmp_path / "WorkspaceChecks.swift"
-    driver.write_text((APP / "Verification/WorkspaceChecks.swift").read_text().replace(
+    source = (APP / "Verification/WorkspaceChecks.swift").read_text()
+    # HEA-787 replaced the stopped-engine message that the Connect offer driver expects.
+    source = source.replace(
         'sources.union(["Access controls unavailable"])',
         'sources.union(["Hearth’s engine isn’t running.", "Retry"])',
-    ))
+    )
+    # AppKit window creation must stay on the main thread during the icon render.
+    appkit_modes = 'if ["reopen", "connect-offer",'
+    assert source.count(appkit_modes) == 1
+    driver.write_text(source.replace(appkit_modes, 'if ["sidebar-icon", "reopen", "connect-offer",'))
     build_workspace(driver, binary, tmp_path / "modules")
     return app, binary, stage_workspace_guards(tmp_path)
 
@@ -118,6 +123,7 @@ def test_workspace_reopens_separate_v3_chats_and_matches_palette(
 
 
 @requires_swift
+@pytest.mark.timeout(240)  # Allow the shared Swift build, guard staging, and recovery journey.
 def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     dataset = ROOT / "evals/features/hea550-mac-chat-recovery.yaml"
@@ -155,6 +161,22 @@ def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
         "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
     })
     assert result.returncode == 0, result.stderr
+
+
+@requires_swift
+@pytest.mark.timeout(240)
+def test_hea800_mac_chat_context(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    dataset = ROOT / "evals/features/hea800-mac-chat-context.yaml"
+    for case in yaml.safe_load(dataset.read_text())["cases"]:
+        result = subprocess.run([
+            str(binary), "mac-chat-context", str(guards), sys.executable,
+            case["inputs"]["prompt"], case["metadata"]["mock_reply"],
+        ], capture_output=True, text=True, timeout=25, env={
+            "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+        })
+        assert result.returncode == 0, result.stderr
 
 
 @requires_swift
@@ -435,21 +457,15 @@ import Foundation
 @requires_swift
 @pytest.mark.timeout(240)  # Allow the shared Swift build and the bundled icon render.
 def test_hea721_sidebar_renders_bundled_flame_keyhole(workspace_host, tmp_path):
-    fixture_app, fixture_binary, _ = workspace_host
+    _, fixture_binary, _ = workspace_host
     dataset = ROOT / "evals/features/hea721-mac-brand-icon-flame-keyhole.yaml"
     metadata = yaml.safe_load(dataset.read_text())["cases"][0]["metadata"]
-    app = tmp_path / fixture_app.name
-    shutil.copytree(fixture_app, app)
-    binary = app / fixture_binary.relative_to(fixture_app)
-    iconset = tmp_path / "AppIcon.iconset"
-    shutil.copytree(APP / "Hearth/Assets.xcassets/AppIcon.appiconset", iconset,
-                    ignore=shutil.ignore_patterns("Contents.json"))
-    resources = app / "Contents/Resources"
-    resources.mkdir()
-    subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(resources / "AppIcon.icns")],
-                   check=True, timeout=15)
-    info = app / "Contents/Info.plist"
-    info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), CFBundleIconFile="AppIcon")))
+    # Bundle.main resolves adjacent resources for a standalone test executable.
+    binary = tmp_path / "sidebar-icon"
+    shutil.copy2(fixture_binary, binary)
+    icon = APP / "Hearth/Assets.xcassets/AppIcon.appiconset/icon_32x32.png"
+    subprocess.run(["sips", "-s", "format", "icns", str(icon), "--out", str(tmp_path / "AppIcon.icns")],
+                   check=True, timeout=15, capture_output=True)
     subprocess.run([
         str(binary), "sidebar-icon", str(tmp_path), metadata["flag"], metadata["label"],
         str(metadata["icon_points"]), str(metadata["scale"]),
@@ -998,12 +1014,27 @@ def run_app_lock_driver(driver, tmp_path, *arguments):
     subprocess.run([str(driver), *map(str, arguments)], check=True, timeout=35, env=env)
 
 
+@pytest.fixture(scope="module")
+def privacy_history_mac_runner():
+    sandbox = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network*)", "/usr/bin/true"],
+        capture_output=True, text=True, timeout=5,
+    )
+    if "sandbox_apply: Operation not permitted" in sandbox.stderr:
+        pytest.skip("macOS runner cannot apply Hearth's network-deny profile inside its own sandbox")
+    sandbox.check_returncode()
+
+
 @requires_swift
 @pytest.mark.timeout(225)
-def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
+@pytest.mark.parametrize("dataset_name", [
+    "hea746-what-left-your-mac-view",
+    "hea818-privacy-history-runner",
+])
+def test_hea746_what_left_your_mac_view(privacy_history_mac_runner, workspace_host, tmp_path, dataset_name):
     _, binary, _ = workspace_host
     executable = shutil.copy2(binary, tmp_path / "workspace-check")
-    dataset = ROOT / "evals/features/hea746-what-left-your-mac-view.yaml"
+    dataset = ROOT / "evals/features" / f"{dataset_name}.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
     support = tmp_path / "profile"
     support.mkdir()
@@ -1018,13 +1049,60 @@ def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
     fixture.write_text(json.dumps(case["metadata"]))
     venv = support / "venv-nb"
     env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
-           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "TZ": "Etc/GMT+8"}
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
                    env=env, check=True, timeout=15)
     site_packages = next(venv.glob("lib/python*/site-packages"))
     (site_packages / "hearth_nb").symlink_to(ROOT / "hearth-nb/src/hearth_nb", target_is_directory=True)
-    subprocess.run([str(executable), "privacy-history", str(support), str(log), str(fixture),
-                    "-AppleLocale", "en_US"], env=env, check=True, timeout=30)
+    result = subprocess.run(
+        [str(executable), "privacy-history", str(support), str(log), str(fixture), "-AppleLocale", "en_US"],
+        env=env, capture_output=True, text=True, timeout=35,
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(log) not in result.stdout + result.stderr
+    assert "PermissionError" not in result.stdout + result.stderr
+
+
+@requires_swift
+@pytest.mark.timeout(240)  # Allow the native workspace build from a cold Swift cache.
+def test_hea767_activity_opens_and_only_reads_the_local_journal(workspace_host, tmp_path):
+    _, binary, _ = workspace_host
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea767-mac-activity-log.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    assert case["name"].startswith("hea767-")
+    fixture = case["metadata"]
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    for state in ("populated", "empty", "unavailable"):
+        support = tmp_path / state
+        journal = support / "data/nb/hearth.db"
+        journal.parent.mkdir(parents=True)
+        with sqlite3.connect(journal) as db:
+            if state != "unavailable":
+                db.execute("""CREATE TABLE action_journal (
+                    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, action_type TEXT NOT NULL,
+                    forward_json TEXT NOT NULL, inverse_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                    undone_at TEXT, source_message_id TEXT, undoable INTEGER NOT NULL DEFAULT 1
+                )""")
+                if state == "populated":
+                    db.executemany(
+                        """INSERT INTO action_journal
+                           (id, chat_id, action_type, forward_json, inverse_json, created_at)
+                           VALUES (?, 'synthetic-chat', ?, ?, ?, ?)""",
+                        [(str(index), row["action"], json.dumps(row["forward"]),
+                          json.dumps(row.get("inverse", {})), row["at"])
+                         for index, row in enumerate(fixture["rows"])],
+                    )
+            else:
+                db.execute("CREATE TABLE unrelated (value TEXT)")
+        db.close()
+        before = journal.read_bytes()
+        scenario = support / "activity.json"
+        scenario.write_text(json.dumps({"spoken": fixture[state], "hidden": fixture["hidden"]}))
+        subprocess.run([str(executable), "activity", str(support), str(scenario),
+                        "-AppleLocale", "en_US"], env=env, check=True, timeout=30)
+        assert journal.read_bytes() == before, f"Opening {state} Activity changed the database"
 
 
 @requires_swift

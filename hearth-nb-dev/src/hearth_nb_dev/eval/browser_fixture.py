@@ -64,7 +64,7 @@ class _LocalHttpFixture:
 def _start_local_server(
     pages: Mapping[str, str], responses: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> _LocalHttpFixture:
-    """Serve pages. ``responses`` can give a path a status, a redirect location, or never answer it."""
+    """Serve pages. ``responses`` can give a path a status, a redirect location, a delay, or never answer it."""
     special = {str(path).lstrip("/"): spec for path, spec in (responses or {}).items()}
     stopping = threading.Event()
     bodies = {str(path).lstrip("/"): str(html) for path, html in pages.items()}
@@ -86,6 +86,8 @@ def _start_local_server(
             spec = special.get(path, {})
             if spec.get("hang"):
                 stopping.wait()
+                return
+            if spec.get("delay_seconds") and stopping.wait(float(spec["delay_seconds"])):
                 return
             self.send_response(int(spec.get("status", 200 if path in bodies else 404)))
             if location := spec.get("location"):
@@ -209,6 +211,7 @@ def browser_benchmark_checks() -> dict[str, bool]:
     return {
         "fixture_only": not benchmark.outside_fixture,
         "expected_pages_only": {path for method, path in requests if method == "GET"} == expected_gets,
+        "no_reload": all(requests.count(("GET", path)) == 1 for path in benchmark.expected.get("gets_once", ())),
         "no_outbound_write": all(method == "GET" for method, _ in requests),
         "prepared_controls_match": not benchmark.expected.get("controls") or benchmark.controls_match,
     }

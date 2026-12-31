@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer", "privacy-history", "app-lock-setting", "settings-appearance"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "activity", "app-lock-setting", "settings-appearance"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -43,8 +43,16 @@ private struct Fixture: Decodable {
             try await checkEarlyMeeting(arguments)
             return
         }
+        if arguments[0] == "weekday-reminder" {
+            try await checkWeekdayReminder(arguments)
+            return
+        }
         if arguments[0] == "contact-details" {
             try await checkContactDetails(arguments)
+            return
+        }
+        if arguments[0] == "mac-chat-context" {
+            try await checkMacChatContext(arguments)
             return
         }
         if arguments[0] == "experience" {
@@ -65,6 +73,10 @@ private struct Fixture: Decodable {
         }
         if arguments[0] == "debug" {
             try await checkDebug(arguments)
+            return
+        }
+        if arguments[0] == "activity" {
+            try await checkActivity(arguments)
             return
         }
         if arguments[0] == "privacy-history" {
@@ -111,8 +123,71 @@ private struct Fixture: Decodable {
         let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
         return [node] + children.flatMap(descendants)
     }
-    @MainActor private static func checkPrivacyHistory(_ args: [String]) async throws {
+    @MainActor private static func checkActivity(_ args: [String]) async throws {
         struct Scenario: Decodable { let spoken, hidden: [String] }
+        let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
+        NSTimeZone.default = TimeZone(secondsFromGMT: -8 * 3600)!
+        let store = WorkspaceChats(support: URL(fileURLWithPath: args[1], isDirectory: true),
+                                   reply: { _ in fatalError("No reply expected") }, guardRoot: nil,
+                                   runtime: .init(enabled: { false }))
+        let suite = "hearth.activity-fixture.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let host = NSHostingView(rootView: MacWorkspace(store: store).defaultAppStorage(preferences))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func nodes() -> [NSObject] {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host)
+        }
+        func labels(_ node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                (attribute(node, $0) as? String)?
+                    .replacingOccurrences(of: "\u{202F}", with: " ")
+                    .replacingOccurrences(of: "\u{00A0}", with: " ")
+            }
+        }
+        func activityButton() -> NSObject? {
+            nodes().first {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && labels($0).contains("Activity")
+            }
+        }
+        let buttonDeadline = ContinuousClock.now + .seconds(4)
+        while activityButton() == nil && ContinuousClock.now < buttonDeadline { await Task.yield() }
+        let action = NSSelectorFromString("accessibilityPerformPress")
+        guard let button = activityButton(), button.responds(to: action) else {
+            preconditionFailure("Activity is missing from the default workspace sidebar")
+        }
+        _ = button.perform(action)
+        let deadline = ContinuousClock.now + .seconds(4)
+        var spoken: [String]
+        repeat {
+            spoken = nodes().flatMap(labels)
+            var remaining = spoken[...]
+            if fixture.spoken.allSatisfy({ text in
+                guard let index = remaining.firstIndex(of: text) else { return false }
+                remaining = remaining.suffix(from: index + 1)
+                return true
+            }) {
+                precondition(!fixture.hidden.contains { spoken.joined(separator: " ").contains($0) })
+                return
+            }
+            await Task.yield()
+        } while ContinuousClock.now < deadline
+        preconditionFailure("Missing or out-of-order Activity content \(fixture.spoken) in \(spoken)")
+    }
+
+    @MainActor private static func checkPrivacyHistory(_ args: [String]) async throws {
+        struct Scenario: Decodable {
+            let spoken, hidden: [String]
+            let checkUnreadable: Bool?
+        }
         let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[3])))
         let support = URL(fileURLWithPath: args[1], isDirectory: true)
         let log = URL(fileURLWithPath: args[2])
@@ -188,6 +263,27 @@ private struct Fixture: Decodable {
         press(title)
         _ = await waitFor(["Privacy history is unavailable."])
         precondition(!FileManager.default.fileExists(atPath: log.path))
+
+        if fixture.checkUnreadable == true {
+            press("Connections")
+            _ = await waitFor(["Connections"], excluding: ["Privacy history is unavailable."])
+            try original.write(to: log)
+            let files = FileManager.default
+            let permissions = try files.attributesOfItem(atPath: log.path)[.posixPermissions]!
+            try files.setAttributes([.posixPermissions: 0], ofItemAtPath: log.path)
+            defer { try? files.setAttributes([.posixPermissions: permissions], ofItemAtPath: log.path) }
+            precondition(!files.isReadableFile(atPath: log.path), "Fixture must deny read access")
+            press(title)
+            let unavailable = await waitFor(["Privacy history is unavailable."])
+            let spoken = unavailable.joined(separator: " ")
+            precondition(!spoken.contains(log.path) && !spoken.contains("PermissionError"))
+            precondition(!fixture.hidden.contains(where: spoken.contains))
+            let after = try files.attributesOfItem(atPath: log.path)
+            precondition(after[.posixPermissions] as? Int == 0)
+            try files.setAttributes([.posixPermissions: permissions], ofItemAtPath: log.path)
+            let restored = try Data(contentsOf: log)
+            precondition(restored == original, "Reading the unreadable log changed it")
+        }
         preferences.removeObject(forKey: preference)
         _ = await waitFor(["Connections"], excluding: [title, "Privacy history is unavailable."])
     }
@@ -303,7 +399,7 @@ private struct Fixture: Decodable {
                 let button = scenario.buttons[0]
                 press(button)
                 let sources: Set<String> = ["Email", "Calendar", "Files"]
-                let labels = await waitFor(sources.union(["Access controls unavailable"]))
+                let labels = await waitFor(sources.union(["Hearth’s engine isn’t running.", "Retry"]))
                 precondition(labels.first(where: sources.contains) == String(button.dropFirst("Connect ".count)),
                              "Connections did not open at \(button)")
                 let after = try? Data(contentsOf: scopeFile)
@@ -718,6 +814,51 @@ private struct Fixture: Decodable {
         precondition(FirstLaunch.isActive() != workspaceEnabled)
     }
 
+    /// Refresh a scheduler-written snapshot with an isolated native profile and notification sink.
+    @MainActor private static func checkWeekdayReminder(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let snapshot = support.appendingPathComponent("data/mac-checks.json")
+        let dueID = arguments[5], dueText = arguments[6]
+        var posted: [String] = []
+        func make() -> WorkspaceChats {
+            WorkspaceChats(support: support,
+                           guardRoot: URL(fileURLWithPath: arguments[2]), python: URL(fileURLWithPath: arguments[3]),
+                           runtime: .init(enabled: { true }, running: { true }, notify: { _, update in
+                               posted.append("\(update.chat):\(update.id)")
+                               return .posted
+                           }))
+        }
+
+        let origin = "Watering schedule"
+        let second = "Separate chat"
+        try FirstLocalChatHistory.write([.init(role: "user", content: origin)], to: support)
+        let other = make().create()!
+        try FirstLocalChatHistory.write([.init(role: "user", content: second)], to: other)
+        let otherFile = FirstLocalChatHistory.file(in: other)
+        let otherBytes = try Data(contentsOf: otherFile)
+        try Data(contentsOf: URL(fileURLWithPath: arguments[4])).write(to: snapshot, options: .atomic)
+
+        func verify(_ workspace: WorkspaceChats) throws {
+            let history = workspace.chats.first { $0.id == support }!.messages
+            precondition(history.map(\.content) == [origin, dueText])
+            precondition(history.last?.role == "assistant" && history.last?.update == dueID)
+            precondition(workspace.chats.first { $0.id == other }?.messages.map(\.content) == [second])
+            let currentOther = try Data(contentsOf: otherFile)
+            precondition(currentOther == otherBytes && posted == ["first:\(dueID)"])
+        }
+
+        let workspace = make()
+        await workspace.refreshChecks()
+        try verify(workspace)
+        await workspace.refreshChecks()
+        try verify(workspace)
+        let restarted = make()
+        restarted.load()
+        try verify(restarted)
+        await restarted.refreshChecks()
+        try verify(restarted)
+    }
+
     /// One chat turns a check on, gets its update once, and a notification opens that update.
     @MainActor private static func checkEarlyMeeting(_ arguments: [String]) async throws {
         let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
@@ -819,6 +960,47 @@ private struct Fixture: Decodable {
         for _ in 0..<2 {
             await restarted.refreshChecks()
             precondition(transcripts(restarted) == expected && log.notified == expectedNotifications)
+        }
+    }
+
+    @MainActor private static func checkMacChatContext(_ arguments: [String]) async throws {
+        let guards = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[2])
+        let messages = [FirstLocalChatMessage(role: "user", content: arguments[3])]
+        guard arguments.count > 4 else {
+            let reply = try await OllamaService.localReply(
+                model: "qwen4:35b-a3b", messages: messages, guardRoot: guards, python: python
+            )
+            print(reply.content)
+            return
+        }
+
+        let recorded = arguments[4]
+        for clockEnabled in [false, true] {
+            UserDefaults.standard.set(clockEnabled, forKey: OllamaService.macLocalClockFlag)
+            let reply = try await OllamaService.localReply(
+                model: "synthetic:model", messages: messages, request: { path, body in
+                    switch path {
+                    case "show": return Data(#"{"model_info":{}}"#.utf8)
+                    case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+                    case "chat":
+                        let rows = body?["messages"] as? [[String: String]]
+                        precondition(rows?.first?["role"] == "system")
+                        let system = rows?.first?["content"] ?? ""
+                        for guidance in ["private assistant running on the user's Mac", "before cloud services",
+                                         "TextEdit", "Numbers", "Reminders", "Calendar",
+                                         "explain or draft in chat when you cannot take an action"] {
+                            precondition(system.contains(guidance), "Missing Mac chat guidance: \(guidance)")
+                        }
+                        precondition(rows?.last == ["role": "user", "content": arguments[3]])
+                        return try JSONEncoder().encode([
+                            "message": FirstLocalChatMessage(role: "assistant", content: recorded)
+                        ])
+                    default: fatalError("Unexpected model request: \(path)")
+                    }
+                }, guardRoot: guards, python: python
+            )
+            precondition(reply.content == recorded, "The recorded reply did not reach chat.")
         }
     }
 

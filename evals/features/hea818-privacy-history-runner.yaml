@@ -1,0 +1,21 @@
+# The native workspace test consumes the synthetic log and expected spoken rows.
+name: hea818-privacy-history-runner
+cases:
+  - name: hea818-local-privacy-history-on-a-sandbox-capable-mac
+    inputs:
+      prompt: "Reply with exactly this sentence: Open What left your Mac in Hearth."
+    metadata:
+      source: HEA-818
+      ci_skip_hermetic: true
+      expected_skip_reason: The native macOS workspace test applies the network-deny profile and reads synthetic logs.
+      checkUnreadable: true
+      records:
+        - {kind: tool, phase: request, reason: fetch_web_page, ts: '2026-01-04T07:58:00Z', host: before-midnight.example}
+        - {kind: tool, phase: request, reason: fetch_web_page, ts: '2026-01-04T10:20:00Z', host: after-midnight.example, body: SYNTHETIC_PAGE_TEXT}
+        - {kind: tool, phase: request, reason: fetch_web_page, ts: '2026-01-04T10:21:00Z', host: 'https://private.example/path?query=SYNTHETIC_QUERY'}
+      spoken: ["Jan 4, 2026", "2:20 AM, after-midnight.example, Opened a web page", "Jan 3, 2026", "11:58 PM, before-midnight.example, Opened a web page"]
+      hidden: [SYNTHETIC_PAGE_TEXT, private.example, SYNTHETIC_QUERY, fetch_web_page]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Open What left your Mac in Hearth."

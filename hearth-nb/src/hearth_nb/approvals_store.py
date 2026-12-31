@@ -41,7 +41,14 @@ PERSISTED_ONLY_APPROVAL_TOOLS |= {ROUTINE_CHANGE_ACTION, SHEET_EXPORT_ACTION, PD
 CREATE_PRESENTATION_ACTION = "create_presentation"
 BROWSER_ARCHIVE_ACTION = "archive_browser_markdown"
 BROWSER_ARCHIVE_TTL_SECONDS = 300
-PERSISTED_ONLY_APPROVAL_TOOLS |= {BROWSER_ARCHIVE_ACTION, PASSWORD_READ_ACTION, CREATE_PRESENTATION_ACTION}
+BROWSER_TABLE_SAVE_ACTION = "save_browser_table_csv"
+BROWSER_TABLE_SAVE_TTL = 300
+PERSISTED_ONLY_APPROVAL_TOOLS |= {
+    BROWSER_ARCHIVE_ACTION,
+    BROWSER_TABLE_SAVE_ACTION,
+    PASSWORD_READ_ACTION,
+    CREATE_PRESENTATION_ACTION,
+}
 BROWSER_APPROVAL_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
 _NO_LEGACY_COPY_TOOLS = PERSISTED_ONLY_APPROVAL_TOOLS | BROWSER_APPROVAL_TOOLS | {TELEGRAM_VOICE_REVIEW_ACTION}
 BROWSER_APPROVAL_TTL = 300
@@ -427,6 +434,8 @@ class ApprovalsStore:
         ttl = ttl_seconds if ttl_seconds is not None else default_approval_ttl_seconds()
         if tool == BROWSER_ARCHIVE_ACTION:
             ttl = BROWSER_ARCHIVE_TTL_SECONDS
+        if tool == BROWSER_TABLE_SAVE_ACTION:
+            ttl = BROWSER_TABLE_SAVE_TTL
         token = approval_id or secrets.token_urlsafe(24)
         extra_body = dict(extra or {})
         extra_body.setdefault("confirm_shown", False)
@@ -720,6 +729,8 @@ class ApprovalsStore:
                 return "in_flight", row
             if row.status != ApprovalStatus.PENDING.value:
                 return "gone", row
+            if row.tool == BROWSER_TABLE_SAVE_ACTION and not row.extra.get("confirm_delivered_at"):
+                return "forged", row
             if row.tool == "send_outbound_message" and not send_executor_available:
                 return "send_unavailable", row
             cur = self._conn.execute(

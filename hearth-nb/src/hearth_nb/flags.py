@@ -123,6 +123,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-658"),
     FlagSpec("HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-420"),
     FlagSpec("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-426"),
+    FlagSpec("HEARTH_NB_BROWSER_TRY_NAMED_PAGE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-655"),
     FlagSpec(
         "HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED",
         FlagKind.OPT_OUT_UNSET,
@@ -357,6 +358,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-173",
         default_on_approval="HEA-203",
     ),
+    FlagSpec("HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-660"),
     FlagSpec("HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-482"),
     FlagSpec(
         "HEARTH_NB_PROGRESS_ENABLED",
