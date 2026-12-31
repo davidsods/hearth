@@ -48,12 +48,17 @@ def workspace_host(tmp_path_factory):
         "CFBundleName": "Hearth Workspace Fixture",
         "CFBundlePackageType": "APPL",
     }))
-    # HEA-787 replaced the stopped-engine message that the Connect offer driver expects.
     driver = tmp_path / "WorkspaceChecks.swift"
-    driver.write_text((APP / "Verification/WorkspaceChecks.swift").read_text().replace(
+    source = (APP / "Verification/WorkspaceChecks.swift").read_text()
+    # HEA-787 replaced the stopped-engine message that the Connect offer driver expects.
+    source = source.replace(
         'sources.union(["Access controls unavailable"])',
         'sources.union(["Hearth’s engine isn’t running.", "Retry"])',
-    ))
+    )
+    # AppKit window creation must stay on the main thread during the icon render.
+    appkit_modes = 'if ["reopen", "connect-offer",'
+    assert source.count(appkit_modes) == 1
+    driver.write_text(source.replace(appkit_modes, 'if ["sidebar-icon", "reopen", "connect-offer",'))
     build_workspace(driver, binary, tmp_path / "modules")
     return app, binary, stage_workspace_guards(tmp_path)
 
@@ -118,6 +123,7 @@ def test_workspace_reopens_separate_v3_chats_and_matches_palette(
 
 
 @requires_swift
+@pytest.mark.timeout(240)  # Allow the shared Swift build, guard staging, and recovery journey.
 def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     dataset = ROOT / "evals/features/hea550-mac-chat-recovery.yaml"
@@ -451,21 +457,15 @@ import Foundation
 @requires_swift
 @pytest.mark.timeout(240)  # Allow the shared Swift build and the bundled icon render.
 def test_hea721_sidebar_renders_bundled_flame_keyhole(workspace_host, tmp_path):
-    fixture_app, fixture_binary, _ = workspace_host
+    _, fixture_binary, _ = workspace_host
     dataset = ROOT / "evals/features/hea721-mac-brand-icon-flame-keyhole.yaml"
     metadata = yaml.safe_load(dataset.read_text())["cases"][0]["metadata"]
-    app = tmp_path / fixture_app.name
-    shutil.copytree(fixture_app, app)
-    binary = app / fixture_binary.relative_to(fixture_app)
-    iconset = tmp_path / "AppIcon.iconset"
-    shutil.copytree(APP / "Hearth/Assets.xcassets/AppIcon.appiconset", iconset,
-                    ignore=shutil.ignore_patterns("Contents.json"))
-    resources = app / "Contents/Resources"
-    resources.mkdir()
-    subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(resources / "AppIcon.icns")],
-                   check=True, timeout=15)
-    info = app / "Contents/Info.plist"
-    info.write_bytes(plistlib.dumps(dict(plistlib.loads(info.read_bytes()), CFBundleIconFile="AppIcon")))
+    # Bundle.main resolves adjacent resources for a standalone test executable.
+    binary = tmp_path / "sidebar-icon"
+    shutil.copy2(fixture_binary, binary)
+    icon = APP / "Hearth/Assets.xcassets/AppIcon.appiconset/icon_32x32.png"
+    subprocess.run(["sips", "-s", "format", "icns", str(icon), "--out", str(tmp_path / "AppIcon.icns")],
+                   check=True, timeout=15, capture_output=True)
     subprocess.run([
         str(binary), "sidebar-icon", str(tmp_path), metadata["flag"], metadata["label"],
         str(metadata["icon_points"]), str(metadata["scale"]),

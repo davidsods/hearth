@@ -1,4 +1,4 @@
-"""Exercise native Stop and streaming replies with synthetic histories."""
+"""Exercise native pending messages, Stop, and streaming with synthetic histories and no installed app."""
 
 import json
 import os
@@ -55,7 +55,7 @@ def run_workspace_check(stop_reply_checks, tmp_path, fixture, *args):
 
 
 def test_hea559_stop_reply(stop_reply_checks, tmp_path):
-    case = yaml.safe_load((ROOT / "evals/features/hea559-mac-stop-reply.yaml").read_text())["cases"][0]
+    case = yaml.safe_load((ROOT / "evals/features/hea788-mac-pending-message-stop-default-on.yaml").read_text())["cases"][0]
     run_workspace_check(stop_reply_checks, tmp_path, {
         "prompt": case["inputs"]["prompt"], "other": case["metadata"]["other"],
         "reply": case["metadata"]["mock_reply"],
