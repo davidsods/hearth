@@ -2,18 +2,25 @@
 
 A request frame is a 4-byte big-endian length followed by that many bytes of UTF-8 JSON
 with exactly four fields: ``version``, ``chat_id`` (``mac-<uuid>``), ``request_id`` (uuid)
-and ``text``. The advertised length is checked before the payload is read. Peer
-authentication, replay protection across connections and production wiring are later slices.
+and ``text``. The advertised length is checked before the payload is read. The internal
+connection gate authenticates peers and reserves request IDs across connections.
 """
 
 from __future__ import annotations
 
+import ctypes
 import json
 import math
+import os
+import re
+import socket
+import sys
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
+from threading import Lock
 from typing import Any, Protocol
 
 from hearth_nb.progress import ProgressCallback, mac_progress_scope
@@ -206,3 +213,115 @@ class MacChatTurn:
         if request_id != self._pending.request_id:
             raise MacChatFrameError("response_mismatch")
         self._pending = None  # the turn is complete; no further responses
+
+
+# Darwin sys/un.h and the eight uint32_t words of audit_token_t.
+_SOL_LOCAL = 0
+_LOCAL_PEERTOKEN = 0x006
+_AUDIT_TOKEN_BYTES = 32
+
+
+class _PeerSecurity(Protocol):
+    def peer_uid(self, connection: socket.socket) -> int: ...
+    def audit_token(self, connection: socket.socket) -> bytes: ...
+    def verify(self, token: bytes, requirement: str) -> bool: ...
+
+
+class _DarwinPeerSecurity:
+    def peer_uid(self, connection: socket.socket) -> int:
+        if sys.platform != "darwin":
+            raise OSError("Darwin peer credentials unavailable")
+        uid, gid = ctypes.c_uint32(), ctypes.c_uint32()
+        getpeereid = ctypes.CDLL("/usr/lib/libSystem.B.dylib").getpeereid
+        getpeereid.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+        getpeereid.restype = ctypes.c_int
+        if getpeereid(connection.fileno(), ctypes.byref(uid), ctypes.byref(gid)) != 0:
+            raise OSError("Peer credentials unavailable")
+        return uid.value
+
+    def audit_token(self, connection: socket.socket) -> bytes:
+        return connection.getsockopt(_SOL_LOCAL, _LOCAL_PEERTOKEN, _AUDIT_TOKEN_BYTES)
+
+    def verify(self, token: bytes, requirement: str) -> bool:
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+        ptr, index, flags, status = ctypes.c_void_p, ctypes.c_long, ctypes.c_uint32, ctypes.c_int32
+        out = ctypes.POINTER(ptr)
+
+        def bind(library: ctypes.CDLL, name: str, result: Any, *args: Any) -> Any:
+            function = getattr(library, name)
+            function.restype = result
+            function.argtypes = args
+            return function
+
+        release = bind(cf, "CFRelease", None, ptr)
+        create_data = bind(cf, "CFDataCreate", ptr, ptr, ctypes.c_char_p, index)
+        create_string = bind(cf, "CFStringCreateWithCString", ptr, ptr, ctypes.c_char_p, flags)
+        create_dict = bind(cf, "CFDictionaryCreate", ptr, ptr, out, out, index, ptr, ptr)
+        compile_requirement = bind(security, "SecRequirementCreateWithString", status, ptr, flags, out)
+        copy_guest = bind(security, "SecCodeCopyGuestWithAttributes", status, ptr, ptr, flags, out)
+        check_validity = bind(security, "SecCodeCheckValidity", status, ptr, flags, ptr)
+
+        with ExitStack() as refs:
+            def own(value):
+                if not value:
+                    raise OSError("Code verification object unavailable")
+                refs.callback(release, value)
+                return value
+
+            key = ptr.in_dll(security, "kSecGuestAttributeAudit")
+            data = own(create_data(None, token, len(token)))
+            # The key is a framework constant and ExitStack keeps data alive through lookup.
+            attrs = own(create_dict(None, (ptr * 1)(key.value), (ptr * 1)(data), 1, None, None))
+            string = own(create_string(None, requirement.encode("utf-8"), 0x08000100))  # kCFStringEncodingUTF8
+            compiled, guest = ptr(), ptr()
+            if compile_requirement(string, 0, ctypes.byref(compiled)) != 0:
+                return False
+            own(compiled)
+            if copy_guest(None, attrs, 0, ctypes.byref(guest)) != 0:
+                return False
+            own(guest)
+            return check_validity(guest, 0, compiled) == 0
+
+
+class MacChatConnectionGate:
+    """Authenticate one request per accepted socket. Keep one gate for the engine lifetime.
+
+    The engine supplies the trusted Developer ID team from its own configuration.
+    The caller owns the connection and its read timeout.
+    """
+
+    def __init__(self, approved_team_id: str | None, *, peer_security: _PeerSecurity | None = None) -> None:
+        self._requirement = None
+        # The leaf extension restricts the approved team to Developer ID Application certificates.
+        if isinstance(approved_team_id, str) and re.fullmatch(r"[A-Z0-9]{10}", approved_team_id):
+            self._requirement = (
+                'identifier "com.hearth.app" and info[CFBundleIdentifier] = "com.hearth.app"'
+                f' and anchor apple generic and certificate leaf[subject.OU] = "{approved_team_id}"'
+                ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+            )
+        self._peer_security = peer_security if peer_security is not None else _DarwinPeerSecurity()
+        self._reserved_ids: set[str] = set()
+        self._lock = Lock()
+
+    def _authenticated(self, connection: socket.socket) -> bool:
+        if self._requirement is None or connection.family != socket.AF_UNIX:
+            return False
+        try:
+            if self._peer_security.peer_uid(connection) != os.geteuid():
+                return False
+            token = self._peer_security.audit_token(connection)
+            return len(token) == _AUDIT_TOKEN_BYTES and self._peer_security.verify(token, self._requirement) is True
+        except Exception:
+            # The platform boundary fails closed without exposing OS details to the peer.
+            return False
+
+    def accept_request(self, connection: socket.socket) -> MacChatRequest:
+        if not self._authenticated(connection):
+            raise MacChatFrameError("peer_refused")
+        request = read_request(connection.recv)
+        with self._lock:
+            if request.request_id in self._reserved_ids:
+                raise MacChatFrameError("replayed_request")
+            self._reserved_ids.add(request.request_id)
+        return request
