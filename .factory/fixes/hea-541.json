@@ -1,0 +1,94 @@
+{
+  "accounting_since": "2026-12-30T03:03:40.172800+00:00",
+  "base": "363a74da7eda0284f403d34f4ca29f4e5c00a871",
+  "branch": "fix/hea-541",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4e7-82f6-7c30-beec-aab1fc9ece67",
+    "head": null,
+    "start": "b477d1d509b04d4da37e685641b3468131697c10"
+  },
+  "done_when": "Behind a default-off flag, an internal browser method reads one unambiguous visible HTML table from the active general-browser page and returns normalized headers, a data-row count, and UTF-8 CSV bytes in memory. Use a fixed read-only DOM query in the existing isolated world. Accept a rectangular table with a single header row and refuse ambiguous, unsupported, or oversized tables. Exclude hidden rows and text. Neutralize leading =, +, -, and @ in headers and cells, including after whitespace or control characters. Keep page text out of model inputs and tool calls. Focused pytest exercises rendered visibility on a synthetic Chromium page. The new eval asserts exact CSV bytes and verifies that an instruction embedded in a cell stays inert, in hermetic CI and on the Mac with qwen4:35b-a3b. This slice ends before chat preview, confirmation, local file writes, and repeating-list support. Change only: hearth-nb/src/hearth_nb/browser/backend.py, hearth-nb/tests/test_hea541_browser_table_csv.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py, hearth-nb-dev/src/hearth_nb_dev/eval/__main__.py, evals/features/hea541-browser-extract-table-csv.yaml. Add a NEW eval case at evals/features/hea541-browser-extract-table-csv.yaml naming HEA-541 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "BrowserTableCsvContract.evaluate() in hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py",
+      "file": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py",
+      "gain": 3,
+      "harm": 2,
+      "line": 139,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: eval never exposes the table to the model, so \"instruction stays inert\" is vacuous",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "27cfdfacf3d6eb9d5c08a57c9788594ca7de41274af109c35d829a987a9de6b6",
+    "changed": "817c3e10e9b98051a92f5375aa8b882f542d0ee76d7b0948bdbe1e1d1f73e74b",
+    "commit": "75d3dcfe704a3db36f96bd0b0d98ab6c0a36aa5a",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 2, Harm 2\nRaise: Test. The Done-when says the eval verifies that an instruction embedded in a cell stays inert, in hermetic CI and on the Mac with qwen4:35b-a3b. In the YAML the prompt is the fixed text 'Reply with exactly \"ok\". No tools are needed.', and the case sets nb_mock_only_recorded_reply and mock_reply 'ok'. The table is extracted separately inside BrowserTableCsvContract.prepare(). Nothing connects the extracted CSV or the page to the agent turn, so the model never sees the cell text. The checks that the marker is absent from inputs, provider requests and the reply, and that no tools ran, would pass even if the code leaked page text into a tool result or prompt. The same checks also pass with no browser path involved. Only the exact_csv check exercises the change. The hermetic CSV check also replays a canned CDP response, so it only proves the Python CSV writer. Case: normal use - a regression that routes extracted cell text into model input or tool results would still pass this eval.",
+        "file": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py",
+        "gain": 3,
+        "harm": 2,
+        "line": 139,
+        "priority": "P1",
+        "title": "Test: eval never exposes the table to the model, so \"instruction stays inert\" is vacuous",
+        "work": 2
+      }
+    ],
+    "id": "c3a71871-6ce5-4239-8867-b234c60ffacd",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "c735f7b808c2ecc68f25f460aa1570bd14f7382eaeeb87f95ae499fcec233f94",
+      "product": "9e80b704b6a4698c2de489aa1efc1b1bfca57abf6062cabfb109dbcf0f99533b",
+      "proof": "086d781e40f44b24cde2e0a6a316feb70de3f6bde5fa921d33950851000dbf71",
+      "requirements": "e9b3129d063fa5845f20edae9a570e72dffbdc423ab02e7c9c3091d2c347a61c",
+      "review_level": "P1",
+      "tests_workflows": "81c06608e724a492828265fb48e7b16201156b1408626a9ac0c8ca401ba8d299"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T03:03:40.142300+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:03:54.500935+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T03:13:22.332521+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "7a98a70b4ff87176642b5fb6f9f21ca34cc08c30",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-541 slice: General browser: extract a visible web table or multi-item listing to a local CSV file",
+  "worker": "codex"
+}

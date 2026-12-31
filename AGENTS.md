@@ -183,10 +183,12 @@ Plan choice cards may group questions.
 
 ## Hearth Forge lane
 
-Use small fix items with an explicit path list, at most five changed files, and
-at most 400 added plus removed lines outside tests and fixtures. Park items over
-the line cap. Run the local gate in `scripts/forge-hearth.py`
-before dispatch and again against the actual diff before review.
+Use small fix items with up to five approved file paths and at most 400 added
+plus removed lines outside tests and fixtures. Builders may add or update
+synthetic tests and update existing shared test fixtures outside those five
+paths. Record each extra path before review. Keep existing eval datasets and
+baselines protected. Park items over the line cap. Run the local gate in
+`scripts/forge-hearth.py` before dispatch and against the actual diff before review.
 
 Start builds only with `python3 scripts/forge-hearth.py dispatch`. Do not run
 native `forge work` directly. The repo wrapper `scripts/forge` refuses `forge work`
@@ -198,9 +200,9 @@ green CI on the exact head.
   failure or while more than five Forge-owned non-draft PRs (fix/* branches) are open. During the pilot, other pipelines' PRs do not count. At most three builds
   may run. Serialize shared-core work against Forge builds and open PRs. After the
   first shared-core PR merges, rebase the second on the new main before resuming.
-- Stop after review round four unless the exact head is CLEAN. Park the item.
-  Use no extra rounds, stronger models, dismissed findings, or auto-follow-ups as
-  a substitute for CLEAN.
+- Number review rounds sequentially. Fix blocking findings and review the new
+  head. Only an exact-head CLEAN review can pass the review gate, and a head
+  with recorded FINDINGS cannot later be marked CLEAN.
 - Classify safety work by behavior as well as paths. Keep safety and shared-core
   work on the local lane. The cross-family local reviewer applies the safety
   checklist in the dispatcher review prompt and blocks on any violation. Keep

@@ -213,11 +213,17 @@ def _eval_case_name_and_meta() -> tuple[str, dict[str, Any]]:
 
 
 async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: str, meta: Mapping[str, Any]) -> str:
-    """HEA-693: the real Mac entry of ``chat``. A seeded approval must survive a typed reply unchanged."""
+    """Run the trusted Mac chat entry with synthetic desktop or Mail data."""
     from unittest import mock
 
     import httpx
     from hearth_nb.app import chat
+
+    if "mac_app_fixture" in meta:
+        from hearth_nb.tools import mac_app_control
+
+        with mock.patch.object(mac_app_control, "read_frontmost_app", return_value=meta["mac_app_fixture"]):
+            return await chat(prompt, settings=nb_settings, chat_id=chat_id, trace_channel="mac")
 
     # One approval under the Mac chat's own ID and one under the same raw ID (a Telegram chat).
     seeded: dict[str, Any] = {}
@@ -259,6 +265,34 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
     if any(gate.store.get_by_id(approval_id) != row for approval_id, row in seeded.items()):
         return "EVAL FAILURE: a Mac chat reply changed the seeded approval."
     return reply
+
+
+async def _run_eval_mac_chat_frames(cases: Any) -> str:
+    """HEA-694: synthetic frames through the real decoder. No chat, no inference."""
+    from unittest import mock
+
+    from hearth_nb.mac_chat_channel import MacChatFrameError, decode_request
+
+    def chat_forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("HEA-694 frame eval must not call chat")
+
+    with mock.patch("hearth_nb.app.chat", chat_forbidden):
+        return _check_mac_chat_frames(cases, decode_request, MacChatFrameError)
+
+
+def _check_mac_chat_frames(cases: Any, decode_request: Any, MacChatFrameError: Any) -> str:
+    for case in cases:
+        payload = str(case["json"]).encode()
+        length = case.get("advertised_length", len(payload))
+        data = int(length).to_bytes(4, "big") + payload[: case.get("send_bytes", len(payload))]
+        try:
+            decode_request(data)
+            got = "accepted"
+        except MacChatFrameError as err:
+            got = err.reason
+        if got != case["expect"]:
+            return f"EVAL FAILURE: frame {case['name']} gave {got}, wanted {case['expect']}."
+    return f"Checked {len(cases)} Mac chat frames."
 
 
 async def run_mac_composer_idle_scenario(data_dir: Path) -> None:
@@ -427,6 +461,65 @@ async def _run_local_audio_scenario(scenario: str, directory: Path) -> str:
     return result.reply
 
 
+async def _run_stop_all_browser_prefetch(prompt: str, data_dir: Path) -> str:
+    """Exercise cancellation before the first model call, during browser prefetch."""
+    from unittest.mock import patch
+
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb.app import chat
+    from hearth_nb.browser.backend import (
+        FakeBrowserBackend,
+        reset_browser_backend_for_tests,
+        set_browser_backend_for_tests,
+    )
+    from hearth_nb.browser.tools import BrowserOpenTool
+    from hearth_nb.runtime_control import stop_all
+    from hearth_nb.turn_policy import TurnRoute
+
+    opening = asyncio.Event()
+    interrupted = asyncio.Event()
+
+    class BlockingBrowser(FakeBrowserBackend):
+        async def open_url(self, url, *, tool, scope):
+            await super().open_url(url, tool=tool, scope=scope)
+            opening.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                interrupted.set()
+                raise
+
+    backend = BlockingBrowser()
+    registry = ToolRegistry()
+    registry.register(BrowserOpenTool())
+    route = TurnRoute(tool_allowlist=frozenset({"browser_open"}))
+    with block_non_loopback_connects(), patch.dict(os.environ, {
+        "HEARTH_DATA_DIR": str(data_dir),
+        "HEARTH_NB_BROWSER_ENABLED": "1",
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+    }):
+        set_browser_backend_for_tests(backend)
+        turn = asyncio.create_task(chat(
+            prompt, registry=registry, turn_route=route, prefetch_eligible=True,
+        ))
+        try:
+            async with asyncio.timeout(10):
+                await opening.wait()
+                assert backend.page is not None
+                assert await stop_all() == 1
+                assert interrupted.is_set() and backend.page is None
+                assert turn.cancelled()
+        finally:
+            if not turn.done() and not turn.cancelling():
+                turn.cancel()
+            try:
+                await asyncio.gather(turn, return_exceptions=True)
+            finally:
+                reset_browser_backend_for_tests()
+    return "Stop All interrupted browser prefetch and closed the page."
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -459,6 +552,11 @@ async def run_nb_full_agent_turn(
         with TemporaryDirectory(prefix="hearth-composer-eval-") as directory:
             await run_mac_composer_idle_scenario(Path(directory))
         return HearthEvalOutput(reply="Composer activity paused and resumed background work.")
+
+    if meta.get("stop_all_browser_prefetch"):
+        with TemporaryDirectory(prefix="hearth-stop-all-eval-") as directory:
+            reply = await _run_stop_all_browser_prefetch(prompt, Path(directory))
+        return HearthEvalOutput(reply=reply)
 
     research_fixture = meta.get("research_eval_fixture")
     env_keys = {
@@ -504,6 +602,14 @@ async def run_nb_full_agent_turn(
         else nb_document_eval_env(runtime.config.work_dir)
     )
     try:
+        if meta.get("mac_chat_frame_eval"):
+            # Return before settings, trace store or any other state is opened.
+            frame_reply = await asyncio.wait_for(
+                _run_eval_mac_chat_frames(meta["mac_chat_frame_eval"]), timeout=case_timeout_sec
+            )
+            return HearthEvalOutput(
+                reply=frame_reply, tools_invoked=[], trace_id="", pending_approval=False
+            )
         with (
             block_non_loopback_connects(),
             enable_eval_file_search(runtime),
