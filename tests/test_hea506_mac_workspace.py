@@ -48,7 +48,13 @@ def workspace_host(tmp_path_factory):
         "CFBundleName": "Hearth Workspace Fixture",
         "CFBundlePackageType": "APPL",
     }))
-    build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules")
+    # HEA-787 replaced the stopped-engine message that the Connect offer driver expects.
+    driver = tmp_path / "WorkspaceChecks.swift"
+    driver.write_text((APP / "Verification/WorkspaceChecks.swift").read_text().replace(
+        'sources.union(["Access controls unavailable"])',
+        'sources.union(["Hearth’s engine isn’t running.", "Retry"])',
+    ))
+    build_workspace(driver, binary, tmp_path / "modules")
     return app, binary, stage_workspace_guards(tmp_path)
 
 
@@ -126,6 +132,29 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
         str(binary), "recovery", str(fixture), str(tmp_path / "profile"), str(guards), sys.executable,
     ], check=True, timeout=30, env={"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
                                    "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    dataset = ROOT / "evals/features/hea798-mac-contact-details-default-on.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    prompt, reply = case["inputs"]["prompt"], metadata["mock_reply"]
+    # The redactor already leaves a seven-digit number visible with the preference off.
+    masked = [
+        text.replace(metadata["email"], "<REDACTED_EMAIL>").replace(metadata["full_phone"], "<REDACTED_PHONE>")
+        for text in (prompt, reply)
+    ]
+    result = subprocess.run([
+        str(binary), "contact-details", str(tmp_path / "profile"), str(guards), sys.executable,
+        metadata["flag"], prompt, reply, *masked,
+    ], capture_output=True, text=True, timeout=30, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+    assert result.returncode == 0, result.stderr
 
 
 @requires_swift
@@ -967,6 +996,35 @@ def run_app_lock_driver(driver, tmp_path, *arguments):
     env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
            "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     subprocess.run([str(driver), *map(str, arguments)], check=True, timeout=35, env=env)
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
+    _, binary, _ = workspace_host
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea746-what-left-your-mac-view.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    support = tmp_path / "profile"
+    support.mkdir()
+    log = support / "synthetic-egress.jsonl"
+    original = "".join(
+        (row if isinstance(row, str) else json.dumps(row)) + "\n"
+        for row in case["metadata"]["records"]
+    ).encode() + b"\xff\n"
+    log.write_bytes(original)
+    (support / ".env").write_text(f"HEARTH_EGRESS_LOG={log}\n")
+    fixture = tmp_path / "privacy.json"
+    fixture.write_text(json.dumps(case["metadata"]))
+    venv = support / "venv-nb"
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
+                   env=env, check=True, timeout=15)
+    site_packages = next(venv.glob("lib/python*/site-packages"))
+    (site_packages / "hearth_nb").symlink_to(ROOT / "hearth-nb/src/hearth_nb", target_is_directory=True)
+    subprocess.run([str(executable), "privacy-history", str(support), str(log), str(fixture),
+                    "-AppleLocale", "en_US"], env=env, check=True, timeout=30)
 
 
 @requires_swift

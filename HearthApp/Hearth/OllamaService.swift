@@ -219,7 +219,9 @@ extension OllamaService {
     }
     static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
         guard let root else { throw URLError(.cannotDecodeContentData) }
-        let keepContactDetails = UserDefaults.standard.bool(forKey: macChatContactDetailsFlag)
+        let defaults = UserDefaults.standard
+        let keepContactDetails = defaults.object(forKey: macChatContactDetailsFlag) == nil
+            || defaults.bool(forKey: macChatContactDetailsFlag)
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = python
         process.arguments = ["-IB", "-c", """

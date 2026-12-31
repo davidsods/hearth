@@ -1,0 +1,21 @@
+# The Connections AX test drives these states with synthetic LaunchAgent and permission fixtures.
+name: hea787-connections-engine-retry
+cases:
+  - name: hea787-connections-engine-retry
+    inputs:
+      prompt: "Synthetic chat for Connections engine recovery"
+    metadata:
+      source: HEA-787
+      engineRecovery:
+        flag: hearth.macWorkspace.startEngineFromConnections.enabled
+        stopped: "Hearth’s engine isn’t running."
+        waiting: "Hearth’s engine is running and is still checking your saved access choices."
+        failed: "Hearth couldn’t start its engine."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."
