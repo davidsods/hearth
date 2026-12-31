@@ -149,7 +149,7 @@ def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
 
 @requires_swift
 @pytest.mark.timeout(240)
-def test_hea800_mac_chat_sends_local_context_with_or_without_clock(workspace_host, tmp_path):
+def test_hea800_mac_chat_context(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     dataset = ROOT / "evals/features/hea800-mac-chat-context.yaml"
     for case in yaml.safe_load(dataset.read_text())["cases"]:
