@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T05:38:17.185303+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T05:38:28.735113+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "3a672903bd1f5c9eb59e508a30d504b2cf5a6efc",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-752 slice: Passwords: use the 1Password command-line tool behind Hearth's approval bridge (HEA-727 slice 2)"
+  "why": "HEA-752 slice: Passwords: use the 1Password command-line tool behind Hearth's approval bridge (HEA-727 slice 2)",
+  "worker": "codex"
 }
