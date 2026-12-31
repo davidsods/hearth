@@ -7,6 +7,11 @@ struct ConnectionsAXChecks {
         let title, reply: String
         let mixed, fallback, connect: [String]?
         let files: Files?
+        let personalSources: PersonalSources?
+
+        struct PersonalSources: Decodable {
+            let flag: String
+        }
 
         struct Files: Decodable {
             let flag, disconnected, connected, denied, cancelled: String
@@ -102,10 +107,16 @@ struct ConnectionsAXChecks {
         var opened: [URL] = []
         var chosenFolders: [URL]?
         var folderRequests = 0
+        var personalRequests: [PersonalConnection] = []
+        var notesPermission: FirstLaunchOutcome = .denied
         func makeView() -> NSHostingView<AnyView> {
             NSHostingView(rootView: AnyView(MacWorkspace(store: store, chooseFolders: {
                 folderRequests += 1
                 return chosenFolders
+            }, requestPersonalPermission: { source in
+                personalRequests.append(source)
+                // Contacts already has access. Only an explicit Connect may use that grant.
+                return source == .contacts ? .connected : notesPermission
             }) { service, request in
                 if request {
                     // Only the Connect button may ask macOS; the answer persists like a real grant.
@@ -157,7 +168,7 @@ struct ConnectionsAXChecks {
             rail[connections ? 2 : 1].performClick(nil)
             try await settle()
         }
-        if let files = fixture.files {
+        if fixture.files != nil || fixture.personalSources != nil {
             let fm = FileManager.default
             let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
             precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
@@ -182,6 +193,85 @@ struct ConnectionsAXChecks {
             try seeded.save(in: support)
             let scopesFile = ConnectionScopes.file(in: support)
             let original = try Data(contentsOf: scopesFile)
+            if let personalSources = fixture.personalSources {
+                let contacts = "Contacts", notes = "Apple Notes"
+                let marker = data.appendingPathComponent("connection-scopes-runtime.json")
+                let readyMarker = try Data(contentsOf: marker)
+                let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+                defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+                func expect(_ wanted: [String], absent: [String] = []) async {
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    var seen: [String] = []
+                    repeat {
+                        view.layoutSubtreeIfNeeded()
+                        seen = await Task.detached { inspect() }.value
+                        if wanted.allSatisfy({ w in seen.contains { $0.contains(w) } }) &&
+                            absent.allSatisfy({ a in !seen.contains { $0.contains(a) } }) { return }
+                        await Task.yield()
+                    } while ContinuousClock.now < deadline
+                    preconditionFailure("Wanted \(wanted) without \(absent), saw \(seen)")
+                }
+                func checkSaved(contacts: Bool, notes: Bool) throws {
+                    var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: scopesFile)) as! [String: Any]
+                    for (key, expected) in [("contacts", contacts), ("apple_notes", notes)] {
+                        let value = saved.removeValue(forKey: key)
+                        if expected {
+                            guard let number = value as? NSNumber else { preconditionFailure("Missing \(key)") }
+                            precondition(CFGetTypeID(number) == CFBooleanGetTypeID() && number.boolValue)
+                        } else { precondition(value == nil) }
+                    }
+                    let baseline = try JSONSerialization.jsonObject(with: original) as! NSDictionary
+                    precondition(baseline.isEqual(to: saved), "An unrelated choice changed")
+                }
+                let connectContacts = "Connect Contacts", connectNotes = "Connect Apple Notes"
+                let disconnectContacts = "Disconnect Contacts", disconnectNotes = "Disconnect Apple Notes"
+                try await navigate(connections: true)
+                await expect(["Change Folders"], absent: [contacts + "=", notes + "=", connectContacts, connectNotes])
+                try await navigate(connections: false)
+                UserDefaults.standard.setVolatileDomain(
+                    arguments.merging([personalSources.flag: true]) { _, enabled in enabled },
+                    forName: UserDefaults.argumentDomain)
+                try Data("[]".utf8).write(to: marker, options: .atomic)
+                try await navigate(connections: true)
+                await expect(["Access controls unavailable"], absent: [connectContacts, connectNotes])
+                try readyMarker.write(to: marker, options: .atomic)
+                await expect([contacts + "=Disconnected", notes + "=Disconnected",
+                              "AXButton:" + connectContacts, "AXButton:" + connectNotes], absent: ["(no press)"])
+                try checkSaved(contacts: false, notes: false)
+
+                precondition(personalRequests.isEmpty, "Opening Connections requested access")
+                precondition(Self.press(connectNotes, in: view))
+                await expect([notes + "=Disconnected", "macOS denied access to Apple Notes."])
+                try checkSaved(contacts: false, notes: false)
+
+                try Data("invalid saved choices".utf8).write(to: scopesFile, options: .atomic)
+                precondition(Self.press(connectContacts, in: view))
+                await expect([contacts + "=Disconnected", "Hearth couldn’t save the connection change."])
+                let failedSave = try Data(contentsOf: scopesFile)
+                precondition(failedSave == Data("invalid saved choices".utf8))
+                try original.write(to: scopesFile, options: .atomic)
+
+                precondition(Self.press(connectContacts, in: view))
+                await expect([contacts + "=Connected", "AXButton:" + disconnectContacts, notes + "=Disconnected"])
+                try checkSaved(contacts: true, notes: false)
+                notesPermission = .connected
+                precondition(Self.press(connectNotes, in: view))
+                await expect([notes + "=Connected", "AXButton:" + disconnectNotes])
+                try checkSaved(contacts: true, notes: true)
+
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                await expect([contacts + "=Connected", notes + "=Connected"])
+                precondition(Self.press(disconnectContacts, in: view))
+                await expect([contacts + "=Disconnected", notes + "=Connected", "AXButton:" + connectContacts])
+                try checkSaved(contacts: false, notes: true)
+                precondition(Self.press(disconnectNotes, in: view))
+                await expect([contacts + "=Disconnected", notes + "=Disconnected", "AXButton:" + connectNotes])
+                try checkSaved(contacts: false, notes: false)
+                precondition(personalRequests == [.appleNotes, .contacts, .contacts, .appleNotes])
+                return
+            }
+            guard let files = fixture.files else { preconditionFailure("Missing Files fixture") }
             let folder = root.appendingPathComponent("Projects")
             let denied = root.appendingPathComponent("Denied")
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)

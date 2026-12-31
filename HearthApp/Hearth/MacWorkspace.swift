@@ -26,6 +26,7 @@ struct MacWorkspace: View {
         .flatMap { NSImage(contentsOf: $0) }
 
     static let connectFilesFlag = "hearth.macWorkspace.connectFiles.enabled"
+    static let connectPersonalSourcesFlag = "hearth.macWorkspace.connectContactsAndNotes.enabled"
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
     static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
 
@@ -63,6 +64,10 @@ struct MacWorkspace: View {
         }
         func updateNSView(_ view: NSView, context: Context) { reference.view = view }
     }
+    typealias PersonalPermission = @MainActor (PersonalConnection) async -> FirstLaunchOutcome
+    @State private var connectingPersonalSource = false
+    private let requestPersonalPermission: PersonalPermission
+
     typealias FolderChooser = @MainActor () async -> [URL]?
     private let chooseFolders: FolderChooser
     private let connectionStatus: FirstLaunchFlow.Permission
@@ -80,11 +85,13 @@ struct MacWorkspace: View {
     init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
          authenticate: @escaping AppLock.Authenticate = AppLock.authenticate,
          chooseFolders: @escaping FolderChooser = MacWorkspace.openFolderChooser,
+         requestPersonalPermission: @escaping PersonalPermission = FirstLaunchMac.requestPersonalConnection,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
         self.navigation = navigation
         self.authenticate = authenticate
         self.connectionStatus = connectionStatus
+        self.requestPersonalPermission = requestPersonalPermission
         self.chooseFolders = chooseFolders
     }
 
@@ -484,6 +491,8 @@ struct MacWorkspace: View {
         case .connections:
             let origin = starterPreviewEnabled && store.checksEnabled ? connectionOrigin : nil
             WorkspaceConnections(support: store.support, status: connectionStatus, chooseFolders: chooseFolders,
+                                 requestPersonalPermission: requestPersonalPermission,
+                                 connectingPersonalSource: $connectingPersonalSource,
                                  preferredConnection: preferredConnection,
                                  starterPreviewChat: origin.map(starterChatKey)) {
                 if let origin { loadStarterPreview(in: origin) }
@@ -1307,6 +1316,8 @@ private struct WorkspaceConnections: View {
     let support: URL
     let status: FirstLaunchFlow.Permission
     let chooseFolders: MacWorkspace.FolderChooser
+    let requestPersonalPermission: MacWorkspace.PersonalPermission
+    @Binding var connectingPersonalSource: Bool
     let preferredConnection: FirstLaunchConnection?
     let starterPreviewChat: String?
     let onStarterConnection: () -> Void
@@ -1316,6 +1327,8 @@ private struct WorkspaceConnections: View {
     @State private var error: String?
     @State private var scopeDatabase: String?
     @AppStorage(MacWorkspace.connectFilesFlag) private var connectFilesEnabled = false
+    @AppStorage(MacWorkspace.connectPersonalSourcesFlag) private var connectPersonalSourcesEnabled = false
+    @State private var personalOutcomes: [PersonalConnection: FirstLaunchOutcome] = [:]
     @State private var choosingFolders = false
     @State private var connectingFiles = false
     @State private var folderSelectionOutcome: FirstLaunchOutcome?
@@ -1392,6 +1405,9 @@ private struct WorkspaceConnections: View {
             scopes = .load(in: support)
             Task { outcomes[.notifications] = await status(.notifications, false) }
         }
+        .onChange(of: connectingPersonalSource) { _, active in
+            if !active && enforced { scopes = .load(in: support) }
+        }
         .onChange(of: scopeDatabase) { _, _ in
             confirmingIndexClear = false
             indexClearStatus = nil
@@ -1426,6 +1442,52 @@ private struct WorkspaceConnections: View {
                 Link("Open Files Access in System Settings", destination: FirstLaunchConnection.files.settingsURL)
             } else if folderSelectionOutcome == .skipped {
                 Text("Folder selection was cancelled. Choose Connect Files to try again.")
+            }
+        }
+    }
+
+    private func personalSourceRow(_ source: PersonalConnection, choice: WritableKeyPath<ConnectionScopes, Bool?>) -> some View {
+        let connected = scopes[keyPath: choice] == true
+        let label = connected ? "Connected" : "Disconnected"
+        return Group {
+            LabeledContent(source.title, value: label)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(source.title)
+                .accessibilityValue(label)
+                .accessibilityAddTraits(.isStaticText)
+            if connected {
+                Button("Disconnect \(source.title)") {
+                    save { $0[keyPath: choice] = nil }
+                }
+            } else {
+                Button("Connect \(source.title)") { connectPersonalSource(source, choice: choice) }
+                    .disabled(connectingPersonalSource)
+                if personalOutcomes[source] == .denied {
+                    Text("macOS denied access to \(source.title). Review Privacy & Security in System Settings, then try again.")
+                } else if personalOutcomes[source] != nil {
+                    Text("Hearth couldn’t connect to \(source.title). Press Connect \(source.title) to try again.")
+                }
+            }
+        }
+    }
+
+    private func connectPersonalSource(_ source: PersonalConnection, choice: WritableKeyPath<ConnectionScopes, Bool?>) {
+        guard let database = scopeDatabase, !connectingPersonalSource else { return }
+        connectingPersonalSource = true
+        personalOutcomes[source] = nil
+        error = nil
+        Task {
+            defer { connectingPersonalSource = false }
+            // Check the current service before asking and again before saving the choice.
+            guard await DaemonManager.shared.connectionScopeDatabase() == database,
+                  UserDefaults.standard.bool(forKey: MacWorkspace.connectPersonalSourcesFlag) else { return }
+            let outcome = await requestPersonalPermission(source)
+            guard await DaemonManager.shared.connectionScopeDatabase() == database,
+                  UserDefaults.standard.bool(forKey: MacWorkspace.connectPersonalSourcesFlag) else { return }
+            if outcome == .connected {
+                save { $0[keyPath: choice] = true }
+            } else {
+                personalOutcomes[source] = outcome
             }
         }
     }
@@ -1513,6 +1575,10 @@ private struct WorkspaceConnections: View {
             if outcomes[.notifications] == .denied { Link("Notifications Access Denied", destination: FirstLaunchConnection.notifications.settingsURL) }
         }
         Text("Updates stay in chat. macOS controls notification delivery and previews.")
+        if connectPersonalSourcesEnabled {
+            personalSourceRow(.contacts, choice: \.contacts)
+            personalSourceRow(.appleNotes, choice: \.appleNotes)
+        }
         if let error = error ?? connectFlight.saveError { Text(error).foregroundStyle(.red) }
         Divider()
         Text("Local Index").font(.headline).accessibilityAddTraits(.isHeader)
@@ -1681,6 +1747,14 @@ struct ConnectionScopes: Codable {
     var folders: [Folder] = []
     var notifications = false
     var starterPreviewChat: String?
+    var contacts: Bool?
+    var appleNotes: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case calendar, email, folders, notifications, starterPreviewChat, contacts
+        case appleNotes = "apple_notes"
+    }
+
     static func file(in support: URL) -> URL { support.appendingPathComponent("data/connection-scopes.json") }
     static func load(in support: URL) -> Self {
         (try? JSONDecoder().decode(Self.self, from: Data(contentsOf: file(in: support)))) ?? Self()
