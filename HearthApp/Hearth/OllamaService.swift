@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum OllamaService {
@@ -47,29 +48,106 @@ struct FirstLocalChatMessage: Codable {
 }
 enum FirstLocalChatHistory {
     private static let directory = HearthPaths.shared.appSupportDirectory
+    private static let encryptionFlag = "hearth.macChatEncryption.enabled"
+    private static var encryptionEnabled: Bool { UserDefaults.standard.bool(forKey: encryptionFlag) }
+
+    private struct SealedTranscript: Codable {
+        static let currentVersion = 1
+        let version: Int
+        let combined: Data
+    }
+
+    private struct Transcript {
+        let messages: [FirstLocalChatMessage]
+        let key: SymmetricKey?
+    }
+
+    private enum UnreadableTranscript: Error { case unsupportedVersion, invalidSeal }
+
     static func file(in directory: URL) -> URL { directory.appendingPathComponent("local-chat-v3.json") }
+
     static func load(from directory: URL = directory) -> [FirstLocalChatMessage] {
         return (try? read(from: directory)) ?? []
     }
-    static func read(from directory: URL) throws -> [FirstLocalChatMessage] {
+
+    static func read(from directory: URL, vault: KeychainVault = .init()) throws -> [FirstLocalChatMessage] {
+        guard let data = try historyBytes(in: directory) else { return [] }
+        return try decode(data, vault: vault).messages
+    }
+
+    static func readForWorkspace(
+        from directory: URL, vault: KeychainVault
+    ) throws -> (messages: [FirstLocalChatMessage], migrationFailed: Bool) {
+        guard let data = try historyBytes(in: directory) else { return ([], false) }
+        let transcript = try decode(data, vault: vault)
+        guard encryptionEnabled, transcript.key == nil else { return (transcript.messages, false) }
+        do {
+            let key = try vault.chatHistoryKey(createIfMissing: true)
+            try seal(data, using: key).write(to: file(in: directory), options: .atomic)
+            return (transcript.messages, false)
+        } catch {
+            return (transcript.messages, true)
+        }
+    }
+
+    static func write(
+        _ messages: [FirstLocalChatMessage], to directory: URL, vault: KeychainVault = .init()
+    ) throws {
+        let url = file(in: directory)
+        // Authenticate an existing sealed record even for callers replacing the entire transcript.
+        let existing = try savedBytes(at: url).map { try decode($0, vault: vault) }
+        let data = try JSONEncoder().encode(messages)
+        let saved: Data
+        if let key = existing?.key {
+            saved = try seal(data, using: key)
+        } else if encryptionEnabled {
+            saved = try seal(data, using: vault.chatHistoryKey(createIfMissing: true))
+        } else {
+            saved = data
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try saved.write(to: url, options: .atomic)
+    }
+
+    private static func historyBytes(in directory: URL) throws -> Data? {
         // The version 2 preview may have saved user credentials.
         unlink(directory.appendingPathComponent("local-chat-v2.json").path)
-        do {
-            let data = try Data(contentsOf: file(in: directory))
-            return try JSONDecoder().decode([FirstLocalChatMessage].self, from: data)
-        } catch CocoaError.fileReadNoSuchFile { return [] }
+        return try savedBytes(at: file(in: directory))
     }
-    static func write(_ messages: [FirstLocalChatMessage], to directory: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(messages).write(to: file(in: directory), options: .atomic)
+
+    private static func savedBytes(at url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
+
+    private static func decode(_ data: Data, vault: KeychainVault) throws -> Transcript {
+        let decoder = JSONDecoder()
+        // Legacy records are JSON arrays. Objects must decode and authenticate as sealed records.
+        if let messages = try? decoder.decode([FirstLocalChatMessage].self, from: data) {
+            return Transcript(messages: messages, key: nil)
+        }
+        let record = try decoder.decode(SealedTranscript.self, from: data)
+        guard record.version == SealedTranscript.currentVersion else { throw UnreadableTranscript.unsupportedVersion }
+        let key = try vault.chatHistoryKey(createIfMissing: false)
+        let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: record.combined), using: key)
+        return Transcript(messages: try decoder.decode([FirstLocalChatMessage].self, from: bytes), key: key)
+    }
+
+    private static func seal(_ data: Data, using key: SymmetricKey) throws -> Data {
+        guard let combined = try AES.GCM.seal(data, using: key).combined else {
+            throw UnreadableTranscript.invalidSeal
+        }
+        return try JSONEncoder().encode(SealedTranscript(version: SealedTranscript.currentVersion, combined: combined))
+    }
+
     @MainActor static func save(
         user: String, reply: FirstLocalChatMessage, to directory: URL = directory,
-        root: URL? = OllamaService.chatGuardRoot, python: URL = OllamaService.chatGuardPython
+        root: URL? = OllamaService.chatGuardRoot, python: URL = OllamaService.chatGuardPython,
+        vault: KeychainVault = .init()
     ) async throws -> [FirstLocalChatMessage] {
         let safe = try await OllamaService.guardText(user, root: root, python: python)
-        let messages = try read(from: directory) + [.init(role: "user", content: safe), safe == "[send request redacted]" ? .init(role: reply.role, content: "[send approval prompt redacted]") : reply]
-        try write(messages, to: directory)
+        let messages = try read(from: directory, vault: vault) + [.init(role: "user", content: safe), safe == "[send request redacted]" ? .init(role: reply.role, content: "[send approval prompt redacted]") : reply]
+        try write(messages, to: directory, vault: vault)
         return messages
     }
 }
@@ -102,8 +180,9 @@ extension OllamaService {
         }
     }
     static let macLocalClockFlag = "hearth.macLocalClock.enabled"
+    private static let macChatContactDetailsFlag = "hearth.macChatContactDetails.enabled"
     private static let localChatBasePrompt =
-        "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action."
+        "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action. As a private assistant running on the user's Mac, lead with Mac apps and other on-Mac options such as TextEdit, Numbers, Reminders, and Calendar before cloud services, and say what you can explain or draft in chat when you cannot take an action."
     private static func localChatSystemPrompt(clock: () -> (Date, TimeZone)) -> String {
         // Unset means on; any stored value keeps its bool(forKey:) meaning, so "false" stays off.
         let defaults = UserDefaults.standard
@@ -141,23 +220,26 @@ extension OllamaService {
         guard !safe.isEmpty else { throw URLError(.cannotDecodeContentData) }
         return FirstLocalChatMessage(role: "assistant", content: safe)
     }
-    fileprivate static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
+    static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
         guard let root else { throw URLError(.cannotDecodeContentData) }
+        let defaults = UserDefaults.standard
+        let keepContactDetails = defaults.object(forKey: macChatContactDetailsFlag) == nil
+            || defaults.bool(forKey: macChatContactDetailsFlag)
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = python
         process.arguments = ["-IB", "-c", """
         import json, sys
         sys.path.insert(0, sys.argv[1])
         text, prompt = json.load(sys.stdin)
-        from hearth_nb.secret_redaction import redact_secrets
+        from hearth_nb.secret_redaction import redact_credentials, redact_secrets
         if prompt is not None:
             from hearth_nb.reply_sanitize import sanitize_assistant_reply
             from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
             text = block_system_prompt_leak_reply(sanitize_assistant_reply(text), system_prompt=prompt)
-        safe = redact_secrets(text)
+        safe = redact_credentials(text) if sys.argv[2] == "1" else redact_secrets(text)
         if prompt is None: [(sys.modules.__setitem__(n, type(sys)(n)), sys.modules[n].__dict__.update(a)) for n, a in (("hearth_nb.approvals", {"ApprovalGate": object, "ImpactTag": object}), ("hearth_nb.contacts.runtime", {"find_contacts": None, "format_contact_lookup_reply": None, "nb_contacts_enabled": lambda: False}), ("hearth_nb.send.delivery", {"recipient_allowed": lambda *a, **k: False}))]; from hearth_nb.send.privacy import SEND_TRACE_USER_MESSAGE, outbound_send_user_storage_redaction_enabled; safe = SEND_TRACE_USER_MESSAGE if outbound_send_user_storage_redaction_enabled(text) else safe
         sys.stdout.buffer.write(safe.encode("utf-8"))
-        """, root.path]
+        """, root.path, keepContactDetails ? "1" : "0"]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice

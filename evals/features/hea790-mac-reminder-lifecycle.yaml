@@ -1,0 +1,14 @@
+name: hea790-mac-reminder-lifecycle
+cases:
+  - name: hea790-deliver-confirmed-weekday-reminder
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-790
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_weekday_reminder:
+        task: "Water the basil"
+        secret: "tvly-syntheticreminder0000000000"
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

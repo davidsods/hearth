@@ -1,0 +1,19 @@
+# The flag matrix owns unset/default behavior. This case checks the explicit override
+# through the registered command with the shipped default-off setting.
+name: hea706-flag-default-honored
+cases:
+  - name: explicit-why-opt-in-handles-a-chat-with-no-prior-reply
+    inputs:
+      prompt: "/why"
+    metadata:
+      source: HEA-706
+      channel: telegram
+      flag: HEARTH_NB_WHY_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "Unexpected model fallback for the enabled /why command."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "No prior reply in this chat yet."

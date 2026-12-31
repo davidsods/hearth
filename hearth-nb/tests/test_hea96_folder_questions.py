@@ -16,6 +16,7 @@ DATA = Path(__file__).resolve().parents[2] / "evals/features/hea96-folder-questi
 
 
 def test_hea96_folder_questions(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     data = yaml.safe_load(DATA.read_text(encoding="utf-8"))
     cases = data["cases"]
     assert len(cases) == len({c["question"] for c in cases}) == 20

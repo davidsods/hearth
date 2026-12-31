@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-31T09:41:05.877852+00:00",
+  "base": "2ee1946ce62ff0777ca785e8aef9193cf0734f99",
+  "branch": "fix/hea-800",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2cb79-9f88-7a90-a55f-8619bdfc07c0",
+    "head": null,
+    "start": "b19a42b39e3c7e50ff46a445f76253c450d4a531"
+  },
+  "done_when": "Add one static sentence to the existing Mac chat system prompt for every local generation request, with the clock flag on or off. Identify Hearth as a private assistant running on the user's Mac, prefer Mac apps and on-Mac options before cloud services, and explain what Hearth can draft or explain in chat when it cannot perform an action. Use TextEdit, Numbers, Reminders, and Calendar as examples. Enable the guidance by default without a new flag. Use the existing Swift request fixture to verify the outgoing system message. Update the clock fixture's exact base-prompt assertion for the added sentence while preserving its clock wording, sampling, and rollover checks. Add two synthetic HEA-800 cases with IDs starting hea800-. On current main containing the change, run each case five times through the actual Mac chat request builder with local qwen4:35b-a3b and live search disabled. The spreadsheet reply must avoid Notepad and other Windows-only apps in all five runs. The weekday website-check reply must lead with an on-Mac option and explain what Hearth can do in all five runs. Recorded replies cover fixture wiring only. Both focused tests must pass. Change only: HearthApp/Hearth/OllamaService.swift, HearthApp/Verification/WorkspaceChecks.swift, HearthApp/Verification/LocalClockChecks.swift, tests/test_hea506_mac_workspace.py, evals/features/hea800-mac-chat-context.yaml. Add a NEW eval case at evals/features/hea800-mac-chat-context.yaml naming HEA-800. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-31T09:41:05.855847+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T09:41:13.996087+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "6edad9328ce07cd22aeb2a0d1e17f2200a47ff7c",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-800 slice: Mac chat: Hearth knows it is a private assistant on the user's Mac (Mac app names, local-first suggestions)",
+  "worker": "codex"
+}

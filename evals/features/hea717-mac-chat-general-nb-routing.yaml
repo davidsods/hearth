@@ -1,0 +1,19 @@
+# HEA-717 uses the same synthetic Ollama scenario in mock and live eval runs.
+name: hea717-mac-chat-general-nb-routing
+cases:
+  - name: mac-chat-frame-general-turn
+    inputs:
+      prompt: "Write a short greeting for a fictional robot."
+    metadata:
+      source: HEA-717
+      area: mac
+      channel: mac
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "unused by the synthetic Ollama scenario"
+      mac_chat_frame_turn_eval: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Mac frame returned its reply, refused an invalid request, and cancelled an in-flight turn."

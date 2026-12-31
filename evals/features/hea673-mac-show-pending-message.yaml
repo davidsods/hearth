@@ -1,0 +1,18 @@
+# The native workspace recovery check owns pending display and history.
+# This hermetic companion case checks the synthetic reply.
+name: hea673-mac-show-pending-message
+cases:
+  - name: hea673-mac-show-pending-message
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-673
+      flag: hearth.macChatPendingMessage.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"

@@ -1,0 +1,22 @@
+# The native Connections accessibility test drives these Files states and actions.
+name: hea715-connections-whole-service-buttons
+cases:
+  - name: files-connect-and-disconnect
+    inputs:
+      prompt: "Synthetic chat for Files connections."
+    metadata:
+      source: HEA-715
+      files:
+        flag: hearth.macWorkspace.connectFiles.enabled
+        disconnected: "Disconnected"
+        connected: "Connected"
+        denied: "Allow Hearth to access the folder in System Settings, then try again."
+        cancelled: "Folder selection was cancelled. Choose Connect Files to try again."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

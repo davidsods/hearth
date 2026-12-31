@@ -1,0 +1,16 @@
+# HEA-681: synthetic writer at the scheduler boundary. Native chat wiring is a follow-up.
+name: hea681-mac-typing-pauses-background
+cases:
+  - name: first-edit-pauses-and-clear-extends-cooldown
+    inputs: {prompt: "Exercise the Mac composer activity marker."}
+    metadata:
+      source: HEA-681
+      mac_composer_idle_fixture: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: The synthetic scheduler scenario must supply the result.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Composer activity paused and resumed background work."]

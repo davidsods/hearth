@@ -63,7 +63,7 @@ Proprietary product code; optional extras (e.g. Telethon for round-trip only) st
 
 ## Ticket and PR rules (effective 2026-12-04)
 
-1. Every new **user-facing** ticket ships behind a **default-off feature flag**. Turn the flag **on** only after the **Mac eval** and **test-bot round trips** pass.
+1. New non-safety user-facing features ship enabled by default once their own eval passes on current main. Features that send, spend, or change data, and other safety-path features, ship disabled by default and require Forge safety review before enabling them by default. The test copy may enable finished features only against synthetic data.
 2. A ticket or PR touches **at most one** [hot file](#hot-files) and about **400 changed lines**. Split anything bigger.
    - **Cutover exception (temporary):** a PR labeled `cutover` is exempt from the ~400-line and one-hot-file limits **only when most (>50%) of its changed lines are renames or deletions** (git rename detection, `-M`). New or rewritten code in a cutover PR still counts and still splits at ~400 lines. The `Cutover guard` CI job (`scripts/ci-cutover-guard.py`) reports the split. **Expires when `src/hearth_daemon` is deleted**; remove this bullet and the guard in that PR.
 3. Every merge gets its **record line** (`PR | sha | CI | eval | flag | ticket | model+fast`) plus a **test-bot smoke run within 10 minutes** (see [merge gate](docs/merge-gate.md#f-merge-record)).
@@ -133,8 +133,6 @@ Commit `docs/repo-map.md` when you add, remove, or rename modules under `src/`.
 
 ## House rules
 
-- Approves stories: Architecture
-- Merges pull requests: Architecture
 - Never touch: src/hearth_daemon, ~/.nanobot
 
 <!-- forge:begin -->
@@ -185,29 +183,31 @@ Plan choice cards may group questions.
 
 ## Hearth Forge lane
 
-Use small fix items with an explicit path list, at most five changed files, and
-at most 400 added plus removed lines outside tests and fixtures. Architecture
-alone can waive the line cap. Run the local gate in `scripts/forge-hearth.py`
-before dispatch and again against the actual diff before review.
+Use small fix items with up to five approved file paths and at most 400 added
+plus removed lines outside tests and fixtures. Builders may add or update
+synthetic tests and update existing shared test fixtures outside those five
+paths. Record each extra path before review. Keep existing eval datasets and
+baselines protected. Park items over the line cap. Run the local gate in
+`scripts/forge-hearth.py` before dispatch and against the actual diff before review.
 
 Start builds only with `python3 scripts/forge-hearth.py dispatch`. Do not run
 native `forge work` directly. The repo wrapper `scripts/forge` refuses `forge work`
 unless that dispatch script started it, so the three-build and shared-core locks
-stay held. The Forge gate may merge a routine non-safety PR after a CLEAN review and green CI
-on the exact head. Safety-path PRs still wait for Architecture.
+stay held. The Forge gate may merge a PR after a cross-family CLEAN review and
+green CI on the exact head.
 
 - Run `gh auth status --hostname github.com` before every dispatch. Stop on a
   failure or while more than five Forge-owned non-draft PRs (fix/* branches) are open. During the pilot, other pipelines' PRs do not count. At most three builds
   may run. Serialize shared-core work against Forge builds and open PRs. After the
   first shared-core PR merges, rebase the second on the new main before resuming.
-- Stop after review round four unless the exact head is CLEAN. Hand the item to
-  Architecture to split. Use no extra rounds, stronger models, dismissed
-  findings, or auto-follow-ups as a substitute for CLEAN.
-- Send/messaging, approvals, writes/undo, and privacy/egress changes wait for
-  Architecture review and merge. Classify by behavior as well as paths.
-  Normal work may use the guarded agent merge route after CLEAN and successful
-  required CI on the exact head. Keep native Forge merge in human mode because
-  1.2.71 applies its merge setting repository-wide and its review stops differ.
+- Number review rounds sequentially. Fix blocking findings and review the new
+  head. Only an exact-head CLEAN review can pass the review gate, and a head
+  with recorded FINDINGS cannot later be marked CLEAN.
+- Classify safety work by behavior as well as paths. Keep safety and shared-core
+  work on the local lane. The cross-family local reviewer applies the safety
+  checklist in the dispatcher review prompt and blocks on any violation. Keep
+  native Forge merge in human mode because 1.2.71 applies its merge setting
+  repository-wide and its review stops differ.
 - Codex `gpt-6.2-sol` uses high effort for product-code build/fix rounds and
   medium effort for review and test/eval-only work. Claude Code
   `claude-sonnet-5-5` is overflow. Disable Fast mode throughout.

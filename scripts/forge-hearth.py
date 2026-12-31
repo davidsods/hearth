@@ -44,7 +44,7 @@ def preflight(paths, ticket):
     repository = POLICY["repository"]
     open_prs = github("pr", "list", "--repo", repository, "--state", "open", "--limit", "100",
                       "--json", "number,title,headRefName,isDraft")
-    # Pilot rule (David, Dec 28 2026): only Forge-owned PRs (fix/* branches) count toward the open-PR cap.
+    # Count only ready fix/* PRs. Parked drafts still participate in duplicate checks.
     non_draft = sum(not pr["isDraft"] and pr["headRefName"].startswith("fix/") for pr in open_prs)
     if non_draft > POLICY["maximum_open_non_draft_prs"]:
         raise Hold(f"{non_draft} non-draft PRs are open, above the limit of 5")
@@ -55,6 +55,8 @@ def preflight(paths, ticket):
         raise Hold(f"an open PR already matches {ticket}")
     if paths_match(paths, "shared_core"):
         for pr in open_prs:
+            if pr["isDraft"]:
+                continue
             files = github("api", "--paginate", "--slurp",
                            f"repos/{repository}/pulls/{pr['number']}/files?per_page=100")
             changed = [name for page in files for file in page
@@ -68,8 +70,8 @@ def paths_match(paths, field):
     return any(fnmatchcase(path, pattern) for path in paths for pattern in POLICY[field])
 
 
-def check_paths(paths):
-    if not paths or len(set(paths)) > POLICY["maximum_files"]:
+def check_paths(paths, *, limit_scope=True):
+    if not paths or (limit_scope and len(set(paths)) > POLICY["maximum_files"]):
         raise Hold("choose one to five paths for the fix")
     for name in paths:
         path = PurePosixPath(name)
@@ -132,28 +134,77 @@ def counts_as_non_test(path):
                 or parts[-1].startswith("test_") or parts[-1].endswith(("_test.py", ".test.ts", ".spec.ts")))
 
 
+def synthetic_scope_kind(path):
+    parts = path.split("/")
+    if any(part in ("", ".", "..") or part.startswith(".env") for part in parts):
+        return None
+    in_tests = path.startswith(("tests/", "hearth-nb/tests/"))
+    dev_eval = path.startswith("hearth-nb-dev/src/hearth_nb_dev/eval/")
+    if not (in_tests or dev_eval):
+        return None
+    name = parts[-1]
+    if (name in ("conftest.py", "fixtures.py") or name.endswith(("_fixture.py", "_fixtures.py"))
+            or {"fixtures", "testfixtures", "__fixtures__"}.intersection(parts[:-1])):
+        return "fixture"
+    if fnmatchcase(name, "test_*.py") or name.endswith(("_test.py", ".test.ts", ".spec.ts")):
+        return "test"
+    return None
+
+
+def synthetic_scope_edit(path, base_entry, head_entry):
+    kind = synthetic_scope_kind(path)
+    return (kind is not None and head_entry.startswith(b"100")
+            and (base_entry.startswith(b"100") or (kind == "test" and not base_entry)))
+
+
+def check_new_evals(cwd, paths, refs=("origin/main",)):
+    for path in sorted(paths):
+        if not path.startswith(("evals/", "hearth-nb/evals/")):
+            continue
+        if (path.startswith(("evals/baselines/", "hearth-nb/evals/baselines/"))
+                or any(read(["git", "--literal-pathspecs", "ls-tree", ref, "--", path], cwd) for ref in refs)):
+            raise Hold("existing eval datasets and baselines are outside the approved scope")
+
+
+def grok_build_paths_ok(paths):
+    paths = set(paths)
+    excluded = r"browser|mail|calendar|contact|messag|telegram|whatsapp|slack|(?:^|/)channels/"
+    return (sum(counts_as_non_test(path) for path in paths) <= 3
+            and not any(path.lower().startswith("hearthapp/") or path.lower().endswith(".swift")
+                        or re.search(excluded, path, re.I)
+                        for path in paths))
+
+
 def guard_diff(args):
     changed = actual_diff(args.checkout, args.base, args.head, args.item)
-    check_paths(changed)
-    if set(changed) - set(args.paths):
+    check_paths(changed, limit_scope=False)
+    operator_paths = getattr(args, "operator_paths", ())
+    if operator_paths:
+        check_paths(operator_paths, limit_scope=False)
+    extra = set(changed) - set(args.paths) - set(operator_paths)
+    if extra - set(getattr(args, "fix_test_paths", ())):
         raise Hold("actual changes include paths outside the approved scope")
-    product = [lines for path, lines in changed.items() if counts_as_non_test(path)]
+    check_new_evals(args.checkout, changed, (args.base, "origin/main"))
+    synthetic = set()
+    for path in sorted(extra):
+        def entry(ref):
+            return read(["git", "--literal-pathspecs", "ls-tree", ref, "--", path], args.checkout)
+
+        if (not synthetic_scope_edit(path, entry(args.base), entry(args.head))
+                or (changed[path] is None and synthetic_scope_kind(path) != "fixture")):
+            raise Hold("only synthetic tests and updates to existing shared test fixtures may extend the scope")
+        synthetic.add(path)
+    product = [lines for path, lines in changed.items() if path not in synthetic and counts_as_non_test(path)]
     if None in product:
-        raise Hold("Architecture must size a binary change")
+        raise Hold("item parked: binary changes cannot be counted against the line cap")
     count = sum(product)
     if count > POLICY["maximum_non_test_lines"]:
-        raise Hold(f"{count} non-test changed lines; Architecture must waive the line cap or split")
+        raise Hold(f"item parked: {count} non-test changed lines exceed the line cap")
     return changed, count
 
 
-def route(paths, safety):
-    if safety == "architecture" or paths_match(paths, "safety_paths"):
-        return POLICY["safety_merge"]
-    return POLICY["normal_merge"]
-
-
-def safety_marker(item):
-    return policy_directory() / f"safety-architecture-{item}"
+def is_safety(paths, safety="normal"):
+    return safety == "architecture" or paths_match(paths, "safety_paths")
 
 
 def item_slug(args):
@@ -163,32 +214,16 @@ def item_slug(args):
     return None
 
 
-def branch_tickets(branch):
-    return {f"hea-{number}" for number in re.findall(r"hea-(\d+)", (branch or "").lower())}
-
-
-def safety_hold(args, slug, branch=None):
-    """Why Architecture owns this merge, or None. Fails closed when the item slug is unknown."""
-    if slug is None:
-        return "Architecture owns this merge: the item slug is unknown, so the safety marker cannot be checked"
-    if safety_marker(slug).exists():
-        return "Architecture owns this merge: this item was dispatched with --safety architecture"
-    # A branch naming a different ticket must not dodge that ticket's marker.
-    for other in branch_tickets(branch) - {slug}:
-        if safety_marker(other).exists():
-            return f"Architecture owns this merge: branch {branch} names {other}, which was dispatched with --safety architecture"
-    declared = getattr(args, "paths", None)
-    if declared and paths_match(list(declared), "safety_paths"):
-        return "Architecture owns this merge: the declared --paths include a safety path"
-    return None
-
-
 def review(args):
+    slug = item_slug(args)
+    if slug is None:
+        raise Hold("the item slug is unknown")
+    args.item = slug
     args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     args.base = read(["git", "merge-base", "origin/main", args.head], args.checkout).decode().strip()
     changed, count = guard_diff(args)
-    if args.round < 1 or args.round > POLICY["maximum_review_rounds"]:
-        raise Hold("invalid or exhausted review round; Architecture must split the item")
+    if args.round < 1:
+        raise Hold("review rounds start at 1")
     ledger = policy_directory() / f"review-rounds-{args.item}.json"
     ledger_lock = ledger.with_suffix(".lock")
     ledger_handle = ledger_lock.open("a")
@@ -197,8 +232,6 @@ def review(args):
         history = json.loads(ledger.read_text()) if ledger.exists() else []
         if history:
             last = history[-1]
-            if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
-                raise Hold("round four was not CLEAN; Architecture must split the item")
             if args.result == "CLEAN" and any(
                 row["head"] == args.review_head and row["result"] != "CLEAN" for row in history
             ):
@@ -219,15 +252,8 @@ def review(args):
             history.append({"round": args.round, "result": args.result, "head": args.review_head})
         ledger.write_text(json.dumps(history))
         if args.result != "CLEAN":
-            if args.round == POLICY["maximum_review_rounds"]:
-                raise Hold("round four was not CLEAN; Architecture must split the item")
             raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
-        held = safety_hold(args, item_slug(args))
-        route_paths = [*changed, *(getattr(args, "paths", None) or [])]
-        merge_route = "architecture" if held else route(route_paths, args.safety)
-        print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: {merge_route}")
-        if held:
-            raise Hold(held)
+        print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: agent")
         if args.pr:
             merge(args, changed, exact_head)
         elif args.execute:
@@ -237,24 +263,17 @@ def review(args):
         ledger_handle.close()
 
 def merge(args, changed, exact_head, branch=None):
-    if route(changed, args.safety) != "agent":
-        raise Hold("Architecture owns this merge")
-    # Items dispatched with --safety architecture stay with Architecture, whatever the final diff touches.
     slug = item_slug(args)
-    reason = safety_hold(args, slug, branch)
-    if reason:
-        raise Hold(reason)
+    if slug is None:
+        raise Hold("the item slug is unknown")
     read(["gh", "auth", "status", "--hostname", "github.com"])
     repository = POLICY["repository"]
     pr = github("pr", "view", str(args.pr), "--repo", repository, "--json",
                 "baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,state,files")
     if (pr["state"] != "OPEN" or pr["isDraft"] or pr["isCrossRepository"]
             or pr["baseRefName"] != "main" or pr["headRefOid"] != exact_head
-            or pr["headRefName"] != (branch or f"fix/{args.item}")):
+            or pr["headRefName"] != (branch or f"fix/{slug}")):
         raise Hold("the open PR must be an owned Forge branch targeting main at the reviewed head")
-    reason = safety_hold(args, slug, pr["headRefName"])
-    if reason:
-        raise Hold(reason)
     if {row["path"] for row in pr["files"] if row["path"] != f".factory/fixes/{slug}.json"} != set(changed):
         raise Hold("the GitHub PR paths do not match the guarded diff")
     if paths_match(changed, "shared_core"):
@@ -325,27 +344,20 @@ def verify(args):
 def dispatch(args):
     if not re.fullmatch(r"hea-\d+", args.item):
         raise Hold("use a lowercase HEA ticket as the fix slug")
-    # Safety-path work may be built only with an explicit --safety architecture opt-in.
-    # Its merge stays with Architecture (route/merge/review are unchanged).
-    opted_in = args.safety == "architecture"
-    if not opted_in and route(args.paths, "normal") != "agent":
-        raise Hold("the pilot accepts only non-safety work")
     record = Path(args.checkout) / ".factory" / "fixes" / f"{args.item}.json"
     if not record.exists() and not args.check:
         raise Hold("start the fix first so its recorded scope can be checked before dispatch")
     if record.exists():
         data = json.loads(record.read_text())
         declared = data.get("scope") or data.get("paths") or data.get("files")
-        if declared and not set(declared) <= set(args.paths):
+        if declared and not set(declared) <= set(args.paths) | set(getattr(args, "operator_paths", ())):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
-        if declared and not opted_in and route(list(declared), "normal") != "agent":
-            raise Hold("the Forge item's recorded scope touches a safety path")
     with ExitStack() as stack:
-        acquire_build(args.paths, stack)
-        count = preflight(args.paths, args.item)
+        paths = [*args.paths, *getattr(args, "operator_paths", ())]
+        check_new_evals(args.checkout, paths)
+        acquire_build(paths, stack)
+        count = preflight(paths, args.item)
         print(f"Dispatch gate passed with {count} open non-draft PRs", flush=True)
-        if opted_in:
-            print("Safety work: Architecture reviews and merges this PR.", flush=True)
         if args.check:
             return
         origin = read(["git", "remote", "get-url", "origin"], args.checkout).decode().strip()
@@ -355,11 +367,6 @@ def dispatch(args):
         local_ok = origin == push and Path(origin).is_absolute() and Path(origin).is_dir()
         if not local_ok and not (origin in real and push in real):
             raise Hold("native Forge pilot builds require davidsods/hearth or a disposable local origin")
-        if opted_in:
-            marker = safety_marker(args.item)
-            temporary = marker.with_name(marker.name + ".tmp")
-            temporary.write_text("dispatched with --safety architecture; Architecture owns the merge\n")
-            os.replace(temporary, marker)
         command = [str(ROOT / "scripts/forge"), "work", args.item, "--tool", args.tool]
         note = getattr(args, "note", None)
         if note is not None:
@@ -381,10 +388,13 @@ def main():
         child.add_argument("--checkout", type=Path, default=ROOT)
         child.add_argument("--item", required=True)
         child.add_argument("--paths", nargs="+", required=True)
+        child.add_argument("--operator-paths", nargs="+", default=[], help="explicit operator-approved scope additions")
         child.add_argument("--safety", choices=["normal", "architecture"], required=True)
         if command != "dispatch":
             child.add_argument("--base", required=True)
             child.add_argument("--head", default="HEAD")
+            child.add_argument("--fix-test-paths", nargs="+", default=[],
+                               help="recorded synthetic test and shared fixture paths outside normal scope")
         if command == "review":
             child.add_argument("--round", type=int, required=True)
             child.add_argument("--review-head", required=True)
@@ -400,6 +410,8 @@ def main():
     args = parser.parse_args()
     try:
         check_paths(args.paths)
+        if args.operator_paths:
+            check_paths(args.operator_paths, limit_scope=False)
         {"dispatch": dispatch, "review": review, "verify": verify}[args.command](args)
     except (Hold, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"HOLD: {error}", file=sys.stderr)

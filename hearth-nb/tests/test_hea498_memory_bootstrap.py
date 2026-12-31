@@ -51,6 +51,7 @@ def settings(tmp_path):
 
 @pytest.fixture
 def conversation(monkeypatch, tmp_path, settings):
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(settings.data_dir))
     for name in ("HEARTH_HEARTH_DB", "HEARTH_NB_MEMORY_LEARN_ENABLED", "HEARTH_NB_THREAD_HISTORY_ENABLED"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HEARTH_NB_NOTES_ENABLED", "0")
@@ -64,6 +65,7 @@ def conversation(monkeypatch, tmp_path, settings):
     outside = tmp_path / "outside.txt"
     outside.write_text("Unapproved folder sentinel.")
     (root / "outside.md").symlink_to(outside)
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(root))
 
     now = datetime.now(timezone.utc)
@@ -90,6 +92,7 @@ def conversation(monkeypatch, tmp_path, settings):
     monkeypatch.setattr(probe, "_TEST_BACKEND", probe.FakePermissionProbeBackend({
         "automation_mail": "granted", "automation_notes": "granted", "calendars": "granted", "contacts": "granted",
     }))
+    (settings.data_dir / "connection-scopes.json").write_text(json.dumps({"contacts": True}))
     relation = SimpleNamespace(label=lambda: "_$!<Sister>!$_", value=lambda: SimpleNamespace(name=lambda: "Ada Reed"))
     contact = SimpleNamespace(contactRelations=lambda: [relation])
     store_class = SimpleNamespace(alloc=lambda: SimpleNamespace(init=lambda: SimpleNamespace(
@@ -446,7 +449,11 @@ def test_reader_timeout_and_item_count(conversation, monkeypatch):
     assert sum(record[0] == "Calendar" for record in inputs[-1].values()) == bootstrap_sources.LIMIT
 
 
-def test_bootstrap_uses_raw_mail_reader_without_marking_messages(conversation, monkeypatch):
+def test_bootstrap_uses_raw_mail_reader_without_marking_messages(conversation, monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    (tmp_path / "connection-scopes.json").write_text(
+        json.dumps({"email": {"account": "fixture-mail", "label": "Synthetic Mail", "path": ["Inbox"]}})
+    )
     say, notes, inputs, *_ = conversation
     backend = mail.OsascriptMailBackend()
     monkeypatch.setattr(mail, "_TEST_BACKEND", backend)

@@ -1,0 +1,24 @@
+name: hea509-declined-meetings
+cases:
+  - name: hea509-declined-early-invite-is-skipped
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-509
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        structured:
+          - {operation: create, check_time: "", meeting_before: "09:00"}
+        steps:
+          - {at: "2030-01-07T10:00", action: {action: say, text: "Give me a heads-up the night before if my first meeting starts before 9 AM."}, state: [proposed]}
+          - {at: "2030-01-07T10:01", action: {action: approve}, reply: ["It's on."], state: ["on"]}
+          - {at: "2030-01-07T19:01", declined: [Declined], meetings: {Declined: "2030-01-08T08:00", Review: "2030-01-08T09:30"}, state: ["on"]}
+          - at: "2030-01-08T19:01"
+            declined: [Declined]
+            meetings: {Declined: "2030-01-09T08:00", Standup: "2030-01-09T08:30"}
+            state: ["on"]
+            updates: ["Heads up: your first meeting tomorrow, “Standup”, starts at 8:30 AM."]
+            update_chat: synthetic-chat
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

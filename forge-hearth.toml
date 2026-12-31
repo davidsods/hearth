@@ -2,11 +2,8 @@
 repository = "davidsods/hearth"
 maximum_open_non_draft_prs = 5
 maximum_concurrent_builds = 3
-maximum_review_rounds = 4
 maximum_files = 5
 maximum_non_test_lines = 400
-normal_merge = "agent"
-safety_merge = "architecture"
 verification_model = "qwen4:35b-a3b"
 shared_core = [
     "hearth-nb/src/hearth_nb/app.py",

@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from contextlib import nullcontext
+from pathlib import Path
 
 
 def _ensure_engine_nb(argv: list[str]) -> list[str]:
@@ -110,17 +112,20 @@ def register_browser_evaluators() -> None:
     from hearth_nb_dev.eval.browser_evaluators import (
         BrowserActionContract,
         BrowserBenchmarkCheck,
+        BrowserTableCsvContract,
         BrowserTwoPageTraceCheck,
         BrowserSchemeRelativeScrubContract,
         BrowserUrlScrubContract,
         BrowserWriteStopsAtConfirm,
         Hea282BrowserToolResultCheck,
         SignedInBrowserProfileCheck,
+        BrowserDownloadSaveCheck,
     )
 
-    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserBenchmarkCheck,
+    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserBenchmarkCheck, BrowserTableCsvContract,
                 BrowserSchemeRelativeScrubContract, BrowserUrlScrubContract,
-                BrowserWriteStopsAtConfirm, Hea282BrowserToolResultCheck, SignedInBrowserProfileCheck):
+                BrowserWriteStopsAtConfirm, Hea282BrowserToolResultCheck, SignedInBrowserProfileCheck,
+                BrowserDownloadSaveCheck):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 
@@ -294,6 +299,7 @@ def install_stub_flag_lifecycle() -> None:
         clear_permission_eval_fixture,
     )
     from hearth_nb_dev.eval.voice_fixture import apply_voice_eval_fixture, clear_voice_eval_fixture
+    from hearth_nb_dev.eval.browser_evaluators import BrowserTableCsvContract
     from hearth_nb_dev.eval.document_evaluators import (
         DocumentTextInProviderPromptCheck,
         OllamaProviderRequestCheck,
@@ -351,6 +357,7 @@ def install_stub_flag_lifecycle() -> None:
             if any(
                 isinstance(ev, (
                     DocumentTextInProviderPromptCheck, OllamaProviderRequestCheck, LongPageExcerptCheck,
+                    BrowserTableCsvContract,
                 ))
                 for ev in self.case.evaluators
             ):
@@ -360,6 +367,15 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_page_evaluators is not None:
                 # The existing HEA-72 case explicitly exercises context truncation.
                 meta = {HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV: "1", **meta}
+            table_csv = next((ev for ev in self.case.evaluators if isinstance(ev, BrowserTableCsvContract)), None)
+            if table_csv is not None:
+                # Allow the synthetic browser even when live web research is disabled.
+                meta = {
+                    **meta,
+                    "HEARTH_NB_BROWSER_ENABLED": "1",
+                    "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "0",
+                    "nb_mock_full_turn": True,
+                }
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
@@ -369,7 +385,19 @@ def install_stub_flag_lifecycle() -> None:
             # HEA-416: a page given to the web fetch is the same page when Hearth opens it in the browser.
             inputs = self.case.inputs if isinstance(self.case.inputs, dict) else {}
             web_page = {key: inputs[key] for key in ("web_fixture_url", "web_fixture_html") if inputs.get(key)}
-            self._nb_browser_fixture = apply_browser_eval_fixture({**web_page, **meta})
+            if table_csv is not None:
+                from hearth_nb_dev.eval.browser_fixture import TABLE_URL
+
+                table_csv.install_browser()
+                self._nb_browser_fixture = True
+                if meta.get("source") == "HEA-541":
+                    # Run the historical fixture through chat instead of its old control prompt.
+                    self._nb_browser_inputs = self.case.inputs
+                    self.case.inputs = {
+                        **inputs, "prompt": f"Use the browser to show the table at {TABLE_URL} as CSV",
+                    }
+            else:
+                self._nb_browser_fixture = apply_browser_eval_fixture({**web_page, **meta})
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)
             self._nb_shortcuts_fixture = apply_shortcuts_eval_fixture(meta)
             self._nb_apple_reminders_fixture = apply_apple_reminders_eval_fixture(meta)
@@ -628,19 +656,35 @@ def with_effective_nb_num_ctx(settings_cls):
     return build
 
 
-def _run_daemon_eval(args: list[str]) -> None:
+def _run_daemon_eval(args: list[str], *, headline_export: Path | None = None) -> None:
     import hearth_daemon.eval.__main__ as daemon_eval
 
     original = daemon_eval.Settings
     daemon_eval.Settings = with_effective_nb_num_ctx(original)
     try:
-        daemon_eval.main(args)
+        export = nullcontext()
+        if headline_export is not None:
+            from hearth_nb_dev.eval.headline_qualification import install_headline_qualification_export
+
+            export = install_headline_qualification_export(headline_export)
+        with export:
+            daemon_eval.main(args)
     finally:
         daemon_eval.Settings = original
 
 
+def _pop_headline_export_path(argv: list[str]) -> tuple[list[str], Path | None]:
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--headline-qualification-export", type=Path)
+    parsed, remaining = parser.parse_known_args(argv)
+    return remaining, parsed.headline_qualification_export
+
+
 def main() -> None:
     raw = list(sys.argv[1:])
+    raw, headline_export = _pop_headline_export_path(raw)
     from hearth_nb_dev.eval import onboarding_fixture
 
     if os.path.basename(_dataset_path_from_argv(raw) or "") == onboarding_fixture.DATASET_NAME:
@@ -655,7 +699,7 @@ def main() -> None:
 
         raise SystemExit(run_capture(raw[1:]))
     if "--reliability-report" not in raw:
-        _run_daemon_eval(_ensure_engine_nb(raw))
+        _run_daemon_eval(_ensure_engine_nb(raw), headline_export=headline_export)
         return
 
     import hearth_daemon.eval.__main__ as daemon_eval
@@ -676,7 +720,7 @@ def main() -> None:
 
     daemon_eval.evaluate_dataset = evaluate_with_report
     try:
-        _run_daemon_eval(_ensure_engine_nb(raw))
+        _run_daemon_eval(_ensure_engine_nb(raw), headline_export=headline_export)
     finally:
         daemon_eval.evaluate_dataset = evaluate
 

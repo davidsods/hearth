@@ -1,0 +1,23 @@
+# ConnectionsAXChecks drives the rendered pane with synthetic permissions (HEA-698 adds to the HEA-604 connect run).
+# connect: Disconnected value, Connected value, denial guidance, cancellation guidance.
+name: hea698-connections-retry-and-scopes
+cases:
+  - name: hea698-connections-retry-and-scopes
+    inputs:
+      prompt: "Synthetic chat for Connections retry guidance"
+    metadata:
+      source: HEA-698
+      flag: hearth.macWorkspace.connectNotifications.enabled
+      connect:
+        - "Disconnected"
+        - "Connected"
+        - "macOS blocked notifications for Hearth."
+        - "Notifications weren’t turned on."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

@@ -1,0 +1,20 @@
+# ComposerReturnChecks verifies AppKit input traits and native keys. The recorded case covers the reply.
+name: hea763-composer-no-otp-autofill
+cases:
+  - name: hea763-composer-no-otp-autofill
+    inputs:
+      prompt: |-
+        Review the sample notes
+        Summarize the second paragraph.
+    metadata:
+      source: HEA-763
+      flag: hearth.macWorkspace.enabled
+      other: "Review the sample outline"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The sample paragraph is ready to review."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "The sample paragraph is ready to review."

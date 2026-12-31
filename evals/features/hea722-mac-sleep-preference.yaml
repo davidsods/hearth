@@ -1,0 +1,19 @@
+# The synthetic reply seeds the native Settings check. Only that check verifies the notice.
+name: hea722-mac-sleep-preference
+cases:
+  - name: hea722-telegram-setup-explains-mac-sleep
+    inputs:
+      prompt: "What color are ripe lemons?"
+    metadata:
+      source: HEA-722
+      flag: hearth.macWorkspace.sleepNotice.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ripe lemons are usually yellow."
+      draft: "What about limes?"
+      sleep_notice: "While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ripe lemons are usually yellow."

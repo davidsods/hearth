@@ -108,22 +108,44 @@ _PAGE_SEEN = re.compile(
     r"|\b(?:can(?:['\u2019]t|not)|unable to) (?:open|reach|load|fetch) (?:that|this|the) (?:page|url|link|site)\b"
     r"|\breturned an error\b", re.I,
 )
-_PAGE_TOOLS = ("browser_", "research_web_page", "search_web")
+_PAGE_TOOLS = frozenset({
+    "browser_open", "browser_prefetch", "browser_read", "browser_extract", "browser_find_links", "research_web_page",
+})
+_UNSUPPORTED_FAILURE = re.compile(
+    r"(?:\b(?:site|website|page|domain|host|link|it)\b|https?://\S+)\s+"
+    r"(?:(?:does|did)(?:n['\u2019]t| not) (?:exist|load)|(?:is|was) (?:not found|nonexistent))\b",
+    re.IGNORECASE,
+)
+
+
+def has_page_tool_result(tool_results: Sequence[ToolResultRecord]) -> bool:
+    return any(result.name in _PAGE_TOOLS for result in tool_results)
 
 
 def unopened_page_reply(user_text: str, text: str, tool_results: Sequence[ToolResultRecord],
                         observations: Sequence[PageObservation]) -> str:
     """Say the page wasn't opened when the reply describes it but nothing was opened or tried (HEA-658)."""
     from hearth_nb.browser.content import safe_browser_url
-    from hearth_nb.browser.scope import page_actions_requested
+    from hearth_nb.browser.scope import _named_action_urls, page_actions_requested
+    from hearth_nb.flags import flag_env_value
+    from hearth_nb.turn_policy import user_message_wants_browser_read_turn_no_url
 
-    if (
-        observations or any(result.name.startswith(_PAGE_TOOLS) for result in tool_results)
-        or not (_PAGE_SEEN.search(text) or _CALLED_DEAD.search(text)) or not page_actions_requested(user_text)
-    ):
+    if observations:
         return text
-    urls = " or ".join(filter(None, map(safe_browser_url, urls_from_user_text(user_text)))) or "that page"
-    return f"I didn't open {urls}, so I can't say what's there, and I didn't click anything. Ask me again and I'll open it."
+    if flag_env_value("HEARTH_NB_BROWSER_TRY_NAMED_PAGE_ENABLED"):
+        if has_page_tool_result(tool_results):
+            return text
+        if (
+            user_message_wants_browser_read_turn_no_url(user_text) and any(_named_action_urls(user_text))
+            and (_UNSUPPORTED_FAILURE.search(text) or _LOAD_FAILED.search(text) or _CALLED_DEAD.search(text))
+        ):
+            return "I didn't open the page, so I can't tell whether it would load."
+    elif any(result.name.startswith(("browser_", "research_web_page", "search_web")) for result in tool_results):
+        return text
+    if not (_PAGE_SEEN.search(text) or _CALLED_DEAD.search(text)) or not page_actions_requested(user_text):
+        return text
+    pages = " or ".join(filter(None, map(safe_browser_url, urls_from_user_text(user_text)))) or "that page"
+    return f"I didn't open {pages}, so I can't say what's there, and I didn't click anything. Ask me again and I'll open it."
 
 
 _LEAKED_TOOL_CALL = re.compile(

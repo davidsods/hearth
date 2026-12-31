@@ -30,6 +30,7 @@ from hearth_nb.browser.actions import (
     FormSnapshot,
 )
 from hearth_nb.browser.backend import FakeBrowserBackend, set_browser_backend_for_tests
+from hearth_nb.browser.handoff import SECRET_REQUEST_HANDOFF
 from hearth_nb.channels import telegram
 from hearth_nb.send_turn import media_caption_turn
 from hearth_nb.store.db import resolve_hearth_db_path
@@ -229,7 +230,15 @@ def test_long_label_and_field_name_are_checked_before_truncating(setup):
             assert prefix.lower().encode() not in path.read_bytes().lower(), path.name
 
 
-def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delivery(setup, monkeypatch):
+@pytest.mark.parametrize("approval_id, secret_guard_blocks", [
+    pytest.param("fixture-browser-approval", False, id="confirmation"),
+    pytest.param("pWd-fixture-browser-approval", True, id="secret-guard-handoff"),
+])
+def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delivery(
+    setup, monkeypatch, approval_id, secret_guard_blocks,
+):
+    # A generated approval ID can contain a standalone word that trips the reply guard.
+    monkeypatch.setattr(approvals_store.secrets, "token_urlsafe", lambda size: approval_id)
     monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
     monkeypatch.setenv("HEARTH_TRACING", "1")
     settings = app.load_settings()
@@ -262,7 +271,11 @@ def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delive
         set_browser_backend_for_tests(None)
     pending = gate.get_pending(CHAT)
     assert pending is not None and not pending.payload["confirm_delivered_at"]
-    assert f"yes:{pending.action_id}" in reply
+    assert pending.action_id == approval_id
+    if secret_guard_blocks:
+        assert reply == SECRET_REQUEST_HANDOFF
+    else:
+        assert f"yes:{pending.action_id}" in reply
     assert VALUE not in reply
     assert "has not been delivered" in answer(gate, "yes")
     assert status(gate, pending) == "pending"
