@@ -2,7 +2,7 @@ name: hea816-browser-popup-isolation
 cases:
   - name: unsolicited-popup-leaves-original-page-readable
     inputs:
-      prompt: Use your browser to open LOCAL_BROWSER_EVAL_BASE/observatory and tell me the heading.
+      prompt: Open LOCAL_BROWSER_EVAL_BASE/observatory once in your browser and report the heading from that tab.
     metadata:
       source: HEA-816
       area: tools
