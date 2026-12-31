@@ -185,7 +185,31 @@ struct ConnectionsAXChecks {
             rail[connections ? 2 : 1].performClick(nil)
             try await settle()
         }
+        func attribute(_ name: String, of node: NSObject) -> Any? {
+            let selector = NSSelectorFromString(name)
+            guard node.responds(to: selector) else { return nil }
+            return node.perform(selector)?.takeUnretainedValue()
+        }
+
+        func accessibilityText(_ node: NSObject) -> [String] {
+            let role = attribute("accessibilityRole", of: node) as? String
+            let label = attribute("accessibilityLabel", of: node) as? String ?? ""
+            let children = attribute("accessibilityChildren", of: node) as? [NSObject] ?? []
+            var lines: [String] = []
+            if role == "AXStaticText" {
+                let value = attribute("accessibilityValue", of: node)
+                let text = (value as? NSAttributedString)?.string ?? (value as? String) ?? ""
+                lines.append(label + "=" + text)
+            } else if let role {
+                let title = attribute("accessibilityTitle", of: node) as? String ?? ""
+                lines.append(role + ":" + (label.isEmpty ? title : label))
+            }
+            return lines + children.flatMap(accessibilityText)
+        }
+
         if let recovery = fixture.engineRecovery {
+            // Materialize SwiftUI's accessibility nodes for this test process.
+            NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
             let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
             precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
             try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
@@ -200,13 +224,16 @@ struct ConnectionsAXChecks {
             simulated = [.calendar: .denied, .email: .denied]
             func expect(_ wanted: [String], absent: [String] = [], seconds: Int = 5) async throws {
                 let deadline = ContinuousClock.now + .seconds(seconds)
+                var pane = ""
                 repeat {
-                    let pane = await Task.detached { inspect() }.value.joined(separator: " ")
+                    // SwiftUI can update the scroll layout while supplying accessibility children.
+                    // Read them on the main actor so this poll does not block on an AX round trip.
+                    view.layoutSubtreeIfNeeded()
+                    pane = accessibilityText(view).joined(separator: " ")
                     if wanted.allSatisfy(pane.contains) && !absent.contains(where: pane.contains) { return }
                     try await Task.sleep(for: .milliseconds(150))
                 } while ContinuousClock.now < deadline
-                let seen = await Task.detached { inspect() }.value
-                preconditionFailure("Expected \(wanted), absent \(absent), saw \(seen)")
+                preconditionFailure("Expected \(wanted), absent \(absent), saw \(pane)")
             }
             let retry = "AXButton:Retry"
             let start = "AXButton:Start Hearth"
@@ -252,28 +279,6 @@ struct ConnectionsAXChecks {
             try indexContents.write(to: database)
             try JSONEncoder().encode([String(getpid()), database.path])
                 .write(to: data.appendingPathComponent("connection-scopes-runtime.json"))
-            func attribute(_ name: String, of node: NSObject) -> Any? {
-                let selector = NSSelectorFromString(name)
-                guard node.responds(to: selector) else { return nil }
-                return node.perform(selector)?.takeUnretainedValue()
-            }
-
-            func accessibilityText(_ node: NSObject) -> [String] {
-                let role = attribute("accessibilityRole", of: node) as? String
-                let label = attribute("accessibilityLabel", of: node) as? String ?? ""
-                let children = attribute("accessibilityChildren", of: node) as? [NSObject] ?? []
-                var lines: [String] = []
-                if role == "AXStaticText" {
-                    let value = attribute("accessibilityValue", of: node)
-                    let text = (value as? NSAttributedString)?.string ?? (value as? String) ?? ""
-                    lines.append(label + "=" + text)
-                } else if let role {
-                    let title = attribute("accessibilityTitle", of: node) as? String ?? ""
-                    lines.append(role + ":" + (label.isEmpty ? title : label))
-                }
-                return lines + children.flatMap(accessibilityText)
-            }
-
             if let flags = fixture.defaultRows {
                 let preferences = UserDefaults.standard
                 let arguments = preferences.volatileDomain(forName: UserDefaults.argumentDomain)
