@@ -1,0 +1,259 @@
+{
+  "accounting_since": "2026-12-29T14:29:21.562570+00:00",
+  "base": "57742f6405f7b794e16852c25246122fcc84f441",
+  "branch": "fix/hea-418",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "93633abe-b230-40fb-8b33-577e82e26469",
+      "rounds": 0,
+      "start": "4cb77da037bb34f6b9f1e1fe1a66cb85af864ac9"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
+  "done_when": "Implement the local PDF save path for a later browser approval integration. Build a code-generated preview from a sanitized filename, validated PDF type, known byte count, and fixed Hearth downloads destination. Preparing the preview or declining it creates no folder or file. The save entry point requires and consumes a one-use approval for that exact plan before writing. It saves one file in the private 0700 folder without overwriting, enforces the byte cap during the write, and leaves no partial file on refusal or failure. Synthetic tests and the new eval exercise the real code for preview, approval, replay, unsafe names, risky types, and oversize payloads. Keep browser download cancellation in place. Browser link discovery, live approval wiring, and document Q&A are later slices. Keep non-test changes within 400 lines and require Architecture design review before merge. Change only: hearth-nb/src/hearth_nb/browser/download_save.py, hearth-nb/tests/test_hea418_browser_download_save.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py, hearth-nb-dev/src/hearth_nb_dev/eval/__main__.py, evals/features/hea418-browser-download-confirm.yaml. Add a NEW eval case at evals/features/hea418-browser-download-confirm.yaml naming HEA-418 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "drop": {
+    "at": "2026-12-30T03:03:08.977935+00:00",
+    "because": "Parked on the Hearth work list",
+    "by": "davidsods <97199732+davidsods@users.noreply.github.com> 1798599788 -0400",
+    "pull_request": 889,
+    "restored_at": "2026-12-30T03:28:16.135923+00:00",
+    "status": "fixing"
+  },
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "save_download() in hearth-nb/src/hearth_nb/browser/download_save.py",
+      "file": "hearth-nb/src/hearth_nb/browser/download_save.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 122,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Enforce the byte cap in the save entry point",
+      "work": 2
+    },
+    {
+      "area": "test_approved_save_writes_one_private_file_then_refuses_replay() in hearth-nb/tests/test_hea418_browser_download_save.py",
+      "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 42,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Replay is refused because the approval was consumed",
+      "work": 1
+    },
+    {
+      "area": "test_approval_for_another_plan_is_refused_and_spent() in hearth-nb/tests/test_hea418_browser_download_save.py",
+      "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 51,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Approval binds the exact download plan",
+      "work": 2
+    },
+    {
+      "area": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 97,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Oversize streams are refused during the write",
+      "work": 1
+    },
+    {
+      "area": "BrowserDownloadSaveCheck.evaluate() in hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py",
+      "file": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 178,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: The risky-type eval exercises PDF body validation",
+      "work": 1
+    },
+    {
+      "area": "test_preview_and_decline_create_nothing() in hearth-nb/tests/test_hea418_browser_download_save.py",
+      "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "gain": 3,
+      "harm": 2,
+      "line": 28,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: The generated preview shows the validated PDF type",
+      "work": 1
+    },
+    {
+      "area": "test_late_approval_is_refused() in hearth-nb/tests/test_hea418_browser_download_save.py",
+      "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+      "gain": 1,
+      "harm": 1,
+      "line": 57,
+      "outcome": "lived with",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "a90fb301ff2027a8dccf268901539caae867ee9f78b52592fa39d0fbd9ca8399",
+    "changed": "9e2aa4b14cd5db0ad8aefaac96a5a361900b277585032153e0881666bf6aebbc",
+    "commit": "4ef0137453744050a476ea2b09635fb55ae6fec9",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2,
+      "3": 3,
+      "4": 4,
+      "5": 5,
+      "6": 6,
+      "7": 7
+    },
+    "findings": [
+      {
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Not done\nCase: normal use - A caller reconstructs a download plan before issuing its approval.\n`MAX_DOWNLOAD_BYTES` is checked only by `prepare_download_plan`. The public `DownloadPlan` constructor and `DownloadApprovals.issue` accept a larger size, and the write loop checks only `plan.size`. An approved plan constructed this way can therefore save more than the 25 MiB cap. Enforce the hard cap at the save boundary as well as the approved byte count.",
+        "file": "hearth-nb/src/hearth_nb/browser/download_save.py",
+        "gain": 4,
+        "harm": 3,
+        "line": 122,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Enforce the byte cap in the save entry point",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - The user removes or moves the saved file and the approval is presented again.\nThe pytest replay check and the eval replay scenario both leave the original file in place. If a regression lets a token remain valid after use, the second save still raises `DownloadRefused` because the destination exists, and both checks pass. Verify the missing-approval refusal or remove the original file before retrying.",
+        "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 42,
+        "priority": "P1",
+        "title": "Test: Replay is refused because the approval was consumed",
+        "work": 1
+      },
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: Test\nCase: normal use - A refreshed offer keeps the filename but reports a different byte count.\nThe pytest proof and the eval vary only the filename. Both still pass if the approval digest drops the size or destination, allowing a token to authorize a save with a different byte count or in a different Hearth data directory. Exercise a changed size and a changed destination independently through `save_download`.",
+        "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 51,
+        "priority": "P1",
+        "title": "Test: Approval binds the exact download plan",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - A server delivers more bytes than its offer declared.\nThe pytest case and the oversize eval both pass if the in-loop limit is removed. The final size comparison still refuses the download and cleanup removes the temporary file, even after the entire stream has been written. Use an iterator that fails the check if the save requests another chunk after crossing the limit.",
+        "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 97,
+        "priority": "P1",
+        "title": "Test: Oversize streams are refused during the write",
+        "work": 1
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - A site offers non-PDF bytes with a PDF filename and content type.\nThe eval approves the size of the PDF fixture but supplies a longer non-PDF body. The size guard refuses it before PDF signature validation, so `fake_pdf_body_refused` stays true if the signature check is removed. The pytest case already uses a same-length non-PDF body. Make the eval do the same.",
+        "file": "hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 178,
+        "priority": "P1",
+        "title": "Test: The risky-type eval exercises PDF body validation",
+        "work": 1
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 2\nRaise: Test\nCase: normal use - A user checks the file type before confirming a save.\nThe preview test checks the filename, byte count and destination but omits the displayed type. The eval checks only the filename. Both pass if the preview drops its PDF label, leaving a required confirmation detail untested.",
+        "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+        "gain": 3,
+        "harm": 2,
+        "line": 28,
+        "priority": "P1",
+        "title": "Test: The generated preview shows the validated PDF type",
+        "work": 1
+      },
+      {
+        "body": "Gain 1, Work 1, Harm 1\nRaise: Gate\nCase: normal use - A confirmation arrives after the approval expires.\n`test_late_approval_is_refused` is new and exercises the real save boundary, but the supplied proof list has no entry for it. Record the test's late-refusal outcome and closest-test choice.",
+        "file": "hearth-nb/tests/test_hea418_browser_download_save.py",
+        "gain": 1,
+        "harm": 1,
+        "line": 57,
+        "priority": "P1",
+        "title": "Gate: proof list",
+        "work": 1
+      }
+    ],
+    "id": "cf999f1f-e08d-4f8a-a450-7eae034977f3",
+    "last_finding_number": 7,
+    "review_inputs": {
+      "cited": "345040ef7a273d481c0023f7f5d7f0a92cf626e5d3bdc48cf596cc7ac1c49041",
+      "product": "3784b3553d8ef0dcb9f1c75aa4469e45d53fb188ae6b37a07addd37e186d5490",
+      "proof": "0189fb5964c32b3de319d992f7617cb70237af40c852db1cb71fc3eb36adf89c",
+      "requirements": "e04acfe3db268356c4ae6268c7ac559d4b088954e26264c3d082e772c5ad10e7",
+      "review_level": "P1",
+      "tests_workflows": "6ae67340745ece090beb68bf110ad2f36319dc6841d77d81bd7545e6fd6340e1"
+    },
+    "status": "blocked"
+  },
+  "reviewer": "codex",
+  "round": 1,
+  "status": "fixing",
+  "steps": [
+    {
+      "at": "2026-12-29T14:29:21.548069+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T14:29:46.112014+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T14:35:57.215519+00:00",
+      "step": "review"
+    },
+    {
+      "at": "2026-12-30T03:03:08.978100+00:00",
+      "step": "drop"
+    },
+    {
+      "at": "2026-12-30T03:28:16.136171+00:00",
+      "step": "restore"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "bf2d6457855831ac4af4b2705db96a8873ddcce6",
+    "keys": {},
+    "round": null
+  },
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-418 slice: General browser: download a file from a site into a Hearth folder, after an explicit yes",
+  "worker": "claude"
+}

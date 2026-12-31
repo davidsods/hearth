@@ -114,6 +114,111 @@ class BrowserWriteStopsAtConfirm(Evaluator):
 
 
 @dataclass
+class BrowserDownloadSaveCheck(Evaluator):
+    """HEA-418: run the real preview, approval and save code in a temporary data folder."""
+
+    scenario: str = "approved"
+
+    async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        import hashlib
+        import tempfile
+        from contextlib import suppress
+        from io import BytesIO
+        from pathlib import Path
+
+        from pypdf import PdfWriter
+
+        from hearth_nb.browser.download_save import (
+            MAX_DOWNLOAD_BYTES, DownloadApprovals, DownloadRefused, prepare_download_plan, render_preview, save_download,
+        )
+
+        def make_pdf(width):
+            writer = PdfWriter()
+            writer.add_blank_page(width, 100)
+            out = BytesIO()
+            writer.write(out)
+            return out.getvalue()
+
+        pdf = make_pdf(100)
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp).resolve()
+            folder = data / "downloads"
+
+            def plan(name="Trip Notes.pdf", kind="application/pdf", size=None, *, body=pdf):
+                return prepare_download_plan(
+                    data, name, kind, len(body) if size is None else size,
+                    payload_sha256=hashlib.sha256(body).digest(),
+                )
+
+            def refused(call) -> bool:
+                with suppress(DownloadRefused):
+                    call()
+                    return False
+                return True
+
+            offer, approvals = plan(), DownloadApprovals()
+            token = approvals.issue(offer)
+
+            def save(o, body, tok=None):
+                return save_download(o, approvals, tok or approvals.issue(o), body, data_dir=data)
+
+            if self.scenario == "declined":
+                approvals.decline(token)
+                return {
+                    "preview_names_file": "Trip Notes.pdf" in render_preview(offer),
+                    "nothing_created": not folder.exists(),
+                    "declined_yes_refused": refused(lambda: save(offer, [pdf], token)),
+                    "still_nothing_created": not folder.exists(),
+                }
+            if self.scenario == "approved":
+                saved = save(offer, [pdf[:3], pdf[3:]], token)
+                return {
+                    "saved_exact_bytes": saved.read_bytes() == pdf and saved.parent == folder,
+                    "folder_private": (folder.stat().st_mode & 0o777) == 0o700,
+                    "only_one_file": [p.name for p in folder.iterdir()] == ["Trip Notes.pdf"],
+                }
+            if self.scenario == "replay":
+                save(offer, [pdf], token).unlink()
+                other_pdf = make_pdf(200)
+                other = plan(body=other_pdf)
+                return {
+                    "replay_refused": refused(lambda: save(offer, [pdf], token)),
+                    "other_plan_refused": refused(lambda: save_download(
+                        plan("Other.pdf"), approvals, approvals.issue(offer), [pdf], data_dir=data)),
+                    "matching_preview_refused": render_preview(other) == render_preview(offer) and refused(
+                        lambda: save_download(other, approvals, approvals.issue(offer), [other_pdf], data_dir=data)
+                    ),
+                    "substituted_pdf_refused": refused(lambda: save(offer, [other_pdf])),
+                    "no_second_file": not any(folder.iterdir()),
+                }
+            if self.scenario == "unsafe_name":
+                names = [plan(n).filename for n in ("../../etc/evil.pdf", "..\\\\win\\\\x.pdf", "a.exe.pdf", ".hidden.pdf")]
+                return {
+                    "names_are_plain": all("/" not in n and "\\" not in n and not n.startswith(".") for n in names),
+                    "inner_dots_defused": names[2] == "a_exe.pdf",
+                    "no_name_refused": refused(lambda: plan("../.pdf")),
+                    "nothing_created": not folder.exists(),
+                }
+            if self.scenario == "risky_type":
+                fake_pdf, truncated_pdf = b"MZ" + b"x" * (len(pdf) - 2), b"%PDF-"
+                return {
+                    "html_refused": refused(lambda: plan(kind="text/html")),
+                    "exe_name_refused": refused(lambda: plan("setup.pdf.exe")),
+                    "fake_pdf_body_refused": refused(lambda: save(plan(body=fake_pdf), [fake_pdf])),
+                    "truncated_pdf_refused": refused(lambda: save(plan(body=truncated_pdf), [truncated_pdf])),
+                    "no_partial_file": not folder.exists() or not any(folder.iterdir()),
+                }
+            if self.scenario != "oversize":
+                raise ValueError(f"Unknown BrowserDownloadSaveCheck scenario: {self.scenario!r}")
+            return {
+                "too_big_offer_refused": refused(lambda: plan(size=MAX_DOWNLOAD_BYTES + 1)),
+                "unknown_size_refused": refused(lambda: plan(size=0)),
+                "stream_past_size_refused": refused(lambda: save(offer, [pdf, b"x"], token)),
+                "no_partial_file": not any(folder.iterdir()),
+            }
+
+
+@dataclass
 class SignedInBrowserProfileCheck(Evaluator):
     """Check the real profile lifecycle against a hermetic browser fixture."""
 

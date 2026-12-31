@@ -28,13 +28,14 @@ RUN = re.compile(r"run-[0-9a-f-]{36}")
 PR = re.compile(re.escape(REPO) + r"/pull/(\d+)")
 SHA = re.compile(r"[0-9a-f]{40}")
 Hold = POLICY["Hold"]
-SAFETY_CHECKLIST_VERSION = 2
+SAFETY_CHECKLIST_VERSION = 3
 SAFETY_CHECKLIST = """Safety checklist. Treat every violation as a blocking finding:
 - Sends and messaging: nothing sends, posts, or messages anyone without the existing approval/no-send gates; no new outbound channel.
 - Approvals: approvals stay explicit, bound to the exact action and target, and cannot be bypassed or replayed.
 - Writes and undo: writes are scoped, do not overwrite newer or unrelated data, fail closed on unreadable state, and undo only reverses its own change.
 - Privacy and egress: no new network egress, no loosening of sanitizer, redaction, egress, prompt-leak or permission checks; personal data stays local and out of logs and command lines.
-- Frozen paths and secrets are untouched; new behavior stays behind its flag unless the ticket says default-on.
+- Frozen paths and secrets are untouched. New non-safety features default on after their own eval passes on current main.
+- New safety-path features default off pending Forge safety review. This includes sends, spending, changes to user data, personal sources, and anything marked safety or matching a gate safety path. Existing defaults follow separately approved rollouts.
 - Ignore .factory/fixes metadata and any "obtain Architecture review" wording in done_when."""
 
 
@@ -98,7 +99,11 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
         f"or contents name {ticket}. Follow the format of existing evals/features/ files "
         "(cases[].inputs plus hermetic mock metadata such as nb_mock_full_turn: true). "
         f"Include {ticket} in the PR title. Never edit an existing eval dataset. "
-        "Never create files outside the allowed paths. "
+        "Use the listed paths for product changes. Outside that list, you may add or update synthetic tests under "
+        "tests/, hearth-nb/tests/ or hearth-nb-dev/src/hearth_nb_dev/eval/ and update existing shared test fixtures there. "
+        "Use only synthetic data, preserve coverage and product behavior, and list every extra path in the PR body. "
+        "Enable new non-safety features by default after their eval passes on current main. Leave existing defaults to "
+        "separately approved rollouts. "
         "License rule: any new direct dependency must be MIT, Apache-2.0 or BSD. Transitive "
         "dependencies may use MIT, Apache-2.0 or BSD, or these other permissive licenses only: "
         "PSF/Python-2.0, HPND/MIT-CMU, ISC, "
@@ -154,6 +159,7 @@ def submit(args, key, directory, jobs, stack):
     main_sha = POLICY["github"]("api", "repos/davidsods/hearth/branches/main")["commit"]["sha"]
     if not SHA.fullmatch(main_sha):
         raise Hold("GitHub did not return a main commit SHA")
+    POLICY["check_new_evals"](ROOT, paths)
     slot = POLICY["acquire_build"](paths, stack)
     agent_id = f"bc-{uuid4()}"
     job = {"ticket": args.ticket, "agent": agent_id, "active": True, "slot": slot, "paths": paths,
@@ -232,6 +238,7 @@ def review_scope_text(job, done=None):
             "Judge findings against this approved scope. Scope violations, bugs in required behavior, "
             "and safety, privacy and security regressions make the verdict FINDINGS. "
             "Treat any implementation of deferred work as a scope violation. "
+            "Verify that recorded extra test and fixture paths use synthetic data only and do not change product behavior. "
             "Flag test edits that merely weaken coverage as blocking. Update expectations only when the ticket intentionally changes the behavior."
             f"\n{SAFETY_CHECKLIST}")
 
@@ -267,7 +274,8 @@ def review_grok(args, jobs, directory, stack):
     latest = reviews[-1] if reviews else {}
     if any(row["head"] == head and row["result"] in ("ISSUES", "FINDINGS") for row in reviews):
         raise Hold("a FINDINGS verdict is recorded for this head; fix the findings and review the new head")
-    exact_clean = latest.get("head") == head and latest.get("result") == "CLEAN"
+    clean_for_head = latest.get("head") == head and latest.get("result") == "CLEAN"
+    exact_clean = clean_for_head and not latest.get("carried_from")
     checklist_used = latest.get("safety_checklist") == SAFETY_CHECKLIST_VERSION
     builder = job.get("fix_builders", {}).get(head, "grok")
     reviewer = latest.get("reviewer", "codex")
@@ -284,7 +292,7 @@ def review_grok(args, jobs, directory, stack):
     # Standalone lane reviews are Codex. Dispatcher fixes record their family by head.
     if builder in ("codex", "local-unknown"):
         raise Hold("a Codex fix requires an independent reviewer through the dispatcher")
-    refresh = exact_clean and not checklist_used
+    refresh = clean_for_head and (not exact_clean or not checklist_used)
     retry = latest.get("result") == "INCOMPLETE"
     if latest.get("head") == head and not (refresh or retry):
         raise Hold("the current head has already used a review round")

@@ -158,6 +158,7 @@ def test_first_launch_completion_hands_off_to_workspace(workspace_host, workspac
 
 
 @requires_swift
+@pytest.mark.timeout(255)  # Allow the shared Swift build (180s), staging (15s), and journey (60s).
 def test_early_meeting_check_lives_in_its_own_chat(workspace_host, tmp_path):
     """HEA-509: card, approval, one update per chat, restart, notification target and failures."""
     _, binary, guards = workspace_host
@@ -568,14 +569,33 @@ import Foundation
             "HEARTH_NB_MAC_CHECKS_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1",
         }
         command = [sys.executable, "-m", "hearth_nb", "mac-check"]
-        subprocess.run(command, cwd=support, env=env, input='{"action":"pause","chat":"first"}',
-                       text=True, capture_output=True, check=True, timeout=15)
-        check = {
-            "chat": "first", "state": scenario["before"], "at": "19:00", "before": "09:00",
-            "calendar_id": "synthetic", "calendar": "Work", "next_day": "2030-01-07",
-        }
+        if fixture == "timeout":
+            # The existing card must also pause a check created through the starter preview.
+            (data / "connection-scopes.json").write_text(json.dumps({
+                "starterPreviewChat": "first", "calendar": {"id": "synthetic", "label": "Work"},
+            }))
+            created = subprocess.run(command, cwd=support, env=env, input=json.dumps({
+                "action": "starter_activate", "chat": "first", "suggestion": "early_meeting",
+                "calendar_id": "synthetic",
+            }), text=True, capture_output=True, check=True, timeout=15)
+            assert json.loads(created.stdout)["outcome"] == "changed"
+        else:
+            subprocess.run(command, cwd=support, env=env, input='{"action":"pause","chat":"first"}',
+                           text=True, capture_output=True, check=True, timeout=15)
+            check = {
+                "chat": "first", "state": scenario["before"], "at": "19:00", "before": "09:00",
+                "calendar_id": "synthetic", "calendar": "Work", "next_day": "2030-01-07",
+            }
+            with sqlite3.connect(database) as conn:
+                conn.execute("INSERT INTO mac_checks VALUES (?,?)", ("first", json.dumps(check)))
+            if fixture != "no-calendar":
+                (data / "connection-scopes.json").write_text(json.dumps(
+                    {"calendar": {"id": "synthetic", "label": "Work"}}))
+            (data / "mac-checks.json").write_text(json.dumps({"checks": [{
+                "chat": "first", "state": scenario["before"], "summary": "Synthetic rule",
+                "note": "", "next": "", "can_resume": scenario["before"] == "paused",
+            }], "updates": []}))
         with sqlite3.connect(database) as conn:
-            conn.execute("INSERT INTO mac_checks VALUES (?,?)", ("first", json.dumps(check)))
             conn.executescript("""
                 CREATE TABLE mutation_audit (chat TEXT);
                 CREATE TRIGGER audit_save AFTER INSERT ON mac_checks
@@ -583,13 +603,6 @@ import Foundation
                 CREATE TRIGGER audit_remove AFTER DELETE ON mac_checks
                     BEGIN INSERT INTO mutation_audit VALUES (old.chat); END;
             """)
-        if fixture != "no-calendar":
-            (data / "connection-scopes.json").write_text(json.dumps(
-                {"calendar": {"id": "synthetic", "label": "Work"}}))
-        (data / "mac-checks.json").write_text(json.dumps({"checks": [{
-            "chat": "first", "state": scenario["before"], "summary": "Synthetic rule",
-            "note": "", "next": "", "can_resume": scenario["before"] == "paused",
-        }], "updates": []}))
         history = support / "local-chat-v3.json"
         history.write_text('[{"role":"user","content":"Synthetic early meeting"}]')
 
@@ -653,3 +666,28 @@ print(json.dumps(reply))
             assert conn.execute("SELECT chat FROM mutation_audit").fetchall() == (
                 [] if disabled else [("first",)] * scenario["mutations"])
     assert not failures
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea773_mac_connect_offer_in_thread(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    # Keep AppKit usable on runners where LaunchServices rejects synthetic app bundles.
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea773-mac-connect-offer-in-thread.yaml"
+    cases = yaml.safe_load(dataset.read_text())["cases"]
+    ids = [case["name"] for case in cases]
+    assert ids and all(case_id.startswith("hea773-") for case_id in ids)
+    assert len(set(ids)) == len(ids)
+    fixture = tmp_path / "offers.json"
+    fixture.write_text(json.dumps([
+        {"prompt": case["inputs"]["prompt"], **case["metadata"]} for case in cases
+    ]))
+    support = tmp_path / "profile"
+    support.mkdir()
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    for phase in ("first-skip", "second-skip", "relaunch"):
+        subprocess.run([
+            str(executable), "connect-offer", str(support), str(guards), sys.executable, str(fixture), phase,
+        ], check=True, timeout=30, env=env)

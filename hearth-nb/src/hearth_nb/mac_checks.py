@@ -37,6 +37,8 @@ _TICK_S = 30
 _RETRY_S = 300
 _KEEP_UPDATES_S = 30 * 86_400
 _DEFAULT_AT = "19:00"
+_STARTER_BEFORE = "09:00"
+_STARTER_SUGGESTION = "early_meeting"
 _MAX_TEXT = 2000
 _YES = {"yes", "yes please", "ok", "okay", "sure", "turn it on", "turn on", "yes turn it on"}
 _NO = {"no", "no thanks", "leave it off", "not now", "cancel"}
@@ -143,6 +145,10 @@ class CheckStore:
     def save(self, check: Check) -> None:
         self._write("INSERT OR REPLACE INTO mac_checks VALUES (?,?)", (check.chat, json.dumps(asdict(check))))
 
+    def add(self, check: Check) -> bool:
+        return self._write("INSERT OR IGNORE INTO mac_checks VALUES (?,?)",
+                           (check.chat, json.dumps(asdict(check)))) == 1
+
     def remove(self, chat: str) -> None:
         self._write("DELETE FROM mac_checks WHERE chat=?", (chat,))
 
@@ -183,10 +189,13 @@ class CheckStore:
 
 def _chosen_calendar() -> tuple[str, str]:
     choice = connection_scopes.selection("calendar") if connection_scopes.enabled() else None
-    if not isinstance(choice, dict) or not choice.get("id"):
+    if not isinstance(choice, dict):
+        return "", ""
+    calendar_id = choice.get("id")
+    if not isinstance(calendar_id, str) or not calendar_id.strip():
         return "", ""
     label = " ".join(str(choice.get("label") or "your calendar").split())[:120]
-    return str(choice["id"]), label
+    return calendar_id, label
 
 
 async def _read(settings: Any, text: str, check: Check | None) -> _Request | None:
@@ -216,13 +225,35 @@ async def handle(settings: Any, payload: dict) -> dict:
         ideas = await mac_ideas(datetime.fromtimestamp(clock(), local_zone()))
         return {"ideas": [idea.model_dump() for idea in ideas]}
     chat = payload["chat"]
-    if action == "starter_preview":
-        from hearth_nb.starter_routines import mac_preview
-
+    if action in ("starter_preview", "starter_activate"):
+        activating = action == "starter_activate"
+        if activating and not enabled():
+            return {"reply": "Checks are off."}
         if (not isinstance(chat, str) or not chat.strip() or not connection_scopes.enabled()
                 or connection_scopes.selection("starterPreviewChat") != chat):
-            return {"reply": ""}
-        return {"reply": await mac_preview()}
+            return {"reply": "Open the starter suggestions in this chat before turning on a check." if activating else ""}
+        calendar_id, label = _chosen_calendar()
+        starter = Check(chat, "on", _DEFAULT_AT, _STARTER_BEFORE, calendar_id, label)
+        if not activating:
+            from hearth_nb.starter_routines import mac_preview
+
+            result: dict[str, Any] = {"reply": await mac_preview()}
+            if calendar_id:
+                result["starter"] = {"suggestion": _STARTER_SUGGESTION, "calendar_id": calendar_id, "summary": _rule(starter)}
+            return result
+        if payload.get("suggestion") != _STARTER_SUGGESTION:
+            return {"reply": "Choose the early-meeting check from the starter suggestions."}
+        if not calendar_id:
+            return {"reply": _CHOOSE_CALENDAR}
+        if payload.get("calendar_id") != calendar_id:
+            return {"reply": "Your calendar choice changed. Skip these suggestions and review your calendar in Connections."}
+        now = datetime.fromtimestamp(clock(), local_zone())
+        store = CheckStore(settings.data_dir)
+        added = store.add(_scheduled(starter, now))
+        store.publish(now)
+        if added:
+            return {"reply": "The early-meeting check is on.", "outcome": "changed"}
+        return {"reply": "This chat already has an early-meeting check.", "outcome": "unchanged"}
 
     now = datetime.fromtimestamp(clock(), local_zone())
     if action in ("review_first_calendar", "confirm_calendar_memory"):

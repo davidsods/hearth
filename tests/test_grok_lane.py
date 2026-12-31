@@ -45,6 +45,7 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setattr(lane, "api", fake_api)
     policy = lane.POLICY
     monkeypatch.setitem(policy, "check_paths", lambda paths: None)
+    monkeypatch.setitem(policy, "check_new_evals", lambda checkout, paths: None)
     monkeypatch.setitem(policy, "preflight", lambda paths, ticket: None)
     monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": SHA}})
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
@@ -74,7 +75,10 @@ def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     assert "Include HEA-123 in the PR title" in text
     assert "Never edit an existing eval dataset" in text
     assert "only at a new eval case path that is itself one of the allowed paths" in text
-    assert "Never create files outside the allowed paths" in text
+    assert "Use the listed paths for product changes" in text
+    assert "you may add or update synthetic tests" in text
+    assert "update existing shared test fixtures" in text
+    assert "Enable new non-safety features by default after their eval passes" in text
     assert "if none is listed" not in text
     assert "cases[].inputs" in text and "nb_mock_full_turn" in text
     assert "direct dependency must be MIT, Apache-2.0 or BSD" in text

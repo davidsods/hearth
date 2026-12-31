@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-30T06:33:47.954476+00:00",
+  "base": "389aa036f792d6d7c6baf74dc014695866d8aef9",
+  "branch": "fix/hea-773",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c5a7-d2d8-7862-9aa6-c09439cb7590",
+    "head": null,
+    "start": "6a3b309d2576f0b405b03a204095ecf1164572ec"
+  },
+  "done_when": "With synthetic fixtures and no sources connected, \u201cwhat needs my attention this week?\u201d gets one plain sentence with Connect Email, Connect Calendar, and Skip for now. Explicit requests to read email, calendar, or files offer only the missing sources the request needs. Each Connect button opens the matching section of the existing Connections pane without requesting permission or changing access. The second explicit skip suppresses future offers in that chat across app relaunches, while a separate chat can still receive them. The native Mac pytest reads the new YAML case with hea773- case IDs and passes against the real chat and navigation code. Keep this slice default-on, deterministic, and within 400 non-test changed lines. Broader natural-language intent recognition and the connection flow itself remain outside this slice. Change only: HearthApp/Hearth/WorkspaceChats.swift, HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/WorkspaceChecks.swift, tests/test_hea506_mac_workspace.py, evals/features/hea773-mac-connect-offer-in-thread.yaml. Add a NEW eval case at evals/features/hea773-mac-connect-offer-in-thread.yaml naming HEA-773 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-30T06:33:47.939895+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T06:33:58.359754+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "143603ce9395a7ad832fd3c3509d8a9884be841e",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-773 slice: Mac chat: when a request needs a source that isn't connected, offer a Connect button in the thread",
+  "worker": "codex"
+}
