@@ -639,7 +639,12 @@ print(json.dumps(reply))
 """)
         helper.chmod(0o700)
         disabled = fixture == "flag-off"
-        swift_env = dict(env, HEARTH_NB_MAC_CHECKS_ENABLED="0" if disabled else "1")
+        swift_env = dict(env)
+        if disabled:
+            swift_env["HEARTH_NB_MAC_CHECKS_ENABLED"] = "0"
+        else:
+            # Fresh workspace installs should send card actions with the flag unset.
+            del swift_env["HEARTH_NB_MAC_CHECKS_ENABLED"]
         try:
             result = subprocess.run([
                 str(binary), str(support), scenario["action"], str(guards), sys.executable,

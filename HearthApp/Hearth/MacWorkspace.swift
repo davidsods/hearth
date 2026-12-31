@@ -30,7 +30,7 @@ struct MacWorkspace: View {
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
     static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
 
-    @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = false
+    @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = true
     @State private var connectionOrigin: URL?
     @State private var preferredConnection: FirstLaunchConnection?
     @State private var starterPreview: (chat: URL, response: DaemonManager.MacCheckReply)?
