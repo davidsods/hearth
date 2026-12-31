@@ -198,9 +198,9 @@ def write_cookie_store(path: Path, rows: list[tuple[str, str, bytes, int]], *, p
     with closing(sqlite3.connect(store)) as db, db:
         db.execute(f"PRAGMA page_size = {page_size}")
         db.execute("CREATE TABLE cookies (creation_utc INTEGER, host_key TEXT, top_frame_site_key TEXT, "
-                   "name TEXT, value TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER)")
-        db.execute("CREATE UNIQUE INDEX cookies_unique_index ON cookies(host_key, top_frame_site_key, name, path)")
-        db.executemany("INSERT INTO cookies VALUES (1, ?, '', 'session', ?, ?, '/', ?)", rows)
+                   "name TEXT, value TEXT, encrypted_value BLOB DEFAULT '', path TEXT, expires_utc INTEGER, "
+                   "source_port INTEGER NOT NULL DEFAULT -1, UNIQUE (top_frame_site_key, host_key, name, path))")
+        db.executemany("INSERT INTO cookies VALUES (1, ?, '', 'session', ?, ?, '/', ?, -1)", rows)
     return store
 
 

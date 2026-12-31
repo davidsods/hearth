@@ -279,11 +279,8 @@ class _Record(NamedTuple):
 
 
 class _CookieMetadata:
-    """Read SQLite rowid-table structures and selected fields using exact byte ranges.
-
-    Chromium's index lacks expiry. SQLite page reads would load cookie values
-    along with metadata. Here record headers locate the two fields and overflow
-    links let us skip intervening bytes. See https://sqlite.org/fileformat.html.
+    """Read exact byte ranges because Chromium's index lacks expiry.
+    Record headers and overflow links skip cookie values. See https://sqlite.org/fileformat.html.
     """
 
     def __init__(self, fd: int, size: int):
@@ -424,17 +421,20 @@ class _CookieMetadata:
             if self.string(record, kind, 8) != "table" or self.string(record, name, 255) != "cookies":
                 continue
             schema = self.string(record, sql, 8192)
-            match = re.fullmatch(r'CREATE TABLE\s+"?cookies"?\s*\(([^()]*)\)', schema, re.I)
+            match = re.fullmatch(r'CREATE TABLE\s+(?:"cookies"|cookies)\s*\(([^()]*?)'
+                                 r'(?:,\s*UNIQUE\s*\([a-z_,\s]+\))?\)', schema, re.I)
             if not match:
                 break
-            declarations = [column.strip().lower().split() for column in match[1].split(",")]
-            if any(len(column) < 2 or column[2:] not in ([], ["not", "null"]) for column in declarations):
+            column_pattern = (r"\s*([a-z_]\w*)\s+(text|integer|blob)(?:\s+not\s+null)?"
+                              r"(?:\s+default\s+(?:[+-]?\d+|''))?\s*")
+            declarations = [re.fullmatch(column_pattern, column) for column in match[1].lower().split(",")]
+            if any(column is None for column in declarations):
                 break
-            columns = [column[0] for column in declarations]
-            types = {column[0]: column[1] for column in declarations}
+            types = dict(column.groups() for column in declarations if column)
             required = {"host_key": "text", "expires_utc": "integer", "value": "text", "encrypted_value": "blob"}
-            if len(types) != len(columns) or any(types.get(name) != kind for name, kind in required.items()):
+            if len(types) != len(declarations) or any(types.get(name) != kind for name, kind in required.items()):
                 break
+            columns = list(types)
             host_index, expiry_index = columns.index("host_key"), columns.index("expires_utc")
             root_page = self.integer(record, root)
             if root_page <= 1:

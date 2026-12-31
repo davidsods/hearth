@@ -190,6 +190,37 @@ def test_site_inventory_eval_fixture():
     assert all(checks.values()), checks
 
 
+def test_site_inventory_reads_chromium_v24_schema(site_inventory_enabled):
+    import sqlite3
+    from contextlib import closing
+
+    # Use Chromium's v24 column order and unique index with synthetic data.
+    with profile.lock_signed_in_profile() as path:
+        store = path / "Default" / "Cookies"
+        with closing(sqlite3.connect(store)) as db, db:
+            db.executescript("""
+                CREATE TABLE cookies (
+                    creation_utc INTEGER NOT NULL, host_key TEXT NOT NULL,
+                    top_frame_site_key TEXT NOT NULL, name TEXT NOT NULL,
+                    value TEXT NOT NULL, encrypted_value BLOB NOT NULL,
+                    path TEXT NOT NULL, expires_utc INTEGER NOT NULL,
+                    is_secure INTEGER NOT NULL, is_httponly INTEGER NOT NULL,
+                    last_access_utc INTEGER NOT NULL, has_expires INTEGER NOT NULL,
+                    is_persistent INTEGER NOT NULL, priority INTEGER NOT NULL,
+                    samesite INTEGER NOT NULL, source_scheme INTEGER NOT NULL,
+                    source_port INTEGER NOT NULL, last_update_utc INTEGER NOT NULL,
+                    source_type INTEGER NOT NULL, has_cross_site_ancestor INTEGER NOT NULL
+                );
+                CREATE UNIQUE INDEX cookies_unique_index ON cookies (
+                    host_key, top_frame_site_key, has_cross_site_ancestor, name, path, source_scheme, source_port
+                );
+            """)
+            db.execute("INSERT INTO cookies VALUES (1, '.SHOP.Example', '', 'session', '', ?, '/', ?, "
+                       "1, 1, 1, 1, 1, 1, -1, 2, 443, 1, 0, 0)", (b"synthetic-cookie-value", 2**63 - 1))
+
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("shop.example",))
+
+
 def test_site_inventory_opt_in_precedes_profile_access(site_inventory_enabled, monkeypatch):
     monkeypatch.delenv(SIGNED_IN_FLAG)
     assert profile.list_signed_in_sites() == profile.SiteInventory("disabled")
