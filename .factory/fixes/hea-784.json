@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T10:11:06.204438+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T10:11:18.901308+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "1151b385c9121705d5608312d26795ec1ea68c18",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-784 slice: Mac chat channel: only the genuine, signed Hearth app can open a chat turn with Hearth's engine (HEA-694 slice 2: peer authentication)"
+  "why": "HEA-784 slice: Mac chat channel: only the genuine, signed Hearth app can open a chat turn with Hearth's engine (HEA-694 slice 2: peer authentication)",
+  "worker": "codex"
 }
