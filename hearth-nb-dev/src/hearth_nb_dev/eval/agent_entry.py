@@ -267,6 +267,34 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
     return reply
 
 
+async def _run_eval_mac_chat_frames(cases: Any) -> str:
+    """HEA-694: synthetic frames through the real decoder. No chat, no inference."""
+    from unittest import mock
+
+    from hearth_nb.mac_chat_channel import MacChatFrameError, decode_request
+
+    def chat_forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("HEA-694 frame eval must not call chat")
+
+    with mock.patch("hearth_nb.app.chat", chat_forbidden):
+        return _check_mac_chat_frames(cases, decode_request, MacChatFrameError)
+
+
+def _check_mac_chat_frames(cases: Any, decode_request: Any, MacChatFrameError: Any) -> str:
+    for case in cases:
+        payload = str(case["json"]).encode()
+        length = case.get("advertised_length", len(payload))
+        data = int(length).to_bytes(4, "big") + payload[: case.get("send_bytes", len(payload))]
+        try:
+            decode_request(data)
+            got = "accepted"
+        except MacChatFrameError as err:
+            got = err.reason
+        if got != case["expect"]:
+            return f"EVAL FAILURE: frame {case['name']} gave {got}, wanted {case['expect']}."
+    return f"Checked {len(cases)} Mac chat frames."
+
+
 async def run_mac_composer_idle_scenario(data_dir: Path) -> None:
     """Exercise the marker and checkpoint boundary with a synthetic Ollama transport."""
     import json
@@ -574,6 +602,14 @@ async def run_nb_full_agent_turn(
         else nb_document_eval_env(runtime.config.work_dir)
     )
     try:
+        if meta.get("mac_chat_frame_eval"):
+            # Return before settings, trace store or any other state is opened.
+            frame_reply = await asyncio.wait_for(
+                _run_eval_mac_chat_frames(meta["mac_chat_frame_eval"]), timeout=case_timeout_sec
+            )
+            return HearthEvalOutput(
+                reply=frame_reply, tools_invoked=[], trace_id="", pending_approval=False
+            )
         with (
             block_non_loopback_connects(),
             enable_eval_file_search(runtime),

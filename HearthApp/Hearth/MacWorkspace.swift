@@ -31,7 +31,9 @@ struct MacWorkspace: View {
     @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = false
     @State private var connectionOrigin: URL?
     @State private var preferredConnection: FirstLaunchConnection?
-    @State private var starterPreview: (chat: URL, text: String)?
+    @State private var starterPreview: (chat: URL, response: DaemonManager.MacCheckReply)?
+    @State private var activatingStarter = false
+    @State private var starterError: String?
 
     private enum Destination: Hashable { case chat(URL), connections, debug }
 
@@ -641,12 +643,24 @@ struct MacWorkspace: View {
                                 .disabled(chat.sending)
                             }
                         }
-                        if starterPreviewEnabled, let preview = starterPreview, preview.chat == chat.id {
+                        if starterPreviewEnabled, store.checksEnabled,
+                           let preview = starterPreview, preview.chat == chat.id {
                             GroupBox("Starter checks you could try") {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text(verbatim: preview.text)
-                                    Text("Nothing is turned on.").font(.callout)
+                                    if let starter = preview.response.starter {
+                                        Text(verbatim: starter.summary)
+                                        Button(activatingStarter ? "Turning on…" : "Turn on early-meeting check") {
+                                            activateStarter(starter, in: chat.id)
+                                        }
+                                        .disabled(activatingStarter || chat.sending)
+                                    }
+                                    if !preview.response.reply.isEmpty {
+                                        Text("More ideas to try later").font(.callout)
+                                        Text(verbatim: preview.response.reply)
+                                    }
+                                    if let starterError { Text(verbatim: starterError).font(.callout) }
                                     Button("Skip suggestions") { starterPreview = nil }
+                                        .disabled(activatingStarter)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -922,10 +936,37 @@ struct MacWorkspace: View {
         let scopes = ConnectionScopes.load(in: store.support)
         Task {
             let payload = ["chat": starterChatKey(chat), "action": "starter_preview"]
-            guard let text = try? await DaemonManager.shared.macCheck(payload), !text.isEmpty else { return }
+            guard let response = try? await DaemonManager.shared.macStarter(payload),
+                  !response.reply.isEmpty || response.starter != nil else { return }
             let current = ConnectionScopes.load(in: store.support)
             guard scopes.calendar == current.calendar, scopes.email == current.email else { return }
-            starterPreview = (chat, text)
+            starterError = nil
+            starterPreview = (chat, response)
+        }
+    }
+
+    private func activateStarter(_ starter: DaemonManager.MacCheckReply.Starter, in chat: URL) {
+        guard starterPreviewEnabled, DaemonManager.shared.macChecksEnabled, !activatingStarter,
+              destination == .chat(chat), starterPreview?.chat == chat,
+              store.activeChats.contains(where: { $0.id == chat && $0.readable && !$0.sending }) else { return }
+        activatingStarter = true
+        starterError = nil
+        Task {
+            defer { activatingStarter = false }
+            do {
+                let result = try await DaemonManager.shared.macStarter([
+                    "action": "starter_activate", "chat": starterChatKey(chat),
+                    "suggestion": starter.suggestion, "calendar_id": starter.calendarID
+                ])
+                if result.outcome != nil {
+                    await store.refreshChecks()
+                    starterPreview = nil
+                } else {
+                    starterError = result.reply
+                }
+            } catch {
+                starterError = "Hearth couldn't confirm the check. Try again."
+            }
         }
     }
 
