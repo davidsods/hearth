@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-31T11:24:51.418402+00:00",
+  "base": "cb4623705994dbb2c5f913717ebe59d3c2289b85",
+  "branch": "fix/hea-767",
+  "done_when": "Activity opens from the Mac workspace sidebar by default and reads only the existing local Hearth action_journal through a read-only SQLite connection. It shows recorded actions newest first as plain sentences with local time and destination where recorded. It shows explicit approval labels from synthetic fixtures, including Allow once and Always for this site, and displays Approval not recorded for legacy rows without that information. An empty journal says \"Hearth hasn't done anything for you yet.\" Read failures show an unavailable state. The hermetic Swift check loads temporary synthetic SQLite fixtures from the new YAML case, verifies the populated and empty views, and checks that opening Activity leaves journal rows unchanged. Case IDs start with hea767-. No model or live account is used. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/HearthEngineStore.swift, HearthApp/Verification/WorkspaceChecks.swift, tests/test_hea506_mac_workspace.py, evals/features/hea767-mac-activity-log.yaml. Add a NEW eval case at evals/features/hea767-mac-activity-log.yaml naming HEA-767. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-31T11:24:51.394233+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-767 slice: Activity log: a Mac app view of what Hearth did and which permissions it used"
+}
