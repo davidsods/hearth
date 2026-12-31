@@ -51,6 +51,12 @@ struct MacWorkspace: View {
     @State private var focusNewChat: URL?
     @FocusState private var composerFocused: Bool
     @State private var composerAnchor = ComposerAnchor()
+    private static let composerContentType = NSTextContentType(rawValue: "hearth.chatMessage")
+
+    private static func composerField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.contentType == composerContentType { return field }
+        return view.subviews.lazy.compactMap { composerField(in: $0) }.first
+    }
 
     // Resolve the field editor in this workspace only, without a global event monitor.
     private struct ComposerAnchor: NSViewRepresentable {
@@ -777,10 +783,17 @@ struct MacWorkspace: View {
                     ), axis: .vertical)
                     .lineLimit(1...5)
                     .textFieldStyle(.plain)
+                    // An explicit chat type keeps macOS from inferring a one-time-code field.
+                    .textContentType(Self.composerContentType)
                     // Reusing a field editor records chat navigation as an undoable text replacement.
                     .id(chat.id)
                     .focused($composerFocused)
                     .task(id: chat.id) {
+                        // Configure the native control so AppKit copies this setting to its field editor.
+                        if let content = composerAnchor.reference.view?.window?.contentView,
+                           let field = Self.composerField(in: content) {
+                            field.isAutomaticTextCompletionEnabled = false
+                        }
                         guard focusNewChat == chat.id else { return }
                         focusNewChat = nil
                         // Let the previous field editor resign before focusing the new one.
