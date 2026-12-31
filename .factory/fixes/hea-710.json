@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-31T04:09:50.030978+00:00",
+  "base": "dda3e308a775f873613452c4b62bddf029aee2f2",
+  "branch": "fix/hea-710",
+  "done_when": "HEA-706 is already on current main. Run the existing HEA-542 bills ledger eval on current main before flipping HEARTH_NB_BILLS_LEDGER_ENABLED. Flip only that flag if its eval passes. Record the completed Forge safety review in the flag's default_on_approval field before merge and regenerate the dispatcher-added docs/flags.md with scripts/gen-flags-table.py. Reuse the synthetic bills ledger fixture in the new HEA-710 eval with the flag unset. Verify that a proposed bill leaves the stored ledger empty, a no leaves it empty, and an explicit yes to a fresh, delivered proposal saves exactly the approved bill. Verify in focused pytest that the flag is on when unset and explicit off restores the previous disabled behavior. Pass PR CI and record a 5/5 synthetic feature eval with local qwen4:35b-a3b and live search disabled, plus focused pytest, on a main commit containing the merge. Change only: hearth-nb/src/hearth_nb/flags.py, hearth-nb/tests/test_hea240_settings_flags.py, evals/features/hea710-default-on-safety-batch.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea710-default-on-safety-batch.yaml naming HEA-710. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-31T04:09:49.957234+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-710 slice: Safety-reviewed default-on batch: local writes and approvals after a yes"
+}
