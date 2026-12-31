@@ -47,6 +47,10 @@ private struct Fixture: Decodable {
             try await checkContactDetails(arguments)
             return
         }
+        if arguments[0] == "mac-chat-context" {
+            try await checkMacChatContext(arguments)
+            return
+        }
         if arguments[0] == "experience" {
             try await checkExperience(arguments)
             return
@@ -883,6 +887,47 @@ private struct Fixture: Decodable {
         for _ in 0..<2 {
             await restarted.refreshChecks()
             precondition(transcripts(restarted) == expected && log.notified == expectedNotifications)
+        }
+    }
+
+    @MainActor private static func checkMacChatContext(_ arguments: [String]) async throws {
+        let guards = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[2])
+        let messages = [FirstLocalChatMessage(role: "user", content: arguments[3])]
+        guard arguments.count > 4 else {
+            let reply = try await OllamaService.localReply(
+                model: "qwen4:35b-a3b", messages: messages, guardRoot: guards, python: python
+            )
+            print(reply.content)
+            return
+        }
+
+        let recorded = arguments[4]
+        for clockEnabled in [false, true] {
+            UserDefaults.standard.set(clockEnabled, forKey: OllamaService.macLocalClockFlag)
+            let reply = try await OllamaService.localReply(
+                model: "synthetic:model", messages: messages, request: { path, body in
+                    switch path {
+                    case "show": return Data(#"{"model_info":{}}"#.utf8)
+                    case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+                    case "chat":
+                        let rows = body?["messages"] as? [[String: String]]
+                        precondition(rows?.first?["role"] == "system")
+                        let system = rows?.first?["content"] ?? ""
+                        for guidance in ["private assistant running on the user's Mac", "before cloud services",
+                                         "TextEdit", "Numbers", "Reminders", "Calendar",
+                                         "explain or draft in chat when you cannot take an action"] {
+                            precondition(system.contains(guidance), "Missing Mac chat guidance: \(guidance)")
+                        }
+                        precondition(rows?.last == ["role": "user", "content": arguments[3]])
+                        return try JSONEncoder().encode([
+                            "message": FirstLocalChatMessage(role: "assistant", content: recorded)
+                        ])
+                    default: fatalError("Unexpected model request: \(path)")
+                    }
+                }, guardRoot: guards, python: python
+            )
+            precondition(reply.content == recorded, "The recorded reply did not reach chat.")
         }
     }
 
