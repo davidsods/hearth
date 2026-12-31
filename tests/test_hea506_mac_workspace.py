@@ -148,6 +148,22 @@ def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
 
 
 @requires_swift
+@pytest.mark.timeout(240)
+def test_hea800_mac_chat_sends_local_context_with_or_without_clock(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    dataset = ROOT / "evals/features/hea800-mac-chat-context.yaml"
+    for case in yaml.safe_load(dataset.read_text())["cases"]:
+        result = subprocess.run([
+            str(binary), "mac-chat-context", str(guards), sys.executable,
+            case["inputs"]["prompt"], case["metadata"]["mock_reply"],
+        ], capture_output=True, text=True, timeout=25, env={
+            "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+        })
+        assert result.returncode == 0, result.stderr
+
+
+@requires_swift
 def test_workspace_preserves_unreadable_v3_after_preview_cleanup(workspace_host, workspace_fixture):
     _, binary, guards = workspace_host
     fixture, history = workspace_fixture
