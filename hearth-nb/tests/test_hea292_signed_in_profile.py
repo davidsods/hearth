@@ -233,7 +233,7 @@ def test_site_inventory_refuses_chromium_lock_without_hearth_owner(hearth_data, 
         write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
     singleton = path / "SingletonLock"
     singleton.symlink_to("synthetic-host-1234")
-    with mock_patch.object(profile.sqlite3, "connect") as connect:
+    with mock_patch.object(profile, "_read_host_keys") as connect:
         assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
         connect.assert_not_called()
     assert singleton.is_symlink()
@@ -247,7 +247,7 @@ def test_site_inventory_reads_validated_store_after_path_replacement(hearth_data
     with profile.lock_signed_in_profile() as path:
         store = write_cookie_store(path, {"original.example": (SITE_COOKIE_VALUES[0], 60)})
     replacement = write_cookie_store(hearth_data / "replacement", {"substitute.example": (SITE_COOKIE_VALUES[1], 60)})
-    connect = sqlite3.connect
+    read = profile._read_host_keys
 
     def replace_before_sqlite_open(*args, **kwargs):
         if replace_directory:
@@ -255,9 +255,9 @@ def test_site_inventory_reads_validated_store_after_path_replacement(hearth_data
             replacement.parent.rename(store.parent)
         else:
             replacement.replace(store)
-        return connect(*args, **kwargs)
+        return read(*args, **kwargs)
 
-    monkeypatch.setattr(profile.sqlite3, "connect", replace_before_sqlite_open)
+    monkeypatch.setattr(profile, "_read_host_keys", replace_before_sqlite_open)
     assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("original.example",))
 
 
@@ -276,7 +276,7 @@ with lock_signed_in_profile():
     assert not (path / "SingletonLock").is_symlink()
     with profile.lock_signed_in_profile():
         pass  # Closing a later session does not prove that the first one exited.
-    with mock_patch.object(profile.sqlite3, "connect") as connect:
+    with mock_patch.object(profile, "_read_host_keys") as connect:
         assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
         connect.assert_not_called()
 
@@ -293,13 +293,38 @@ def test_site_inventory_recovers_after_confirmed_launch_failure(hearth_data, mon
     assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
 
 
-def test_site_inventory_never_reads_cookie_file_into_memory(hearth_data, monkeypatch):
+def test_site_inventory_never_loads_cookie_pages_into_hearth_process(hearth_data, monkeypatch):
     monkeypatch.setenv(SIGNED_IN_FLAG, "1")
     with profile.lock_signed_in_profile() as path:
         write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
-    with mock_patch.object(profile.os, "fdopen") as fdopen:
+    with mock_patch.object(profile.os, "fdopen") as fdopen, \
+            mock_patch("sqlite3.connect") as connect:
         assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
         fdopen.assert_not_called()
+        connect.assert_not_called()  # SQLite runs only in the child process.
+
+
+def test_unconfirmed_teardown_keeps_launch_marker(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    # A normal exit while a process still names the profile (failed Playwright
+    # teardown) must not release ownership to the inventory.
+    monkeypatch.setattr(profile, "_profile_in_use", lambda path: True)
+    with profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    assert (path / profile._LAUNCH_MARKER).is_dir()
+    assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
+
+
+def test_unverifiable_process_list_keeps_launch_marker(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+
+    def no_ps(*args, **kwargs):
+        raise FileNotFoundError("ps")
+
+    monkeypatch.setattr(profile.subprocess, "Popen", no_ps)
+    with profile.lock_signed_in_profile() as path:
+        pass
+    assert (path / profile._LAUNCH_MARKER).is_dir()
 
 
 @pytest.mark.parametrize("substitution", ["view", "virtual column", "stored generated column"])

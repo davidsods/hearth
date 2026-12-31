@@ -7,12 +7,13 @@ import logging
 import os
 import re
 import shutil
-import sqlite3
 import stat
+import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
@@ -52,7 +53,23 @@ def lock_signed_in_profile() -> Iterator[Path]:
             # Chromium exit, confirms that no browser is left running.
             os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
             raise
-        os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
+        # A normal return does not prove Chromium stopped: a failed Playwright
+        # teardown also returns normally. Keep the marker while any process
+        # still names this profile, or when that cannot be checked.
+        if not _profile_in_use(path):
+            os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
+
+
+def _profile_in_use(path: Path) -> bool:
+    try:
+        with subprocess.Popen(["/bin/ps", "-axo", "args="], stdout=subprocess.PIPE, env={},
+                              stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as ps:
+            out, _ = ps.communicate(timeout=10)
+            if ps.returncode != 0:
+                return True
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return str(path).encode() in out
 
 
 @contextmanager
@@ -230,16 +247,6 @@ def _require_idle_browser(profile_fd: int) -> None:
         raise BlockingIOError("Chromium profile ownership is uncertain")
 
 
-def _require_cookie_columns(db: sqlite3.Connection) -> None:
-    table = db.execute("PRAGMA main.table_list('cookies')").fetchone()
-    if table is None or table[:3] != ("main", "cookies", "table") or table[4] != 0:
-        raise sqlite3.DatabaseError("Unsupported Chromium cookie table")
-    columns = {name: (declared_type.upper(), hidden) for _, name, declared_type, _, _, _, hidden in
-               db.execute("PRAGMA main.table_xinfo('cookies')") if name in {"host_key", "expires_utc"}}
-    if columns != {"host_key": ("TEXT", 0), "expires_utc": ("INTEGER", 0)}:
-        raise sqlite3.DatabaseError("Unsupported Chromium cookie metadata")
-
-
 def _normalize_domain(host_key: object) -> str | None:
     if not isinstance(host_key, str):
         return None
@@ -247,10 +254,45 @@ def _normalize_domain(host_key: object) -> str | None:
     return domain if len(domain) <= 253 and _DOMAIN.fullmatch(domain) else None
 
 
-def _only_cookie_metadata(action: int, table: str | None, column: str | None, *_: object) -> int:
+# Runs in a short-lived child interpreter so SQLite's page cache, which holds
+# whole cookie rows, never enters Hearth's process. The authorizer limits what
+# SQL may return; the process boundary limits what is loaded at all.
+_READER = r"""
+import json, sqlite3, sys
+now = int(sys.argv[2])
+def deny(action, table, column, *_):
     if action == sqlite3.SQLITE_READ and table == "cookies" and column not in {"host_key", "expires_utc"}:
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
+db = sqlite3.connect("file:/dev/fd/" + sys.argv[1] + "?mode=ro&immutable=1", uri=True)
+db.execute("PRAGMA query_only=ON")
+db.execute("PRAGMA trusted_schema=OFF")
+table = db.execute("PRAGMA main.table_list('cookies')").fetchone()
+if table is None or table[:3] != ("main", "cookies", "table") or table[4] != 0:
+    raise SystemExit(1)
+columns = {n: (t.upper(), h) for _, n, t, _, _, _, h in db.execute("PRAGMA main.table_xinfo('cookies')")
+           if n in {"host_key", "expires_utc"}}
+if columns != {"host_key": ("TEXT", 0), "expires_utc": ("INTEGER", 0)}:
+    raise SystemExit(1)
+db.set_authorizer(deny)
+rows = db.execute("SELECT host_key FROM main.cookies NOT INDEXED "
+                  "WHERE typeof(expires_utc) = 'integer' AND expires_utc > ?", (now,)).fetchall()
+json.dump([r[0] for r in rows if isinstance(r[0], str)], sys.stdout)
+"""
+
+
+def _read_host_keys(store_fd: int, now: int) -> list[object]:
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", _READER, str(store_fd), str(now)],
+        pass_fds=(store_fd,), env={}, stdin=subprocess.DEVNULL, capture_output=True,
+        timeout=15, check=False,
+    )
+    if result.returncode != 0 or len(result.stdout) > _MAX_COOKIE_DB_BYTES:
+        raise OSError("Chromium cookie metadata could not be read")
+    hosts = json.loads(result.stdout)
+    if not isinstance(hosts, list):
+        raise ValueError("Unexpected cookie metadata")
+    return hosts
 
 
 def list_signed_in_sites() -> SiteInventory:
@@ -267,25 +309,14 @@ def list_signed_in_sites() -> SiteInventory:
             if store_fd is None:
                 return SiteInventory("ok")
             now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
-            # SQLite opens the verified descriptor read-only and immutable. The
-            # file is never copied into Hearth's memory, and the authorizer
-            # denies every cookie column except host and expiry.
-            uri = f"file:/dev/fd/{store_fd}?mode=ro&immutable=1"
-            with closing(sqlite3.connect(uri, uri=True)) as db:
-                db.execute("PRAGMA query_only=ON")
-                db.execute("PRAGMA trusted_schema=OFF")
-                _require_cookie_columns(db)
-                db.set_authorizer(_only_cookie_metadata)
-                rows = db.execute(
-                    "SELECT host_key FROM main.cookies NOT INDEXED "
-                    "WHERE typeof(expires_utc) = 'integer' AND expires_utc > ?",
-                    (now,),
-                ).fetchall()
+            # A child process reads only host and expiry from the verified
+            # descriptor, read-only and immutable; see _READER.
+            host_keys = _read_host_keys(store_fd, now)
     except FileNotFoundError:
         return SiteInventory("ok")
     except BlockingIOError:
         return SiteInventory("busy")
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return SiteInventory("unavailable")
-    domains = {domain for (host_key,) in rows if (domain := _normalize_domain(host_key))}
+    domains = {domain for host_key in host_keys if (domain := _normalize_domain(host_key))}
     return SiteInventory("ok", tuple(sorted(domains)))
