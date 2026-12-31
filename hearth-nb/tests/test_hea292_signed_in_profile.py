@@ -274,6 +274,7 @@ with lock_signed_in_profile():
     os._exit(0)
 """, str(Path(profile.__file__).resolve().parents[2])], check=True)
     assert not (path / "SingletonLock").is_symlink()
+    monkeypatch.setattr(profile, "_profile_in_use", lambda path: True)  # Chromium may still run.
     with profile.lock_signed_in_profile():
         pass  # Closing a later session does not prove that the first one exited.
     with mock_patch.object(profile, "_read_host_keys") as connect:
@@ -357,6 +358,36 @@ def test_non_ascii_profile_path_in_use_keeps_launch_marker(hearth_data, monkeypa
 def test_unreadable_process_arguments_keep_launch_marker(hearth_data, monkeypatch):
     monkeypatch.setenv(SIGNED_IN_FLAG, "1")
     _fake_ps(monkeypatch, b"(Chromium)\n")
+    with profile.lock_signed_in_profile() as path:
+        pass
+    assert (path / profile._LAUNCH_MARKER).is_dir()
+
+
+def test_exception_with_live_browser_keeps_launch_marker(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    monkeypatch.setattr(profile, "_profile_in_use", lambda path: True)
+    with pytest.raises(RuntimeError), profile.lock_signed_in_profile() as path:
+        raise RuntimeError("caller failed while Chromium starts")
+    assert (path / profile._LAUNCH_MARKER).is_dir()
+    assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
+
+
+def test_stuck_marker_is_released_once_browser_is_gone(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with monkeypatch.context() as ambiguous:
+        ambiguous.setattr(profile, "_profile_in_use", lambda path: True)
+        with profile.lock_signed_in_profile() as path:
+            write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    assert (path / profile._LAUNCH_MARKER).is_dir()
+    monkeypatch.setattr(profile, "_profile_in_use", lambda path: False)  # The process exited.
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
+    assert not (path / profile._LAUNCH_MARKER).exists()
+
+
+def test_strvis_rendering_of_control_bytes_keeps_launch_marker(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    monkeypatch.setattr(profile, "signed_in_profile_path", lambda: hearth_data / "pro\x01file")
+    _fake_ps(monkeypatch, b"chromium --user-data-dir=" + str(hearth_data).encode() + b"/pro^Afile\n")
     with profile.lock_signed_in_profile() as path:
         pass
     assert (path / profile._LAUNCH_MARKER).is_dir()

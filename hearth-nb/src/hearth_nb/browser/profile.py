@@ -38,31 +38,32 @@ def lock_signed_in_profile() -> Iterator[Path]:
     with _signed_in_profile_lock(create=True) as (path, fd):
         os.fchmod(fd, 0o700)
         _set_profile_preferences(path, fd)
-        try:
+        with suppress(FileExistsError):
             os.mkdir(_LAUNCH_MARKER, 0o700, dir_fd=fd)
-        except FileExistsError:
-            # A later session cannot certify that an interrupted launch ended.
-            yield path
-            return
-        # Leave the marker behind if the launcher dies or is interrupted
-        # (BaseException), including before Chromium creates its singleton lock.
+        # An interrupted launcher (BaseException) leaves the marker; a later
+        # session or the inventory releases it once no process names the profile.
         try:
             yield path
         except Exception:
-            # An ordinary failure, such as a missing executable or a nonzero
-            # Chromium exit, confirms that no browser is left running.
-            os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
+            _release_launch_marker(path, fd)
             raise
-        # A normal return does not prove Chromium stopped: a failed Playwright
-        # teardown also returns normally. Keep the marker while any process
-        # still names this profile, or when that cannot be checked.
-        if not _profile_in_use(path):
+        _release_launch_marker(path, fd)
+
+
+def _release_launch_marker(path: Path, fd: int) -> None:
+    """Drop the marker only when a clean process listing shows no Chromium for this profile.
+
+    An exception or a failed teardown does not prove the browser exited.
+    """
+    if not _profile_in_use(path):
+        with suppress(FileNotFoundError):
             os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
 
 
 def _profile_in_use(path: Path) -> bool:
     try:
-        with subprocess.Popen(["/bin/ps", "-axwwo", "args="], stdout=subprocess.PIPE, env={},
+        with subprocess.Popen(["/bin/ps", "-axwwo", "args=", "-U", str(os.getuid())],
+                              stdout=subprocess.PIPE, env={},
                               stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as ps:
             out, _ = ps.communicate(timeout=10)
             if ps.returncode != 0:
@@ -72,17 +73,16 @@ def _profile_in_use(path: Path) -> bool:
     lines = out.splitlines()
     if not lines:
         return True  # ps always lists itself, so empty output is not a real listing.
-    # macOS prints only "(name)" when it cannot read a process's arguments.
+    # macOS prints only "(name)" when it cannot read a process's arguments. Only
+    # this user's processes are listed, so such an entry could be this browser.
     if any(re.fullmatch(rb"\(.*(?:chrom|headless_shell).*\)", line.strip(), re.I) for line in lines):
         return True
-    # ps may show a non-ASCII or unprintable byte literally, as "?", or as an octal escape.
+    # ps may render a non-ASCII or control byte literally, as "?", as an octal
+    # escape, or in strvis form ("^A", "M-C"); any 1-4 characters stand for it.
     parts = []
     for byte in str(path).encode():
-        if 0x20 <= byte < 0x7F:
-            parts.append(re.escape(bytes([byte])))
-        else:
-            parts.append(b"(?:" + re.escape(bytes([byte])) + b"|\\?|" + re.escape(b"\\%03o" % byte) + b")")
-    return re.search(b"".join(parts), out) is not None
+        parts.append(re.escape(bytes([byte])) if 0x20 <= byte < 0x7F else b".{1,4}")
+    return re.search(b"".join(parts), out, re.S) is not None
 
 
 @contextmanager
@@ -277,15 +277,11 @@ def deny(action, table, column, *_):
     if action == sqlite3.SQLITE_READ and table == "cookies" and column not in {"host_key", "expires_utc"}:
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
-with os.fdopen(int(sys.argv[1]), "rb") as store:
-    data = bytearray(store.read())
-if len(data) < 100 or data[:16] != b"SQLite format 3\0":
-    raise SystemExit(1)
-# The parent verified there is no WAL sidecar; an in-memory copy cannot be WAL.
-data[18] = data[19] = 1
-db = sqlite3.connect(":memory:")
-db.deserialize(data)
-del data
+# immutable=1: no journal or WAL handling (the parent verified there are no
+# sidecars). Pages load lazily into a small cache, so the file is never copied
+# wholesale and free or overflow pages are not read.
+db = sqlite3.connect(f"file:/dev/fd/{int(sys.argv[1])}?mode=ro&immutable=1", uri=True)
+db.execute("PRAGMA cache_size=-256")
 db.execute("PRAGMA query_only=ON")
 db.execute("PRAGMA trusted_schema=OFF")
 table = db.execute("PRAGMA main.table_list('cookies')").fetchone()
@@ -328,14 +324,15 @@ def list_signed_in_sites() -> SiteInventory:
     if not nb_browser_signed_in_profile_enabled():
         return SiteInventory("disabled")
     try:
-        with _signed_in_profile_lock(create=False) as (_, profile_fd), ExitStack() as cleanup:
+        with _signed_in_profile_lock(create=False) as (path, profile_fd), ExitStack() as cleanup:
+            _release_launch_marker(path, profile_fd)
             _require_idle_browser(profile_fd)
             store_fd = _open_cookie_store(profile_fd, cleanup)
             if store_fd is None:
                 return SiteInventory("ok")
             now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
             # A child process reads only host and expiry from the verified
-            # descriptor itself, loaded as an in-memory copy; see _READER.
+            # descriptor itself; see _READER.
             host_keys = _read_host_keys(store_fd, now)
     except FileNotFoundError:
         return SiteInventory("ok")
