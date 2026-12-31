@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-31T00:36:31.453118+00:00",
+  "base": "8269482bb6f571ca13a2429f30da7ff75c048445",
+  "branch": "fix/hea-742",
+  "done_when": "One default-off opt-in covers preference values in hearth.db, including confirmed facts learned through the normal memory path. Seal writes with the existing HEA-723 StorageCrypto helper and its device-only Keychain key. Normal preference recall and memory review return the original values, and correction and forget use the same storage path. Migrate existing preference values once in place, preserving every row and its metadata. Roll back a failed conversion and report in plain words that the original preferences are still readable. Before reporting migration complete, verify that old synthetic markers are gone from the database and WAL, including markers from previously updated or deleted values. A missing or wrong key on a sealed store fails closed with a sanitized error and no replacement key, plaintext fallback, or key material in logs. The hermetic hea742- eval and focused tests use temporary databases and a fake Keychain. Preference identifiers and metadata, notebook notes and people, and other learned facts stored outside preferences remain for follow-up slices. Default enablement remains for a later safety item. Change only: hearth-nb/src/hearth_nb/document_memory.py, hearth-nb/src/hearth_nb/memory_review.py, hearth-nb-dev/src/hearth_nb_dev/eval/nb_mock_replay.py, hearth-nb/tests/test_hea742_memory_encrypted.py, evals/features/hea742-memory-encrypted-at-rest.yaml. Add a NEW eval case at evals/features/hea742-memory-encrypted-at-rest.yaml naming HEA-742 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-31T00:36:31.429749+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-742 slice: Security: encrypt Hearth's memory and preferences database at rest (HEA-723 slice 2)"
+}
