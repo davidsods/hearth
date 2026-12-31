@@ -126,7 +126,7 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
 
 @requires_swift
 @pytest.mark.timeout(225)
-def test_hea798_workspace_preserves_contact_details_by_default_and_honors_opt_out(workspace_host, tmp_path):
+def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     dataset = ROOT / "evals/features/hea798-mac-contact-details-default-on.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
