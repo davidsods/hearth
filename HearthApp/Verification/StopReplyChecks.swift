@@ -179,7 +179,7 @@ struct StopReplyChecks {
         precondition(store.chats[1].streamedReply == nil && store.chats[1].messages.isEmpty)
         precondition(accessibleNode(containing: "Copy reply", in: view) == nil)
 
-        try await press("Stop waiting")
+        try await press("Stop")
         try await waitFor("Stop ends the send") { !store.chats[0].sending }
         precondition(store.chats[0].draft == fixture.prompt && store.chats[0].canSend)
         precondition(store.chats[0].stoppedReplies[0]?.first?.text == partial)
@@ -319,6 +319,7 @@ struct StopReplyChecks {
                      "The composer should clear only when pending messages are enabled")
         if !stopEnabled {
             precondition(!button().isEnabled && store.chats[0].pendingText == nil)
+            precondition(!renderedLines().contains("Stop"), "Stop was visible with its preference off")
             pending.removeValue(forKey: prompt)!.resume()
             try await waitUntil { !store.chats[0].sending }
             let history = try FirstLocalChatHistory.read(from: first)

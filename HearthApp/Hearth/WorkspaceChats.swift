@@ -225,8 +225,9 @@ final class WorkspaceChats {
     func stopText(in id: URL, task: Task<FirstLocalChatMessage, Error>) {
         guard let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].pendingText == task else { return }
+        let hasVisibleReply = chats[index].streamedReply?.text.isEmpty == false
         cancelReply(at: index)
-        chats[index].stopped = true
+        chats[index].stopped = !hasVisibleReply
     }
 
     private func cancelReply(at index: Int) {
