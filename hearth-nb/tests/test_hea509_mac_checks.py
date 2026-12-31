@@ -577,3 +577,23 @@ def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
     assert mac.tick("2030-01-07T19:01") == updates
     assert mac.tick("2030-01-07T19:31") == updates  # repeated ticks never add a second update
     assert [u["chat"] for u in mac.shown()["updates"]] == ["a"] * len(updates)
+
+
+def test_stop_needs_the_task_words_in_order(mac):
+    mac.at(MON_10AM)
+    mac.do("say", text="x", **(ASK | {"task": "walk from home to work"}))
+    mac.do("say", text="yes")
+    assert "couldn't find" in mac.do("say", text="Stop my reminder to walk from work to home", operation="stop_reminder", task="walk")
+    assert [r["task"] for r in mac.shown()["routines"]] == ["walk from home to work"]
+    assert "stopped" in mac.do("say", text="Stop my reminder to walk from home to work", operation="stop_reminder", task="walk")
+
+
+def test_debug_report_still_reads_checks_next_to_a_reminder(mac, monkeypatch):
+    from hearth_nb import mac_debug
+
+    for name in ("_runtime", "_model", "_access"):
+        monkeypatch.setattr(mac_debug, name, lambda *a: dict())
+    mac.turn_on("early")
+    mac.do("say", "a", text="x", **ASK)
+    shown = mac_debug.report(mac.settings)["checks"]
+    assert any(c["Chat"] == "chat-early" for c in shown)

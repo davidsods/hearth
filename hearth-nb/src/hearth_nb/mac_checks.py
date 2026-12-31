@@ -80,6 +80,9 @@ class Check:
     done_day: str = ""
     retry_at: float = 0
     note: str = ""
+    # Reminder rows share the table, and Debug (HEA-510) decodes every row as a Check, so it must accept them.
+    task: str = ""
+    id: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,10 @@ class Routine:
     task: str
     next_day: str = ""
     id: str = ""  # one per proposal, so a replacement never shares a day's update with the routine it replaced
+    # Unused; these keep the stored row readable as a Check by the Debug report.
+    before: str = ""
+    calendar_id: str = ""
+    calendar: str = ""
 
 
 def enabled() -> bool:
@@ -407,9 +414,10 @@ _FILLER = frozenset("stop cancel delete remove end turn off my the a an reminder
 
 def _stop_matches(task: str, text: str, target: str) -> bool:
     """The reminder is named unambiguously: the classifier's target sits inside its task and every other word the person said is in it too."""
-    in_task = set(re.findall(r"\w+", task.casefold()))
+    remaining = iter(re.findall(r"\w+", task.casefold()))
     spoken = [word for word in re.findall(r"\w+", text.casefold()) if word not in _FILLER]
-    return bool(spoken) and _mentions(task.casefold(), target.casefold()) and all(word in in_task for word in spoken)
+    # In order: "walk from work to home" is not the reminder "walk from home to work".
+    return bool(spoken) and _mentions(task.casefold(), target.casefold()) and all(word in remaining for word in spoken)
 
 
 def _routine(store: CheckStore, chat: str, request: _Request, now: datetime, text: str = "") -> str:
