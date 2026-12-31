@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer", "privacy-history", "activity", "app-lock-setting", "settings-appearance"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "activity", "app-lock-setting", "settings-appearance", "delete-confirmation"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -23,6 +23,10 @@ private struct Fixture: Decodable {
 
     @MainActor private static func runChecks() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments[0] == "delete-confirmation" {
+            try await checkDeleteConfirmation(arguments)
+            return
+        }
         if arguments[0] == "sidebar-icon" {
             checkSidebarIcon(arguments)
             return
@@ -1407,6 +1411,174 @@ private struct Fixture: Decodable {
             precondition(chat.messages.map(\.role) == ["user", "assistant"])
             precondition(chat.draft.isEmpty && chat.error == nil)
         }
+    }
+
+    @MainActor private static func checkDeleteConfirmation(_ arguments: [String]) async throws {
+        struct Scenario: Decodable {
+            let flag: String
+            let reply: String
+            let invalidConfirmations: [String]
+        }
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
+        let data = URL(fileURLWithPath: arguments[2])
+        let suite = "hearth.delete-fixture.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        let settings = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 640, height: 480),
+                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        settings.isReleasedWhenClosed = false
+        defer {
+            settings.close()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let entry = "Delete all Hearth data…"
+        let title = "Delete all Hearth data?"
+        let confirmation = "Delete all Hearth data"
+        var resetCount = 0
+        var authentication: CheckedContinuation<AppLock.Outcome, Never>?
+        let reset: @MainActor () -> Void = {
+            resetCount += 1
+            try! FileManager.default.removeItem(at: data)
+        }
+        func show(reset: (@MainActor () -> Void)?) {
+            settings.contentView = NSHostingView(rootView: SettingsContent(
+                available: true, onboarding: false, openConnections: {}, perform: { _ in },
+                reset: reset, authenticateReset: {
+                    await withCheckedContinuation { authentication = $0 }
+                }
+            ).defaultAppStorage(defaults))
+            settings.makeKeyAndOrderFront(nil)
+        }
+        func wait(_ reason: String, until condition: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(3)
+            repeat {
+                if condition() { return }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError(reason)
+        }
+        func expectIntact() throws {
+            precondition(resetCount == 0 && authentication == nil)
+            let contents = try String(contentsOf: data, encoding: .utf8)
+            precondition(contents == scenario.reply, "Confirmation changed the synthetic chat")
+        }
+        func nodes() -> [NSObject] {
+            guard let view = settings.contentView else { return [] }
+            view.layoutSubtreeIfNeeded()
+            return descendants(view)
+        }
+        func names(_ node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                attribute(node, $0) as? String
+            }
+        }
+        func labels() -> Set<String> { Set(nodes().flatMap(names)) }
+        func button(_ name: String) -> NSObject? {
+            nodes().first { attribute($0, "accessibilityRole") as? String == "AXButton" && names($0).contains(name) }
+        }
+        func press(_ name: String) {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            guard let node = button(name), node.responds(to: action) else {
+                preconditionFailure("Missing action: \(name); visible content: \(labels())")
+            }
+            _ = node.perform(action)
+        }
+        func confirmationEnabled() -> Bool? {
+            let selector = NSSelectorFromString("isAccessibilityEnabled")
+            guard let node = button(confirmation), node.responds(to: selector) else { return nil }
+            // SwiftUI's node exposes this selector without conforming to NSAccessibilityProtocol.
+            let isEnabled = unsafeBitCast(node.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
+            return isEnabled(node, selector)
+        }
+        func typeConfirmation(_ text: String) {
+            func fields(in view: NSView) -> [NSTextField] {
+                (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(fields)
+            }
+            guard let view = settings.contentView,
+                  let field = fields(in: view).first(where: { $0.isEditable }) else {
+                preconditionFailure("Missing confirmation field")
+            }
+            field.selectText(nil)
+            guard let editor = field.currentEditor() as? NSTextView else {
+                preconditionFailure("Confirmation field did not open its text editor")
+            }
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            precondition(editor.string == text, "Confirmation field did not receive the typed text")
+        }
+
+        show(reset: reset)
+        await wait("Settings did not appear") { labels().contains("Hearth settings") }
+        let initial = labels()
+        precondition(!initial.contains(entry), "Reset was visible by default")
+
+        defaults.set(true, forKey: scenario.flag)
+        show(reset: nil)
+        await wait("Settings did not appear without a handler") { labels().contains("Hearth settings") }
+        let withoutHandler = labels()
+        precondition(!withoutHandler.contains(entry), "Reset appeared without a handler")
+
+        show(reset: reset)
+        await wait("Reset was missing with flag and handler") { labels().contains(entry) }
+        func open() async {
+            press(entry)
+            await wait("Confirmation did not open") { labels().contains(title) }
+        }
+        func authenticate() async {
+            typeConfirmation("DELETE")
+            await wait("Exact DELETE did not enable confirmation") { confirmationEnabled() == true }
+            press(confirmation)
+            await wait("Confirmation did not request Mac authentication") { authentication != nil }
+        }
+        func finishAuthentication(_ outcome: AppLock.Outcome) {
+            let pending = authentication!
+            authentication = nil
+            pending.resume(returning: outcome)
+        }
+
+        await open()
+        let warning = labels()
+        precondition(warning.contains { $0.contains("local chats, memory, checks, logs, settings and stored credentials") })
+        precondition(warning.contains("Connected services themselves are unaffected."))
+        for invalid in [""] + scenario.invalidConfirmations {
+            typeConfirmation(invalid)
+            let enabled = confirmationEnabled()
+            precondition(enabled == false, "Invalid confirmation enabled deletion: \(invalid.debugDescription)")
+        }
+        press("Cancel")
+        await wait("Cancel did not close confirmation") { !labels().contains(title) }
+        try expectIntact()
+
+        await open()
+        await authenticate()
+        settings.close()
+        settings.contentView = nil
+        await wait("Dismissal did not close confirmation") { !labels().contains(title) }
+        finishAuthentication(.unlocked)
+        show(reset: reset)
+        await open()
+        let reopenedEnabled = confirmationEnabled()
+        precondition(reopenedEnabled == false, "Reopening kept the previous confirmation")
+        try expectIntact()
+
+        for (outcome, notice): (AppLock.Outcome, String) in [
+            (.failed, "Mac authentication failed. Try again."),
+            (.cancelled, "Mac authentication was cancelled."),
+            (.unavailable, "Mac authentication is unavailable. Try again."),
+        ] {
+            await authenticate()
+            finishAuthentication(outcome)
+            await wait("Missing authentication refusal") { labels().contains(notice) }
+            try expectIntact()
+        }
+        await authenticate()
+        finishAuthentication(.unlocked)
+        await wait("Successful confirmation did not return to Settings and reset once") {
+            let visible = labels()
+            return resetCount == 1 && visible.contains(entry) && !visible.contains(title)
+        }
+        precondition(!FileManager.default.fileExists(atPath: data.path))
     }
 
     @MainActor private static func checkSettingsAppearance(_ store: WorkspaceChats) async {
