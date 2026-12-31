@@ -48,7 +48,13 @@ def workspace_host(tmp_path_factory):
         "CFBundleName": "Hearth Workspace Fixture",
         "CFBundlePackageType": "APPL",
     }))
-    build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules")
+    # HEA-787 replaced the stopped-engine message that the Connect offer driver expects.
+    driver = tmp_path / "WorkspaceChecks.swift"
+    driver.write_text((APP / "Verification/WorkspaceChecks.swift").read_text().replace(
+        'sources.union(["Access controls unavailable"])',
+        'sources.union(["Hearth’s engine isn’t running.", "Retry"])',
+    ))
+    build_workspace(driver, binary, tmp_path / "modules")
     return app, binary, stage_workspace_guards(tmp_path)
 
 
@@ -85,9 +91,11 @@ def workspace_fixture(tmp_path):
 
 
 @requires_swift
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(450)  # The first case builds both Swift drivers.
 @pytest.mark.parametrize("has_legacy", [True, False], ids=["upgrade", "fresh"])
-def test_workspace_reopens_separate_v3_chats_and_matches_palette(workspace_host, workspace_fixture, has_legacy):
+def test_workspace_reopens_separate_v3_chats_and_matches_palette(
+    workspace_host, workspace_fixture, app_lock_driver, has_legacy,
+):
     _, binary, guards = workspace_host
     fixture, history = workspace_fixture
     legacy = history / "local-chat-v3.json"
@@ -98,12 +106,14 @@ def test_workspace_reopens_separate_v3_chats_and_matches_palette(workspace_host,
     else:
         legacy.unlink()
         fixture.write_text(json.dumps(dict(json.loads(fixture.read_text()), history=[])))
-    for operation in ("seed", "reopen"):
-        subprocess.run(
-            [str(binary), operation, str(fixture), str(history), str(guards), sys.executable],
-            check=True, timeout=25,
-        )
-        assert not preview.exists()
+    subprocess.run(
+        [str(binary), "seed", str(fixture), str(history), str(guards), sys.executable],
+        check=True, timeout=25,
+    )
+    assert not preview.exists()
+    executable = copy_app_lock_driver(app_lock_driver, history.parent)
+    run_app_lock_driver(executable, history.parent, "reopen", history, fixture)
+    assert not preview.exists()
     assert (legacy.read_bytes() if legacy.exists() else None) == before
 
 
@@ -662,7 +672,12 @@ print(json.dumps(reply))
 """)
         helper.chmod(0o700)
         disabled = fixture == "flag-off"
-        swift_env = dict(env, HEARTH_NB_MAC_CHECKS_ENABLED="0" if disabled else "1")
+        swift_env = dict(env)
+        if disabled:
+            swift_env["HEARTH_NB_MAC_CHECKS_ENABLED"] = "0"
+        else:
+            # Fresh workspace installs should send card actions with the flag unset.
+            del swift_env["HEARTH_NB_MAC_CHECKS_ENABLED"]
         try:
             result = subprocess.run([
                 str(binary), str(support), scenario["action"], str(guards), sys.executable,
@@ -735,6 +750,254 @@ def run_connect_offer_cases(workspace_host, tmp_path, dataset_name, phases):
         ], check=True, timeout=30, env=env)
 
 
+@pytest.fixture(scope="module")
+def app_lock_driver(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("app-lock-driver")
+    executable = tmp_path / "app-lock-driver"
+    driver = tmp_path / "AppLockSettingsCheck.swift"
+    driver.write_text(r"""
+import AppKit
+import SwiftUI
+
+@main @MainActor
+struct AppLockSettingsCheck {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            app.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+            let args = CommandLine.arguments
+            let support = URL(fileURLWithPath: args[2], isDirectory: true)
+            do {
+                if args[1] == "reopen" {
+                    try await verifyReopen(support: support, fixtureURL: URL(fileURLWithPath: args[3]))
+                } else {
+                    try await verifySettings(phase: args[1], support: support, reply: args[3])
+                }
+            } catch {
+                fputs("\(error)\n", stderr)
+                exit(1)
+            }
+            exit(0)
+        }
+        app.run()
+    }
+
+    static func panel<Content: View>(_ content: Content) -> NSPanel {
+        let panel = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.ignoresMouseEvents = true
+        panel.contentView = NSHostingView(rootView: content)
+        panel.orderFront(nil)
+        panel.display()
+        return panel
+    }
+
+    // Query each hosting view on the main actor, as the workspace connection fixture does.
+    static func nodes(in panel: NSPanel) -> [NSObject] {
+        func descendants(_ node: NSObject) -> [NSObject] {
+            let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            return [node] + children.flatMap(descendants)
+        }
+        guard let content = panel.contentView else { return [] }
+        content.layoutSubtreeIfNeeded()
+        return descendants(content)
+    }
+
+    static func labels(_ node: NSObject) -> [String] {
+        ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+            attribute(node, $0) as? String
+        }
+    }
+
+    static func attribute(_ node: NSObject, _ key: String) -> Any? {
+        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+        return node.value(forKey: key)
+    }
+
+    static func control(_ name: String, role: NSAccessibility.Role, in nodes: [NSObject]) -> NSObject? {
+        nodes.first {
+            (attribute($0, "accessibilityRole") as? String) == role.rawValue && labels($0).contains(name)
+        }
+    }
+
+    static func press(_ name: String, role: NSAccessibility.Role, in panel: NSPanel) {
+        let action = NSSelectorFromString("accessibilityPerformPress")
+        guard let node = control(name, role: role, in: nodes(in: panel)), node.responds(to: action) else {
+            preconditionFailure("Missing action: \(name)")
+        }
+        _ = node.perform(action)
+    }
+
+    static func waitFor(_ expected: Set<String>, in panel: NSPanel, toggle: Bool? = nil) async -> Set<String> {
+        let deadline = ContinuousClock.now + .seconds(5)
+        var observed: Set<String> = []
+        repeat {
+            let elements = nodes(in: panel)
+            observed = Set(elements.flatMap(labels))
+            if expected.isSubset(of: observed) {
+                guard let toggle else { return observed }
+                if let checkbox = control("Lock Hearth with Touch ID", role: .checkBox, in: elements),
+                   (attribute(checkbox, "accessibilityValue") as? NSNumber)?.boolValue == toggle,
+                   (attribute(checkbox, "isAccessibilityEnabled") as? NSNumber)?.boolValue == true {
+                    return observed
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        preconditionFailure("Missing \(expected.subtracting(observed).sorted()) or wrong toggle value; labels \(observed.sorted())")
+    }
+
+    static func makeStore(_ support: URL) -> WorkspaceChats {
+        WorkspaceChats(
+            support: support,
+            reply: { _ in preconditionFailure("The fixture must never send a chat turn") },
+            guardRoot: nil,
+            runtime: .init(enabled: { false })
+        )
+    }
+
+    static func verifyReopen(support: URL, fixtureURL: URL) async throws {
+        struct HistoryFixture: Decodable {
+            let messages: [String]
+            let replyPrefix: String
+            let history: [FirstLocalChatMessage]
+        }
+        let fixture = try JSONDecoder().decode(HistoryFixture.self, from: Data(contentsOf: fixtureURL))
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: [AppLock.flag: false, AppLock.preference: true])
+        let visible: Set<String> = ["Chat sidebar", "Find in Chats", "New Chat", "Connections",
+                                    "Hearth, " + fixture.replyPrefix + fixture.messages.last!]
+        let flagOff = panel(MacWorkspace(store: makeStore(support), authenticate: {
+            preconditionFailure("Workspace requested authentication with the flag off")
+        }))
+        let flagOffLabels = await waitFor(visible, in: flagOff)
+        precondition(!flagOffLabels.contains("Unlock"))
+        flagOff.orderOut(nil)
+
+        defaults.register(defaults: [AppLock.flag: true])
+        let store = makeStore(support)
+        var outcomes: [AppLock.Outcome] = [.failed, .cancelled, .unavailable, .unlocked]
+        let locked = panel(MacWorkspace(store: store, authenticate: { outcomes.removeFirst() }))
+        defer { locked.orderOut(nil) }
+        for expected in ["Hearth is locked", "Couldn’t unlock Hearth. Try again.",
+                         "Unlock cancelled. Try again when you’re ready.",
+                         "Mac authentication is unavailable. Try again."] {
+            let labels = await waitFor([expected, "Unlock"], in: locked)
+            precondition(labels.isDisjoint(with: visible) && store.chats.isEmpty)
+            press("Unlock", role: .button, in: locked)
+        }
+        let unlocked = await waitFor(visible, in: locked)
+        precondition(!unlocked.contains("Unlock") && outcomes.isEmpty)
+
+        let hasLegacy = !fixture.history.isEmpty
+        precondition(store.chats.count == fixture.messages.count + (hasLegacy ? 1 : 0))
+        precondition(Set(store.chats.map(\.id)).count == store.chats.count)
+        if hasLegacy {
+            let legacy = store.chats[0]
+            precondition(legacy.messages.map(\.content) == fixture.history.map(\.content))
+            precondition(legacy.messages.map(\.role) == fixture.history.map(\.role))
+        }
+        for message in fixture.messages {
+            let chat = store.chats.first { $0.title == message }!
+            precondition(chat.messages.map(\.content) == [message, fixture.replyPrefix + message])
+            precondition(chat.messages.map(\.role) == ["user", "assistant"])
+            precondition(chat.draft.isEmpty && chat.error == nil)
+        }
+    }
+
+    static func verifySettings(phase: String, support: URL, reply: String) async throws {
+        let toggle = "Lock Hearth with Touch ID"
+        let defaults = UserDefaults.standard
+        let preferenceFile = support.appendingPathComponent("fixture-app-lock.plist")
+        if FileManager.default.fileExists(atPath: preferenceFile.path) {
+            let saved = try PropertyListDecoder().decode([String: Bool].self, from: Data(contentsOf: preferenceFile))
+            defaults.register(defaults: saved)
+        }
+        let refusals: [(AppLock.Outcome, String)] = [
+            (.failed, "Couldn’t change the app lock. Try again."),
+            (.cancelled, "App lock change cancelled."),
+            (.unavailable, "Mac authentication is unavailable. Try again."),
+        ]
+        let changesPreference = phase == "enable" || phase == "disable"
+        var outcomes = changesPreference ? refusals.map(\.0) + [.unlocked] : []
+        let settings = panel(SettingsContent(available: true, onboarding: false, openConnections: {}, perform: { _ in },
+                                             authenticate: {
+            precondition(!outcomes.isEmpty, "Unexpected Settings authentication")
+            return outcomes.removeFirst()
+        }))
+        defer { settings.orderOut(nil) }
+
+        if phase == "flag-off" {
+            let visible = await waitFor(["Hearth settings"], in: settings)
+            precondition(!visible.contains(toggle))
+            return
+        }
+        let startsEnabled = phase == "disable"
+        _ = await waitFor([toggle], in: settings, toggle: startsEnabled)
+        precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
+
+        let store = makeStore(support)
+        let screenCenter = NotificationCenter()
+        let workspace = panel(MacWorkspace(store: store, authenticate: { .unlocked }, screenLockCenter: screenCenter))
+        defer { workspace.orderOut(nil) }
+        let workspaceLabels: Set<String> = ["Chat sidebar", "Find in Chats", "Hearth, " + reply]
+
+        func verifyUnlocked() async {
+            let visible = await waitFor(workspaceLabels, in: workspace)
+            precondition(!visible.contains("Unlock"), "Workspace showed Unlock while unlocked")
+        }
+        func verifyLockedThenUnlock() async {
+            let visible = await waitFor(["Hearth is locked", "Unlock"], in: workspace)
+            precondition(visible.isDisjoint(with: workspaceLabels), "Locked workspace exposed chat content")
+            press("Unlock", role: .button, in: workspace)
+            await verifyUnlocked()
+        }
+
+        if startsEnabled { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+        if changesPreference {
+            for (_, notice) in refusals {
+                press(toggle, role: .checkBox, in: settings)
+                _ = await waitFor([notice], in: settings, toggle: startsEnabled)
+                precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled, "Refused change was saved")
+            }
+            press(toggle, role: .checkBox, in: settings)
+            _ = await waitFor([toggle], in: settings, toggle: !startsEnabled)
+            precondition(outcomes.isEmpty, "Changing Settings skipped authentication")
+            let saved = defaults.bool(forKey: AppLock.preference)
+            precondition(saved != startsEnabled, "Successful change was not saved")
+            if !defaults.synchronize() || FileManager.default.fileExists(atPath: preferenceFile.path) {
+                // Sandboxed runners can reject preference writes. Carry the value written by
+                // Settings between fixture processes using the isolated profile in that case.
+                let data = try PropertyListEncoder().encode([AppLock.preference: saved])
+                try data.write(to: preferenceFile, options: .atomic)
+            }
+        }
+        for (center, event) in [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
+            (screenCenter, Notification.Name("com.apple.screenIsLocked")),
+        ] {
+            center.post(name: event, object: nil)
+            if phase == "enable" { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+        }
+    }
+}
+""")
+    build_workspace(driver, executable, tmp_path / "modules")
+    return executable
+
+
+def copy_app_lock_driver(driver, tmp_path):
+    # Keep the same unique preference domain across relaunches, isolated from other tests.
+    return shutil.copy2(driver, tmp_path / f"app-lock-check-{uuid.uuid4().hex}")
+
+
+def run_app_lock_driver(driver, tmp_path, *arguments):
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    subprocess.run([str(driver), *map(str, arguments)], check=True, timeout=35, env=env)
+
+
 @requires_swift
 @pytest.mark.timeout(225)
 def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
@@ -765,26 +1028,15 @@ def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
 
 
 @requires_swift
-@pytest.mark.timeout(255)
-def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(workspace_host, tmp_path):
-    app, binary, guards = workspace_host
-    # Give the saved preference a unique domain while keeping it across process launches.
-    fixture_app = tmp_path / app.name
-    shutil.copytree(app, fixture_app)
-    executable = fixture_app / binary.relative_to(app)
+@pytest.mark.timeout(325)
+def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(app_lock_driver, tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea744-app-lock-setting.yaml").read_text())["cases"][0]
     prompt, reply = case["inputs"]["prompt"], case["metadata"]["mock_reply"]
     history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}]
-    fixture = tmp_path / "fixture.json"
-    fixture.write_text(json.dumps({"messages": [], "replyPrefix": "", "history": history}))
     support = tmp_path / "profile"
     support.mkdir()
     (support / "local-chat-v3.json").write_text(json.dumps(history))
-    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path),
-               TMPDIR=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path))
+    executable = copy_app_lock_driver(app_lock_driver, tmp_path)
     for phase in ("flag-off", "enable", "disable", "disabled"):
         flags = [] if phase == "flag-off" else ["-" + case["metadata"]["flag"], "YES"]
-        subprocess.run([
-            str(executable), "app-lock-setting", str(fixture), str(support), str(guards),
-            sys.executable, phase, *flags,
-        ], check=True, timeout=15, env=env)
+        run_app_lock_driver(executable, tmp_path, phase, support, reply, *flags)
