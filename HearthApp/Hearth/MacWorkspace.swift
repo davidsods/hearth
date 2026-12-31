@@ -1045,7 +1045,7 @@ struct ReplyText: NSViewRepresentable {
     init?(_ message: FirstLocalChatMessage) {
         guard message.role == "assistant" else { return nil }
         let headingsEnabled = UserDefaults.standard.object(forKey: Self.headingsFlag) as? Bool ?? true
-        guard message.content.contains(where: { "*_-+.)[`".contains($0) || (headingsEnabled && "#~".contains($0)) })
+        guard message.content.contains(where: { "*_-+.)[`>".contains($0) || (headingsEnabled && "#~".contains($0)) })
         else { return nil }
         let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let body = NSMutableAttributedString()
@@ -1070,7 +1070,11 @@ struct ReplyText: NSViewRepresentable {
             var text = line
             var font = bodyFont
             var marker = ""
-            if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
+            let quoted = !code && text.hasPrefix("> ")
+            if quoted {
+                text = text.dropFirst(2)
+                formatted = true
+            } else if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
                 let prefix = text[..<token]
                 let digits = prefix.dropLast()
                 if ["*", "-", "+"].contains(String(prefix)) {
@@ -1085,7 +1089,7 @@ struct ReplyText: NSViewRepresentable {
                     formatted = true
                 }
             }
-            if headingsEnabled, !code, marker.isEmpty, text.first == "#" {
+            if headingsEnabled, !code, !quoted, marker.isEmpty, text.first == "#" {
                 let hashes = text.prefix { $0 == "#" }
                 let remainder = text[hashes.endIndex...]
                 let heading = remainder.drop(while: \.isWhitespace)
@@ -1126,9 +1130,18 @@ struct ReplyText: NSViewRepresentable {
                     let bold = text.hasPrefix("**") || text.hasPrefix("__")
                     let delimiter = text.prefix(bold ? 2 : 1)
                     let rest = text.dropFirst(delimiter.count)
-                    guard "`*_".contains(first), let end = rest.range(of: delimiter),
-                          let head = rest.first, !head.isWhitespace, end.lowerBound > rest.startIndex,
-                          rest[..<end.lowerBound].last?.isWhitespace == false,
+                    // A spaced operator between numbers stays literal even if bold follows.
+                    if delimiter == "**", run.last?.isWhitespace == true, rest.first?.isWhitespace == true,
+                       run.last(where: { !$0.isWhitespace })?.isNumber == true,
+                       rest.first(where: { !$0.isWhitespace })?.isNumber == true {
+                        append(delimiter, font)
+                        text = rest
+                        continue
+                    }
+                    let end = "`*_".contains(first) ? rest.range(of: delimiter) : nil
+                    let span = end.map { rest[..<$0.lowerBound] } ?? ""
+                    let value = delimiter == "**" ? Substring(span.trimmingCharacters(in: .whitespaces)) : span
+                    guard let end, value.first?.isWhitespace == false, value.last?.isWhitespace == false,
                           first != "_" || run.last?.isLetter != true else {
                         body.deleteCharacters(in: NSRange(location: contentStart, length: body.length - contentStart))
                         append(plain, font)
@@ -1142,13 +1155,16 @@ struct ReplyText: NSViewRepresentable {
                     } else {
                         face = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
                     }
-                    append(rest[..<end.lowerBound], face)
+                    append(value, face)
                     text = rest[end.upperBound...]
                     formatted = true
                 }
             }
             let paragraph = NSMutableParagraphStyle()
-            if !marker.isEmpty {
+            if quoted {
+                paragraph.firstLineHeadIndent = 16
+                paragraph.headIndent = paragraph.firstLineHeadIndent
+            } else if !marker.isEmpty {
                 let indent = ceil((marker as NSString).size(withAttributes: [.font: font]).width) + 9
                 paragraph.headIndent = indent
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
