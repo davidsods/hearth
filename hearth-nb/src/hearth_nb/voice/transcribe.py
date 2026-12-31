@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import wave
@@ -17,6 +18,7 @@ from array import array
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
+from xml.etree import ElementTree
 
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.ollama_defaults import RAM_GIB_FOR_GPT_OSS, detect_physical_ram_gib
@@ -29,6 +31,12 @@ LOW_CONFIDENCE_THRESHOLD = 0.55
 MAX_VOICE_DURATION_SEC = 120
 MAX_VOICE_BYTES = 20 * 1024 * 1024
 AFCONVERT_PATH = Path("/usr/bin/afconvert")
+_AFINFO_PATH = "/usr/bin/afinfo"
+_AFINFO_NAMESPACE = {"": "http://apple.com/core_audio/audio_info"}
+# Core Audio file types corresponding to the local ffmpeg format allowlist.
+_AFCONVERT_FORMATS = frozenset({
+    "'adts'", "'flac'", "'MPG3'", "'m4af'", "'mp4f'", "'Oggf'", "'WAVE'", "'BW64'", "'RF64'",
+})
 CONVERT_TIMEOUT_SEC = 120
 WHISPER_TIMEOUT_SEC = 300
 WHISPER_BASE_MODEL_NAME = "ggml-base.en.bin"
@@ -92,6 +100,40 @@ def _ffmpeg_convert_cmd(ffmpeg: str, source: Path, dest: Path, *, local_only: bo
     ]
 
 
+def _verified_afconvert_source(source: Path) -> Path | None:
+    # Path collapses a URL's double slash. Reject the scheme before making it absolute.
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:/", str(source)):
+        return None
+    source = source.absolute()
+    try:
+        info = source.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_VOICE_BYTES:
+            return None
+        # -r requests the real packet count instead of the header's estimate.
+        probe = subprocess.run(
+            [_AFINFO_PATH, "-r", "-x", str(source)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CONVERT_TIMEOUT_SEC,
+        )
+        if probe.returncode != 0:
+            return None
+        report = ElementTree.fromstring(probe.stdout)
+        files = report.findall("audio_file", _AFINFO_NAMESPACE)
+        if len(files) != 1 or files[0].findtext("file_type", namespaces=_AFINFO_NAMESPACE) not in _AFCONVERT_FORMATS:
+            return None
+        tracks = files[0].findall("tracks/track", _AFINFO_NAMESPACE)
+        if tracks and all(
+            0 < float(track.findtext("duration[@units='sec']", "", _AFINFO_NAMESPACE)) <= MAX_VOICE_DURATION_SEC
+            for track in tracks
+        ):
+            return source
+    except (OSError, ValueError, subprocess.TimeoutExpired, ElementTree.ParseError):
+        pass
+    return None
+
+
 def _afconvert_convert_cmd(source: Path, dest: Path) -> list[str]:
     return [
         str(AFCONVERT_PATH),
@@ -133,11 +175,13 @@ def convert_to_whisper_wav(source: Path, *, local_only: bool = False) -> tuple[P
     dest = source.with_name(f"{source.stem}.whisper.wav")
     dest.unlink(missing_ok=True)
     ffmpeg = shutil.which("ffmpeg")
-    if not afconvert_available() and not ffmpeg:
+    afconvert = afconvert_available()
+    if not afconvert and not ffmpeg:
         logger.warning("voice transcription: no afconvert or ffmpeg for format %s", source.suffix)
         raise VoiceConversionUnavailable("no audio converter")
-    if afconvert_available() and _run_audio_converter(
-        _afconvert_convert_cmd(source, dest), tool="afconvert", dest=dest
+    verified_source = _verified_afconvert_source(source) if afconvert else None
+    if verified_source is not None and _run_audio_converter(
+        _afconvert_convert_cmd(verified_source, dest), tool="afconvert", dest=dest
     ):
         return dest, dest
     if ffmpeg and _run_audio_converter(

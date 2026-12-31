@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-29T13:55:42.006776+00:00",
+  "base": "b5b538925fdcc4c3047a644272ef95263024478c",
+  "branch": "fix/hea-673",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c216-0b82-7cc1-bb16-bda9793a967f",
+    "head": null,
+    "start": "5a0d9a793b9c0276610426a3fbca8a5a77c7e623"
+  },
+  "done_when": "Behind the default-off hearth.macChatPendingMessage.enabled flag, Send clears the composer and shows a guarded user message and a plain \u201cReplying\u2026\u201d indicator at the end of the selected chat\u2019s transcript before the reply completes. Keep pending state in memory per chat. On success, replace the pending row with the single user message and single reply returned by the existing history save. On failure, remove the pending row and restore the original editable draft without appending history. If the display guard fails, show no raw text and restore the draft. Switching chats shows only the selected chat\u2019s transcript and draft. Extend the existing Swift recovery check with a controllable fake reply, a synthetic credential, and history checks during the wait, after success, and after failure. Add the eval case with ID hea673-mac-show-pending-message. Keep the change within 400 non-test lines and leave the Stop control and streaming to HEA-559. Change only: HearthApp/Hearth/WorkspaceChats.swift, HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/WorkspaceChecks.swift, HearthApp/Hearth/OllamaService.swift, evals/features/hea673-mac-show-pending-message.yaml. Add a NEW eval case at evals/features/hea673-mac-show-pending-message.yaml naming HEA-673 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "64fd2bcd0772d336fc010b9cb18c792581f0d509bbfa336d27d85e5d2a9c20d2",
+    "changed": "5af0b8b8ea11d595cdbe5a24743efc58f7f5581ea9daecb6ed792d52ef0ebbde",
+    "commit": "596c3f6cf1c9770f9802ba2d39c327983468859b",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "6a45a6e2-3953-414d-bb81-1a2bc0118b1d",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "0a0c12e530c1c9427b07f5696caecb7ce68ee86ab98558c897c86d624d3a2e49",
+      "proof": "e10b825924c913d1dbd164e07123b15073ba468d7cd77593f93b967cc5e72118",
+      "requirements": "8169c7eaf59ae1848ffd3e8a4994cab43e397be462053d01bb4d4ed4f93d6987",
+      "review_level": "P1",
+      "tests_workflows": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T13:55:41.992116+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T13:55:52.403125+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T14:06:26.081512+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "e5a6ae559259a9200c57b1715f4f0b9b6d8237b5",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-673 slice: Mac chat shows the user's message as soon as it is sent",
+  "worker": "codex"
+}

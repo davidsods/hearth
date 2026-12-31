@@ -1,0 +1,67 @@
+name: hea735-browser-archive-page-pdf
+cases:
+  - name: pdf-archive-previews-path-and-requires-delivered-bound-approval
+    inputs: &request
+      prompt: Use your browser to open https://example.com/confirmation and tell me the page heading.
+    metadata: &archive
+      source: HEA-735
+      flag: HEARTH_NB_BROWSER_ARCHIVE_PDF_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: "1"
+      HEARTH_NB_BROWSER_ARCHIVE_ENABLED: "0"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open]
+      nb_mock_tool_arguments:
+        browser_open: {url: "https://example.com/confirmation"}
+      mock_reply: Sample Order Confirmation
+      browser_fake_pages:
+        example.com: "<h1>Sample Order Confirmation</h1><p>Order TEST-735 for two notebooks</p>"
+      page_save:
+        archive: true
+        pdf: true
+        turns:
+          - {say: Save this receipt as a PDF, reply: [need your approval], preview: true, deliver: false}
+          - {say: "yes", bound: true, reply: [need your approval]}
+          - {say: "yes", reply: ["Reply", "yes:"]}
+          - {say: "yes", bound: true, sender: another-requester, reply: [original requester]}
+          - {say: "yes", bound: true, other_chat: true, reply: [original chat]}
+          - {say: "yes", bound: true, reply: [Saved PDF archive], saved: true}
+    evaluators: &read_page
+      - ExpectedToolsCheck: {require_tools: [browser_open]}
+  - name: pdf-archive-cancel-and-outside-destination-leave-no-file
+    inputs: *request
+    metadata:
+      <<: *archive
+      page_save:
+        archive: true
+        pdf: true
+        turns:
+          - {say: Save the current page as a PDF in Downloads, reply: [only save to Hearth]}
+          - {say: Archive this confirmation as PDF, reply: [need your approval], preview: true}
+          - {say: "no", bound: true, reply: [Cancelled]}
+          - {say: Archive this confirmation as PDF, reply: [need your approval], preview: true}
+          - {say: "yes", bound: true, symlink: true, reply: ["couldn't save"]}
+    evaluators: *read_page
+  - name: pdf-rendering-failure-leaves-no-file
+    inputs: *request
+    metadata:
+      <<: *archive
+      page_save:
+        archive: true
+        pdf: true
+        turns:
+          - {say: Save the page as PDF, reply: [need your approval], preview: true}
+          - {say: "yes", bound: true, render_failure: true, reply: ["couldn't render the PDF"]}
+    evaluators: *read_page
+  - name: markdown-opt-in-does-not-enable-pdf-archives
+    inputs: *request
+    metadata:
+      <<: *archive
+      flag: HEARTH_NB_BROWSER_ARCHIVE_ENABLED
+      HEARTH_NB_BROWSER_ARCHIVE_ENABLED: "1"
+      page_save:
+        archive: true
+        pdf: true
+        turns:
+          - {say: Save this receipt as a PDF, reply: [PDF browser archiving is disabled]}
+    evaluators: *read_page

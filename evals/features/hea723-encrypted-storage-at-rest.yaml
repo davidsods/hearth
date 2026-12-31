@@ -1,0 +1,17 @@
+# The companion fake-Keychain tests in test_hearth_nb_keychain.py prove the
+# storage helper contract. This agent smoke covers the unintegrated slice.
+name: hea723-encrypted-storage-at-rest
+cases:
+  - name: hea723-agent-turn-without-storage-integration
+    inputs:
+      prompt: Reply with the single word ready.
+    metadata:
+      source: HEA-723
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: ready
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: ready

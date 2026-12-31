@@ -1,0 +1,280 @@
+"""Exercise the test installer and its read-only inbox command with synthetic data."""
+
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import runpy
+import shlex
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "evals/fixtures/mail/hea99-mailbox.json"
+APP = ROOT / "HearthApp"
+EVAL = ROOT / "evals/features/hea704-test-copy-synthetic-sources.yaml"
+
+# Run the real chat view offscreen, as in HearthApp/Verification/ComposerReturnChecks.swift.
+CHAT_DRIVER = r"""
+@main @MainActor
+struct SampleInboxCheck {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            do { try await verify() }
+            catch {
+                FileHandle.standardError.write(Data("\(error)\n".utf8))
+                exit(1)
+            }
+            exit(0)
+        }
+        app.run()
+    }
+
+    static func wait<T>(_ description: String, until value: () -> T?) async throws -> T {
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            if let result = value() { return result }
+            try await Task.sleep(for: .milliseconds(30))
+        } while ContinuousClock.now < deadline
+        throw NSError(domain: description, code: 1)
+    }
+
+    // Query this host only, with the main thread free to handle accessibility requests.
+    nonisolated static func find(_ label: String, in node: AXUIElement) -> AXUIElement? {
+        func read(_ key: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            AXUIElementCopyAttributeValue(node, key as CFString, &value)
+            return value
+        }
+        if read("AXDescription") as? String == label ||
+            (read("AXValue") as? String)?.contains(label) == true { return node }
+        for child in read("AXChildren") as? [AXUIElement] ?? [] {
+            if let found = find(label, in: child) { return found }
+        }
+        return nil
+    }
+
+    static func field(in node: NSView) -> NSTextField? {
+        if let control = node as? NSTextField, control.isEditable { return control }
+        for child in node.subviews {
+            if let control = field(in: child) { return control }
+        }
+        return nil
+    }
+
+    static func verify() async throws {
+        let support = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        precondition(SideBySideTest.support.path == support.path,
+                     "Test host must use the temporary home")
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 560, height: 520),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        let view = NSHostingView(rootView: SideBySideTestChat())
+        window.contentView = view
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        func observe(_ label: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                let found = await Task.detached {
+                    let host = AXUIElementCreateApplication(getpid())
+                    AXUIElementSetMessagingTimeout(host, 0.5)
+                    return find(label, in: host) != nil
+                }.value
+                if found { return }
+                try await Task.sleep(for: .milliseconds(30))
+            } while ContinuousClock.now < deadline
+            throw NSError(domain: label, code: 1)
+        }
+        func ask(_ prompt: String, expecting reply: String) async throws {
+            let field = try await wait("message field") {
+                window.contentView?.layoutSubtreeIfNeeded()
+                return window.contentView.flatMap(Self.field)
+            }
+            precondition(window.makeFirstResponder(field))
+            guard let editor = window.firstResponder as? NSTextView else {
+                throw NSError(domain: "message editor", code: 1)
+            }
+            for letter in prompt {
+                editor.keyDown(with: NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: String(letter),
+                    charactersIgnoringModifiers: String(letter), isARepeat: false, keyCode: 0)!)
+            }
+            window.sendEvent(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+            try await observe(reply)
+        }
+
+        let first = CommandLine.arguments[2]
+        let second = "Show me my latest emails"
+        let available = "Samantha Lee <samantha@example.com> — Offsite"
+        let unavailable = "Mail is not connected"
+        try await ask(first, expecting: available)
+        let marker = support.appendingPathComponent("reader-started")
+        try FileManager.default.removeItem(at: marker)
+        // Use the same persisted preference that the Debug switch changes.
+        UserDefaults.standard.set(false, forKey: "HearthTestSyntheticMail")
+        try await ask(second, expecting: unavailable)
+        precondition(!FileManager.default.fileExists(atPath: marker.path), "Disabled inbox started Python")
+        window.contentView = NSHostingView(rootView: SideBySideTestChat())
+        try await observe("Hearth: " + unavailable)
+    }
+}
+"""
+
+
+@pytest.fixture
+def recent_inbox_case():
+    return yaml.safe_load(EVAL.read_text(encoding="utf-8"))["cases"][0]
+
+
+def test_installer_seals_synthetic_mailbox_before_signing(tmp_path):
+    rig = runpy.run_path(str(ROOT / "tests/test_install_side_by_side_test_app.py"))["Rig"](tmp_path)
+    source = rig.origin / FIXTURE.relative_to(ROOT)
+    source.parent.mkdir(parents=True)
+    source.write_bytes(FIXTURE.read_bytes())
+    rig.commit("Include the synthetic mailbox")
+    resource = "Contents/Resources/hea99-mailbox.json"
+    signer = rig.bin / "codesign"
+    signer.write_text(signer.read_text().replace(
+        'echo "sign:$(grep',
+        f'if [ -f "$target/{resource}" ]; then cp "$target/{resource}" "$HOME/sealed-mailbox"; fi\n'
+        '      echo "sign:$(grep',
+        1,
+    ))
+    result = rig.run()
+    assert result.returncode == 0, result.stderr
+    assert (rig.home / "sealed-mailbox").read_bytes() == FIXTURE.read_bytes()
+    assert (rig.app / resource).read_bytes() == FIXTURE.read_bytes()
+
+
+@pytest.mark.parametrize("state", ["seeded", "missing", "invalid", "substituted", "linked-file", "linked-directory"])
+def test_recent_inbox_reads_only_the_seeded_synthetic_mailbox(tmp_path, state, recent_inbox_case):
+    support = tmp_path / "Hearth Test"
+    support.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_mail = outside / "mailbox.json"
+    outside_mail.write_bytes(FIXTURE.read_bytes())
+    mailbox_dir = support / "synthetic-mail"
+    mailbox = mailbox_dir / "mailbox.json"
+    if state == "linked-directory":
+        mailbox_dir.symlink_to(outside, target_is_directory=True)
+    else:
+        mailbox_dir.mkdir()
+        if state == "seeded":
+            mailbox.write_bytes(FIXTURE.read_bytes())
+        elif state == "invalid":
+            mailbox.write_text("{", encoding="utf-8")
+        elif state == "substituted":
+            mailbox.write_bytes(FIXTURE.read_bytes().replace(b"Q4 deck review", b"Other mailbox"))
+        elif state == "linked-file":
+            mailbox.symlink_to(outside_mail)
+
+    env = {
+        "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "PYTHONPATH": str(ROOT / "hearth-nb/src"), "HEARTH_NB_MAIL_FIXTURE": str(outside_mail),
+        "PATH": os.defpath,
+    }
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "hearth_nb.mail.fixture", "recent-inbox", str(FIXTURE)],
+        cwd=support, env=env, capture_output=True, text=True, timeout=10, check=True,
+    )
+    if state == "seeded":
+        assert result.stdout == recent_inbox_case["metadata"]["mock_reply"] + "\n"
+        assert result.stdout.startswith("Recent sample inbox messages:\n")
+        assert "Samantha Lee <samantha@example.com> — Offsite" in result.stdout
+        assert "Sam Chen <sam@example.com> — Q4 deck review" in result.stdout
+        assert result.stdout.index("Offsite") < result.stdout.index("Q4 deck review")
+        assert mailbox.read_bytes() == FIXTURE.read_bytes()
+    else:
+        assert result.stdout.strip() == "Mail is not connected"
+    assert outside_mail.read_bytes() == FIXTURE.read_bytes()
+    assert not (support / "mail_fixture_outbox.json").exists()
+
+
+@pytest.mark.timeout(240)  # Two Swift builds (100s each) and the sandboxed chat check (25s).
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS SwiftUI and Swift SDK required")
+def test_native_inbox_toggle_refuses_without_starting_reader_and_is_excluded_from_production(
+    tmp_path, recent_inbox_case,
+):
+    bundle_id = f"com.hearth.fixture.{uuid.uuid4().hex}"
+    # Foundation abbreviates /private/var and /private/tmp to symlinks that the container guard rejects.
+    temporary_root = tmp_path.resolve()
+    if temporary_root.is_relative_to("/private"):
+        temporary_root = Path("/System/Volumes/Data") / temporary_root.relative_to("/")
+    home = temporary_root / "Library/Containers" / bundle_id / "Data"
+    home.mkdir(parents=True)
+    app = tmp_path / "HearthInboxFixture.app/Contents"
+    binary = app / "MacOS/Hearth"
+    binary.parent.mkdir(parents=True)
+    (app / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": bundle_id, "CFBundleExecutable": binary.name, "CFBundlePackageType": "APPL",
+    }))
+    resources = app / "Resources"
+    arch = os.uname().machine
+    python = resources / f"hearth-nb/python-{arch}/bin/python3"
+    python.parent.mkdir(parents=True)
+    (resources / FIXTURE.name).write_bytes(FIXTURE.read_bytes())
+    bootstrap = (
+        f"import runpy, sys; sys.path.insert(0, {str(ROOT / 'hearth-nb/src')!r}); "
+        "runpy.run_module('hearth_nb.mail.fixture', run_name='__main__', alter_sys=True)"
+    )
+    python.write_text(
+        f'#!/bin/sh\n: > reader-started\nexec {shlex.quote(sys.executable)} -I -B -c {shlex.quote(bootstrap)} "$5" "$6"\n'
+    )
+    python.chmod(0o700)
+    project = APP / "Hearth.xcodeproj/project.pbxproj"
+    source_phase = project.read_text().split("/* Begin PBXSourcesBuildPhase section */")[1]
+    source_names = set(source_phase.split("/* End PBXSourcesBuildPhase section */")[0].split())
+    launcher = APP / "Hearth/HearthApp.swift"
+    driver = tmp_path / "SampleInboxCheck.swift"
+    # The scratch launcher hosts the real private chat view without registering an app on the desktop.
+    driver.write_text(launcher.read_text().replace("@main\nenum HearthLauncher", "enum HearthLauncher", 1) + CHAT_DRIVER)
+    swift = [
+        "swiftc", "-swift-version", "5", "-whole-module-optimization",
+        "-target", f"{arch}-apple-macosx15.0", "-module-cache-path", str(tmp_path / "modules"),
+        *(str(path) for path in sorted((APP / "Hearth").glob("*.swift"))
+          if path.name in source_names and path != launcher),
+    ]
+    subprocess.run([*swift, "-D", "HEARTH_SIDE_BY_SIDE_TEST", str(driver), "-o", str(binary)],
+                   check=True, timeout=100, cwd=tmp_path)
+    support = home / "Library/Application Support/Hearth Test"
+    mailbox = support / "synthetic-mail/mailbox.json"
+    mailbox.parent.mkdir(parents=True)
+    mailbox.write_bytes(FIXTURE.read_bytes())
+    profile = '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(deny appleevent-send)'
+    prompt = recent_inbox_case["inputs"]["prompt"]
+    result = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", profile, str(binary), str(support), prompt],
+        env={"HOME": str(home), "CFFIXED_USER_HOME": str(home), "XDG_CONFIG_HOME": str(home),
+             "PATH": os.defpath, "APP_SANDBOX_CONTAINER_ID": bundle_id},
+        cwd=tmp_path, timeout=25, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert mailbox.read_bytes() == FIXTURE.read_bytes()
+    history = json.loads((support / "local-chat-v3.json").read_text())
+    assert history == [
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": recent_inbox_case["metadata"]["mock_reply"]},
+        {"role": "user", "content": "Show me my latest emails"},
+        {"role": "assistant", "content": "Mail is not connected"},
+    ]
+    production = tmp_path / "Hearth"
+    subprocess.run([*swift, str(launcher), "-o", str(production)], check=True, timeout=100, cwd=tmp_path)
+    # This preference key is also the installer's compiled-bundle marker for the sample inbox feature.
+    assert b"HearthTestSyntheticMail" not in production.read_bytes()

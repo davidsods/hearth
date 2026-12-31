@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T03:12:38.953586+00:00",
+  "base": "363a74da7eda0284f403d34f4ca29f4e5c00a871",
+  "branch": "fix/hea-578",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4ef-adb7-7c21-8172-8170de73ee4a",
+    "head": null,
+    "start": "fee4011372ad9e0333548012d619d275a2ac8190"
+  },
+  "done_when": "For accepted same-origin top-level HTTP redirects during takeover entry and manual control, identify credential query values that reappear in the destination path and mask their literal and percent-encoded forms through the shared log, trace, and reply redaction. Preserve the original URL for browser navigation and hand-back. Synthetic hea578- cases must exercise the production redirect policy and verify that the moved token is absent from formatted logs, stored traces, and replies, while a secret-free redirect path remains readable. Redirects outside browser takeover remain outside this slice. Idle timeout belongs to HEA-691. Keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/browser/route_policy.py, hearth-nb/src/hearth_nb/secret_redaction.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_takeover_fixture.py, hearth-nb/tests/test_hea424_browser_takeover.py, evals/features/hea578-takeover-token-mask-idle.yaml. Add a NEW eval case at evals/features/hea578-takeover-token-mask-idle.yaml naming HEA-578 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "7bc59a2ed202d261fcca82af6ac393ad8a44936f0106b1988946f7295facb7e1",
+    "changed": "eca19c24ce6f7ef24e47ecfcc47d544e87a4a8c18aa80d8cd3f362f7b4ce7cb7",
+    "commit": "7474a05b7dc6c3208202f8c9d8248f69f19b5739",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "3792ee52-5fb5-407e-b85b-77c56d0f05e7",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "fc9858ecef86eff0e763def353d9b6b77c9c3598f1f2ab97bf1a0e548f68176f",
+      "proof": "dfd599f74c83b0fc89f42ddbd9d408c0d3ed961e9e9f3d8a7d0801e326b7aeb6",
+      "requirements": "8e9b1b6a3acc19821f7490251bad7b5d56ee275f591d4ab96c6655e166b98cb4",
+      "review_level": "P1",
+      "tests_workflows": "8fec53fcebb7b6d04a1e9d1e902c1b88187c9efd7f145b5b52465201e8b114b5"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T03:12:38.937290+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:12:49.760452+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T03:19:12.652834+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "14104aa5b2a7e678420c6dbb665d9726a93f346d",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-578 slice: Browser: mask tokens that redirects move into the address path",
+  "worker": "codex"
+}

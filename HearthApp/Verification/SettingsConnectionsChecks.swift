@@ -47,7 +47,11 @@ struct SettingsConnectionsChecks {
         precondition(selections == 2 && creations == 2)
     }
 
-    struct Fixture: Decodable { let prompt, reply, draft: String }
+    struct Fixture: Decodable {
+        let prompt, reply, draft: String
+        let sleepNotice: String?
+        let noticeEnabled: Bool?
+    }
 
     struct NoService: LaunchctlRunning {
         func capture(executable: String, arguments: [String]) throws -> String { "" }
@@ -112,7 +116,6 @@ struct SettingsConnectionsChecks {
             try await Task.sleep(for: .milliseconds(550))
             precondition(store.chats.count == 1 && store.chats[0].draft == fixture.draft)
         }
-        try await settle()
         func ordered(_ window: NSPanel) -> [NSButton] {
             buttons(window.contentView!).sorted {
                 $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
@@ -124,6 +127,14 @@ struct SettingsConnectionsChecks {
             precondition(advanced.count == 5)
             advanced[3].performClick(nil)
         }
+        if let notice = fixture.sleepNotice, let enabled = fixture.noticeEnabled {
+            try await verifySleepNotice(notice, enabled: enabled, root: root, support: support) {
+                if workspace == nil { ordered(settings).first?.performClick(nil) }
+                return workspace?.contentView
+            }
+            return
+        }
+        try await settle()
         let actions = ordered(settings)
         precondition(actions.count == 3)
         for turn in 1...2 {
@@ -163,5 +174,72 @@ struct SettingsConnectionsChecks {
             try await revealFromAdvanced(unavailable)
         }
         precondition(reveals == 3 && navigation.request == nil)
+    }
+
+    // Ask only for this process's accessibility tree. Keep the main thread free to service the query.
+    nonisolated static func connectionContent() -> [String] {
+        var content: [String] = []
+        func visit(_ element: AXUIElement) {
+            func attribute(_ name: String) -> CFTypeRef? {
+                var value: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, name as CFString, &value)
+                return value
+            }
+            switch attribute("AXRole") as? String {
+            case "AXStaticText":
+                content.append(attribute("AXValue") as? String ?? "")
+            case "AXButton":
+                let label = attribute("AXDescription") as? String ?? ""
+                content.append(label.isEmpty ? attribute("AXTitle") as? String ?? "" : label)
+            default: break
+            }
+            for child in attribute("AXChildren") as? [AXUIElement] ?? [] { visit(child) }
+        }
+        visit(AXUIElementCreateApplication(getpid()))
+        return content
+    }
+
+    static func verifySleepNotice(_ notice: String, enabled: Bool, root: URL, support: URL,
+                                  openConnections: () -> NSView?) async throws {
+        let paths = HearthPaths(support: support)
+        try FileManager.default.createDirectory(at: paths.dataDirectory, withIntermediateDirectories: true)
+        try Data("HEARTH_NB_TELEGRAM_PAIRING=true\n".utf8).write(to: paths.envFile)
+        try Data(#"{"botId":42,"username":"synthetic_hearth_bot"}"#.utf8)
+            .write(to: paths.dataDirectory.appendingPathComponent("telegram-link-bot.json"))
+
+        let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
+        precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        let defaults = UserDefaults(suiteName: "hea722-\(UUID())")!
+        defaults.register(defaults: [HearthNbCutoverStore.userDefaultsKey: true,
+                                     HearthEngineStore.userDefaultsKey: "nb"])
+        DaemonManager.preferences = defaults
+        let launchctl = FakeLaunchctlRunner()
+        launchctl.responses["gui/\(getuid())/com.hearth.nb"] = "pid = 42"
+        DaemonManager.launchctlRunner = launchctl
+
+        func expectNotice(in pane: String) async throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(5))
+            var content: [String] = []
+            repeat {
+                if openConnections() != nil { content = await Task.detached { connectionContent() }.value }
+                if content.contains(where: { $0.contains(pane) }),
+                   let link = content.firstIndex(of: "Link Telegram") {
+                    let noticePosition = content.firstIndex(of: notice)
+                    if enabled ? (noticePosition.map { $0 < link } == true) : noticePosition == nil { return }
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            } while clock.now < deadline
+            preconditionFailure("Expected Telegram setup in \(pane) with sleep notice enabled=\(enabled), saw \(content)")
+        }
+
+        try await expectNotice(in: "Access controls unavailable")
+        let marker = data.appendingPathComponent("connection-scopes-runtime.json")
+        try JSONEncoder().encode(["42", data.appendingPathComponent("fictional.sqlite").path])
+            .write(to: marker, options: .atomic)
+        try await expectNotice(in: "macOS grants full Calendar access")
+        try FileManager.default.removeItem(at: marker)
+        try await expectNotice(in: "Access controls unavailable")
     }
 }
