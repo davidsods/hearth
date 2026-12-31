@@ -719,25 +719,176 @@ def run_connect_offer_cases(workspace_host, tmp_path, dataset_name, phases):
 
 @requires_swift
 @pytest.mark.timeout(255)
-def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(workspace_host, tmp_path):
-    app, binary, guards = workspace_host
-    # Give the saved preference a unique domain while keeping it across process launches.
-    fixture_app = tmp_path / app.name
-    shutil.copytree(app, fixture_app)
-    executable = fixture_app / binary.relative_to(app)
+def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(tmp_path):
+    # Use one unique preference domain for all four launches of the standalone fixture.
+    executable = tmp_path / f"app-lock-check-{uuid.uuid4().hex}"
+    driver = tmp_path / "AppLockSettingsCheck.swift"
+    driver.write_text(r"""
+import AppKit
+import SwiftUI
+
+@main @MainActor
+struct AppLockSettingsCheck {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        Task { @MainActor in
+            app.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+            await verify()
+            exit(0)
+        }
+        app.run()
+    }
+
+    static func panel<Content: View>(_ content: Content) -> NSPanel {
+        let panel = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.ignoresMouseEvents = true
+        panel.contentView = NSHostingView(rootView: content)
+        panel.orderFront(nil)
+        panel.display()
+        return panel
+    }
+
+    // Query each hosting view on the main actor, as the workspace connection fixture does.
+    static func nodes(in panel: NSPanel) -> [NSObject] {
+        func descendants(_ node: NSObject) -> [NSObject] {
+            let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            return [node] + children.flatMap(descendants)
+        }
+        guard let content = panel.contentView else { return [] }
+        content.layoutSubtreeIfNeeded()
+        return descendants(content)
+    }
+
+    static func labels(_ node: NSObject) -> [String] {
+        ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+            attribute(node, $0) as? String
+        }
+    }
+
+    static func attribute(_ node: NSObject, _ key: String) -> Any? {
+        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+        return node.value(forKey: key)
+    }
+
+    static func control(_ name: String, role: NSAccessibility.Role, in nodes: [NSObject]) -> NSObject? {
+        nodes.first {
+            (attribute($0, "accessibilityRole") as? String) == role.rawValue && labels($0).contains(name)
+        }
+    }
+
+    static func press(_ name: String, role: NSAccessibility.Role, in panel: NSPanel) {
+        let action = NSSelectorFromString("accessibilityPerformPress")
+        guard let node = control(name, role: role, in: nodes(in: panel)), node.responds(to: action) else {
+            preconditionFailure("Missing action: \(name)")
+        }
+        _ = node.perform(action)
+    }
+
+    static func waitFor(_ expected: Set<String>, in panel: NSPanel, toggle: Bool? = nil) async -> Set<String> {
+        let deadline = ContinuousClock.now + .seconds(3)
+        var observed: Set<String> = []
+        repeat {
+            let elements = nodes(in: panel)
+            observed = Set(elements.flatMap(labels))
+            if expected.isSubset(of: observed) {
+                guard let toggle else { return observed }
+                if let checkbox = control("Lock Hearth with Touch ID", role: .checkBox, in: elements),
+                   (attribute(checkbox, "accessibilityValue") as? NSNumber)?.boolValue == toggle,
+                   (attribute(checkbox, "isAccessibilityEnabled") as? NSNumber)?.boolValue == true {
+                    return observed
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        preconditionFailure("Missing \(expected.subtracting(observed).sorted()) or wrong toggle value; labels \(observed.sorted())")
+    }
+
+    static func verify() async {
+        let args = CommandLine.arguments
+        let phase = args[1]
+        let toggle = "Lock Hearth with Touch ID"
+        let refusals: [(AppLock.Outcome, String)] = [
+            (.failed, "Couldn’t change the app lock. Try again."),
+            (.cancelled, "App lock change cancelled."),
+            (.unavailable, "Mac authentication is unavailable. Try again."),
+        ]
+        let changesPreference = phase == "enable" || phase == "disable"
+        var outcomes = changesPreference ? refusals.map(\.0) + [.unlocked] : []
+        let settings = panel(SettingsContent(available: true, onboarding: false, openConnections: {}, perform: { _ in },
+                                             authenticate: {
+            precondition(!outcomes.isEmpty, "Unexpected Settings authentication")
+            return outcomes.removeFirst()
+        }))
+        defer { settings.orderOut(nil) }
+
+        if phase == "flag-off" {
+            let visible = await waitFor(["Hearth settings"], in: settings)
+            precondition(!visible.contains(toggle))
+            return
+        }
+        let startsEnabled = phase == "disable"
+        let defaults = UserDefaults.standard
+        _ = await waitFor([toggle], in: settings, toggle: startsEnabled)
+        precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
+
+        let store = WorkspaceChats(
+            support: URL(fileURLWithPath: args[2], isDirectory: true),
+            reply: { _ in preconditionFailure("The fixture must never send a chat turn") },
+            guardRoot: nil,
+            runtime: .init(enabled: { false })
+        )
+        let screenCenter = NotificationCenter()
+        let workspace = panel(MacWorkspace(store: store, authenticate: { .unlocked }, screenLockCenter: screenCenter))
+        defer { workspace.orderOut(nil) }
+        let workspaceLabels: Set<String> = ["Chat sidebar", "Find in Chats", "Hearth, " + args[3]]
+
+        func verifyUnlocked() async {
+            let visible = await waitFor(workspaceLabels, in: workspace)
+            precondition(!visible.contains("Unlock"), "Workspace showed Unlock while unlocked")
+        }
+        func verifyLockedThenUnlock() async {
+            let visible = await waitFor(["Hearth is locked", "Unlock"], in: workspace)
+            precondition(visible.isDisjoint(with: workspaceLabels), "Locked workspace exposed chat content")
+            press("Unlock", role: .button, in: workspace)
+            await verifyUnlocked()
+        }
+
+        if startsEnabled { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+        if changesPreference {
+            for (_, notice) in refusals {
+                press(toggle, role: .checkBox, in: settings)
+                _ = await waitFor([notice], in: settings, toggle: startsEnabled)
+                precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled, "Refused change was saved")
+            }
+            press(toggle, role: .checkBox, in: settings)
+            _ = await waitFor([toggle], in: settings, toggle: !startsEnabled)
+            precondition(outcomes.isEmpty, "Changing Settings skipped authentication")
+            precondition(defaults.bool(forKey: AppLock.preference) != startsEnabled, "Successful change was not saved")
+            precondition(defaults.synchronize(), "Could not save the fixture preference for relaunch")
+        }
+        for (center, event) in [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
+            (screenCenter, Notification.Name("com.apple.screenIsLocked")),
+        ] {
+            center.post(name: event, object: nil)
+            if phase == "enable" { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+        }
+    }
+}
+""")
+    build_workspace(driver, executable, tmp_path / "modules")
     case = yaml.safe_load((ROOT / "evals/features/hea744-app-lock-setting.yaml").read_text())["cases"][0]
     prompt, reply = case["inputs"]["prompt"], case["metadata"]["mock_reply"]
     history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}]
-    fixture = tmp_path / "fixture.json"
-    fixture.write_text(json.dumps({"messages": [], "replyPrefix": "", "history": history}))
     support = tmp_path / "profile"
     support.mkdir()
     (support / "local-chat-v3.json").write_text(json.dumps(history))
-    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path),
-               TMPDIR=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path))
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
     for phase in ("flag-off", "enable", "disable", "disabled"):
         flags = [] if phase == "flag-off" else ["-" + case["metadata"]["flag"], "YES"]
         subprocess.run([
-            str(executable), "app-lock-setting", str(fixture), str(support), str(guards),
-            sys.executable, phase, *flags,
+            str(executable), phase, str(support), reply, *flags,
         ], check=True, timeout=15, env=env)
