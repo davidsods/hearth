@@ -12,10 +12,12 @@ import ipaddress
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +66,62 @@ def append_egress_record(record: dict[str, Any]) -> bool:
         with _append_handle(path) as fh:
             fh.write(line)
     return True
+
+
+def _bare_host(host: str) -> bool:
+    if len(host) > 253:
+        return False
+    if ":" in host:
+        # IPv6 literals are bare here. Zone IDs and bracketed URL hosts are excluded.
+        if "%" in host:
+            return False
+        try:
+            ipaddress.IPv6Address(host)
+            return True
+        except ValueError:
+            return False
+    return all(
+        re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+        for label in host.split(".")
+    )
+
+
+def read_page_fetch_history() -> list[dict[str, str | int]] | None:
+    """Project completed HEA-725 response hops. None means the log is unavailable."""
+    raw = os.environ.get(_ENV, "").strip()
+    if not raw:
+        return None
+    rows: list[dict[str, str | int]] = []
+    try:
+        path = Path(raw).expanduser()
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as log:
+            if not stat.S_ISREG(os.fstat(log.fileno()).st_mode):
+                return None
+            for line in log:
+                try:
+                    record = json.loads(line.decode("utf-8"))
+                except (ValueError, RecursionError):
+                    continue
+                # HEA-725 writes phase=request after the hop returns a response.
+                if not isinstance(record, dict) or (
+                    record.get("kind"), record.get("phase"), record.get("reason")
+                ) != ("tool", "request", "fetch_web_page"):
+                    continue
+                host, ts = record.get("host"), record.get("ts")
+                if not isinstance(host, str) or not _bare_host(host):
+                    continue
+                if not isinstance(ts, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", ts
+                ):
+                    continue
+                try:
+                    instant = datetime.fromisoformat(ts)
+                except ValueError:
+                    continue
+                rows.append({"timestamp": int(instant.timestamp()), "host": host, "reason": "Opened a web page"})
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return rows
 
 
 def _append_handle(path: Path):

@@ -31,6 +31,7 @@ struct MacWorkspace: View {
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
     static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
 
+    @AppStorage("hearth.macWorkspace.whatLeftYourMac.enabled") private var privacyHistoryEnabled = false
     @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = false
     @State private var connectionOrigin: URL?
     @State private var preferredConnection: FirstLaunchConnection?
@@ -38,7 +39,7 @@ struct MacWorkspace: View {
     @State private var activatingStarter = false
     @State private var starterError: String?
 
-    private enum Destination: Hashable { case chat(URL), connections, debug }
+    private enum Destination: Hashable { case chat(URL), connections, privacyHistory, debug }
 
     @State private var locked = AppLock.requiredAtLaunch
     @State private var store: WorkspaceChats
@@ -159,6 +160,11 @@ struct MacWorkspace: View {
             if let passage, next != .chat(passage.id.chat) { self.passage = nil }
             if case let .chat(id) = next, store.archivedChats.contains(where: { $0.id == id }) {
                 showArchived = true
+            }
+        }
+        .onChange(of: privacyHistoryEnabled) { _, enabled in
+            if !enabled, destination == .privacyHistory {
+                destination = store.activeChats.last.map { .chat($0.id) }
             }
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
@@ -453,6 +459,9 @@ struct MacWorkspace: View {
             }
             Divider()
             row("Connections", icon: "link", target: .connections)
+            if privacyHistoryEnabled {
+                row(PrivacyHistory.title, icon: "network", target: .privacyHistory)
+            }
             #if DEBUG
             row("Debug", icon: "ladybug", target: .debug)
             #endif
@@ -517,6 +526,8 @@ struct MacWorkspace: View {
                                  starterPreviewChat: origin.map(starterChatKey)) {
                 if let origin { loadStarterPreview(in: origin) }
             }
+        case .privacyHistory:
+            if privacyHistoryEnabled { PrivacyHistory(support: store.support) }
         case .debug:
             #if DEBUG
             MacDebug(support: store.support, status: connectionStatus)
@@ -526,6 +537,65 @@ struct MacWorkspace: View {
         case nil:
             ContentUnavailableView("Start a chat", systemImage: "bubble",
                                    description: Text("Choose New Chat to message Hearth."))
+        }
+    }
+
+    private struct PrivacyHistory: View {
+        static let title = "What left your Mac"
+        let support: URL
+
+        private enum History {
+            case loading, unavailable, ready([DaemonManager.PageFetchEntry])
+        }
+
+        @State private var history = History.loading
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(Self.title)
+                    .font(.title2)
+                    .accessibilityHeading(.h1)
+                switch history {
+                case .loading:
+                    ProgressView("Loading privacy history…")
+                case .unavailable:
+                    Text("Privacy history is unavailable.")
+                case .ready(let entries) where entries.isEmpty:
+                    Text("Nothing has left your Mac yet.")
+                case .ready(let entries):
+                    let calendar = Calendar.current
+                    let days = Dictionary(grouping: entries) { calendar.startOfDay(for: $0.timestamp) }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(days.keys.sorted(by: >), id: \.self) { day in
+                                Text(day.formatted(date: .abbreviated, time: .omitted))
+                                    .font(.headline)
+                                    .accessibilityHeading(.h2)
+                                let rows = (days[day] ?? []).sorted { $0.timestamp > $1.timestamp }
+                                ForEach(rows.indices, id: \.self) { index in
+                                    let entry = rows[index]
+                                    let time = entry.timestamp.formatted(date: .omitted, time: .shortened)
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(time).monospacedDigit()
+                                        Text(entry.host)
+                                        Text(entry.reason).foregroundStyle(.secondary)
+                                    }
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel(Text(verbatim: "\(time), \(entry.host), \(entry.reason)"))
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(24)
+            .task {
+                let entries = await DaemonManager(paths: HearthPaths(support: support)).pageFetchHistory()
+                guard !Task.isCancelled else { return }
+                history = entries.map(History.ready) ?? .unavailable
+            }
         }
     }
 

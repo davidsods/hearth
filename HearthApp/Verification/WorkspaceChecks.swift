@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer", "app-lock-setting"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "app-lock-setting"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -67,6 +67,10 @@ private struct Fixture: Decodable {
             try await checkDebug(arguments)
             return
         }
+        if arguments[0] == "privacy-history" {
+            try await checkPrivacyHistory(arguments)
+            return
+        }
         if arguments[0] == "connect-offer" {
             try await checkConnectOffer(arguments)
             return
@@ -105,6 +109,87 @@ private struct Fixture: Decodable {
         let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
         return [node] + children.flatMap(descendants)
     }
+    @MainActor private static func checkPrivacyHistory(_ args: [String]) async throws {
+        struct Scenario: Decodable { let spoken, hidden: [String] }
+        let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[3])))
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        let log = URL(fileURLWithPath: args[2])
+        let original = try Data(contentsOf: log)
+        NSTimeZone.default = TimeZone(secondsFromGMT: -8 * 3600)!
+        let preference = "hearth.macWorkspace.whatLeftYourMac.enabled"
+        let title = "What left your Mac"
+        let suite = "hearth.privacy-fixture.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = WorkspaceChats(support: support, reply: { _ in fatalError("No reply expected") },
+                                   guardRoot: nil, runtime: .init(enabled: { false }))
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let host = NSHostingView(rootView: MacWorkspace(store: store).defaultAppStorage(preferences))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func nodes() -> [NSObject] {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host)
+        }
+        func labels(_ node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                (attribute(node, $0) as? String)?.replacingOccurrences(of: "\u{202F}", with: " ")
+                    .replacingOccurrences(of: "\u{00A0}", with: " ")
+            }
+        }
+        func waitFor(_ required: [String], excluding excluded: [String] = []) async -> [String] {
+            let deadline = ContinuousClock.now + .seconds(4)
+            var spoken: [String]
+            repeat {
+                spoken = nodes().flatMap(labels)
+                if required.allSatisfy(spoken.contains), !excluded.contains(where: spoken.contains) { return spoken }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing spoken content \(required) in \(spoken)")
+        }
+        func press(_ title: String) {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            guard let button = nodes().first(where: {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && labels($0).contains(title)
+            }), button.responds(to: action) else { preconditionFailure("Missing action: \(title)") }
+            _ = button.perform(action)
+        }
+
+        let initial = await waitFor(["Connections"])
+        precondition(!initial.contains(title))
+        preferences.set(true, forKey: preference)
+        _ = await waitFor([title])
+        press(title)
+        let spoken = await waitFor(fixture.spoken)
+        let positions = fixture.spoken.map { spoken.firstIndex(of: $0)! }
+        precondition(positions == positions.sorted(), "Privacy history is out of order: \(spoken)")
+        precondition(!fixture.hidden.contains { spoken.joined(separator: " ").contains($0) })
+        let after = try Data(contentsOf: log)
+        precondition(after == original, "Reading the privacy history changed the log")
+
+        press("Connections")
+        _ = await waitFor(["Connections"], excluding: fixture.spoken)
+        try Data().write(to: log)
+        press(title)
+        _ = await waitFor(["Nothing has left your Mac yet."])
+        let empty = try Data(contentsOf: log)
+        precondition(empty.isEmpty, "Reading the empty log changed it")
+
+        press("Connections")
+        _ = await waitFor(["Connections"], excluding: ["Nothing has left your Mac yet."])
+        try FileManager.default.removeItem(at: log)
+        press(title)
+        _ = await waitFor(["Privacy history is unavailable."])
+        precondition(!FileManager.default.fileExists(atPath: log.path))
+        preferences.removeObject(forKey: preference)
+        _ = await waitFor(["Connections"], excluding: [title, "Privacy history is unavailable."])
+    }
+
     @MainActor private static func checkConnectOffer(_ args: [String]) async throws {
         struct Scenario: Decodable {
             let prompt: String
