@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T13:22:10.823594+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T13:22:24.255329+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "f9adfdcddce4bdc5a36b0518165446744ba7d32d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-683 slice: Turn on reading the user's calendar by default"
+  "why": "HEA-683 slice: Turn on reading the user's calendar by default",
+  "worker": "codex"
 }
