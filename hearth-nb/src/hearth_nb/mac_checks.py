@@ -204,9 +204,38 @@ async def _read(settings: Any, text: str, check: Check | None) -> _Request | Non
 
 
 async def handle(settings: Any, payload: dict) -> dict:
-    """One action from the app. An empty reply means the message is ordinary chat."""
-    store, chat, now = CheckStore(settings.data_dir), str(payload["chat"]), datetime.fromtimestamp(clock(), local_zone())
-    action, check = str(payload["action"]), store.get(chat)
+    """One action from the app. An empty reply means there is no native reply.
+
+    Keep the same backend process for both Calendar memory actions so the
+    confirmation can reach the in-memory proposal.
+    """
+    action = str(payload["action"])
+    if action == "day_one_ideas":
+        from hearth_nb.day_one_ideas import mac_ideas
+
+        ideas = await mac_ideas(datetime.fromtimestamp(clock(), local_zone()))
+        return {"ideas": [idea.model_dump() for idea in ideas]}
+    chat = payload["chat"]
+    if action == "starter_preview":
+        from hearth_nb.starter_routines import mac_preview
+
+        if (not isinstance(chat, str) or not chat.strip() or not connection_scopes.enabled()
+                or connection_scopes.selection("starterPreviewChat") != chat):
+            return {"reply": ""}
+        return {"reply": await mac_preview()}
+
+    now = datetime.fromtimestamp(clock(), local_zone())
+    if action in ("review_first_calendar", "confirm_calendar_memory"):
+        from hearth_nb.memory import bootstrap
+
+        if not isinstance(chat, str) or not chat.strip():
+            return {"reply": ""}
+        if action == "review_first_calendar":
+            return await bootstrap.review_first_calendar(settings, chat, now)
+        return {"reply": bootstrap.confirm_calendar_memory(settings, chat, payload.get("proposal_id"), payload.get("selected"))}
+    store, chat = CheckStore(settings.data_dir), str(chat)
+    check = store.get(chat)
+    card_action = action in ("approve", "decline", "pause", "resume")
     if action == "say":
         text = str(payload.get("text") or "")
         words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
@@ -221,9 +250,10 @@ async def handle(settings: Any, payload: dict) -> dict:
                 action = "create"
             if action in ("create", "change"):
                 return {"reply": _set(store, chat, check, request, now)}
-    reply = _apply(store, chat, check, action, now)
-    store.publish(now)
-    return {"reply": reply}
+    reply, outcome = _apply(store, chat, check, action, now)
+    if not card_action or outcome == "changed":
+        store.publish(now)
+    return {"reply": reply, "outcome": outcome} if card_action else {"reply": reply}
 
 
 def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, now: datetime) -> str:
@@ -247,36 +277,40 @@ def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, n
     return f"Here's the check I'd set up. {_rule(check)} If nothing starts that early, I'll stay quiet. It's off until you turn it on."
 
 
-def _apply(store: CheckStore, chat: str, check: Check | None, action: str, now: datetime) -> str:
+def _apply(
+    store: CheckStore, chat: str, check: Check | None, action: str, now: datetime,
+) -> tuple[str, Literal["changed", "unchanged"]]:
     if check is None:
-        return "There's no check in this chat. Tell me what you'd like a heads-up about."
+        return "There's no check in this chat. Tell me what you'd like a heads-up about.", "unchanged"
     if action in ("approve", "resume"):
         if action == "resume" and check.state == "proposed":
-            return "This check is waiting for your OK. Say \"turn it on\" or \"leave it off\"."
+            return "This check is waiting for your OK. Say \"turn it on\" or \"leave it off\".", "unchanged"
         if check.state == "on" and check.note != _CALENDAR_CHANGED:
-            return f"It's already on. Next check: {_next_line(check, now)}."
+            return f"It's already on. Next check: {_next_line(check, now)}.", "unchanged"
         calendar_id, label = _chosen_calendar()
         if not calendar_id:
-            return _CHOOSE_CALENDAR
+            return _CHOOSE_CALENDAR, "unchanged"
         if action == "approve" and calendar_id != check.calendar_id:
             check = replace(check, calendar_id=calendar_id, calendar=label)
             store.save(check)
-            return f"Your calendar choice changed, so please look again. {_rule(check)} It's off until you turn it on."
+            return f"Your calendar choice changed, so please look again. {_rule(check)} It's off until you turn it on.", "changed"
         first = check.state == "proposed"
         check = _scheduled(replace(check, state="on", calendar_id=calendar_id, calendar=label), now)
         store.save(check)
-        return f"It's on. {'First' if first else 'Next'} check: {_next_line(check, now)}, using {check.calendar}."
+        return f"It's on. {'First' if first else 'Next'} check: {_next_line(check, now)}, using {check.calendar}.", "changed"
     if action == "decline" and check.state == "proposed":
         store.remove(chat)
-        return "OK, I left it off."
+        return "OK, I left it off.", "changed"
     if action == "remove":
         store.remove(chat)
-        return "Done. I removed this chat's early-meeting check."
+        return "Done. I removed this chat's early-meeting check.", "changed"
     if action == "pause" and check.state != "proposed":
         store.save(replace(check, state="paused", note=""))
-        return "Paused. I won't check until you say \"resume\"."
+        return "Paused. I won't check until you say \"resume\".", "changed"
     if action == "pause":
-        return "This check isn't on yet, so there's nothing to pause."
+        return "This check isn't on yet, so there's nothing to pause.", "unchanged"
+    if action == "decline":
+        return "There’s no pending check to decline.", "unchanged"
     raise ValueError("unknown check action")
 
 

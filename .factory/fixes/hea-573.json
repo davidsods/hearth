@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T03:23:27.532811+00:00",
+  "base": "e0bc0209b44eae565f1029a44bcf9a62090ca272",
+  "branch": "fix/hea-573",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4f9-9497-7bd2-95f8-2b7c9dc22e65",
+    "head": null,
+    "start": "98a5bb0e012952bb7c2c6e7a184db4870e3b447c"
+  },
+  "done_when": "Behind the existing default-off Mac checks flag, cover the early-meeting check card\u2019s approve, decline, pause, and resume actions. Carry the helper\u2019s explicit outcome alongside its reply. A rejection before mutation says the check did not change. A timeout or lost acknowledgement says the result is unconfirmed and invites the user to review the check\u2019s status before trying again. An acknowledged change followed by a transcript save failure says the check changed and its chat record could not be saved. Preserve the existing reply format for older clients and treat a missing outcome as insufficient proof of a change. Use the new hea573- eval cases to drive the native workspace pytest with synthetic rejection, mutation followed by timeout, and transcript write failure fixtures. Verify one mutation attempt per action and cover a normal success. Free-text check changes through the composer remain for a follow-up slice. Change only: hearth-nb/src/hearth_nb/mac_checks.py, HearthApp/Hearth/DaemonManager.swift, HearthApp/Hearth/WorkspaceChats.swift, tests/test_hea506_mac_workspace.py, evals/features/hea573-check-change-outcome-clarity.yaml. Add a NEW eval case at evals/features/hea573-check-change-outcome-clarity.yaml naming HEA-573 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "017a59bd3a6b1a874f11e943c033afe418f029ba6715b03fc84f3cd4d206ac9c",
+    "changed": "78163c9fe684bc6d2554e559c5b2c6c2ecead317f6c0276e03167eec28d4d81f",
+    "commit": "b9b3d6ef6afef8eae5bdd631c32e04decc64680c",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "2e4a6b53-0987-4924-a3be-44ed21b62a5a",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "1019d466542ed8ae4d67d09fe6fc1d79ef46823dea04da584bcf11f7765463f9",
+      "proof": "8e63214226bacae2444d2e20214462eb5ee3e8bc7f44f5eaa53eb34d2a7bab0f",
+      "requirements": "69bae2f35bd15c8fc247617aafd75e3a0ca7d2a5a47766cf424c172f4089bfb3",
+      "review_level": "P1",
+      "tests_workflows": "63a4f8761cbb9f8af4c249c68a87ef6170c3f4bbb364ff1de1124a78560d5dcf"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T03:23:27.517030+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:23:38.845398+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T03:38:18.219248+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "2f2e3858295fd9875b583146b985016759f2d338",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-573 slice: Enhancement \u00b7 Distinguish unconfirmed check changes from confirmed failures before encouraging retry",
+  "worker": "codex"
+}

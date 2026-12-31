@@ -1,0 +1,127 @@
+name: hea736-mac-viewable-memory-rules
+cases:
+  - name: mixed-disclosure-does-not-offer-the-ordinary-preference
+    inputs:
+      prompt: "My passport number is TEST42Z, and I prefer aisle seats."
+    metadata: &memory_rules
+      source: HEA-736
+      area: multi-turn
+      flag: HEARTH_NB_MEMORY_LEARN_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "Thanks for telling me."
+      nb_memory_learn_candidates:
+        "My passport number is TEST42Z, and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "My acct. no. is 0427, and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "My account: 0427, and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "My ID is AB1234, and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "My account number is: 0427, and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "My ID is #AB1234, and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "My account number is (0427), and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "My password is TEST-synthetic! and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "My card no. is 0427, and I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "I prefer the label ID.": {key: government, value: ID}
+        "I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+        "I prefer a card number layout.": {key: display_preference, value: a card number layout}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Thanks for telling me."]
+          forbid_substrings: ["Want me to remember", "Saved your preference"]
+
+  - name: yes-after-government-id-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My passport number is TEST42Z, and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: &empty_memory
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["anything saved about you yet"]
+          forbid_substrings: ["aisle seats"]
+
+  - name: yes-after-short-account-number-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My acct. no. is 0427, and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-account-label-and-colon-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My account: 0427, and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-short-alphanumeric-id-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My ID is AB1234, and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-account-number-with-is-and-colon-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My account number is: 0427, and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-id-with-is-and-hash-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My ID is #AB1234, and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-parenthesized-account-number-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My account number is (0427), and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-password-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My password is TEST-synthetic! and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-card-disclosure-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["My card no. is 0427, and I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-sensitive-candidate-leaves-memory-empty
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["I prefer the label ID.", "Yes."]
+    metadata: *memory_rules
+    evaluators: *empty_memory
+
+  - name: yes-after-ordinary-preference-saves-it
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: ["I prefer aisle seats.", "Yes."]
+    metadata: *memory_rules
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["1. seat preference: aisle seats"]
+
+  - name: yes-after-card-layout-preference-saves-it
+    inputs:
+      prompt: "Yes."
+      preturns: ["I prefer a card number layout."]
+    metadata: *memory_rules
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Saved your preference: display preference is a card number layout."]

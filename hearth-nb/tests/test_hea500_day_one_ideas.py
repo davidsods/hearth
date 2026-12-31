@@ -308,8 +308,12 @@ def test_combined_reply_is_guarded_before_memory_can_be_confirmed(conversation, 
     "<div class=\"gmail_quote\"><div>On Thursday, Sam Chen wrote:</div>"
     "<p>Could you reply to the old request?</p></div>",
 ])
-def test_live_suggestion_mail_reader_uses_raw_source_not_content(monkeypatch, source):
+def test_live_suggestion_mail_reader_uses_raw_source_not_content(monkeypatch, source, tmp_path):
     monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    (tmp_path / "connection-scopes.json").write_text(
+        json.dumps({"email": {"account": "fixture-mail", "label": "Synthetic Mail", "path": ["Inbox"]}})
+    )
     monkeypatch.setattr(mail, "_TEST_BACKEND", mail.OsascriptMailBackend())
     monkeypatch.setattr(day_one_ideas, "_sent_rows", lambda: ())
     monkeypatch.setattr(mail.sys, "platform", "darwin")

@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T00:02:03.274594+00:00",
+  "base": "075eb24e44de746187e07fd45b43e5d87f6384a4",
+  "branch": "fix/hea-705",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c441-3672-7090-a798-da54e1c3926b",
+    "head": null,
+    "start": "33a1908f68255fc07380e11f6eeac59412699009"
+  },
+  "done_when": "Update rule 1 under the December 4 ticket and PR rules in AGENTS.md and replace the default-off paragraph in docs/merge-gate.md. Both documents say that new non-safety user-facing features ship enabled by default once their own eval passes on current main. Features that send, spend, or change data, and other safety-path features, ship disabled by default and require Forge safety review before enabling them by default. The test copy may enable finished features only against synthetic data. Add a passing HEA-705 eval using the existing harness and synthetic scenarios that cover the non-safety rule, the safety exception, and the test-copy limit. Check both documents directly for agreement. This completes all four acceptance criteria. Change only: AGENTS.md, docs/merge-gate.md, evals/features/hea705-default-on-rule.yaml. Add a NEW eval case at evals/features/hea705-default-on-rule.yaml naming HEA-705 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "ea097b65051b4b0104caa859c6de7173d05dffb6810074211f5aabf477803bc2",
+    "changed": "4f6af1ff5d04919a1366f0a4a230bd653b063eb80c3f3c2d6b0ad032a7b479e2",
+    "commit": "0caa8c4a8cdb14330c52152732f1da295f02edd9",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "d4ac6ea8-c319-4036-a874-88b6e7e154db",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "9050ef8450d8832ac0a633cae997d8149de0b5e92e89880bec4b94acbdcacc07",
+      "proof": "589b50d688375a16093b2097df9c66c6c9bf34a0f31d1eab8b9b18421cbcc156",
+      "requirements": "cc08b7d4a1e699ea019d4c7441fed9a4b1581dc425044221358e88216b7c9eb5",
+      "review_level": "P1",
+      "tests_workflows": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T00:02:03.258852+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:02:16.145722+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T00:07:59.031029+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "1d0d7447ccdeda2b20903b9b5a7ecf8a9b766008",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-705 slice: Change the default-off rule for new features",
+  "worker": "codex"
+}

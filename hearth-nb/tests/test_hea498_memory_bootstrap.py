@@ -447,7 +447,11 @@ def test_reader_timeout_and_item_count(conversation, monkeypatch):
     assert sum(record[0] == "Calendar" for record in inputs[-1].values()) == bootstrap_sources.LIMIT
 
 
-def test_bootstrap_uses_raw_mail_reader_without_marking_messages(conversation, monkeypatch):
+def test_bootstrap_uses_raw_mail_reader_without_marking_messages(conversation, monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    (tmp_path / "connection-scopes.json").write_text(
+        json.dumps({"email": {"account": "fixture-mail", "label": "Synthetic Mail", "path": ["Inbox"]}})
+    )
     say, notes, inputs, *_ = conversation
     backend = mail.OsascriptMailBackend()
     monkeypatch.setattr(mail, "_TEST_BACKEND", backend)
