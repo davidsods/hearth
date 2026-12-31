@@ -28,6 +28,8 @@ final class WorkspaceChats {
         fileprivate(set) var connectionOffer: ConnectionOffer?
         var pendingMessage: String?
         var sending = false
+        fileprivate var modelLoading = false
+        var modelLoadingStatus: String? { modelLoading ? "Getting Hearth's AI ready…" : nil }
         fileprivate var activeReply: (task: Task<FirstLocalChatMessage, Error>, draft: String)?
         fileprivate var allowsStop = false
         var pendingText: Task<FirstLocalChatMessage, Error>? { allowsStop ? activeReply?.task : nil }
@@ -58,7 +60,8 @@ final class WorkspaceChats {
     struct Target: Equatable { let chat: URL; let update: String }
     typealias Reply = ([FirstLocalChatMessage]) async throws -> FirstLocalChatMessage
     let support: URL
-    private let reply: Reply
+    private let reply: Reply?
+    private let localRequest: OllamaService.LocalRequest
     private let guardRoot: URL?
     private let python: URL
     private let runtime: MacChecks.Runtime
@@ -92,16 +95,18 @@ final class WorkspaceChats {
 
     init(
         support: URL = HearthPaths.shared.appSupportDirectory,
-        reply: @escaping Reply = WorkspaceChats.localReply,
+        reply: Reply? = nil,
         guardRoot: URL? = OllamaService.chatGuardRoot,
         python: URL = OllamaService.chatGuardPython,
         runtime: MacChecks.Runtime = .init(),
-        vault: KeychainVault = .init()
+        vault: KeychainVault = .init(),
+        localRequest: @escaping OllamaService.LocalRequest = OllamaService.localRequest
     ) {
         self.support = support
         self.runtime = runtime
         self.vault = vault
         self.reply = reply
+        self.localRequest = localRequest
         self.guardRoot = guardRoot
         self.python = python
     }
@@ -217,6 +222,7 @@ final class WorkspaceChats {
         chats[index].activeReply = nil
         chats[index].allowsStop = false
         chats[index].pendingMessage = nil
+        chats[index].modelLoading = false
         if chats[index].draft.isEmpty { chats[index].draft = pending.draft }
         chats[index].sending = false
         chats[index].sendIssue = nil
@@ -295,7 +301,16 @@ final class WorkspaceChats {
                 let names = need.sources.map(\.title).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
                 let purpose = need.weekly ? "what needs your attention this week" : "this request"
                 return FirstLocalChatMessage(role: "assistant", content: "Connect \(names) so I can help with \(purpose).")
-            } else if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
+            }
+            let model = Self.configuredModel()
+            chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
+            if reply == nil {
+                let loaded = await OllamaService.isModelLoaded(model, request: localRequest)
+                try Task.checkCancellation()
+                chats[index].modelLoading = loaded == false
+            }
+            async let _: Void = watchModelLoading(model, at: index)
+            if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
                 try Task.checkCancellation()
                 await refreshChecks()
                 return FirstLocalChatMessage(role: "assistant", content: answer)
@@ -319,8 +334,13 @@ final class WorkspaceChats {
                     messages.append(.init(role: "user", content: content))
                 }
                 try Task.checkCancellation()
-                chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
-                let result = try await reply(messages)
+                let result: FirstLocalChatMessage
+                if let reply {
+                    result = try await reply(messages)
+                } else {
+                    result = try await OllamaService.localReply(model: model, messages: messages, request: localRequest,
+                                                                guardRoot: guardRoot, python: python)
+                }
                 try Task.checkCancellation()
                 // A local reply supersedes setup advice, never another chat’s pending draft.
                 for other in chats.indices where other != index && chats[other].attachment == nil
@@ -335,6 +355,7 @@ final class WorkspaceChats {
         // A cancelled task can finish after quit or after the user starts a new turn.
         guard chats[index].activeReply?.task == task else { return false }
         chats[index].allowsStop = false
+        chats[index].modelLoading = false
         do {
             let result = try outcome.get()
             let savedReply = attachment == nil ? result : FirstLocalChatMessage(
@@ -366,6 +387,18 @@ final class WorkspaceChats {
         chats[index].activeReply = nil
         chats[index].sending = false
         return true
+    }
+
+    private func watchModelLoading(_ model: String, at index: Int) async {
+        while !Task.isCancelled, chats[index].modelLoading {
+            do { try await Task.sleep(for: .milliseconds(500)) }
+            catch { return }
+            let loaded = await OllamaService.isModelLoaded(model, request: localRequest)
+            if loaded == true, !Task.isCancelled {
+                chats[index].modelLoading = false
+                return
+            }
+        }
     }
 
     private func saveTurn(user: String, reply: FirstLocalChatMessage, at index: Int) async throws {
@@ -572,10 +605,9 @@ final class WorkspaceChats {
         return screened
     }
 
-    nonisolated static func localReply(_ messages: [FirstLocalChatMessage]) async throws -> FirstLocalChatMessage {
-        let model = UserDefaults.standard.string(forKey: FirstLaunch.modelKey)
+    private static func configuredModel() -> String {
+        UserDefaults.standard.string(forKey: FirstLaunch.modelKey)
             ?? EnvConfigStore.configuredModel(at: .shared, environment: ProcessInfo.processInfo.environment)
             ?? MacPreflightService.recommendedModel()
-        return try await OllamaService.localReply(model: model, messages: messages)
     }
 }

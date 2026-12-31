@@ -179,6 +179,23 @@ extension OllamaService {
             info[$0] == nil || (info[$0] as? String) == ""
         }
     }
+    // An unavailable status endpoint leaves the existing reply and its recovery in charge.
+    static func isModelLoaded(_ model: String, request: LocalRequest) async -> Bool? {
+        struct RunningModel: Decodable { let name: String?; let model: String? }
+        struct RunningModels: Decodable { let models: [RunningModel] }
+
+        func taggedName(_ name: String) -> String {
+            (name.split(separator: "/").last?.contains(":") == true ? name : name + ":latest").lowercased()
+        }
+
+        guard let data = try? await request("ps", nil),
+              let running = try? JSONDecoder().decode(RunningModels.self, from: data) else { return nil }
+        let wanted = taggedName(model)
+        return running.models.contains { entry in
+            [entry.name, entry.model].compactMap { $0 }.contains { taggedName($0) == wanted }
+        }
+    }
+
     static let macLocalClockFlag = "hearth.macLocalClock.enabled"
     private static let macChatContactDetailsFlag = "hearth.macChatContactDetails.enabled"
     private static let localChatBasePrompt =
@@ -247,8 +264,8 @@ extension OllamaService {
         return safe
     }
     static func localRequest(_ path: String, _ payload: [String: Any]?) async throws -> Data {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/\(path)")!,
-                                 timeoutInterval: path == "chat" ? 180 : 5)
+        let timeout: TimeInterval = path == "ps" ? 1 : (path == "chat" ? 180 : 5)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/\(path)")!, timeoutInterval: timeout)
         if let payload {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
