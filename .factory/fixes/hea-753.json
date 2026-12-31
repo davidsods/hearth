@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T05:23:13.185700+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T05:23:23.885230+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "b567197711cda165dec6a70ee821a26c4d44a8e5",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-753 slice: Passwords: add, see and delete logins in Hearth's own store from Settings (HEA-728 slice 2)"
+  "why": "HEA-753 slice: Passwords: add, see and delete logins in Hearth's own store from Settings (HEA-728 slice 2)",
+  "worker": "codex"
 }
