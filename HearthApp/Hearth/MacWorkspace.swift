@@ -587,6 +587,20 @@ struct MacWorkspace: View {
         }
     }
 
+    private func streamedReplyBubble(_ reply: WorkspaceChats.StreamedReply, stopped: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Hearth").font(.callout.weight(.semibold))
+                if stopped { Text("Stopped").font(.callout).foregroundStyle(.secondary) }
+            }
+            Text(verbatim: reply.text).textSelection(.enabled)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(stopped ? Text("Hearth, Stopped, \(reply.text)") : Text("Hearth, \(reply.text)"))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .id(reply.id)
+    }
+
     private func conversation(_ chat: WorkspaceChats.Chat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -641,6 +655,9 @@ struct MacWorkspace: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
+                            ForEach(chat.stoppedReplies[offset, default: []]) { reply in
+                                streamedReplyBubble(reply, stopped: true)
+                            }
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role == "user" ? "You" : "Hearth").font(.callout.weight(.semibold))
                                 if let localReply = chat.attachmentReplies[offset] {
@@ -713,6 +730,13 @@ struct MacWorkspace: View {
                                 Text(verbatim: pending).textSelection(.enabled)
                             }
                             .accessibilityElement(children: .combine)
+                        }
+                        let preview = chat.streamedReply.flatMap { $0.text.isEmpty ? nil : $0 }
+                        let tail = chat.stoppedReplies[chat.messages.count, default: []] + [preview].compactMap { $0 }
+                        ForEach(tail) { reply in
+                            streamedReplyBubble(reply, stopped: reply.id != preview?.id)
+                        }
+                        if preview == nil, chat.pendingMessage != nil {
                             Text("Replying…").font(.callout)
                         }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
@@ -723,6 +747,9 @@ struct MacWorkspace: View {
                                            count: chat.messages.count, isUpdate: chat.messages.last?.update != nil))
                 .onChange(of: chat.pendingMessage != nil) { _, pending in
                     if pending { reader.scrollTo("latest", anchor: .bottom) }
+                }
+                .onChange(of: chat.streamedReply?.text.isEmpty == false) { _, visible in
+                    if visible, jump == nil, store.target == nil { reader.scrollTo("latest", anchor: .bottom) }
                 }
                 .onChange(of: chat.messages.count, initial: true) { old, new in
                     guard jump == nil, store.target == nil else { return }
@@ -837,8 +864,12 @@ struct MacWorkspace: View {
                         .keyboardShortcut(".", modifiers: .command)
                         // Rebind the keyboard action when switching between two pending replies.
                         .id(task)
-                        .help("Discard this reply and edit your message. The model may keep running.")
-                        .accessibilityHint("Discards this reply and restores editing. The model may keep running.")
+                        .help(chat.streamedReply?.text.isEmpty == false
+                              ? "Keep the visible reply and edit your message. The model may keep running."
+                              : "Discard this reply and edit your message. The model may keep running.")
+                        .accessibilityHint(chat.streamedReply?.text.isEmpty == false
+                                           ? "Keeps the visible reply and restores editing. The model may keep running."
+                                           : "Discards this reply and restores editing. The model may keep running.")
                     } else {
                         Button(chat.sending && chat.pendingMessage == nil ? "Replying…" : "Send") { send(chat.id) }
                             .buttonStyle(.borderedProminent)

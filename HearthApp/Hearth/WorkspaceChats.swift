@@ -17,6 +17,11 @@ final class WorkspaceChats {
         let sources: [FirstLaunchConnection]
     }
 
+    struct StreamedReply: Identifiable {
+        let id = UUID()
+        var text = ""
+    }
+
     struct Chat: Identifiable {
         let id: URL
         var messages: [FirstLocalChatMessage] = []
@@ -27,6 +32,8 @@ final class WorkspaceChats {
         fileprivate(set) var attachmentReplies: [Int: String] = [:]
         fileprivate(set) var connectionOffer: ConnectionOffer?
         var pendingMessage: String?
+        fileprivate(set) var streamedReply: StreamedReply?
+        fileprivate(set) var stoppedReplies: [Int: [StreamedReply]] = [:]
         var sending = false
         fileprivate var activeReply: (task: Task<FirstLocalChatMessage, Error>, draft: String)?
         fileprivate var allowsStop = false
@@ -57,8 +64,11 @@ final class WorkspaceChats {
 
     struct Target: Equatable { let chat: URL; let update: String }
     typealias Reply = ([FirstLocalChatMessage]) async throws -> FirstLocalChatMessage
+    typealias DisplayChunk = @MainActor (String) -> Void
+    typealias SyntheticReply = @MainActor ([FirstLocalChatMessage], @escaping DisplayChunk) async throws -> Void
     let support: URL
     private let reply: Reply
+    private let syntheticReply: SyntheticReply?
     private let guardRoot: URL?
     private let python: URL
     private let runtime: MacChecks.Runtime
@@ -93,6 +103,7 @@ final class WorkspaceChats {
     init(
         support: URL = HearthPaths.shared.appSupportDirectory,
         reply: @escaping Reply = WorkspaceChats.localReply,
+        syntheticReply: SyntheticReply? = nil,
         guardRoot: URL? = OllamaService.chatGuardRoot,
         python: URL = OllamaService.chatGuardPython,
         runtime: MacChecks.Runtime = .init(),
@@ -102,6 +113,7 @@ final class WorkspaceChats {
         self.runtime = runtime
         self.vault = vault
         self.reply = reply
+        self.syntheticReply = syntheticReply
         self.guardRoot = guardRoot
         self.python = python
     }
@@ -216,6 +228,10 @@ final class WorkspaceChats {
         guard let pending = chats[index].activeReply else { return }
         chats[index].activeReply = nil
         chats[index].allowsStop = false
+        if let preview = chats[index].streamedReply, !preview.text.isEmpty {
+            chats[index].stoppedReplies[chats[index].messages.count, default: []].append(preview)
+        }
+        chats[index].streamedReply = nil
         chats[index].pendingMessage = nil
         if chats[index].draft.isEmpty { chats[index].draft = pending.draft }
         chats[index].sending = false
@@ -328,7 +344,12 @@ final class WorkspaceChats {
                 }
                 try Task.checkCancellation()
                 chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
-                let result = try await reply(messages)
+                let result: FirstLocalChatMessage
+                if attachment == nil, !checksEnabledAtSend, let syntheticReply {
+                    result = try await receiveSyntheticReply(syntheticReply, messages: messages, at: index)
+                } else {
+                    result = try await reply(messages)
+                }
                 try Task.checkCancellation()
                 // A local reply supersedes setup advice, never another chat’s pending draft.
                 for other in chats.indices where other != index && chats[other].attachment == nil
@@ -372,8 +393,28 @@ final class WorkspaceChats {
             chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
         chats[index].activeReply = nil
+        chats[index].streamedReply = nil
         chats[index].sending = false
         return true
+    }
+
+    // Only synthetic fixtures provide display-ready chunks. Production uses the guarded complete reply above.
+    private func receiveSyntheticReply(_ source: SyntheticReply, messages: [FirstLocalChatMessage],
+                                       at index: Int) async throws -> FirstLocalChatMessage {
+        let preview = StreamedReply()
+        chats[index].streamedReply = preview
+        var acceptingChunks = true
+        defer { acceptingChunks = false }
+        try await source(messages) { [weak self] chunk in
+            guard acceptingChunks, let self, self.chats[index].streamedReply?.id == preview.id else { return }
+            self.chats[index].streamedReply?.text += chunk
+        }
+        try Task.checkCancellation()
+        guard let text = chats[index].streamedReply?.text,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return .init(role: "assistant", content: text)
     }
 
     private func saveTurn(user: String, reply: FirstLocalChatMessage, at index: Int) async throws {
@@ -385,7 +426,9 @@ final class WorkspaceChats {
             ? FirstLocalChatMessage(role: reply.role, content: "[send approval prompt redacted]") : reply
         let messages = try FirstLocalChatHistory.read(from: id, vault: vault) + [.init(role: "user", content: safe), savedReply]
         try FirstLocalChatHistory.write(messages, to: id, vault: vault)
+        chats[index].stoppedReplies.removeValue(forKey: chats[index].messages.count)
         chats[index].messages = messages
+        chats[index].streamedReply = nil
     }
 
     /// A button on the check card. It names the action itself, so the model never decides an approval.
