@@ -18,6 +18,22 @@ pytestmark = [
 ]
 
 
+WAITING_FOR_ACCESS = "Hearth’s engine is running and is still checking your saved access choices."
+MANAGED_ACCESS = "macOS grants full Calendar access"
+
+
+def instrument_connections(path, tmp_path, anchors):
+    # Add native layout markers to the compiled test copy. Cross-process accessibility
+    # queries require macOS services that are unavailable in some local test sandboxes.
+    source = path.read_text()
+    for anchor, label in anchors:
+        assert source.count(anchor) == 1
+        source = source.replace(anchor, f'{anchor}.background(SettingsLayoutMarker(label: {json.dumps(label, ensure_ascii=False)}))')
+    output = tmp_path / path.name
+    output.write_text(source)
+    return output
+
+
 @pytest.fixture(scope="module")
 def settings_binary(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("native-settings")
@@ -25,10 +41,54 @@ def settings_binary(tmp_path_factory):
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
     binary = tmp_path / "settings-connections"
+    workspace = instrument_connections(app / "Hearth/MacWorkspace.swift", tmp_path, [
+        (f'Text("{WAITING_FOR_ACCESS}")', WAITING_FOR_ACCESS),
+        ('Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")', MANAGED_ACCESS),
+        ('Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")',
+         'While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.'),
+    ])
+    telegram = instrument_connections(app / "Hearth/TelegramConnection.swift", tmp_path, [
+        ('Button("Link Telegram") { change { try store.begin(target: account) } }', "Link Telegram"),
+    ])
     # Launch the existing Settings journey with typed defaults in its own process.
     driver = tmp_path / "SettingsConnectionsChecks.swift"
     source = (app / "Verification/SettingsConnectionsChecks.swift").read_text()
+    # The current readiness check requires a live PID even with a fake launchctl.
+    # Report the harness itself and use the matching marker to exercise managed controls.
+    for old, new in (
+        ('= "pid = 42"', r'= "pid = \(getpid())"'),
+        ('encode(["42",', 'encode([String(getpid()),'),
+        ('"Access controls unavailable"', f'"{WAITING_FOR_ACCESS}"'),
+        ('if openConnections() != nil { content = await Task.detached { connectionContent() }.value }',
+         'if let view = openConnections() { content = SettingsLayoutMarker.content(in: view) }'),
+    ):
+        assert old in source
+        source = source.replace(old, new)
     driver.write_text(source.replace("@main @MainActor", "@MainActor", 1) + """
+struct SettingsLayoutMarker: NSViewRepresentable {
+    let label: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.identifier = NSUserInterfaceItemIdentifier("settings-test:" + label)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    @MainActor static func content(in view: NSView) -> [String] {
+        let prefix = "settings-test:"
+        func markers(_ node: NSView) -> [NSView] {
+            guard !node.isHidden else { return [] }
+            if node.identifier?.rawValue.hasPrefix(prefix) == true, !node.bounds.isEmpty { return [node] }
+            return node.subviews.flatMap(markers)
+        }
+        return markers(view).sorted {
+            $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+        }.map { String($0.identifier!.rawValue.dropFirst(prefix.count)) }
+    }
+}
+
 @main @MainActor
 struct SettingsFixtureLaunch {
     static func main() {
@@ -47,9 +107,11 @@ struct SettingsFixtureLaunch {
         "swiftc", "-swift-version", "5", "-whole-module-optimization",
         "-module-cache-path", str(tmp_path / "modules"), "-o", str(binary),
         str(driver),
+        str(workspace),
+        str(telegram),
         str(app / "MapDirections/MapDirectionsContract.swift"),
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
-          if path.name in phase.split() and path.name != "HearthApp.swift"),
+          if path.name in phase.split() and path.name not in {"HearthApp.swift", workspace.name, telegram.name}),
     ], check=True, timeout=180)
     return binary
 
