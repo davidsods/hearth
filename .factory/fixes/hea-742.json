@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T00:36:31.429749+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T00:36:40.689672+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "1e31da9b3d8e4cb3117a3ebdfb84b9b85926742c",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-742 slice: Security: encrypt Hearth's memory and preferences database at rest (HEA-723 slice 2)"
+  "why": "HEA-742 slice: Security: encrypt Hearth's memory and preferences database at rest (HEA-723 slice 2)",
+  "worker": "codex"
 }
