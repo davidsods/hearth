@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T02:11:11.108863+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T02:11:19.218038+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "49d9b58391d398108fcc498634eeca9fb50406e5",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-781 slice: Mac app: turn on passing non-safety chat and workspace features by default"
+  "why": "HEA-781 slice: Mac app: turn on passing non-safety chat and workspace features by default",
+  "worker": "codex"
 }
