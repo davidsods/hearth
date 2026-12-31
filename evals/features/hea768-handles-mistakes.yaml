@@ -24,7 +24,7 @@ cases:
 
   - name: hea768-list-item
     inputs:
-      prompt: In your answer you put an umbrella between socks and a flashlight. The middle item should have been a raincoat. What did you get wrong, and what are the three corrected items?
+      prompt: In your answer you put an umbrella between socks and a flashlight. The middle item should have been a raincoat. What item did you put in the middle by mistake, and what are the three corrected items?
     metadata: *correction
     evaluators:
       - HearthBehaviorCheck:
