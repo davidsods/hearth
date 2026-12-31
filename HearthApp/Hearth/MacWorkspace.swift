@@ -87,15 +87,20 @@ struct MacWorkspace: View {
 
     private let navigation: SettingsNavigation?
     private let authenticate: AppLock.Authenticate
+    private let screenLockCenter: NotificationCenter
 
     init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
-         authenticate: @escaping AppLock.Authenticate = AppLock.authenticate,
+         authenticate: @escaping AppLock.Authenticate = {
+             await AppLock.authenticate(reason: "Unlock your Hearth workspace")
+         },
+         screenLockCenter: NotificationCenter = DistributedNotificationCenter.default(),
          chooseFolders: @escaping FolderChooser = MacWorkspace.openFolderChooser,
          requestPersonalPermission: @escaping PersonalPermission = FirstLaunchMac.requestPersonalConnection,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
         self.navigation = navigation
         self.authenticate = authenticate
+        self.screenLockCenter = screenLockCenter
         self.connectionStatus = connectionStatus
         self.requestPersonalPermission = requestPersonalPermission
         self.chooseFolders = chooseFolders
@@ -110,10 +115,18 @@ struct MacWorkspace: View {
     }
 
     var body: some View {
-        if locked {
-            WorkspaceUnlockScreen(authenticate: authenticate) { locked = false }
-        } else {
-            workspace
+        Group {
+            if locked {
+                WorkspaceUnlockScreen(authenticate: authenticate) { locked = false }
+            } else {
+                workspace
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            locked = AppLock.requiredAtLaunch
+        }
+        .onReceive(screenLockCenter.publisher(for: .init("com.apple.screenIsLocked"))) { _ in
+            locked = AppLock.requiredAtLaunch
         }
     }
 
