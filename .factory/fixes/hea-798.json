@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T07:41:07.487316+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T07:41:26.078026+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "110ba1dfdaf839610b01dc426d1b201b89b2eee4",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-798 slice: Mac chat: stop showing <REDACTED_EMAIL> in place of email addresses the user typed, on by default (HEA-671 default-on)"
+  "why": "HEA-798 slice: Mac chat: stop showing <REDACTED_EMAIL> in place of email addresses the user typed, on by default (HEA-671 default-on)",
+  "worker": "codex"
 }
