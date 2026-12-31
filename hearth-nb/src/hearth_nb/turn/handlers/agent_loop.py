@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -22,9 +23,14 @@ from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.browser.takeover import BrowserTakeoverTool, offer_takeover, takeover_turn_active
 from hearth_nb import read_check
 from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
-from hearth_nb.explicit_web_search import ExplicitWebSearchRunner, required_web_search_query
+from hearth_nb.explicit_web_search import (
+    ExplicitWebSearchRunner,
+    required_web_search_query,
+    web_lookup_restricted,
+)
 from hearth_nb.web_turn_hint import web_turn_hint
 from hearth_nb.web_turn_retry import WebTurnRetry
+from hearth_nb.flags import flag_env_value
 from hearth_nb.prompts.loader import (
     compose_hearth_system_prompt,
     estimate_turn_prompt_tokens,
@@ -32,11 +38,17 @@ from hearth_nb.prompts.loader import (
 )
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.scheduled_tasks.read_first import ReadFirstRunner
+from hearth_nb.secret_redaction import redact_credentials
+from hearth_nb.send_turn import in_media_caption_turn
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.tools.registry import offered_tool_names
 from hearth_nb.turn.completion import cleanup_agent_loop_turn
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
+from hearth_nb.turn_policy import (
+    url_prefetch_vetoed,
+    user_message_wants_browser_read_turn_no_url,
+)
 from hearth_nb.turn_trace import update_turn
 from hearth_nb.why_command import record_why_for_completed_turn, record_why_handler
 
@@ -48,6 +60,7 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
 
 class HearthAgentRunner(AgentRunner):
     resume_browser = False
+    first_page: str | None = None
 
     def __init__(
         self, entry_hint: str | None = None, *, fallback_open_url: str | None = None,
@@ -87,10 +100,13 @@ class HearthAgentRunner(AgentRunner):
             name = "browser_read" if "browser_read" in spec.tools.tool_names else "browser_open"
             args = {"url": browser_display_url(scope.last_page)} if name == "browser_open" else {}
             return LLMResponse(None, [ToolCallRequest(uuid4().hex, name, args)], finish_reason="tool_calls")
-        if scope is not None and scope.named_clicks and not self._opened_named_page and "browser_open" in spec.tools.tool_names:
-            # HEA-658: the user gave the address and what to click there, so opening it isn't the model's choice.
+        target, self.first_page = self.first_page, None
+        if not target and scope is not None and scope.named_clicks and not self._opened_named_page:
+            target = scope.named_clicks[0].page
+        if target and "browser_open" in spec.tools.tool_names:
+            # The user gave the address and asked to visit or act there.
             self._opened_named_page, self._entry_hint = True, None
-            call = ToolCallRequest(uuid4().hex, "browser_open", {"url": scope.named_clicks[0].page})
+            call = ToolCallRequest(uuid4().hex, "browser_open", {"url": target})
             return LLMResponse(None, [call], finish_reason="tool_calls")
         entry_hint, self._entry_hint = self._entry_hint, None
         fallback_open_url, self._fallback_open_url = self._fallback_open_url, None
@@ -130,6 +146,54 @@ class HearthAgentRunner(AgentRunner):
 
 class _HintedBrowserRunner(WebTurnRetry, HearthAgentRunner):
     pass
+
+
+def _first_browser_page(ctx: TurnContext) -> str | None:
+    from hearth_nb.browser.prefetch import _requested_url
+    from hearth_nb.browser.scope import (
+        _ACT_ON_ADDRESS,
+        _COMMAND_LEAD,
+        _CONDITIONAL,
+        _INTENT_ADDRESS,
+        _NON_PLAIN_TEXT,
+        _mask_intent_address,
+        _named_action_urls,
+    )
+    from hearth_nb.web_turn_reply import has_page_tool_result
+
+    scope = browser_host_scope()
+    text = ctx.user_text
+    if (
+        not flag_env_value("HEARTH_NB_BROWSER_TRY_NAMED_PAGE_ENABLED")
+        or scope is None or scope.page_acquisitions or scope.page_observations
+        or "browser_open" not in ctx.registry.tool_names
+        or has_page_tool_result(ctx.state.tool_results)
+        or ctx.doc_view is not None or ctx.file_context or ctx.reply_target_text is not None
+        or ctx.user_message_for_model != text or in_media_caption_turn()
+        or not user_message_wants_browser_read_turn_no_url(text)
+        or url_prefetch_vetoed(text) or web_lookup_restricted(text) or redact_credentials(text) != text
+        or "\0" in text or _NON_PLAIN_TEXT.search(text)
+    ):
+        return None
+
+    addresses = list(_INTENT_ADDRESS.finditer(text))
+    if len(addresses) != 1 or len(set(_named_action_urls(text))) != 1:
+        return None
+    address = addresses[0]
+    masked = _INTENT_ADDRESS.sub(_mask_intent_address, text)
+    if _CONDITIONAL.search(masked.casefold()):
+        return None
+    direct_open = _requested_url(text) or re.search(
+        rf"{_COMMAND_LEAD}(?:open|visit|load|pull up|(?:go|browse|navigate|head) to)\s+"
+        r"(?:(?:this|that|the) (?:page|site|url)\s*:?\s*)?$", text[:address.start()], re.IGNORECASE,
+    )
+    form_command = re.sub(r"^(?:please )?use (?:your|the) browser to ", "", masked.casefold())
+    if not (direct_open or any(match[1] == "fill" for match in _ACT_ON_ADDRESS.finditer(form_command))):
+        return None
+
+    raw = address[0].rstrip(".!?,;)]}…")
+    target = raw if "://" in raw else f"https://{raw}"
+    return target if scope.may_open_url(target)[0] else None
 
 
 class AgentLoopHandler:
@@ -273,6 +337,8 @@ class AgentLoopHandler:
                 runner = runner_type()
             if resume_browser and isinstance(runner, HearthAgentRunner):
                 runner.resume_browser = True
+            elif isinstance(runner, HearthAgentRunner) and not scheduled_run_active():
+                runner.first_page = _first_browser_page(ctx)
             result = await runner.run(spec)
             if not state.finalized and browser_scope and browser_scope.handoff:
                 await offer_takeover(browser_scope)
