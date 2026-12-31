@@ -386,6 +386,48 @@ def test_yes_after_an_unrelated_turn_does_not_confirm_the_reminder(mac):
     assert mac.shown()["routines"] == [] and mac.tick("2030-01-08T09:00") == []
 
 
+@pytest.mark.parametrize("calendar", [None, "cal-1"])
+def test_yes_after_an_early_check_ask_that_ends_without_a_proposal_does_not_confirm_the_reminder(mac, calendar):
+    mac.at(MON_10AM)
+    mac.do("say", text="x", **ASK)
+    mac.choose(calendar, "Work · Test")
+    ask = {"operation": "create", "meeting_before": "" if calendar else "09:00"}
+    assert ("How early" if calendar else "Choose a calendar") in mac.do("say", text="x", **ask)
+    assert mac.do("say", text="yes") == ""
+    assert mac.shown()["routines"] == [] and mac.tick("2030-01-08T09:00") == []
+
+
+@pytest.mark.parametrize("reminder_first", [True, False])
+def test_an_interrupted_proposal_replacement_rolls_back(mac, monkeypatch, reminder_first):
+    mac.at(MON_10AM)
+    if reminder_first:
+        mac.do("say", text="x", operation="create", meeting_before="09:00")
+    else:
+        mac.do("say", text="x", **ASK)
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(mc, "_drop_proposal", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            mac.do("say", text="x", **ASK) if reminder_first else mac.do("say", text="x", operation="create", meeting_before="09:00")
+    store = mc.CheckStore(mac.dir)
+    assert (store.routine("a") is not None, store.get("a") is not None) == (not reminder_first, reminder_first)  # the old proposal alone survives
+    assert "It's on" in mac.do("say", text="yes")  # exactly one thing was waiting, so one "yes" turns on one thing
+    assert mac.do("say", text="yes") == ""
+
+
+def test_stop_without_a_target_leaves_the_reminder_active(mac):
+    mac.at(MON_10AM)
+    mac.do("say", text="x", **ASK)
+    mac.do("say", text="yes")
+    for task in ("", "cat"):
+        mac.do("say", text="Stop my cat reminder", operation="stop_reminder", task=task)
+        assert [r["task"] for r in mac.shown()["routines"]] == ["water the basil"]
+    assert mac.tick("2030-01-08T09:00") == [REMINDER]
+
+
 def test_replacement_reminder_is_delivered_after_the_first_one_fired(mac):
     mac.at(MON_10AM)
     mac.do("say", text="x", **ASK)

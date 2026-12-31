@@ -152,6 +152,10 @@ def _rule(check: Check) -> str:
     return f"I'll look at {check.calendar} every day at {_spoken(check.at)} and tell you here if your first meeting the next day starts before {_spoken(check.before)}."
 
 
+def _drop_proposal(conn: Any, table: str, chat: str) -> bool:
+    return conn.execute(f"DELETE FROM {table} WHERE chat=? AND json_extract(body, '$.state')='proposed'", (chat,)).rowcount == 1
+
+
 class CheckStore:
     def __init__(self, data_dir: Path) -> None:
         self._path = Path(data_dir) / SNAPSHOT
@@ -196,8 +200,8 @@ class CheckStore:
     def routines(self) -> list[Routine]:
         return [Routine(**json.loads(row["body"])) for row in self._rows("SELECT body FROM mac_routines ORDER BY chat")]
 
-    def swap_routine(self, before: Routine | None, after: Routine | None) -> bool:
-        """Change this chat's routine only while it is still exactly ``before`` (None: none yet). ``after`` None removes it."""
+    @staticmethod
+    def _swap(conn: Any, before: Routine | None, after: Routine | None) -> bool:
         chat, new, old = (before or after).chat, json.dumps(asdict(after)) if after else "", json.dumps(asdict(before)) if before else ""
         if before is None:
             sql, args = "INSERT OR IGNORE INTO mac_routines VALUES (?,?)", (chat, new)
@@ -205,12 +209,29 @@ class CheckStore:
             sql, args = "DELETE FROM mac_routines WHERE chat=? AND body=?", (chat, old)
         else:
             sql, args = "UPDATE mac_routines SET body=? WHERE chat=? AND body=?", (new, chat, old)
-        return self._write(sql, args) == 1
+        return conn.execute(sql, args).rowcount == 1
 
-    def drop_proposals(self, chat: str, keep: str) -> bool:
-        """A new proposal replaces the other kind that was waiting in this chat, so one "yes" can only mean one thing."""
-        table = "mac_checks" if keep == "routine" else "mac_routines"
-        return self._write(f"DELETE FROM {table} WHERE chat=? AND json_extract(body, '$.state')='proposed'", (chat,)) == 1
+    def swap_routine(self, before: Routine | None, after: Routine | None) -> bool:
+        """Change this chat's routine only while it is still exactly ``before`` (None: none yet). ``after`` None removes it."""
+        with self._db.lock, self._db.conn as conn:
+            return self._swap(conn, before, after)
+
+    def propose_routine(self, before: Routine | None, proposal: Routine) -> tuple[bool, bool]:
+        """Store the reminder proposal and drop this chat's waiting check proposal in one transaction: (stored, replaced)."""
+        with self._db.lock, self._db.conn as conn:
+            if not self._swap(conn, before, proposal):
+                return False, False
+            return True, _drop_proposal(conn, "mac_checks", proposal.chat)
+
+    def propose_check(self, check: Check) -> bool:
+        """Store the check proposal and drop this chat's waiting reminder proposal in one transaction. True if one was dropped."""
+        with self._db.lock, self._db.conn as conn:
+            conn.execute("INSERT OR REPLACE INTO mac_checks VALUES (?,?)", (check.chat, json.dumps(asdict(check))))
+            return _drop_proposal(conn, "mac_routines", check.chat)
+
+    def drop_routine_proposal(self, chat: str) -> None:
+        with self._db.lock, self._db.conn as conn:
+            _drop_proposal(conn, "mac_routines", chat)
 
     def finish_routine(self, before: Routine, after: Routine, text: str, now_s: float, day: str) -> None:
         """Move to the next weekday and store the one update for ``day``, unless the user changed the routine meanwhile."""
@@ -383,7 +404,9 @@ def _routine(store: CheckStore, chat: str, request: _Request, now: datetime) -> 
         return f"{_routine_rule(active)} Next: {date.fromisoformat(active.next_day):%A} at {_spoken(active.at)}."
     task = _task_text(request.task)
     if request.operation == "stop_reminder":
-        if active is None or (task and task.casefold() not in active.task.casefold() and active.task.casefold() not in task.casefold()):
+        if active is not None and not task:
+            return "Which reminder should I stop? Say what it's for, like \"stop my basil reminder\"."
+        if active is None or (task.casefold() not in active.task.casefold() and active.task.casefold() not in task.casefold()):
             return "I couldn't find that reminder in this chat."
         if not store.swap_routine(active, None):
             return _CHANGED
@@ -395,9 +418,9 @@ def _routine(store: CheckStore, chat: str, request: _Request, now: datetime) -> 
             store.swap_routine(routine, None)  # an unfinished ask is another turn, so the waiting proposal is dropped
         return "What time, and what should I remind you of? For example: \"every weekday at 9 AM to water the basil\". Nothing is turned on yet."
     proposal = Routine(chat, "proposed", request.check_time, task, id=uuid.uuid4().hex[:8])
-    if not store.swap_routine(routine, proposal):
+    stored, replaced = store.propose_routine(routine, proposal)
+    if not stored:
         return _CHANGED
-    replaced = store.drop_proposals(chat, "routine")
     return f"Here's the reminder I'd set up. {_routine_rule(proposal)} It's off until you turn it on.{_REPLACED if replaced else ''}"
 
 
@@ -413,6 +436,7 @@ def _answer_routine(store: CheckStore, routine: Routine, yes: bool, now: datetim
 def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, now: datetime) -> str:
     before = request.meeting_before or (check.before if check else "")
     if before in ("", "00:00"):
+        store.drop_routine_proposal(chat)  # this turn ends with no new proposal, so an old "yes" must not revive the reminder
         return "How early is early? For example: \"if my first meeting starts before 9 AM\". Nothing is turned on yet."
     if check is not None and check.state != "proposed":
         # Already approved: a new time is the user's own instruction, for this chat's check only.
@@ -424,10 +448,10 @@ def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, n
         return f"Updated. {_rule(check)} {tail}"
     calendar_id, label = _chosen_calendar()
     if not calendar_id:
+        store.drop_routine_proposal(chat)
         return _CHOOSE_CALENDAR
     check = Check(chat, "proposed", request.check_time or (check.at if check else _DEFAULT_AT), before, calendar_id, label)
-    store.save(check)
-    replaced = store.drop_proposals(chat, "check")
+    replaced = store.propose_check(check)
     store.publish(now)
     return f"Here's the check I'd set up. {_rule(check)} If nothing starts that early, I'll stay quiet. It's off until you turn it on.{_REPLACED if replaced else ''}"
 
