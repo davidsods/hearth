@@ -70,6 +70,7 @@ from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFU
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.flags import (
+    flag_env_value,
     nb_browser_actions_enabled,
     nb_browser_confirm_handoff_enabled,
     nb_browser_form_controls_enabled,
@@ -1144,7 +1145,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 current = target
 
             assert self._page is not None
-            await self._wait_for_scripts()
+            await self._wait_for_scripts(current, scope=scope)
             if scope.handoff:
                 return scope.handoff
             html = await self._page.content()
@@ -1246,15 +1247,28 @@ class PlaywrightBrowserBackend(BrowserBackend):
     def scripts_ran(self) -> bool:
         return not (self._inert or self._browser_missing or self._reader_page)
 
-    async def _wait_for_scripts(self) -> None:
-        """Give a page that still shows only a loading message a moment to fill in (HEA-607)."""
+    async def _wait_for_scripts(self, document_url: str, *, scope: BrowserHostScope) -> None:
+        """Give loading pages and opted-in same-document updates time to render."""
         if self._inert or "<script" not in (await self._page.content()).lower():
             return
-        deadline = asyncio.get_running_loop().time() + SCRIPT_WAIT_SECONDS
-        while is_placeholder(str(await self._page.inner_text("body") or "")):
-            if asyncio.get_running_loop().time() >= deadline:
+        text = str(await self._page.inner_text("body") or "")
+        changed_url = navigation_url(self._page.url)
+        document_url = navigation_url(document_url)
+        # A history update can leave the previous item visible until its data arrives.
+        wait_for_update = (
+            scope.reading and not self.signed_in_profile and not self.takeover
+            and flag_env_value("HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED")
+            and changed_url != document_url and urlsplit(changed_url)[:2] == urlsplit(document_url)[:2]
+        )
+        initial_text = text
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + SCRIPT_WAIT_SECONDS
+        while is_placeholder(text) or (wait_for_update and text == initial_text):
+            remaining = deadline - clock()
+            if remaining <= 0 or scope.handoff:
                 return
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(min(0.1, remaining))
+            text = str(await self._page.inner_text("body") or "")
 
     async def _with_collapsed_text(self, text: str) -> str:
         """Add closed sections, such as FAQ answers, that have a visible heading (HEA-421)."""
