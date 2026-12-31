@@ -1,0 +1,19 @@
+# HEA-720 exercises the internal frame adapter with synthetic turn inputs.
+name: hea720-mac-chat-step-progress
+cases:
+  - name: mac-chat-live-step-progress
+    inputs:
+      prompt: "Read about a fictional robot."
+    metadata:
+      source: HEA-720
+      area: mac
+      channel: mac
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "unused by the synthetic Mac step scenario"
+      mac_chat_step_progress_eval: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Mac steps arrived before the reply and stopped when the turn ended."
