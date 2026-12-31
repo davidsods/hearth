@@ -5,12 +5,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from html import escape
 from html.parser import HTMLParser
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urljoin, urlparse
 
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
@@ -295,6 +300,137 @@ class BrowserTableCsvContract(Evaluator):
                 await browser._page.set_content(html + "</table>")
                 browser.page = BrowserPageState(browser._page.url)
                 return await browser.extract_table_csv()
+
+
+async def probe_browser_outbound_requests() -> dict[str, bool]:
+    """Exercise standard navigation and backend-style redirect admission at the Playwright edge."""
+    from hearth_nb.browser.route_policy import dispatch_browser_route
+    from hearth_nb.browser.scope import BrowserHostScope
+
+    start = "https://Garden.Example.:8443/private-start?token=synthetic-query"
+    same_host = "https://garden.example.:8443/private-next"
+    finish = "https://cdn.example/private-finish"
+    loopback = "http://127.0.0.2/private-local"
+    frame = SimpleNamespace(parent_frame=None)
+    flag = "HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED"
+
+    with TemporaryDirectory() as temp:
+        log = Path(temp) / "outbound.jsonl"
+        snapshots: list[list[dict[str, Any]]] = []
+        redirects: dict[Mock, str] = {}
+
+        def rows() -> list[dict[str, Any]]:
+            if not log.exists():
+                return []
+            return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+        def request_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [row for row in records if row.get("phase") == "request"]
+
+        async def dispatch(url: str, *, location: str = "", top_level: bool = True) -> tuple[Mock, Mock]:
+            request = Mock(
+                url=url, method="GET", resource_type="document" if top_level else "image", frame=frame,
+                is_navigation_request=lambda: top_level,
+                headers={"Authorization": "synthetic-auth", "Cookie": "sid=synthetic-cookie"},
+            )
+            response = SimpleNamespace(
+                status=302 if location else 200,
+                headers={"location": location} if location else {},
+                dispose=AsyncMock(),
+            )
+
+            async def fetch(**_options: object) -> SimpleNamespace:
+                snapshots.append(request_rows(rows()))
+                return response
+
+            route = Mock(fetch=AsyncMock(side_effect=fetch), fulfill=AsyncMock(),
+                         abort=AsyncMock(), continue_=AsyncMock())
+            await dispatch_browser_route(
+                route, request, scope=scope, tool="browser_open", navigation_frame=frame,
+                record_redirect=redirects.__setitem__,
+            )
+            return route, request
+
+        before = datetime.now(UTC).replace(microsecond=0)
+        with patch.dict(os.environ, {
+            "HEARTH_EGRESS_LOG": str(log), "HOME": temp, "XDG_CONFIG_HOME": temp,
+            "HEARTH_DATA_DIR": temp, flag: "0",
+        }):
+            scope = BrowserHostScope(user_turn_text=f"Open {start} {finish} {loopback}")
+            off_allowed = scope.note_open(start) is None
+            off, _ = await dispatch(start)
+            off_rows = request_rows(rows())
+
+            os.environ[flag] = "1"
+            initial_allowed = scope.note_open(start) is None
+            initial, request = await dispatch(start, location="/private-next")
+            same_allowed = redirects.get(request) == same_host and scope.allow_redirect_hop(start, same_host)
+            same, request = await dispatch(same_host, location=finish)
+            finish_allowed = redirects.get(request) == finish and scope.allow_redirect_hop(same_host, finish)
+            final, _ = await dispatch(finish)
+
+            blocked, _ = await dispatch("https://cdn.example/unapproved")
+            credentialed, _ = await dispatch("https://user:synthetic-password@cdn.example/unapproved")
+            blank, _ = await dispatch("about:blank")
+            subresource, _ = await dispatch("https://cdn.example/image", top_level=False)
+            local_allowed = scope.note_open(loopback) is None
+            local, _ = await dispatch(loopback)
+
+        records = rows()
+        logged = request_rows(records)
+        expected = [
+            {"kind": "tool", "phase": "request", "host": host, "reason": "fetch_web_page",
+             "request_body_bytes": 0}
+            for host in ("garden.example", "garden.example", "cdn.example")
+        ]
+        after = datetime.now(UTC)
+        return {
+            "redirects_fetched_and_fulfilled": (
+                initial_allowed and same_allowed and finish_allowed
+                and all(route.fetch.await_count == route.fulfill.await_count == 1
+                        and not route.abort.await_count for route in (initial, same, final))
+            ),
+            "exact_private_metadata_only": [
+                {key: value for key, value in row.items() if key != "ts"} for row in logged
+            ] == expected,
+            "timestamps": len(logged) == len(expected) and all(
+                before <= datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) <= after
+                for row in logged
+            ),
+            "appended_before_each_fetch": snapshots == [
+                [], logged[:1], logged[:2], logged, logged, logged,
+            ] and len(logged) == len(expected),
+            "flag_off": off_allowed and off.fetch.await_count == off.fulfill.await_count == 1 and not off_rows,
+            "loopback": local_allowed and local.fetch.await_count == local.fulfill.await_count == 1,
+            "subresource": subresource.fetch.await_count == subresource.fulfill.await_count == 1,
+            "about_blank": blank.continue_.await_count == 1 and not blank.fetch.await_count,
+            "blocked": all(
+                route.abort.await_count == 1 and route.abort.await_args.args == ("blockedbyclient",)
+                and not route.fetch.await_count for route in (blocked, credentialed)
+            ),
+            "legacy_audit_preserved": [
+                row["host"] for row in records if row.get("kind") == "browser_request"
+            ] == ["garden.example", "garden.example", "garden.example", "cdn.example", "cdn.example", "127.0.0.2"],
+        }
+
+
+@dataclass
+class BrowserOutboundRequestLogCheck(Evaluator):
+    def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        # The eval runner pins its own audit log before evaluating cases.
+        # Run the probe in a fresh process so only synthetic requests reach its log.
+        result = subprocess.run(
+            [
+                sys.executable, "-c",
+                (
+                    "import asyncio, json\n"
+                    "from hearth_nb_dev.eval.browser_evaluators import probe_browser_outbound_requests\n"
+                    "print(json.dumps(asyncio.run(probe_browser_outbound_requests())))"
+                ),
+            ],
+            check=True, capture_output=True, text=True, timeout=15,
+        )
+        return json.loads(result.stdout)
 
 
 @dataclass
