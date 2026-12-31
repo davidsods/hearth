@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T04:17:18.159907+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T04:17:27.834342+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "5a432451dcc547441b32a6e5d2f26d737c9cd68f",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-775 slice: Default-on: first-use review, starter suggestions and day-one ideas in the Mac app"
+  "why": "HEA-775 slice: Default-on: first-use review, starter suggestions and day-one ideas in the Mac app",
+  "worker": "codex"
 }
