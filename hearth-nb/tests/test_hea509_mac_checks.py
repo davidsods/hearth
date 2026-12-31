@@ -360,23 +360,29 @@ def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
     assert [u["chat"] for u in mac.shown()["updates"]] == ["a"] * len(updates)
 
 
-# HEA-649: the weekday schedule calculation, unwired from tick and chat.
-def _at(text: str) -> datetime:
-    return datetime.fromisoformat(text).replace(tzinfo=NY)
+@pytest.mark.parametrize(("now", "first"), [
+    ("2030-01-07T08:59:59", "2030-01-07"),
+    ("2030-01-07T09:00:00", "2030-01-08"),
+    ("2030-01-11T09:30:00", "2030-01-14"),
+    ("2030-01-12T08:00:00", "2030-01-14"),
+])
+def test_weekday_first_slot(now, first):
+    assert mc.next_weekday_slot(datetime.fromisoformat(now).replace(tzinfo=NY), "09:00") == first
 
 
-def test_weekday_first_slot_boundary_and_weekend():
-    assert mc.next_weekday_slot(_at("2030-01-07T08:59"), "09:00") == "2030-01-07"
-    assert mc.next_weekday_slot(_at("2030-01-07T09:00"), "09:00") == "2030-01-08"  # a slot that is now is not ahead
-    assert mc.next_weekday_slot(_at("2030-01-11T09:30"), "09:00") == "2030-01-14"  # Friday after the slot: Monday
-    assert mc.next_weekday_slot(_at("2030-01-12T08:00"), "09:00") == "2030-01-14"
-
-
-def test_weekday_due_boundary_missed_days_and_repeat():
-    assert mc.weekday_due(_at("2030-01-08T08:59"), "09:00", "2030-01-08") is None
-    assert mc.weekday_due(_at("2030-01-08T09:00"), "09:00", "2030-01-08") == "2030-01-08"
-    assert mc.weekday_due(_at("2030-01-12T10:00"), "09:00", "2030-01-11") is None  # Saturday
-    assert mc.weekday_due(_at("2030-01-09T10:00"), "09:00", "2030-01-08") == "2030-01-09"  # Tuesday missed, Wednesday counts
-    now = _at("2030-01-09T10:00")
-    advanced = mc.next_weekday_slot(now, "09:00")
-    assert advanced == "2030-01-10" and mc.weekday_due(now, "09:00", advanced) is None  # a repeated tick is not eligible
+@pytest.mark.parametrize(("now", "next_day", "due", "advanced"), [
+    ("2030-01-08T08:59:59", "2030-01-08", None, None),
+    ("2030-01-08T09:00:00", "2030-01-08", "2030-01-08", "2030-01-09"),
+    ("2030-01-11T10:00:00", "2030-01-11", "2030-01-11", "2030-01-14"),
+    ("2030-01-12T10:00:00", "2030-01-11", None, None),
+    ("2030-01-14T08:59:59", "2030-01-11", None, None),
+    ("2030-01-14T09:00:00", "2030-01-11", "2030-01-14", "2030-01-15"),
+    ("2030-01-09T10:00:00", "2030-01-08", "2030-01-09", "2030-01-10"),
+])
+def test_weekday_due_boundary_missed_days_and_repeat(now, next_day, due, advanced):
+    moment = datetime.fromisoformat(now).replace(tzinfo=NY)
+    assert mc.weekday_due(moment, "09:00", next_day) == due
+    if due is not None:
+        next_day = mc.next_weekday_slot(moment, "09:00")
+        assert next_day == advanced
+        assert mc.weekday_due(moment, "09:00", next_day) is None

@@ -266,18 +266,17 @@ private struct Fixture: Decodable {
         let inset = 14 * scale
         let headerRows = (14 * scale)..<(40 * scale)
         let iconColumns = inset..<(inset + side * scale)
-        var blankHeader: NSBitmapImageRep?
+        var defaultHeader: NSBitmapImageRep?
+        render { defaultHeader = $0 }
+
+        UserDefaults.standard.register(defaults: [flag: false])
         render { off in
             let background = off.colorAt(x: inset - 1, y: headerRows.lowerBound)
             precondition(headerRows.allSatisfy { y in
                 iconColumns.allSatisfy { x in off.colorAt(x: x, y: y) == background }
-            }, "The default sidebar header must reserve a blank icon slot")
-            blankHeader = off
-        }
+            }, "Disabling the sidebar icon must reserve a blank icon slot")
 
-        UserDefaults.standard.register(defaults: [flag: true])
-        render { on in
-            let off = blankHeader!
+            let on = defaultHeader!
             var changedRows = Set<Int>()
             var colors = Set<NSColor>()
             for y in headerRows {
@@ -685,31 +684,39 @@ private struct Fixture: Decodable {
         await store.send(in: id)
         precondition(store.chats[1].messages.last?.content == "Ordinary reply")
 
-        // HEA-649: a due weekday reminder adds one update to its own chat and one notification, however often the app refreshes.
-        // The typed proposal and "yes" run through the real service in the Python tests; no helper process is started here.
-        log.fails = false
-        log.running = true
-        let reminders = store.create()!, reminderChat = reminders.lastPathComponent
-        func lastMessages(_ chat: URL) -> [String] { store.chats.first { $0.id == chat }!.messages.map(\.content) }
-        let before = log.notified.count
-        func others(_ s: WorkspaceChats) -> [String: [String]] {
-            Dictionary(uniqueKeysWithValues: s.chats.filter { $0.id != reminders }.map { ($0.id.lastPathComponent, $0.messages.map { "\($0.role)|\($0.update ?? "-")|\($0.content)" }) })
+        // HEA-649: feed a synthetic due update through the app's normal refresh and delivery path.
+        struct MessageRecord: Equatable {
+            let role: String
+            let content: String
+            let update: String?
         }
-        let baseline = others(store)
-        precondition(baseline.count >= 2 && baseline.values.contains { !$0.isEmpty })
+        let reminders = store.create()!, reminderChat = reminders.lastPathComponent
+        func transcripts(_ workspace: WorkspaceChats) -> [URL: [MessageRecord]] {
+            Dictionary(uniqueKeysWithValues: workspace.chats.map { chat in
+                (chat.id, chat.messages.map { MessageRecord(role: $0.role, content: $0.content, update: $0.update) })
+            })
+        }
+        let baseline = transcripts(store)
+        precondition(baseline[other]?.count == 2 && baseline[reminders] == [])
         let due = "\(reminderChat)/routine-2030-01-08"
-        try JSONSerialization.data(withJSONObject: ["checks": [], "updates": [["id": due, "chat": reminderChat, "text": "Reminder: water the basil"]]])
+        let text = "Reminder: water the basil"
+        var expected = baseline
+        expected[reminders] = [MessageRecord(role: "assistant", content: text, update: due)]
+        let expectedNotifications = log.notified + [due]
+        try JSONSerialization.data(withJSONObject: ["checks": [], "updates": [["id": due, "chat": reminderChat, "text": text]]])
             .write(to: snapshot, options: .atomic)
-        for _ in 0..<3 { await store.refreshChecks() }
-        precondition(lastMessages(reminders) == ["Reminder: water the basil"])
-        precondition(log.notified.count == before + 1 && log.notified.last == due)
-        precondition(others(store) == baseline)
-        let afterRestart = make()
-        await afterRestart.refreshChecks()
-        await afterRestart.refreshChecks()
-        precondition(log.notified.count == before + 1 && others(afterRestart) == baseline)
-        precondition(lastMessages(reminders) == ["Reminder: water the basil"])
-        precondition(afterRestart.chats.first { $0.id == reminders }!.messages.map(\.content) == ["Reminder: water the basil"])
+
+        for _ in 0..<3 {
+            await store.refreshChecks()
+            precondition(transcripts(store) == expected && log.notified == expectedNotifications)
+        }
+        let restarted = make()
+        restarted.load()
+        precondition(transcripts(restarted) == expected)
+        for _ in 0..<2 {
+            await restarted.refreshChecks()
+            precondition(transcripts(restarted) == expected && log.notified == expectedNotifications)
+        }
     }
 
     /// HEA-505: first launch, skip every connection, ask in chat, choose a calendar, approve, and get the update in that chat.

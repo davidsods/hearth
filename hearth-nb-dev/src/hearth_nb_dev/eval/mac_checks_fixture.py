@@ -192,6 +192,25 @@ async def _replay_starter_activation(data_dir):
 
 @contextmanager
 def use_mac_checks_eval_fixture(metadata, work_dir):
+    if schedule := metadata.get("mac_weekday_schedule"):
+        from hearth_nb import mac_checks
+
+        async def replay_schedule(_settings):
+            at = schedule["time"]
+            for step in schedule["steps"]:
+                now = datetime.fromisoformat(step["now"]).replace(tzinfo=ZONE)
+                if "first" in step:
+                    assert mac_checks.next_weekday_slot(now, at) == step["first"], step
+                if "next_day" in step:
+                    assert mac_checks.weekday_due(now, at, step["next_day"]) == step["due"], step
+                if "advanced" in step:
+                    next_day = mac_checks.next_weekday_slot(now, at)
+                    assert next_day == step["advanced"], step
+                    assert mac_checks.weekday_due(now, at, next_day) is None, step
+
+        yield replay_schedule
+        return
+
     if first_calendar := metadata.get("mac_first_calendar"):
         async def replay(settings):
             await replay_first_calendar(settings, work_dir, first_calendar)
@@ -277,16 +296,7 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
             scopes = {"calendar": {"id": "synthetic", "label": "Work · Test"} if step.get("calendar", True) else None}
             (settings.data_dir / "connection-scopes.json").write_text(json.dumps(scopes))
             reply = ""
-            if "weekday" in step:  # HEA-649: the pure weekday calculation under the fake clock; nothing is stored or scheduled
-                rule, moment = step["weekday"], datetime.fromtimestamp(now[0], ZONE)
-                if "first" in rule:
-                    assert mac_checks.next_weekday_slot(moment, rule["at"]) == rule["first"]
-                else:
-                    assert mac_checks.weekday_due(moment, rule["at"], rule["next_day"]) == rule["due"]
-                    if rule["due"]:
-                        advanced = mac_checks.next_weekday_slot(moment, rule["at"])
-                        assert advanced == rule["advanced"] and mac_checks.weekday_due(moment, rule["at"], advanced) is None
-            elif "action" in step:
+            if "action" in step:
                 reply = (await mac_checks.handle(settings, {"chat": step.get("chat", CHAT), **step["action"]}))["reply"]
             else:
                 mac_checks.tick(settings)

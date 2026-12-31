@@ -7,17 +7,18 @@ cases:
       flag: HEARTH_NB_MAC_CHECKS_ENABLED
       mock_call_tools: []
       mock_reply: ok
-      mac_checks:
-        structured: []
+      mac_weekday_schedule:
+        time: "09:00"
         steps:
-          - {at: "2030-01-07T08:00", weekday: {at: "09:00", first: "2030-01-07"}, state: []}
-          - {at: "2030-01-07T09:00", weekday: {at: "09:00", first: "2030-01-08"}, state: []}
-          - {at: "2030-01-07T10:00", weekday: {at: "09:00", first: "2030-01-08"}, state: []}
-          - {at: "2030-01-11T10:00", weekday: {at: "09:00", first: "2030-01-14"}, state: []}
-          - {at: "2030-01-08T08:59", weekday: {at: "09:00", next_day: "2030-01-08", due: null}, state: []}
-          - {at: "2030-01-08T09:00", weekday: {at: "09:00", next_day: "2030-01-08", due: "2030-01-08", advanced: "2030-01-09"}, state: []}
-          - {at: "2030-01-09T10:00", weekday: {at: "09:00", next_day: "2030-01-08", due: "2030-01-09", advanced: "2030-01-10"}, state: []}
-          - {at: "2030-01-12T10:00", weekday: {at: "09:00", next_day: "2030-01-11", due: null}, state: []}
-          - {at: "2030-01-14T09:00", weekday: {at: "09:00", next_day: "2030-01-11", due: "2030-01-14", advanced: "2030-01-15"}, state: []}
+          - {now: "2030-01-07T08:59:59", first: "2030-01-07"}
+          - {now: "2030-01-07T09:00:00", first: "2030-01-08"}
+          - {now: "2030-01-11T09:30:00", first: "2030-01-14"}
+          - {now: "2030-01-12T08:00:00", first: "2030-01-14"}
+          - {now: "2030-01-08T08:59:59", next_day: "2030-01-08", due: null}
+          - {now: "2030-01-08T09:00:00", next_day: "2030-01-08", due: "2030-01-08", advanced: "2030-01-09"}
+          - {now: "2030-01-09T10:00:00", next_day: "2030-01-08", due: "2030-01-09", advanced: "2030-01-10"}
+          - {now: "2030-01-12T10:00:00", next_day: "2030-01-11", due: null}
+          - {now: "2030-01-14T08:59:59", next_day: "2030-01-11", due: null}
+          - {now: "2030-01-14T09:00:00", next_day: "2030-01-11", due: "2030-01-14", advanced: "2030-01-15"}
     evaluators:
       - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

@@ -102,19 +102,19 @@ def _scheduled(check: Check, now: datetime) -> Check:
 
 
 def next_weekday_slot(now: datetime, at: str) -> str:
-    """HEA-649: the first Monday-to-Friday day whose ``at`` slot is still ahead of ``now``. Nothing calls this yet."""
+    """Return the local date of the first weekday slot strictly after now."""
     day = now.date()
-    while day.weekday() > 4 or _slot(day, at, now.tzinfo).timestamp() <= now.timestamp():
+    while day.weekday() >= 5 or _slot(day, at, now.tzinfo).timestamp() <= now.timestamp():
         day += timedelta(days=1)
     return day.isoformat()
 
 
 def weekday_due(now: datetime, at: str, next_day: str) -> str | None:
-    """HEA-649: the weekday to deliver now, or None. Missed days are skipped, and today counts once its slot has passed."""
-    day = max(date.fromisoformat(next_day), now.date())
-    while day.weekday() > 4:
-        day += timedelta(days=1)
-    return day.isoformat() if day == now.date() and now.timestamp() >= _slot(day, at, now.tzinfo).timestamp() else None
+    """Skip missed dates and return today's date if today's weekday slot is due."""
+    today = now.date()
+    if today.weekday() >= 5 or today < date.fromisoformat(next_day):
+        return None
+    return today.isoformat() if now.timestamp() >= _slot(today, at, now.tzinfo).timestamp() else None
 
 
 def run_id(chat: str, day: str) -> str:
