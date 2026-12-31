@@ -369,7 +369,7 @@ struct MacWorkspace: View {
                 Text("Hearth").font(.headline)
             } icon: {
                 Group {
-                    if UserDefaults.standard.bool(forKey: Self.sidebarIconFlag), let icon = Self.sidebarIcon {
+                    if UserDefaults.standard.object(forKey: Self.sidebarIconFlag) as? Bool ?? true, let icon = Self.sidebarIcon {
                         Image(nsImage: icon)
                             .resizable()
                             .interpolation(.high)
@@ -1022,7 +1022,7 @@ struct ReplyText: NSViewRepresentable {
 
     init?(_ message: FirstLocalChatMessage) {
         guard message.role == "assistant" else { return nil }
-        let headingsEnabled = UserDefaults.standard.bool(forKey: Self.headingsFlag)
+        let headingsEnabled = UserDefaults.standard.object(forKey: Self.headingsFlag) as? Bool ?? true
         guard message.content.contains(where: { "*_-+.)[`".contains($0) || (headingsEnabled && "#~".contains($0)) })
         else { return nil }
         let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -1480,7 +1480,7 @@ private struct WorkspaceConnections: View {
 
     @ViewBuilder private var telegramSetup: some View {
         if TelegramConnection.enabled(in: support) {
-            if UserDefaults.standard.bool(forKey: MacWorkspace.sleepNoticeFlag) {
+            if UserDefaults.standard.object(forKey: MacWorkspace.sleepNoticeFlag) as? Bool ?? true {
                 Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")
             }
             TelegramConnection(store: .init(support: support))
