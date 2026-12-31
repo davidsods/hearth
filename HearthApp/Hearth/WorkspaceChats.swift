@@ -28,6 +28,7 @@ final class WorkspaceChats {
         fileprivate(set) var connectionOffer: ConnectionOffer?
         var pendingMessage: String?
         var sending = false
+        fileprivate(set) var stopped = false
         fileprivate var activeReply: (task: Task<FirstLocalChatMessage, Error>, draft: String)?
         fileprivate var allowsStop = false
         var pendingText: Task<FirstLocalChatMessage, Error>? { allowsStop ? activeReply?.task : nil }
@@ -68,9 +69,12 @@ final class WorkspaceChats {
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
-    private let pendingMessageEnabled = UserDefaults.standard.bool(forKey: "hearth.macChatPendingMessage.enabled")
+    private static let pendingMessageFlag = "hearth.macChatPendingMessage.enabled"
+    private let pendingMessageEnabled = UserDefaults.standard.object(forKey: pendingMessageFlag) == nil
+        || UserDefaults.standard.bool(forKey: pendingMessageFlag)
     static let stopReplyFlag = "hearth.macChatStopReply.enabled"
-    let stopReplyEnabled = UserDefaults.standard.bool(forKey: stopReplyFlag)
+    let stopReplyEnabled = UserDefaults.standard.object(forKey: stopReplyFlag) == nil
+        || UserDefaults.standard.bool(forKey: stopReplyFlag)
     static let attachmentsFlag = "hearth.macChatAttachments.enabled"
     let attachmentsEnabled = UserDefaults.standard.bool(forKey: attachmentsFlag)
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
@@ -210,6 +214,7 @@ final class WorkspaceChats {
         guard let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].pendingText == task else { return }
         cancelReply(at: index)
+        chats[index].stopped = true
     }
 
     private func cancelReply(at index: Int) {
@@ -288,6 +293,7 @@ final class WorkspaceChats {
             ? missingSources(for: question) : (weekly: false, sources: [])
         let showPendingMessage = attachment == nil && pendingMessageEnabled && need.sources.isEmpty
         chats[index].sending = true
+        chats[index].stopped = false
         chats[index].error = nil
         chats[index].attachmentIssue = nil
         chats[index].sendIssue = nil
@@ -393,6 +399,7 @@ final class WorkspaceChats {
         guard !quitting, checksEnabled, let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].readable, !chats[index].sending else { return }
         chats[index].sending = true
+        chats[index].stopped = false
         chats[index].error = nil
         defer { chats[index].sending = false }
 

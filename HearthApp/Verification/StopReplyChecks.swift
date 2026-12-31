@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import SwiftUI
 
 final class FocusProbe: NSView {
@@ -30,22 +31,37 @@ struct StopReplyChecks {
         return nil
     }
 
+    static func containsTranscript(_ text: String, in view: NSView) -> Bool {
+        if let field = view as? NSTextField, !field.isEditable, field.stringValue == text { return true }
+        return view.subviews.contains { containsTranscript(text, in: $0) }
+    }
+
     static func verify() async throws {
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-        try await verifyFlagOff(fixture, root: root)
-        UserDefaults.standard.set(true, forKey: WorkspaceChats.stopReplyFlag)
+        let defaults = UserDefaults.standard
+        let pendingFlag = "hearth.macChatPendingMessage.enabled"
+        defaults.removeObject(forKey: WorkspaceChats.stopReplyFlag)
+        defaults.removeObject(forKey: pendingFlag)
         try await verifyStop(fixture, root: root, lateFailure: false)
         try await verifyStop(fixture, root: root, lateFailure: true)
         try await verifyStop(fixture, root: root, lateFailure: false, afterRetry: true)
         try await verifyStop(fixture, root: root, lateFailure: true, afterRetry: true)
+        defaults.set(false, forKey: pendingFlag)
+        try await verifyStop(fixture, root: root, lateFailure: false, pendingEnabled: false)
+        defaults.removeObject(forKey: pendingFlag)
+        defaults.set(false, forKey: WorkspaceChats.stopReplyFlag)
+        try await verifyStop(fixture, root: root, lateFailure: false, stopEnabled: false)
+        defaults.removeObject(forKey: WorkspaceChats.stopReplyFlag)
         try await verifyHelperFallback(fixture, root: root)
     }
 
     static func verifyStop(_ fixture: Fixture, root: URL, lateFailure: Bool,
-                           afterRetry: Bool = false) async throws {
+                           afterRetry: Bool = false, pendingEnabled: Bool = true, stopEnabled: Bool = true) async throws {
         enum ReplyFailure: Error { case unavailable }
         let support = root.appendingPathComponent(UUID().uuidString)
+        let prompt = "Bearer synthetic-workspace-token-673\n" + fixture.prompt
+        let guarded = "Bearer <REDACTED>\n" + fixture.prompt
         var turns: [String] = []
         var pending: [String: CheckedContinuation<Void, Error>] = [:]
         let cancelled = DispatchSemaphore(value: 0)
@@ -104,35 +120,79 @@ struct StopReplyChecks {
             let field = field(in: view)!
             return sendButton(in: view, beside: field.convert(field.bounds, to: nil))!
         }
-        func start(_ id: URL, _ draft: String) async throws {
+        // Read the rendered labels from this offscreen workspace without a system AX session.
+        func renderedLines() -> [String] {
+            view.layoutSubtreeIfNeeded()
+            guard let text = PDFDocument(data: view.dataWithPDF(inside: view.bounds))?.string else {
+                fatalError("Could not read the rendered workspace")
+            }
+            return text.components(separatedBy: .newlines)
+        }
+        func start(_ id: URL, _ draft: String, clickSend: Bool = false) async throws {
             try await select(id)
             focus().insertText(draft, replacementRange: NSRange(location: 0, length: 0))
             try await settle()
-            try await pressReturn(shift: false)
-            precondition(pending[draft] != nil)
+            if clickSend {
+                precondition(button().isEnabled)
+                button().performClick(nil)
+                try await settle()
+            } else {
+                try await pressReturn(shift: false)
+            }
+            try await waitUntil { pending[draft] != nil }
         }
-        try await start(first, fixture.prompt)
+        try await start(first, prompt, clickSend: !lateFailure && !afterRetry)
+        let historyWhileWaiting = try FirstLocalChatHistory.read(from: first)
+        precondition(historyWhileWaiting.isEmpty)
+        precondition(store.chats[0].pendingMessage == (pendingEnabled ? guarded : nil),
+                     "Expected guarded pending text when the preference is unset")
+        if pendingEnabled {
+            try await waitUntil {
+                view.layoutSubtreeIfNeeded()
+                return containsTranscript(guarded, in: view)
+            }
+        } else {
+            precondition(!containsTranscript(guarded, in: view))
+        }
+        precondition(!containsTranscript(prompt, in: view))
+        precondition(field(in: view)?.stringValue == (pendingEnabled ? "" : prompt),
+                     "The composer should clear only when pending messages are enabled")
+        if !stopEnabled {
+            precondition(!button().isEnabled && store.chats[0].pendingText == nil)
+            pending.removeValue(forKey: prompt)!.resume()
+            try await waitUntil { !store.chats[0].sending }
+            let history = try FirstLocalChatHistory.read(from: first)
+            precondition(history.map(\.content) == [guarded, fixture.reply])
+            return
+        }
         try await start(second, fixture.other)
         try await select(first)
         let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: ".",
             charactersIgnoringModifiers: ".", isARepeat: false, keyCode: 47)!
+        let stop = button()
+        precondition(stop.isEnabled && !stop.isHiddenOrHasHiddenAncestor, "No visible Stop button")
         let stopped = store.chats[0].pendingText!
-        let enabled = button().isEnabled
-        let handled = window.performKeyEquivalent(with: key)
-        for _ in 0..<6 where store.chats[0].sending { try await settle() }
+        if !lateFailure && !afterRetry {
+            stop.performClick(nil)
+        } else {
+            precondition(window.performKeyEquivalent(with: key), "Command-period did not stop the reply")
+        }
+        try await waitUntil { !store.chats[0].sending && field(in: view)?.isEnabled == true }
         try await settle()
-        precondition(enabled && handled && !store.chats[0].sending, "No active Stop or Command-period")
+        precondition(renderedLines().contains("Stopped"), "The workspace did not confirm Stop")
+        precondition(!containsTranscript(guarded, in: view))
         precondition(cancelled.wait(timeout: .now()) == .success)
-        precondition(store.chats[0].draft == fixture.prompt && store.chats[0].canSend)
-        precondition(store.chats[1].sending && store.chats[1].draft == fixture.other)
-        precondition(field(in: view)?.isEnabled == true)
+        precondition(store.chats[0].draft == prompt && store.chats[0].canSend)
+        precondition(store.chats[1].sending && store.chats[1].draft == (pendingEnabled ? "" : fixture.other))
         guard let editor = window.firstResponder as? NSTextView, editor.delegate as AnyObject? === field(in: view) else {
             fatalError("Stop did not leave the composer as first responder")
         }
+        precondition(editor.string == prompt)
         editor.insertText(" people", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
         try await settle()
-        let corrected = fixture.prompt + " people"
+        let corrected = prompt + " people"
+        let saved = guarded + " people"
         try await pressReturn(shift: false)
         precondition(pending[corrected] != nil)
         store.stopText(in: first, task: stopped)
@@ -142,10 +202,10 @@ struct StopReplyChecks {
             let probe = FocusProbe(frame: NSRect(x: 0, y: 0, width: 4, height: 4))
             view.addSubview(probe)
             precondition(window.makeFirstResponder(probe) && window.firstResponder === probe)
-            pending.removeValue(forKey: fixture.prompt)!.resume()
+            pending.removeValue(forKey: prompt)!.resume()
             try await settle()
             precondition(store.chats[0].sending && store.chats[0].messages.isEmpty && store.chats[0].sendIssue == nil)
-            precondition(store.chats[0].draft == corrected && button().isEnabled)
+            precondition(store.chats[0].draft == (pendingEnabled ? "" : corrected) && button().isEnabled)
             precondition(window.firstResponder === probe, "A late result from a stopped request moved focus")
             probe.removeFromSuperview()
         }
@@ -158,13 +218,13 @@ struct StopReplyChecks {
         try await settle()
         precondition(cancelled.wait(timeout: .now()) == .timedOut)
         if lateFailure && !afterRetry {
-            pending.removeValue(forKey: fixture.prompt)!.resume(throwing: ReplyFailure.unavailable)
+            pending.removeValue(forKey: prompt)!.resume(throwing: ReplyFailure.unavailable)
             guard case .failure(let error) = await stopped.result, error is ReplyFailure else {
                 fatalError("Expected an ordinary late reply failure")
             }
             try await settle()
             let current = store.chats[0]
-            precondition(current.sending && current.pendingText == retry && current.draft == corrected)
+            precondition(current.sending && current.pendingText == retry && current.draft == (pendingEnabled ? "" : corrected))
             precondition(current.messages.isEmpty && current.sendIssue == nil && current.error == nil)
             let history = try FirstLocalChatHistory.read(from: first)
             precondition(history.isEmpty)
@@ -178,8 +238,8 @@ struct StopReplyChecks {
             if !store.chats[0].sending && !store.chats[1].sending { break }
         }
         precondition(window.firstResponder === otherEditor && otherEditor.string == "Keep this draft")
-        precondition(turns == [fixture.prompt, fixture.other, corrected])
-        for (chat, text) in zip(store.chats, [corrected, fixture.other]) {
+        precondition(turns == [prompt, fixture.other, corrected])
+        for (chat, text) in zip(store.chats, [saved, fixture.other]) {
             let history = try FirstLocalChatHistory.read(from: chat.id)
             precondition(!chat.sending && chat.pendingText == nil && chat.sendIssue == nil && chat.error == nil)
             precondition(history.map(\.role) == ["user", "assistant"])
@@ -197,12 +257,12 @@ struct StopReplyChecks {
             precondition(window.makeFirstResponder(probe) && window.firstResponder === probe)
             precondition(field(in: view)?.isEnabled == true && !store.chats[0].sending)
             if lateFailure {
-                pending.removeValue(forKey: fixture.prompt)!.resume(throwing: ReplyFailure.unavailable)
+                pending.removeValue(forKey: prompt)!.resume(throwing: ReplyFailure.unavailable)
                 guard case .failure(let error) = await stopped.result, error is ReplyFailure else {
                     fatalError("Expected an ordinary late reply failure")
                 }
             } else {
-                pending.removeValue(forKey: fixture.prompt)!.resume()
+                pending.removeValue(forKey: prompt)!.resume()
                 _ = await stopped.result
             }
             try await settle()
@@ -210,31 +270,20 @@ struct StopReplyChecks {
             precondition(window.firstResponder === probe, "A stale result after the retry moved focus")
             precondition(current.draft == fresh && !current.sending && current.pendingText == nil)
             precondition(current.sendIssue == nil && current.error == nil)
-            precondition(current.messages.map(\.content) == [corrected, fixture.reply])
+            precondition(current.messages.map(\.content) == [saved, fixture.reply])
             let history = try FirstLocalChatHistory.read(from: first)
-            precondition(history.map(\.content) == [corrected, fixture.reply])
+            precondition(history.map(\.content) == [saved, fixture.reply])
             probe.removeFromSuperview()
         }
     }
 
-    static func verifyFlagOff(_ fixture: Fixture, root: URL) async throws {
-        // Default-off: a pending tool-free reply exposes no Stop task.
-        UserDefaults.standard.removeObject(forKey: WorkspaceChats.stopReplyFlag)
-        var release: CheckedContinuation<Void, Never>?
-        let store = WorkspaceChats(support: root.appendingPathComponent(UUID().uuidString),
-            reply: { _ in
-                await withCheckedContinuation { release = $0 }
-                return .init(role: "assistant", content: fixture.reply)
-            }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
-            runtime: .init(enabled: { false }))
-        let id = store.create()!
-        store.setDraft(fixture.prompt, in: id)
-        let send = Task { await store.send(in: id) }
-        while release == nil { await Task.yield() }
-        precondition(store.chats[0].sending && store.chats[0].pendingText == nil, "Stop is on without its flag")
-        release!.resume()
-        _ = await send.value
-        precondition(store.chats[0].messages.count == 2)
+    static func waitUntil(_ condition: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while !condition() {
+            precondition(clock.now < deadline, "Timed out waiting for the native workspace")
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     static func verifyHelperFallback(_ fixture: Fixture, root: URL) async throws {

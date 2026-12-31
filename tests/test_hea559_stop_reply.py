@@ -1,4 +1,4 @@
-"""Exercise the native Stop shortcut with synthetic histories and no installed app."""
+"""Exercise native pending messages and Stop with synthetic histories and no installed app."""
 
 import json
 import os
@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.timeout(240)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 def test_hea559_stop_reply(tmp_path):
-    case = yaml.safe_load((ROOT / "evals/features/hea559-mac-stop-reply.yaml").read_text())["cases"][0]
+    case = yaml.safe_load((ROOT / "evals/features/hea788-mac-pending-message-stop-default-on.yaml").read_text())["cases"][0]
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
