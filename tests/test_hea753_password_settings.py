@@ -53,6 +53,13 @@ extension Notification.Name {
     static let hearthOpenWorkspace = Self("hearthOpenWorkspace")
 }
 
+// AppLock also defines a workspace screen that the Settings journey never mounts.
+enum WorkspacePalette {
+    static let salt = Color.white
+    static let ink = Color.black
+    static let cobalt = Color.blue
+}
+
 @main @MainActor
 enum PasswordSettingsChecks {
     struct Fixture: Decodable {
@@ -241,6 +248,7 @@ enum PasswordSettingsChecks {
     subprocess.run(
         ["swiftc", "-swift-version", "5", "-whole-module-optimization",
          "-module-cache-path", str(tmp_path / "modules"), "-o", str(binary), str(driver),
+         str(app / "Hearth/AppLock.swift"),
          str(app / "Hearth/HearthSettingsView.swift"),
          str(app / "Hearth/KeychainVault.swift"),
          str(app / "Hearth/StatusMenuModel.swift")],
