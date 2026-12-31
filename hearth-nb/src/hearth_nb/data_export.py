@@ -103,6 +103,7 @@ NOT_EXPORTED = {
                      "mac_check_updates", "mac_check_runs", "mac_check_beat", "events", "spans", "turns"), _INTERNAL),
     **dict.fromkeys(("thread_documents", "thread_photos", "research_turn_cache", "indexed_file", "indexed_folder", "indexed_passage", "drafts", "hearth_calendar_events"), _COPY),
     "mac_checks": "settings for this Mac's checks, kept readable in mac-checks.json",
+    "mac_weekday_reminders": "settings for this Mac's reminder checks, with delivered text shown in the originating chat",
 }
 
 _COPY_OF = r"(?:a|an|the)\s+(?:full\s+|complete\s+|local\s+)?(?:copy|export|backup|archive|zip(?:\s+file)?)\s+(?:of|with)"

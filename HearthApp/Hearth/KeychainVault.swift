@@ -3,8 +3,17 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// Internal storage for one login per opaque ID. The login fields belong only in the Keychain value.
+/// Internal storage for one login per opaque ID.
 struct KeychainVault {
+    struct SavedLogin: Identifiable {
+        let id: UUID
+        let site: String
+        let username: String
+    }
+
+    // Settings items carry list metadata and use a different ACL from biometric-only items.
+    private static let settingsService = "com.hearth.app.settings-passwords"
+
     struct Login: Codable, Equatable {
         let username: String
         let password: String
@@ -96,6 +105,82 @@ struct KeychainVault {
         try requireSuccess(system.delete(selector(id: id)))
     }
 
+    func save(site: String, username: String, password: String) throws {
+        var item = try selector(service: Self.settingsService, account: UUID().uuidString)
+        guard let control = SecAccessControlCreateWithFlags(
+            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .userPresence, nil
+        ) else { throw Failure.storageFailed }
+        item[kSecAttrAccessControl as String] = control
+        item[kSecAttrLabel as String] = site
+        item[kSecAttrGeneric as String] = Data(username.utf8)
+        item[kSecValueData as String] = Data(password.utf8)
+        try requireSuccess(system.add(item))
+    }
+
+    func savedLogins() throws -> [SavedLogin] {
+        var query = try selector(service: Self.settingsService)
+        let context = LAContext()
+        defer { context.invalidate() }
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        let (status, result) = system.copy(query)
+        if status == errSecItemNotFound { return [] }
+        try requireSuccess(status)
+        guard let attributes = result as? [[String: Any]] else { throw Failure.storageFailed }
+        return try attributes.map { item in
+            guard let account = item[kSecAttrAccount as String] as? String,
+                  let id = UUID(uuidString: account),
+                  let site = item[kSecAttrLabel as String] as? String,
+                  let bytes = item[kSecAttrGeneric as String] as? Data,
+                  let username = String(data: bytes, encoding: .utf8) else {
+                throw Failure.storageFailed
+            }
+            return SavedLogin(id: id, site: site, username: username)
+        }.sorted { ($0.site, $0.username, $0.id.uuidString) < ($1.site, $1.username, $1.id.uuidString) }
+    }
+
+    func revealPassword(for login: SavedLogin) async throws -> String {
+        try await authorize(login, reason: "Show the password for \(login.site) in Hearth.") { _, result in
+            guard let bytes = result as? Data, let password = String(data: bytes, encoding: .utf8) else {
+                throw Failure.storageFailed
+            }
+            return password
+        }
+    }
+
+    func deleteSavedLogin(_ login: SavedLogin) async throws {
+        // SecItemDelete alone can remove an item without satisfying its read ACL.
+        // Authenticate against the selected item before deleting that exact ID.
+        try await authorize(login, reason: "Delete the saved login for \(login.site) from Hearth.") { selector, _ in
+            try requireSuccess(system.delete(selector))
+        }
+    }
+
+    private func authorize<Result>(
+        _ login: SavedLogin, reason: String, perform: ([String: Any], Any?) throws -> Result
+    ) async throws -> Result {
+        let context = LAContext()
+        defer { context.invalidate() }
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        context.localizedReason = reason
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            var selector = try selector(service: Self.settingsService, account: login.id.uuidString)
+            selector[kSecUseAuthenticationContext as String] = context
+            var query = selector
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            let (status, value) = system.copy(query)
+            try Task.checkCancellation()
+            try requireSuccess(status)
+            return try perform(selector, value)
+        } onCancel: {
+            context.invalidate()
+        }
+    }
+
     func chatHistoryKey(createIfMissing: Bool) throws -> SymmetricKey {
         let selector = try selector(service: "com.hearth.app.chat-history", account: "aes-gcm-v1")
         var query = selector
@@ -122,18 +207,19 @@ struct KeychainVault {
         try selector(service: "com.hearth.app.local-passwords", account: id.uuidString)
     }
 
-    private func selector(service: String, account: String) throws -> [String: Any] {
+    private func selector(service: String, account: String? = nil) throws -> [String: Any] {
         // The app's own signed identifier selects its private group even if it
         // gains shared Keychain groups later. The OS enforces group membership.
         guard let appIdentifier = system.appIdentifier() else { throw Failure.unavailable }
-        return [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: appIdentifier,
             kSecUseDataProtectionKeychain as String: true,
             kSecAttrSynchronizable as String: false,
         ]
+        query[kSecAttrAccount as String] = account
+        return query
     }
 
     private func requireSuccess(_ status: OSStatus) throws {

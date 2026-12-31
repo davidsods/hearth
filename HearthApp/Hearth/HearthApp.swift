@@ -1,4 +1,7 @@
 import SwiftUI
+#if HEARTH_SIDE_BY_SIDE_TEST
+import CryptoKit
+#endif
 
 /// A test build can only start the isolated scene. A normal build rejects either test stamp.
 @main
@@ -10,6 +13,7 @@ enum HearthLauncher {
         guard testID, testKey as? Bool == true else { exit(EXIT_FAILURE) }
         SideBySideTest.seedSyntheticMail()
         SideBySideTest.seedSampleTrip()
+        SideBySideTest.seedPersonalSources()
         SideBySideTestApp.main()
         #else
         guard !testID, testKey == nil else { exit(EXIT_FAILURE) }
@@ -199,6 +203,78 @@ private enum SideBySideTest {
     private static let bundledTrip = Bundle.main.url(forResource: tripFilename, withExtension: nil)
     private static let tripQuestion = "What is the first hotel option in the sample trip document?"
 
+    private static let personalFilename = "hea795-personal-sources.json"
+    private static var bundledPersonalSources: URL? {
+        Bundle.main.url(forResource: personalFilename, withExtension: nil)
+    }
+    private static let personalDirectory = support.appendingPathComponent("synthetic-personal-sources", isDirectory: true)
+
+    enum PersonalSource: String, CaseIterable, Sendable {
+        case calendar, contacts, notes, reminders
+
+        var question: String {
+            switch self {
+            case .calendar: "What sample event is scheduled for tomorrow"
+            case .contacts: "What's Jamie's sample phone number"
+            case .notes: "What's in the sample packing note"
+            case .reminders: "Which reminders are in the sample list"
+            }
+        }
+
+        var unavailable: String {
+            switch self {
+            case .calendar: "Calendar is not connected"
+            case .contacts: "Contacts are not connected"
+            case .notes: "Apple Notes is not connected"
+            case .reminders: "Reminders are not connected"
+            }
+        }
+
+        static func matching(_ text: String) -> Self? {
+            let prompt = text.replacingOccurrences(of: "’", with: "'")
+            let question = prompt.hasSuffix("?") ? String(prompt.dropLast()) : prompt
+            return allCases.first { question.caseInsensitiveCompare($0.question) == .orderedSame }
+        }
+    }
+
+    private static func readPersonalFixture(at url: URL) -> Data? {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard descriptor >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              let data = try? file.read(upToCount: 4096) else { return nil }
+        // Pin the synthetic resource even if a local bundle was modified after installation.
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return digest == "cd9b1b1cfdc9b4b58fe9cccf9d58a56703bbd0e019a1941f684425fdf5f98a69" ? data : nil
+    }
+
+    static func seedPersonalSources() {
+        guard storageIsolated, let bundled = bundledPersonalSources,
+              let data = readPersonalFixture(at: bundled) else { return }
+        do {
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            // Keep the seed attempt even if the fixture is later removed.
+            guard mkdir(personalDirectory.path, 0o700) == 0 else { return }
+            let path = personalDirectory.appendingPathComponent(personalFilename).path
+            let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY, 0o600)
+            guard descriptor >= 0 else { return }
+            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            try file.write(contentsOf: data)
+        } catch {
+            // The chat route reports unavailable sources if seeding fails.
+        }
+    }
+
+    static func personalReply(for source: PersonalSource, enabled: Bool) -> String {
+        guard enabled, storageIsolated, let bundled = bundledPersonalSources,
+              readPersonalFixture(at: bundled) != nil,
+              let data = readPersonalFixture(at: personalDirectory.appendingPathComponent(personalFilename)),
+              let records = try? JSONDecoder().decode([String: String].self, from: data),
+              let reply = records[source.rawValue] else { return source.unavailable }
+        return reply
+    }
+
     static func seedSampleTrip() {
         guard storageIsolated, let bundledTrip else { return }
         do {
@@ -309,6 +385,7 @@ private struct SideBySideTestApp: App {
 /// Local chat and synthetic source replies share history inside the test container.
 private struct SideBySideTestChat: View {
     @AppStorage("HearthTestSyntheticMail") private var syntheticSourcesEnabled = true
+    @AppStorage("HearthTestSyntheticPersonalSources") private var personalSourcesEnabled = false
     @State private var messages = SideBySideTest.storageIsolated ? FirstLocalChatHistory.load(from: SideBySideTest.support) : []
     @State private var draft = ""
     @State private var status = ""
@@ -322,6 +399,7 @@ private struct SideBySideTestChat: View {
                 Text("Model: \(SideBySideTest.model)")
                 Text("Isolation: \(SideBySideTest.launcherMarker)")
                 Toggle("Use sample inbox and trip document", isOn: $syntheticSourcesEnabled)
+                Toggle("Use sample Calendar, Contacts, Apple Notes, and Reminders", isOn: $personalSourcesEnabled)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -347,14 +425,20 @@ private struct SideBySideTestChat: View {
         draft = ""
         let inbox = SideBySideTest.asksForRecentInbox(text)
         let trip = SideBySideTest.asksForSampleTrip(text)
+        let personalSource = SideBySideTest.PersonalSource.matching(text)
         let sourcesEnabled = syntheticSourcesEnabled
+        let personalEnabled = sourcesEnabled && personalSourcesEnabled
         status = inbox ? "Checking the sample inbox…" :
-            trip ? "Checking the sample trip document…" : "Waiting for the local model…"
+            trip ? "Checking the sample trip document…" :
+            personalSource != nil ? "Checking the sample source…" : "Waiting for the local model…"
         Task { @MainActor in
             defer { busy = false }
             do {
-                if inbox || trip {
-                    let reply = await Task.detached {
+                if inbox || trip || personalSource != nil {
+                    let reply = await Task.detached { () -> String in
+                        if let personalSource {
+                            return SideBySideTest.personalReply(for: personalSource, enabled: personalEnabled)
+                        }
                         if trip { return SideBySideTest.firstSampleHotel(enabled: sourcesEnabled) }
                         return SideBySideTest.recentInbox(enabled: sourcesEnabled)
                     }.value

@@ -1167,7 +1167,7 @@ final class DaemonManager {
     }
 
     func browserIsInstalled() async throws -> Bool {
-        let line = try await runBrowserCommand([
+        let line = try await runNbPython([
             "-c", "import playwright; from hearth_nb.browser.install import chromium_installed; print(int(chromium_installed()))",
         ], offline: true)
         if line == Data("1".utf8) { return true }
@@ -1176,13 +1176,35 @@ final class DaemonManager {
     }
 
     func installBrowser() async throws {
-        _ = try await runBrowserCommand(["-m", "hearth_nb", "browser", "install"], offline: false)
+        _ = try await runNbPython(["-m", "hearth_nb", "browser", "install"], offline: false)
     }
 
-    private func runBrowserCommand(_ arguments: [String], offline: Bool) async throws -> Data {
+    struct PageFetchEntry: Decodable {
+        let timestamp: Date
+        let host, reason: String
+    }
+
+    /// Reads the configured engine log without starting the engine or exposing helper errors.
+    func pageFetchHistory() async -> [PageFetchEntry]? {
+        let key = "HEARTH_EGRESS_LOG"
+        let config = EnvConfigStore.statusEnvironment(
+            base: ProcessInfo.processInfo.environment, file: paths.envFile
+        ) { $0 == key }
+        guard let log = config[key] else { return nil }
+        do {
+            let result = try await runNbPython([
+                "-c", "import json; from hearth_nb.egress_logger import read_page_fetch_history; print(json.dumps(read_page_fetch_history()))",
+            ], offline: true, settings: [key: log])
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .secondsSince1970
+            return try decoder.decode([PageFetchEntry]?.self, from: result)
+        } catch { return nil }
+    }
+
+    private func runNbPython(_ arguments: [String], offline: Bool, settings: [String: String] = [:]) async throws -> Data {
         let python: URL
         // The release packager stages both packages in this interpreter's
-        // site-packages before signing. Browser setup needs no daemon release.
+        // site-packages before signing. These helpers need no daemon release.
         if let bundle = paths.bundledNbRoot() {
             #if arch(arm64)
             python = bundle.appendingPathComponent("python-arm64/bin/python3")
@@ -1206,7 +1228,8 @@ final class DaemonManager {
         return try await MacChecks.output(
             executable: offline ? URL(fileURLWithPath: "/usr/bin/sandbox-exec") : python,
             arguments: offline ? ["-p", profile, python.path] + invocation : invocation,
-            environment: environment, directory: paths.appSupportDirectory, input: Data())
+            environment: environment.merging(settings) { existing, _ in existing },
+            directory: paths.appSupportDirectory, input: Data())
     }
 
     func clearLocalIndex(confirmedDatabase: String) async throws -> String {
@@ -1237,8 +1260,10 @@ final class DaemonManager {
     }
 
     var macChecksEnabled: Bool {
-        MacWorkspace.enabled
-            && ["1", "true", "yes", "on"].contains(macCheckSettings["HEARTH_NB_MAC_CHECKS_ENABLED"]?.lowercased())
+        guard MacWorkspace.enabled else { return false }
+        let setting = macCheckSettings["HEARTH_NB_MAC_CHECKS_ENABLED"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return setting.isEmpty || ["1", "true", "yes", "on"].contains(setting)
     }
 
     /// Only the settings the check needs, on top of the health check's allowlist. No secrets.

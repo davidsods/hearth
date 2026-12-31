@@ -66,8 +66,10 @@ func require(_ condition: Bool, _ message: String) throws {
                 catch { return (errSecIO, nil) }
             }
         ))
-        if ["seal", "migrate", "blocked-migration", "missing-key"].contains(operation) {
+        if ["seal", "migrate", "blocked-migration", "missing-key", "wrong-key"].contains(operation) {
             UserDefaults.standard.set(true, forKey: fixture.flag)
+        } else if ["reopen", "explicit-off"].contains(operation) {
+            UserDefaults.standard.set(false, forKey: fixture.flag)
         } else {
             UserDefaults.standard.removeObject(forKey: fixture.flag)
         }
@@ -114,7 +116,7 @@ func require(_ condition: Bool, _ message: String) throws {
             try require(store.error?.contains("couldn’t encrypt") == true && store.error?.contains("originals") == true,
                         "Workspace did not explain the failed migration")
 
-        case "missing-key", "invalid-record":
+        case "missing-key", "wrong-key", "invalid-record":
             try require(store.chats.first?.readable == false && store.chats.first?.error?.contains("couldn’t read") == true,
                         "Workspace did not explain the unreadable chat")
             let before = try Data(contentsOf: first)
@@ -124,7 +126,7 @@ func require(_ condition: Bool, _ message: String) throws {
             try require(refused, "Direct replacement accepted an unreadable record")
             try require(try Data(contentsOf: first) == before, "Unreadable transcript was replaced")
 
-        case "default-off":
+        case "explicit-off":
             _ = try await FirstLocalChatHistory.save(
                 user: fixture.prompt, reply: reply, to: support, root: guards, python: python, vault: vault)
         default:
@@ -186,7 +188,7 @@ def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, case_index
         return saved
 
     if case_index == 0:
-        run("default-off")
+        run("explicit-off")
         assert [row["content"] for row in json.loads(first.read_bytes())] == [prompt, reply]
         assert not key.exists()
         first.unlink()  # Start a new first-launch session with the flag enabled.
@@ -208,7 +210,7 @@ def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, case_index
         run("migrate")
         assert [path.read_bytes() for path in (first, archived)] == before
     else:
-        run("default-off")
+        run("explicit-off")
         original = first.read_bytes()
         run("blocked-migration")
         assert first.read_bytes() == original
@@ -219,6 +221,13 @@ def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, case_index
         key.unlink()
         run("missing-key")
         assert not key.exists() and first.read_bytes() == sealed
+        (workspace,) = (profile / "workspace-chats").glob("*/local-chat-v3.json")
+        workspace_sealed = assert_sealed(workspace)
+        wrong_key = bytes([real_key[0] ^ 1]) + real_key[1:]
+        key.write_bytes(wrong_key)
+        run("wrong-key")
+        assert first.read_bytes() == sealed and workspace.read_bytes() == workspace_sealed
+        assert key.read_bytes() == wrong_key
         key.write_bytes(real_key)
         damaged = json.loads(sealed)
         combined = bytearray(base64.b64decode(damaged["combined"]))

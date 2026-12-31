@@ -282,17 +282,22 @@ def _cli_env() -> dict:
     return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")]))}
 
 
-def test_command_is_off_by_default(tmp_path, monkeypatch):
+def test_command_honors_explicit_off(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("HEARTH_NB_MAC_CHECKS_ENABLED", raising=False)
+    # HEA-775 enables an unset flag. An explicit off must still refuse the command.
+    monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", "0")
     result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input="{}", capture_output=True, text=True, timeout=60, env=_cli_env())
     assert result.returncode and "Checks are off." in result.stderr
     assert not list(tmp_path.iterdir())
 
 
-def test_command_answers_in_json(mac, monkeypatch):
+@pytest.mark.parametrize("flag_value", [None, "1"], ids=["unset", "explicit-on"])
+def test_command_answers_in_json(mac, monkeypatch, flag_value):
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
-    monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", "1")
+    if flag_value is None:
+        monkeypatch.delenv("HEARTH_NB_MAC_CHECKS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", flag_value)
     result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input=json.dumps({"chat": "a", "action": "pause"}),
                             capture_output=True, text=True, timeout=60, env=_cli_env())
     assert "no check in this chat" in json.loads(result.stdout.splitlines()[-1])["reply"], result.stderr
