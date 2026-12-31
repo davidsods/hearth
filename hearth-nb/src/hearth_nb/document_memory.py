@@ -102,10 +102,19 @@ class PreferenceStore:
         self._conn = conn
         self._lock = lock
 
-    def _seal_proof(self) -> bytes | None:
-        row = self._conn.execute(
-            "SELECT value FROM storage_meta WHERE key = ?", (_PREFERENCE_SEAL,)
-        ).fetchone()
+    def _seal_proof(self, *, allow_legacy: bool = False) -> bytes | None:
+        try:
+            row = self._conn.execute(
+                "SELECT value FROM storage_meta WHERE key = ?", (_PREFERENCE_SEAL,)
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if not allow_legacy or str(exc) != "no such table: storage_meta":
+                raise
+            # Migration 4 introduced storage_meta. Older backups have plaintext preferences.
+            version = self._conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()[0]
+            if version is not None and 1 <= version < 4:
+                return None
+            raise
         return None if row is None else row[0]
 
     @contextmanager
@@ -118,7 +127,7 @@ class PreferenceStore:
                 self._migrate_preferences()
             with self._conn:
                 self._conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                proof = self._seal_proof()
+                proof = self._seal_proof(allow_legacy=not enabled)
                 yield self._verified_crypto(proof) if proof is not None else None
 
     @staticmethod
