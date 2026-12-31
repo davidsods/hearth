@@ -114,14 +114,18 @@ struct StopReplyChecks {
             guard node.responds(to: method) else { return nil }
             return node.perform(method)?.takeUnretainedValue()
         }
-        func accessibleNode(containing text: String, in node: NSObject, button: Bool = false) -> NSObject? {
+        func accessibleNode(containing text: String, in node: NSObject, button: Bool = false,
+                            exact: Bool = false) -> NSObject? {
             let labels = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"]
             if (!button || attribute("accessibilityRole", of: node) as? String == "AXButton"),
-               labels.contains(where: { (attribute($0, of: node) as? String)?.contains(text) == true }) {
+               labels.contains(where: {
+                   guard let label = attribute($0, of: node) as? String else { return false }
+                   return exact ? label == text : label.contains(text)
+               }) {
                 return node
             }
             for child in attribute("accessibilityChildren", of: node) as? [NSObject] ?? [] {
-                if let match = accessibleNode(containing: text, in: child, button: button) { return match }
+                if let match = accessibleNode(containing: text, in: child, button: button, exact: exact) { return match }
             }
             return nil
         }
@@ -186,7 +190,13 @@ struct StopReplyChecks {
         precondition(completed && store.chats[0].streamedReply == nil && store.chats[0].draft.isEmpty)
         let history = try FirstLocalChatHistory.read(from: origin)
         precondition(history.map(\.content) == [fixture.prompt, fixture.chunks.joined()])
-        try await waitFor("completed Markdown rendered") { renderedMarkdown(in: view) }
+        try await waitFor("completed Markdown replaces the stopped preview") {
+            renderedMarkdown(in: view)
+                && accessibleNode(containing: "Stopped", in: view) == nil
+                && accessibleNode(containing: partial, in: view, exact: true) == nil
+                && accessibleNode(containing: "Hearth, \(partial)", in: view, exact: true) == nil
+        }
+        precondition(store.chats[0].stoppedReplies.isEmpty)
         try await press("Copy reply, message 2")
         try await waitFor("full reply copied") { copied == [fixture.copiedText] }
         store.open(chat: other.lastPathComponent, update: "latest")

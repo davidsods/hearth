@@ -418,6 +418,7 @@ final class WorkspaceChats {
             ? FirstLocalChatMessage(role: reply.role, content: "[send approval prompt redacted]") : reply
         let messages = try FirstLocalChatHistory.read(from: id, vault: vault) + [.init(role: "user", content: safe), savedReply]
         try FirstLocalChatHistory.write(messages, to: id, vault: vault)
+        chats[index].stoppedReplies.removeValue(forKey: chats[index].messages.count)
         chats[index].messages = messages
         chats[index].streamedReply = nil
     }
