@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
+from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from loguru import logger
@@ -26,6 +30,36 @@ _DEFAULT_MAC_PATHS = (
     Path("Library/Application Support/Hearth/mcp-servers.json"),
     Path("Library/Application Support/Hearth/mcp-servers.toml"),
 )
+_MCP_V1 = version("mcp").startswith("1.")
+
+
+class _Mcp2ImageContent(types.ImageContent):
+    @property
+    def mimeType(self) -> str:
+        return self.mime_type
+
+
+class _Mcp2ToolWrapper(MCPToolWrapper):
+    """Adapt MCP 2.x requests and results for nanobot's renderer."""
+
+    async def _request_with_recovery(
+        self, request: Callable[[ClientSession], Awaitable[Any]], timeout: float, capability_kind: str,
+    ) -> Any:
+        # The upstream request path imports McpError, which 2.x removed.
+        # These local sessions have no reconnect handler.
+        try:
+            result = await asyncio.wait_for(request(self._session), timeout=timeout)
+        except Exception as exc:
+            return ToolResult.error(f"(MCP tool call failed: {type(exc).__name__})")
+        return SimpleNamespace(
+            isError=result.is_error,
+            content=[
+                _Mcp2ImageContent.model_validate(block.model_dump())
+                if isinstance(block, types.ImageContent)
+                else block
+                for block in result.content
+            ],
+        )
 
 
 def mcp_enabled_from_env() -> bool:
@@ -135,16 +169,20 @@ async def _discover_tools(
         command=entry.command, args=list(entry.args), env=entry.env or None, cwd=entry.cwd,
     )
     read, write = await stack.enter_async_context(stdio.stdio_client(server))
-    session = await stack.enter_async_context(
-        ClientSession(read, write, read_timeout_seconds=timedelta(seconds=entry.timeout_seconds))
+    # MCP 1.x expects a timedelta, while MCP 2.x takes seconds directly.
+    read_timeout = (
+        timedelta(seconds=entry.timeout_seconds)
+        if _MCP_V1
+        else entry.timeout_seconds
     )
+    session = await stack.enter_async_context(ClientSession(read, write, read_timeout_seconds=read_timeout))
     initialized = await session.initialize()
     tools: list[types.Tool] = []
     if initialized.capabilities.tools is not None:
         seen_cursors: set[str] = set()
         page = await session.list_tools()
         tools.extend(page.tools)
-        while (cursor := page.nextCursor) is not None:
+        while (cursor := page.nextCursor if _MCP_V1 else page.next_cursor) is not None:
             if cursor in seen_cursors:
                 raise ValueError("MCP tools/list returned a repeated cursor")
             seen_cursors.add(cursor)
@@ -171,20 +209,31 @@ async def connect_allowlisted_mcp_tools(config: HearthMcpConfig) -> McpToolSessi
                 continue
 
             for definition in definitions:
+                annotations = definition.annotations
+                read_only_hint = None if annotations is None else (
+                    annotations.readOnlyHint if _MCP_V1 else annotations.read_only_hint
+                )
                 available = (
                     definition.name != "*"
                     and definition.name in entry.allowed_tools
                     and definition.name not in entry.side_effect_tools
-                    and definition.annotations is not None
-                    and definition.annotations.readOnlyHint is True
+                    and read_only_hint is True
                 )
                 inventory.append(McpToolInventoryEntry(
                     entry.name, definition.name, definition.description,
                     "available" if available else "not available yet",
                 ))
                 if available:
-                    wrapper = MCPToolWrapper(
-                        session, entry.name, definition, tool_timeout=int(entry.timeout_seconds),
+                    # Nanobot still consumes the MCP 1.x tool definition fields.
+                    tool_definition = definition if _MCP_V1 else SimpleNamespace(
+                        name=definition.name,
+                        description=definition.description,
+                        inputSchema=definition.input_schema,
+                        annotations=SimpleNamespace(readOnlyHint=True),
+                    )
+                    wrapper_type = MCPToolWrapper if _MCP_V1 else _Mcp2ToolWrapper
+                    wrapper = wrapper_type(
+                        session, entry.name, tool_definition, tool_timeout=int(entry.timeout_seconds),
                     )
                     registry.register(_ReadOnlyMcpTool(wrapper))
         return McpToolSession(registry, tuple(inventory), connections.pop_all())

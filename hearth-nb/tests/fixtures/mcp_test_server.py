@@ -1,4 +1,4 @@
-"""Hermetic stdio MCP fixture for hearth-nb tests (MIT ``mcp`` 1.x SDK only)."""
+"""Hermetic stdio MCP fixture for hearth-nb tests."""
 
 from __future__ import annotations
 
@@ -9,14 +9,9 @@ from typing import Any
 
 from mcp import types
 from mcp.server.lowlevel import Server
-from mcp.server.lowlevel.server import NotificationOptions
-from mcp.server.models import InitializationOptions
 from mcp.server.stdio import stdio_server
 
-server = Server("hearth-nb-test-mcp")
 
-
-@server.list_tools()
 async def handle_list_tools() -> list[types.Tool]:
     return [
         types.Tool(
@@ -59,10 +54,16 @@ async def handle_list_tools() -> list[types.Tool]:
     ]
 
 
-@server.call_tool()
-async def handle_call_tool(name: str, arguments: dict[str, Any] | None) -> list[types.TextContent]:
+async def handle_call_tool(
+    name: str, arguments: dict[str, Any] | None,
+) -> list[types.TextContent] | types.CallToolResult:
     args = arguments or {}
     if name == "echo":
+        if args.get("message") == "fixture:error":
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text="synthetic MCP error")],
+                isError=True,
+            )
         return [types.TextContent(type="text", text=f"echo:{args.get('message', '')}")]
     if name in {"write_note", "record_note"} and len(sys.argv) > 1:
         Path(sys.argv[1]).write_text(name, encoding="utf-8")
@@ -75,20 +76,28 @@ async def handle_call_tool(name: str, arguments: dict[str, Any] | None) -> list[
     raise ValueError(f"unknown tool {name!r}")
 
 
+def _build_server() -> Server:
+    # The locked SDK uses decorators. The shared test venv may use MCP 2.x.
+    if hasattr(Server, "list_tools"):
+        server = Server("hearth-nb-test-mcp", version="0")
+        server.list_tools()(handle_list_tools)
+        server.call_tool()(handle_call_tool)
+        return server
+
+    async def list_tools(_context: Any, _params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=await handle_list_tools())
+
+    async def call_tool(_context: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        result = await handle_call_tool(params.name, params.arguments)
+        return result if isinstance(result, types.CallToolResult) else types.CallToolResult(content=result)
+
+    return Server("hearth-nb-test-mcp", version="0", on_list_tools=list_tools, on_call_tool=call_tool)
+
+
 async def _run() -> None:
+    server = _build_server()
     async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            InitializationOptions(
-                server_name="hearth-nb-test-mcp",
-                server_version="0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
-                ),
-            ),
-        )
+        await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
 def main() -> None:

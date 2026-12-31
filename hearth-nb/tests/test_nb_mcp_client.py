@@ -79,6 +79,9 @@ def test_mcp_list_call_echo(tmp_path: Path, gate: ApprovalGate) -> None:
             result = await tool.execute(message="hearth-mcp-ok")
             assert not result.is_error and "echo:hearth-mcp-ok" in result
             assert "HEARTH_UNTRUSTED_PAGE_START:" in result and fence_is_closed(result)
+            error = await session.registry.execute(echo_name, {"message": "fixture:error"})
+            assert error.is_error and "synthetic MCP error" in error
+            assert "HEARTH_UNTRUSTED_PAGE_START:" in error and fence_is_closed(error)
         finally:
             await session.aclose()
             _AGENT_LOOP.reset(token)
