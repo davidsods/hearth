@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2026-12-31T03:53:03.766700+00:00",
+  "base": "3b0ead2c78e95b5176c775042d85b6c1b503cd72",
+  "branch": "fix/hea-741",
+  "done_when": "With the new default-off Mac rollout switch explicitly enabled and HEA-714 access controls verified, Connections shows Contacts and Apple Notes as separate rows with Connected or Disconnected status and an accessible Connect or Disconnect button. Both start disconnected even if macOS has already granted access. Only pressing that service's Connect button may request macOS permission. Use the native Contacts authorization API and the existing Apple Events permission pattern for Notes, without reading either source. After permission succeeds, atomically save JSON boolean true under contacts or apple_notes in data/connection-scopes.json for HEA-739. Disconnect removes only that service's key. Denial, cancellation, or a failed save leaves the choice disconnected. Preserve other saved choices, first-launch behavior, and the engine read flags. Wire the new case into the native accessibility harness and record any added or updated pytest path for review. Synthetic tests verify default-off behavior, service readiness, no passive permission requests, denial, persistence across reopening, and independent disconnects. Keep non-test changes within 400 lines and follow Forge safety review, CI, then merge. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/FirstLaunchFlow.swift, HearthApp/Hearth/Info.plist, HearthApp/Verification/ConnectionsAXChecks.swift, evals/features/hea741-connections-contacts-notes.yaml. Add a NEW eval case at evals/features/hea741-connections-contacts-notes.yaml naming HEA-741. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2026-12-31T03:53:03.693121+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-741 slice: Connections: connect and disconnect Contacts and Apple Notes in the Mac app"
+}
