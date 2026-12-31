@@ -38,6 +38,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (files / "Downloads").mkdir(parents=True)
     monkeypatch.setenv("HEARTH_DATA_DIR", str(data))
     monkeypatch.setenv("HEARTH_USER_TIMEZONE", TZ.key)
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(files))
     monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
     monkeypatch.delenv("HEARTH_NB_MAIL_DRAFT_ENABLED", raising=False)

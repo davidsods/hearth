@@ -1,10 +1,14 @@
-"""Replay one Mac chat's early-meeting check: synthetic calendar, scripted model reads, fake clock (HEA-505, HEA-509, HEA-510)."""
+"""Replay Mac helper actions with synthetic sources and a fixed clock."""
 
+import asyncio
 import json
 import os
 from collections import deque
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -12,9 +16,201 @@ ZONE = ZoneInfo("America/New_York")
 CHAT = "synthetic-chat"
 
 
+async def _replay_ideas(script, data_dir, settings):
+    from hearth_nb import calendar_read, mac_checks
+    from hearth_nb.mail import runtime as mail
+    from hearth_nb.settings import get_settings
+
+    now = datetime.fromisoformat(script["at"]).replace(tzinfo=ZONE)
+    events = []
+    for days, title in enumerate(script["meetings"], 1):
+        start = now + timedelta(days=days)
+        events.append(calendar_read.CalendarEvent(title, start, start + timedelta(minutes=30)))
+    rows = tuple(mail.MailMessageRow(str(i), "Test Sender", subject, now.isoformat(), mailbox=mailbox)
+                 for i, (subject, mailbox) in enumerate(script["mail"].items(), 1))
+    scopes = {"calendar": {"id": "synthetic"}, "email": {"account": "test", "path": ["Projects"]}}
+    (data_dir / "connection-scopes.json").write_text(json.dumps(scopes))
+
+    before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+    calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend(events))
+    mail.set_mail_backend_for_tests(mail.FakeMailBackend(rows))
+    try:
+        with (
+            patch.dict(os.environ, {"HEARTH_DATA_DIR": str(data_dir), "HEARTH_NB_CONNECTION_SCOPES": "1",
+                                    "HEARTH_NB_DAY_ONE_IDEAS_ENABLED": "1"}),
+            patch.object(mac_checks, "clock", now.timestamp),
+            patch.object(mac_checks, "local_zone", lambda: ZONE),
+        ):
+            get_settings.cache_clear()
+            result = await mac_checks.handle(settings, {"action": "day_one_ideas"})
+    finally:
+        calendar_read.set_calendar_backend_for_tests(None)
+        mail.reset_mail_backend_for_tests()
+        get_settings.cache_clear()
+    ideas = result["ideas"]
+    assert 3 <= len(ideas) <= 5 and all(idea["text"] and idea["draft"] for idea in ideas), ideas
+    for text, draft in script["expected"].items():
+        assert any(text in idea["text"] and draft in idea["draft"] for idea in ideas), ideas
+    assert all(text not in json.dumps(ideas) for text in script["never_shown"]), ideas
+    assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
+
+
+async def _replay_starter_preview(data_dir, script):
+    """Use the Mac helper with one selected calendar and a header-only mailbox."""
+    from hearth_nb import calendar_read, mac_checks
+    from hearth_nb.mail import runtime as mail
+    from hearth_nb.settings import reload_settings
+
+    class HeaderMailbox:
+        def list_recent(self, *, limit, mailbox, since_hours):
+            assert mailbox == "Projects", mailbox
+            return mail.MailListResult(tuple(
+                mail.MailMessageRow(str(i), sender, "Project notes", "", False, "")
+                for i, sender in enumerate(script["senders"])
+            ), "granted")
+
+    scopes = data_dir / "connection-scopes.json"
+    now = datetime.now(ZONE)
+    meetings = [calendar_read.CalendarEvent("Weekly planning", now + timedelta(days=d),
+                 now + timedelta(days=d, minutes=30)) for d in (1, 8)]
+    calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend(meetings))
+    mail.set_mail_backend_for_tests(HeaderMailbox())
+    try:
+        with patch.dict(os.environ, {
+            "HEARTH_DATA_DIR": str(data_dir),
+            "HEARTH_HEARTH_DB": str(data_dir / "hearth.db"),
+            "HEARTH_NB_CONNECTION_SCOPES": "1",
+            "HEARTH_USER_TIMEZONE": ZONE.key,
+        }):
+            reload_settings()
+
+            async def preview(chat):
+                payload = json.dumps({"chat": chat, "action": "starter_preview"})
+                return json.loads(await asyncio.to_thread(mac_checks.run_cli, payload))["reply"]
+
+            choices = {"calendar": {"id": "synthetic", "label": "Work"},
+                       "email": {"account": "Test", "path": ["Projects"]},
+                       "starterPreviewChat": CHAT}
+            scopes.write_text(json.dumps(choices))
+            before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+            reply = await preview(CHAT)
+            assert 3 <= len(reply.splitlines()) <= 5, reply
+            assert all(phrase in reply for phrase in script["suggestions"]), reply
+            assert await preview("another-chat") == ""
+            with patch.dict(os.environ, {"HEARTH_NB_CONNECTION_SCOPES": "0"}):
+                assert await preview(CHAT) == ""
+            assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
+            scopes.write_text(json.dumps(choices | {"email": None}))
+            before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+            reply = await preview(CHAT)
+            assert "what's on your calendar" in reply and "new mail" not in reply, reply
+            assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
+    finally:
+        mail.reset_mail_backend_for_tests()
+        calendar_read.set_calendar_backend_for_tests(None)
+        reload_settings()
+
+
+async def _replay_starter_activation(data_dir):
+    """Drive the native helper and read the same card snapshot as the Mac app."""
+    from hearth_nb import calendar_read, mac_checks
+    from hearth_nb.settings import reload_settings
+
+    with TemporaryDirectory(dir=data_dir) as directory:
+        root = Path(directory)
+        scopes = root / "connection-scopes.json"
+        choices = {"starterPreviewChat": CHAT, "calendar": {"id": "synthetic", "label": "Work"}}
+        env = {"HEARTH_DATA_DIR": directory, "HEARTH_HEARTH_DB": str(root / "hearth.db"),
+               "HEARTH_NB_CONNECTION_SCOPES": "1", "HEARTH_NB_MAC_CHECKS_ENABLED": "1",
+               "HEARTH_USER_TIMEZONE": ZONE.key}
+
+        async def action(name, chat=CHAT, **fields):
+            payload = json.dumps({"action": name, "chat": chat, **fields})
+            return json.loads(await asyncio.to_thread(mac_checks.run_cli, payload))
+
+        def files():
+            return {p.name: p.read_bytes() for p in root.iterdir() if p != scopes}
+
+        def card(state):
+            shown = json.loads((root / mac_checks.SNAPSHOT).read_text())
+            [entry] = shown["checks"]
+            [saved] = mac_checks.CheckStore(root).all()
+            assert (entry["chat"], entry["state"], entry["can_resume"]) == (CHAT, state, state == "paused")
+            assert (saved.chat, saved.state, saved.calendar_id, saved.at, saved.before) == (
+                CHAT, state, "synthetic", "19:00", "09:00")
+            assert all(text in entry["summary"] for text in ("Work", "7:00 PM", "9:00 AM"))
+            assert not shown["updates"]
+            return entry, saved
+
+        calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend([]))
+        try:
+            with patch.dict(os.environ, env):
+                reload_settings()
+                scopes.write_text(json.dumps(choices | {"calendar": None}))
+                assert "starter" not in await action("starter_preview")
+                scopes.write_text(json.dumps(choices))
+                before = files()
+                preview = await action("starter_preview")
+                assert "starter" in preview, "Selected calendars should offer an actionable early-meeting check"
+                offer = preview["starter"]
+                assert all(text in offer["summary"] for text in ("Work", "7:00 PM", "9:00 AM"))
+                assert files() == before, "Skipping the preview must leave nothing scheduled"
+
+                pick = {"suggestion": offer["suggestion"], "calendar_id": offer["calendar_id"]}
+
+                async def refused(reason, chat=CHAT, **fields):
+                    result = await action("starter_activate", chat, **(pick | fields))
+                    assert reason in result["reply"], result
+                    assert files() == before
+
+                await refused("Choose the early-meeting check", suggestion="mail")
+                await refused("Open the starter suggestions in this chat", chat="other-chat")
+                scopes.write_text(json.dumps(choices | {"starterPreviewChat": None}))
+                await refused("Open the starter suggestions in this chat")
+                scopes.write_text(json.dumps(choices | {"calendar": None}))
+                await refused("Choose a calendar")
+                scopes.write_text(json.dumps(choices | {"calendar": {"id": "other", "label": "Work"}}))
+                await refused("calendar choice changed")
+                scopes.write_text(json.dumps(choices))
+                with patch.dict(os.environ, {"HEARTH_NB_MAC_CHECKS_ENABLED": "0"}):
+                    await refused("Checks are off")
+
+                assert (await action("starter_activate", **pick))["outcome"] == "changed"
+                on = card("on")
+                assert (await action("starter_activate", **pick))["outcome"] == "unchanged"
+                assert card("on") == on
+                await action("pause")
+                paused = card("paused")
+                assert (await action("starter_activate", **pick))["outcome"] == "unchanged"
+                assert card("paused") == paused
+                await action("resume")
+                card("on")
+        finally:
+            calendar_read.set_calendar_backend_for_tests(None)
+            reload_settings()
+
+
 @contextmanager
 def use_mac_checks_eval_fixture(metadata, work_dir):
+    if first_calendar := metadata.get("mac_first_calendar"):
+        async def replay(settings):
+            await replay_first_calendar(settings, work_dir, first_calendar)
+
+        # The greeting just starts the eval turn. Only the explicit action may scan.
+        with patch.dict(os.environ, {"HEARTH_NB_MEMORY_BOOTSTRAP_ENABLED": "0"}):
+            yield replay
+        return
+
     script = metadata.get("mac_checks")
+    if ideas := metadata.get("mac_day_one_ideas"):
+        data_dir = work_dir / "nb-mac-ideas"
+        data_dir.mkdir(parents=True, exist_ok=True)
+
+        async def replay(settings):
+            await _replay_ideas(ideas, data_dir, replace(settings, data_dir=data_dir))
+
+        yield replay
+        return
     if not script:
         yield None
         return
@@ -23,6 +219,19 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
 
     data_dir = work_dir / "nb-mac-checks"
     data_dir.mkdir(parents=True, exist_ok=True)
+    if script.get("starter_activation"):
+        async def replay_activation(_settings):
+            await _replay_starter_activation(data_dir)
+
+        yield replay_activation
+        return
+    if "starter_preview" in script:
+        async def replay_starters(_settings):
+            await _replay_starter_preview(data_dir, script["starter_preview"])
+
+        yield replay_starters
+        return
+
     now, responses = [0.0], deque(script.get("structured", ()))
 
     async def respond(settings, *, model_cls, **kwargs):
@@ -32,7 +241,7 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
         events = []
         for title, start in step.get("meetings", {}).items():
             begins = datetime.fromisoformat(start).replace(tzinfo=ZONE)
-            events.append(calendar_read.CalendarEvent(title, begins, begins + timedelta(minutes=30)))
+            events.append(calendar_read.CalendarEvent(title, begins, begins + timedelta(minutes=30), declined=title in step.get("declined", ())))
         return calendar_read.FakeCalendarBackend(events, permission=step.get("permission", "granted"))
 
     def check_debug(settings, expected):
@@ -53,7 +262,7 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
     async def replay(settings):
         """Steps set the clock ``at``, then run one app ``action`` or the background service, then compare what the app shows.
 
-        ``chat`` names another chat, and ``update_chat`` is the only chat with an update. ``calendar: false`` is a skipped connection.
+        ``chat`` names another chat, and ``update_chat`` is the only chat with an update. ``calendar: false`` is a skipped connection. ``declined`` lists meeting titles the user declined.
         ``routines`` lists the tasks of the confirmed weekday reminders the app shows (HEA-649).
         ``delivery`` is what the app recorded after showing the newest update. ``debug`` compares the Debug panel's report: ``trace`` is
         the newest run in order, the rest are fields. None of ``never_shown`` may appear in it, and reading it may not change anything."""
@@ -104,3 +313,85 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
             yield replay
     finally:
         calendar_read.set_calendar_backend_for_tests(None)
+
+
+async def replay_first_calendar(settings, work_dir, script):
+    """Drive the native actions using a synthetic Calendar and the local extraction model."""
+    import httpx
+
+    from hearth_nb import calendar_read, mac_checks
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.memory import bootstrap
+    from hearth_nb.notebook.store import list_active_notes
+    from hearth_nb.settings import reload_settings
+
+    safe, private = script["safe_title"], script["private_titles"]
+    begins = datetime.now(ZONE) - timedelta(days=1)
+    reads = []
+
+    class Calendar(calendar_read.FakeCalendarBackend):
+        def list_events(self, **kwargs):
+            reads.append(self.permission)
+            return super().list_events(**kwargs)
+
+    backend = Calendar([
+        calendar_read.CalendarEvent(title, begins, begins + timedelta(minutes=30))
+        for title in (safe, *private)
+    ], permission="denied")
+    transport = httpx.AsyncHTTPTransport.handle_async_request
+    observed = []
+
+    async def inspect_request(client, request):
+        body = json.loads(request.content)
+        assert request.url.path == "/api/chat" and body["model"] == "qwen4:35b-a3b"
+        records = json.loads(body["messages"][-1]["content"])
+        assert records == {"1": ["Calendar", safe]}, "Unexpected evidence sent to local extraction"
+        observed.append(True)
+        if os.environ.get("HEARTH_EVAL_HERMETIC_ONLY"):
+            fact = dict(category="Daily rhythm", text=safe, record=1, quote=safe)
+            return httpx.Response(200, json={"message": {"content": json.dumps({"facts": [fact]})}})
+        return await transport(client, request)
+
+    with TemporaryDirectory(dir=work_dir) as directory:
+        data_dir = Path(directory)
+        settings = replace(settings, data_dir=data_dir)
+        scopes = data_dir / "connection-scopes.json"
+        env = {"HEARTH_DATA_DIR": directory, "HEARTH_HEARTH_DB": "",
+               "HEARTH_NB_CONNECTION_SCOPES": "1", bootstrap.FLAG: "0"}
+
+        def notes():
+            return [note.body for note in list_active_notes(hearth_db_store(data_dir))]
+
+        start = {"action": "review_first_calendar", "chat": CHAT}
+        try:
+            with patch.dict(os.environ, env), patch.object(httpx.AsyncHTTPTransport, "handle_async_request", inspect_request):
+                reload_settings()
+                calendar_read.set_calendar_backend_for_tests(backend)
+                scopes.write_text(json.dumps({"calendar": {"id": "synthetic"}}))
+                assert (await mac_checks.handle(settings, start))["reply"] == ""
+                os.environ[bootstrap.FLAG] = "1"
+                scopes.write_text(json.dumps({"calendar": None}))
+                assert (await mac_checks.handle(settings, start))["reply"] == ""
+                assert not reads and not observed and not notes()
+
+                scopes.write_text(json.dumps({"calendar": {"id": "synthetic"}}))
+                assert (await mac_checks.handle(settings, start))["reply"] == ""
+                assert reads == ["denied"] and not observed
+                backend.permission = "granted"
+                proposal = await mac_checks.handle(settings, start)
+                wording = safe.casefold().removeprefix("i ")
+                assert wording in proposal["reply"].casefold(), proposal
+                assert all(title not in proposal["reply"] for title in private)
+                assert not notes()
+                confirm = start | {"action": "confirm_calendar_memory", "proposal_id": proposal["proposal_id"], "selected": [1]}
+                reply = await mac_checks.handle(settings, confirm | {"chat": "other-chat"})
+                assert "no current memory summary" in reply["reply"] and not notes()
+                reply = await mac_checks.handle(settings, confirm)
+                assert "Saved 1 memory item" in reply["reply"]
+                assert len(notes()) == 1 and wording in notes()[0].casefold()
+                scopes.write_text(json.dumps({"calendar": {"id": "reconnected"}}))
+                assert (await mac_checks.handle(settings, start))["reply"] == ""
+                assert reads == ["denied", "granted"] and len(observed) == 1
+        finally:
+            calendar_read.set_calendar_backend_for_tests(None)
+            reload_settings()

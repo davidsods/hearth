@@ -22,7 +22,9 @@ def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea507-mac-first-launch-connections.yaml").read_text())["cases"][0]
     metadata = case["metadata"]
     recovery = yaml.safe_load((ROOT / "evals/features/hea552-ollama-cloud-recovery.yaml").read_text())
+    contact_case = yaml.safe_load((ROOT / "evals/features/hea671-mac-chat-contact-details.yaml").read_text())["cases"][0]
     fixture = {
+        "contact_case": contact_case["metadata"],
         "readinessCases": [case["metadata"]["readiness_steps"] for case in recovery["cases"]],
         "prompt": case["inputs"]["prompt"],
         "failure": metadata["runtime_failure"],
@@ -57,6 +59,10 @@ def test_first_launch_with_synthetic_runtime_and_permissions(tmp_path):
     for index, path in enumerate(phase["inputPaths"]):
         build_env[f"SCRIPT_INPUT_FILE_{index}"] = path.replace("$(SRCROOT)", str(project.parent.parent))
     subprocess.run([phase["shellPath"], "-c", phase["shellScript"]], env=build_env, check=True, timeout=15)
+    # Each guard runs in a fresh Python process. Register in the bundled copy it imports.
+    redaction = guards / "hearth_nb/secret_redaction.py"
+    with redaction.open("a", encoding="utf-8") as module:
+        module.write(f"\nregister_exact_secret({contact_case['metadata']['exact_secret']!r})\n")
     python = next(
         (
             candidate

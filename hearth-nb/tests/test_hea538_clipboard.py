@@ -305,6 +305,7 @@ def test_an_open_question_ends(local):
 
 
 def test_event_after_a_yes(local):
+    local.patch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     local.copied = "Pottery open house\nJune 10, 2090, 6 pm to 8 pm\nSample Studio"
     local.answers = [_NOTHING | {"wants": "calendar", "title": "Pottery open house", "date_text": "June 10, 2090", "start_text": "6 pm", "end_text": "8 pm", "place": "Sample Studio"}]
     reply = _say(local, "Add the event I just copied to my calendar")

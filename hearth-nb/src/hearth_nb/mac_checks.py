@@ -40,6 +40,8 @@ _TICK_S = 30
 _RETRY_S = 300
 _KEEP_UPDATES_S = 30 * 86_400
 _DEFAULT_AT = "19:00"
+_STARTER_BEFORE = "09:00"
+_STARTER_SUGGESTION = "early_meeting"
 _MAX_TEXT = 2000
 _MAX_TASK = 100
 _YES = {"yes", "yes please", "ok", "okay", "sure", "turn it on", "turn on", "yes turn it on"}
@@ -180,6 +182,10 @@ class CheckStore:
     def save(self, check: Check) -> None:
         self._write("INSERT OR REPLACE INTO mac_checks VALUES (?,?)", (check.chat, json.dumps(asdict(check))))
 
+    def add(self, check: Check) -> bool:
+        return self._write("INSERT OR IGNORE INTO mac_checks VALUES (?,?)",
+                           (check.chat, json.dumps(asdict(check)))) == 1
+
     def remove(self, chat: str) -> None:
         self._write("DELETE FROM mac_checks WHERE chat=?", (chat,))
 
@@ -254,10 +260,13 @@ class CheckStore:
 
 def _chosen_calendar() -> tuple[str, str]:
     choice = connection_scopes.selection("calendar") if connection_scopes.enabled() else None
-    if not isinstance(choice, dict) or not choice.get("id"):
+    if not isinstance(choice, dict):
+        return "", ""
+    calendar_id = choice.get("id")
+    if not isinstance(calendar_id, str) or not calendar_id.strip():
         return "", ""
     label = " ".join(str(choice.get("label") or "your calendar").split())[:120]
-    return str(choice["id"]), label
+    return calendar_id, label
 
 
 async def _read(settings: Any, text: str, check: Check | None) -> _Request | None:
@@ -279,9 +288,60 @@ async def _read(settings: Any, text: str, check: Check | None) -> _Request | Non
 
 
 async def handle(settings: Any, payload: dict) -> dict:
-    """One action from the app. An empty reply means the message is ordinary chat."""
-    store, chat, now = CheckStore(settings.data_dir), str(payload["chat"]), datetime.fromtimestamp(clock(), local_zone())
-    action, check = str(payload["action"]), store.get(chat)
+    """One action from the app. An empty reply means there is no native reply.
+
+    Keep the same backend process for both Calendar memory actions so the
+    confirmation can reach the in-memory proposal.
+    """
+    action = str(payload["action"])
+    if action == "day_one_ideas":
+        from hearth_nb.day_one_ideas import mac_ideas
+
+        ideas = await mac_ideas(datetime.fromtimestamp(clock(), local_zone()))
+        return {"ideas": [idea.model_dump() for idea in ideas]}
+    chat = payload["chat"]
+    if action in ("starter_preview", "starter_activate"):
+        activating = action == "starter_activate"
+        if activating and not enabled():
+            return {"reply": "Checks are off."}
+        if (not isinstance(chat, str) or not chat.strip() or not connection_scopes.enabled()
+                or connection_scopes.selection("starterPreviewChat") != chat):
+            return {"reply": "Open the starter suggestions in this chat before turning on a check." if activating else ""}
+        calendar_id, label = _chosen_calendar()
+        starter = Check(chat, "on", _DEFAULT_AT, _STARTER_BEFORE, calendar_id, label)
+        if not activating:
+            from hearth_nb.starter_routines import mac_preview
+
+            result: dict[str, Any] = {"reply": await mac_preview()}
+            if calendar_id:
+                result["starter"] = {"suggestion": _STARTER_SUGGESTION, "calendar_id": calendar_id, "summary": _rule(starter)}
+            return result
+        if payload.get("suggestion") != _STARTER_SUGGESTION:
+            return {"reply": "Choose the early-meeting check from the starter suggestions."}
+        if not calendar_id:
+            return {"reply": _CHOOSE_CALENDAR}
+        if payload.get("calendar_id") != calendar_id:
+            return {"reply": "Your calendar choice changed. Skip these suggestions and review your calendar in Connections."}
+        now = datetime.fromtimestamp(clock(), local_zone())
+        store = CheckStore(settings.data_dir)
+        added = store.add(_scheduled(starter, now))
+        store.publish(now)
+        if added:
+            return {"reply": "The early-meeting check is on.", "outcome": "changed"}
+        return {"reply": "This chat already has an early-meeting check.", "outcome": "unchanged"}
+
+    now = datetime.fromtimestamp(clock(), local_zone())
+    if action in ("review_first_calendar", "confirm_calendar_memory"):
+        from hearth_nb.memory import bootstrap
+
+        if not isinstance(chat, str) or not chat.strip():
+            return {"reply": ""}
+        if action == "review_first_calendar":
+            return await bootstrap.review_first_calendar(settings, chat, now)
+        return {"reply": bootstrap.confirm_calendar_memory(settings, chat, payload.get("proposal_id"), payload.get("selected"))}
+    store, chat = CheckStore(settings.data_dir), str(chat)
+    check = store.get(chat)
+    card_action = action in ("approve", "decline", "pause", "resume")
     if action == "say":
         text = str(payload.get("text") or "")
         words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
@@ -308,9 +368,10 @@ async def handle(settings: Any, payload: dict) -> dict:
                 action = "create"
             if action in ("create", "change"):
                 return {"reply": _set(store, chat, check, request, now)}
-    reply = _apply(store, chat, check, action, now)
-    store.publish(now)
-    return {"reply": reply}
+    reply, outcome = _apply(store, chat, check, action, now)
+    if not card_action or outcome == "changed":
+        store.publish(now)
+    return {"reply": reply, "outcome": outcome} if card_action else {"reply": reply}
 
 
 def _routine(store: CheckStore, chat: str, request: _Request, now: datetime) -> str:
@@ -371,36 +432,40 @@ def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, n
     return f"Here's the check I'd set up. {_rule(check)} If nothing starts that early, I'll stay quiet. It's off until you turn it on.{_REPLACED if replaced else ''}"
 
 
-def _apply(store: CheckStore, chat: str, check: Check | None, action: str, now: datetime) -> str:
+def _apply(
+    store: CheckStore, chat: str, check: Check | None, action: str, now: datetime,
+) -> tuple[str, Literal["changed", "unchanged"]]:
     if check is None:
-        return "There's no check in this chat. Tell me what you'd like a heads-up about."
+        return "There's no check in this chat. Tell me what you'd like a heads-up about.", "unchanged"
     if action in ("approve", "resume"):
         if action == "resume" and check.state == "proposed":
-            return "This check is waiting for your OK. Say \"turn it on\" or \"leave it off\"."
+            return "This check is waiting for your OK. Say \"turn it on\" or \"leave it off\".", "unchanged"
         if check.state == "on" and check.note != _CALENDAR_CHANGED:
-            return f"It's already on. Next check: {_next_line(check, now)}."
+            return f"It's already on. Next check: {_next_line(check, now)}.", "unchanged"
         calendar_id, label = _chosen_calendar()
         if not calendar_id:
-            return _CHOOSE_CALENDAR
+            return _CHOOSE_CALENDAR, "unchanged"
         if action == "approve" and calendar_id != check.calendar_id:
             check = replace(check, calendar_id=calendar_id, calendar=label)
             store.save(check)
-            return f"Your calendar choice changed, so please look again. {_rule(check)} It's off until you turn it on."
+            return f"Your calendar choice changed, so please look again. {_rule(check)} It's off until you turn it on.", "changed"
         first = check.state == "proposed"
         check = _scheduled(replace(check, state="on", calendar_id=calendar_id, calendar=label), now)
         store.save(check)
-        return f"It's on. {'First' if first else 'Next'} check: {_next_line(check, now)}, using {check.calendar}."
+        return f"It's on. {'First' if first else 'Next'} check: {_next_line(check, now)}, using {check.calendar}.", "changed"
     if action == "decline" and check.state == "proposed":
         store.remove(chat)
-        return "OK, I left it off."
+        return "OK, I left it off.", "changed"
     if action == "remove":
         store.remove(chat)
-        return "Done. I removed this chat's early-meeting check."
+        return "Done. I removed this chat's early-meeting check.", "changed"
     if action == "pause" and check.state != "proposed":
         store.save(replace(check, state="paused", note=""))
-        return "Paused. I won't check until you say \"resume\"."
+        return "Paused. I won't check until you say \"resume\".", "changed"
     if action == "pause":
-        return "This check isn't on yet, so there's nothing to pause."
+        return "This check isn't on yet, so there's nothing to pause.", "unchanged"
+    if action == "decline":
+        return "There’s no pending check to decline.", "unchanged"
     raise ValueError("unknown check action")
 
 
@@ -414,7 +479,8 @@ def _look(check: Check, now: datetime) -> tuple[str, str, str]:
         calendar_read.CalendarQuery(start, end, "tomorrow", False), require_complete=True, include_google=False)
     if result.permission != "granted":
         return "", f"I couldn't check your calendar: {redact_reply(result.detail or 'Calendar is unavailable.')} I'll keep trying.", result.permission
-    meetings = [e for e in result.events if not e.all_day and e.busy and e.start_local >= start]
+    # An all-day event, free time, a declined invitation or something already running at midnight is not a first meeting.
+    meetings = [e for e in result.events if not e.all_day and e.busy and not e.declined and e.start_local >= start]
     first = min(meetings, key=lambda e: e.start_local, default=None)
     if first is None or first.start_local >= _slot(day, check.before, now.tzinfo):
         return "", "", "read"

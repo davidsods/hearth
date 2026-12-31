@@ -1,0 +1,119 @@
+{
+  "accounting_since": "2026-12-31T00:36:31.453118+00:00",
+  "base": "8269482bb6f571ca13a2429f30da7ff75c048445",
+  "branch": "fix/hea-742",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c987-12a7-75e0-8506-b5a62d75623d",
+    "head": null,
+    "start": "662a677fed77d1cb4e834e72558b567d79ac122b"
+  },
+  "done_when": "One default-off opt-in covers preference values in hearth.db, including confirmed facts learned through the normal memory path. Seal writes with the existing HEA-723 StorageCrypto helper and its device-only Keychain key. Normal preference recall and memory review return the original values, and correction and forget use the same storage path. Migrate existing preference values once in place, preserving every row and its metadata. Roll back a failed conversion and report in plain words that the original preferences are still readable. Before reporting migration complete, verify that old synthetic markers are gone from the database and WAL, including markers from previously updated or deleted values. A missing or wrong key on a sealed store fails closed with a sanitized error and no replacement key, plaintext fallback, or key material in logs. The hermetic hea742- eval and focused tests use temporary databases and a fake Keychain. Preference identifiers and metadata, notebook notes and people, and other learned facts stored outside preferences remain for follow-up slices. Default enablement remains for a later safety item. Change only: hearth-nb/src/hearth_nb/document_memory.py, hearth-nb/src/hearth_nb/memory_review.py, hearth-nb-dev/src/hearth_nb_dev/eval/nb_mock_replay.py, hearth-nb/tests/test_hea742_memory_encrypted.py, evals/features/hea742-memory-encrypted-at-rest.yaml. Add a NEW eval case at evals/features/hea742-memory-encrypted-at-rest.yaml naming HEA-742 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "PreferenceStore.set_preference() in hearth-nb/src/hearth_nb/document_memory.py",
+      "file": "hearth-nb/src/hearth_nb/document_memory.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 204,
+      "outcome": "follow-up",
+      "reason": "Named follow-up at the round limit",
+      "round": 1,
+      "security": false,
+      "title": "Data export emits raw sealed preference bytes once encryption is on",
+      "work": 2
+    },
+    {
+      "area": "hearth-nb/src/hearth_nb/document_memory.py",
+      "file": "hearth-nb/src/hearth_nb/document_memory.py",
+      "gain": 2,
+      "harm": 2,
+      "line": 99,
+      "outcome": "lived with",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Failed migration re-runs VACUUM and journal-mode switching on every preference access",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "5311f5f8fac44f95aea6db4c25e491cfe360493e1b26f31ad1dcf597eb99b781",
+    "changed": "b6e3e2eb6f469139ba63a351a798790e423b0af16e8cb1e378b973644b075640",
+    "commit": "b9b211491761a1c5b8e6e9cf618700b012fd916c",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 2, Harm 3\nRaise: 63 (data_export.py Section(\"preferences\"...)); pinned to the new sealed write at document_memory.py:204. Case: normal use - a user opts in, then runs Hearth's personal data export.\nThe export reads the `preferences` table directly (data_export.py:63) and does not use PreferenceStore. After migration, `value` is a sealed BLOB. The export will contain ciphertext or fail, so the user's \"things you told Hearth to remember\" section loses its content. The Done-when says recall and review return original values and that preference values are sealed in the same store. data_export.py is outside the allowed Change-only list, so this needs an owner decision or a follow-up. The branch adds a second reader that bypasses the new store path and doesn't flag it.",
+        "file": "hearth-nb/src/hearth_nb/document_memory.py",
+        "follow_up": "Named follow-up at the round limit",
+        "gain": 3,
+        "harm": 3,
+        "line": 204,
+        "priority": "P2",
+        "title": "Data export emits raw sealed preference bytes once encryption is on",
+        "work": 2
+      },
+      {
+        "body": "Gain 2, Work 2, Harm 2\nRaise: 99. Case: rare - persistent conversion failure, for example another process holding the DB or an invalid legacy value.\n`_preferences()` calls `_migrate_preferences()` whenever the flag is on and no seal proof exists. A persistent failure repeats the whole sequence on every read and write: leave WAL, exclusive lock, full VACUUM, rollback, restore WAL. On a large DB this is a heavy cost on each memory turn. It also means a failing migration blocks all preference writes. This is advisory only.",
+        "file": "hearth-nb/src/hearth_nb/document_memory.py",
+        "gain": 2,
+        "harm": 2,
+        "line": 99,
+        "priority": "P3",
+        "title": "Failed migration re-runs VACUUM and journal-mode switching on every preference access",
+        "work": 2
+      }
+    ],
+    "id": "09256898-5dc3-4313-bf46-e1a46a6d47f5",
+    "last_finding_number": 2,
+    "review_inputs": {
+      "cited": "bbe6b56c2deaece67ddfceb1d6dd33fb20d3347c66f937d74dda12d93cda1fd3",
+      "product": "413f01b4d2924e6423b6fd3f388430f0c8a81e1b06d884db99275f8e7ca7aacf",
+      "proof": "902c233b2afe670eab6bbe8c6c76cd756d671bdcd1482de03b3703d9262751fa",
+      "requirements": "f2fb4ffd1740b75bfdaf74cd5f4b93e3bde608d51904c0331a10ffe7c4963f97",
+      "review_level": "P1",
+      "tests_workflows": "21cf2b566d3e93d404e0a7ab77f397134f930f646ad8a680173c3c3297a56abb"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-31T00:36:31.429749+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T00:36:40.689672+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T00:46:30.558019+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "1e31da9b3d8e4cb3117a3ebdfb84b9b85926742c",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-742 slice: Security: encrypt Hearth's memory and preferences database at rest (HEA-723 slice 2)",
+  "worker": "codex"
+}

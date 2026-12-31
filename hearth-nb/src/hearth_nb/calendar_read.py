@@ -68,6 +68,7 @@ _MSG_GOOGLE_ONLY = (
     "Privacy & Security → Calendars and allow Hearth."
 )
 _MAC_FAILED = "I couldn't read your Mac calendar just now."
+_MAC_CONNECT = "Connect Mac Calendar in Connections, then ask again."
 _GOOGLE_FAILED = "I couldn't read your Google Calendar just now."
 CALENDAR_DAY_UNRESOLVED_MSG = "which day do you mean?"
 _MONTHS = {
@@ -506,6 +507,9 @@ class EventKitCalendarBackend:
     def list_events(self, *, start: datetime, end: datetime, limit: int | None = None) -> CalendarListResult:
         if sys.platform != "darwin":
             return CalendarListResult((), "unavailable", "Calendar read requires macOS.")
+        identifier = connection_scopes.calendar_identifier()
+        if identifier is None:
+            return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
         try:
             import EventKit  # type: ignore[import-not-found]
             from Foundation import NSDate  # type: ignore[import-not-found]
@@ -520,11 +524,9 @@ class EventKitCalendarBackend:
                 return CalendarListResult((), "denied", connection_scopes.denied(_calendar_denied_copy()))
             calendars = None
             if scoped:
-                choice = connection_scopes.selection("calendar")
-                identifier = choice.get("id") if isinstance(choice, dict) else None
-                calendar = store.calendarWithIdentifier_(identifier) if isinstance(identifier, str) and identifier else None
+                calendar = store.calendarWithIdentifier_(identifier)
                 if calendar is None:
-                    return CalendarListResult((), "denied", connection_scopes.denied("Choose an available calendar in Connections."))
+                    return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
                 calendars = [calendar]
             pred = store.predicateForEventsWithStartDate_endDate_calendars_(
                 NSDate.dateWithTimeIntervalSince1970_(start.timestamp()),
@@ -614,7 +616,9 @@ def list_events_for_query(
     if result.permission == "granted":
         return CalendarListResult(merged, "granted", result.detail)
     detail = None  # a machine with no Mac calendar isn't missing one
-    if result.permission == "denied":
+    if result.detail == _MAC_CONNECT:
+        detail = f"This is only your Google Calendar. {_MAC_CONNECT}"
+    elif result.permission == "denied":
         detail = _MSG_GOOGLE_ONLY
     elif result.detail == _MAC_FAILED:
         detail = f"This is only your Google Calendar, so you may have other events. {_MAC_FAILED}"

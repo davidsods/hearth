@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T01:03:50.100644+00:00",
+  "base": "9bfa8c141291e8914a1b0c4039abd6ea24d7c2a4",
+  "branch": "fix/hea-724",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c479-df16-7cf2-8ef5-eb809245f514",
+    "head": null,
+    "start": "04e8371009b49590a193546fbc15ea0774b2d546"
+  },
+  "done_when": "Ship the launch-time workspace lock behind a default-off Mac feature flag. With the flag and a pre-seeded lock preference enabled, the workspace opens directly to an Unlock screen. The chat, sidebar, search, and other workspace content do not mount and are absent from the accessibility tree until authentication succeeds. Use native LocalAuthentication with device-owner authentication so macOS handles Touch ID and account-password fallback. Failed, cancelled, or unavailable authentication leaves the workspace locked and allows retry. Use synthetic fixtures and injected authentication outcomes in WorkspaceChecks, exercised by the existing workspace reopen pytest. Verify the flag-off path still opens normally. Remaining for later slices are idle relocking, Lock Now with a menu item and shortcut, and the user-facing preference toggle protected by authentication. Change only: HearthApp/Hearth/AppLock.swift, HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth.xcodeproj/project.pbxproj, HearthApp/Verification/WorkspaceChecks.swift, evals/features/hea724-touch-id-app-lock.yaml. Add a NEW eval case at evals/features/hea724-touch-id-app-lock.yaml naming HEA-724 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "0f14ad2431fa49946876252b3782db100d529fb2c29e8f972aca044a32777630",
+    "changed": "19562a276b570d9c396521b1468187d615864514f0fc04f1dc5549d9f5316ecb",
+    "commit": "1a18ab2223d6c8bac23914fb65495640524f1c2a",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "96bea0d2-4983-407b-a885-d38d9f59877d",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "57f30eafd9af0896034d0df0ebe41b097452b33575188816a7ea6965fdce915d",
+      "proof": "d4789b88fc5d54117dcce45215fa00539a5dc2ef216936b5446b3ee5e95480c0",
+      "requirements": "dfd7819b8d983b21422f4c8fa7a294de7b042e1cff4c612038650fb65aa273a1",
+      "review_level": "P1",
+      "tests_workflows": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T01:03:50.085793+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:04:09.324874+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T01:17:54.653236+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "8a06bbdd2533cb45c479066de4d6d54f3d33059e",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-724 slice: Security: Touch ID and passcode app lock for the Hearth Mac app",
+  "worker": "codex"
+}

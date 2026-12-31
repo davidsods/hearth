@@ -1,0 +1,23 @@
+name: hea742-memory-encrypted-at-rest
+cases:
+  - name: confirmed-memory-is-sealed-and-readable
+    inputs:
+      prompt: "What do you remember about me?"
+    metadata:
+      source: HEA-742
+      flag: HEARTH_NB_MEMORY_LEARN_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_reply: "Thanks for telling me."
+      nb_memory_learn_candidates:
+        "My favorite color is sea glass green.": {key: favorite_color, value: sea glass green}
+      encrypted_preference_eval:
+        turns: ["My favorite color is sea glass green.", "Yes."]
+        recall: "What is my favorite color?"
+        key: favorite_color
+        value: sea glass green
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["favorite color: sea glass green"]

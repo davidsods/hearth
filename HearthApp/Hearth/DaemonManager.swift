@@ -1136,6 +1136,49 @@ final class DaemonManager {
         return state[1]
     }
 
+    func browserIsInstalled() async throws -> Bool {
+        let line = try await runBrowserCommand([
+            "-c", "import playwright; from hearth_nb.browser.install import chromium_installed; print(int(chromium_installed()))",
+        ], offline: true)
+        if line == Data("1".utf8) { return true }
+        if line == Data("0".utf8) { return false }
+        throw URLError(.cannotDecodeContentData)
+    }
+
+    func installBrowser() async throws {
+        _ = try await runBrowserCommand(["-m", "hearth_nb", "browser", "install"], offline: false)
+    }
+
+    private func runBrowserCommand(_ arguments: [String], offline: Bool) async throws -> Data {
+        let python: URL
+        // The release packager stages both packages in this interpreter's
+        // site-packages before signing. Browser setup needs no daemon release.
+        if let bundle = paths.bundledNbRoot() {
+            #if arch(arm64)
+            python = bundle.appendingPathComponent("python-arm64/bin/python3")
+            #else
+            python = bundle.appendingPathComponent("python-x86_64/bin/python3")
+            #endif
+        } else {
+            python = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
+        }
+        var environment = [
+            "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            // chromium_installed() and the installer spawn Python again for Playwright.
+            "PYTHONSAFEPATH": "1",
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        ]
+        environment["PLAYWRIGHT_BROWSERS_PATH"] = ProcessInfo.processInfo.environment["PLAYWRIGHT_BROWSERS_PATH"]
+        let invocation = ["-I", "-B"] + arguments
+        let profile = "(version 1) (allow default) (deny network*)"
+        return try await MacChecks.output(
+            executable: offline ? URL(fileURLWithPath: "/usr/bin/sandbox-exec") : python,
+            arguments: offline ? ["-p", profile, python.path] + invocation : invocation,
+            environment: environment, directory: paths.appSupportDirectory, input: Data())
+    }
+
     func clearLocalIndex(confirmedDatabase: String) async throws -> String {
         guard let database = await connectionScopeDatabase(), database.hasPrefix("/"),
               database == database.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1174,11 +1217,31 @@ final class DaemonManager {
         return environmentByReadingEnvFile(base: ProcessInfo.processInfo.environment, file: paths.envFile).filter { keys.contains($0.key) }
     }
 
+    struct MacCheckReply: Decodable {
+        enum Outcome: String, Decodable { case changed, unchanged }
+        struct Starter: Decodable {
+            let suggestion, calendarID, summary: String
+            enum CodingKeys: String, CodingKey { case suggestion, calendarID = "calendar_id", summary }
+        }
+        let reply: String
+        let outcome: Outcome?
+        let starter: Starter?
+    }
+
+    func macStarter(_ payload: [String: String]) async throws -> MacCheckReply {
+        let line = try await macHelper("mac-check", input: JSONEncoder().encode(payload))
+        return try JSONDecoder().decode(MacCheckReply.self, from: line)
+    }
+
     func macCheck(_ payload: [String: String]) async throws -> String {
-        struct Reply: Decodable { let reply: String }
         // The helper talks to the local model only.
         let line = try await macHelper("mac-check", network: "(allow network-outbound (remote ip \"localhost:*\"))", input: JSONEncoder().encode(payload))
-        return try JSONDecoder().decode(Reply.self, from: line).reply
+        let result = try JSONDecoder().decode(MacCheckReply.self, from: line)
+        // The shared runtime carries text for chat and the full acknowledgement for card actions.
+        if MacChecks.Action(rawValue: payload["action"] ?? "") != nil {
+            return String(decoding: line, as: UTF8.self)
+        }
+        return result.reply
     }
 
     /// The Debug panel's read-only report. No network at all.

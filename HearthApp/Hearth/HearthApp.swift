@@ -8,6 +8,7 @@ enum HearthLauncher {
         let testKey = Bundle.main.object(forInfoDictionaryKey: "HearthSideBySideTest")
         #if HEARTH_SIDE_BY_SIDE_TEST
         guard testID, testKey as? Bool == true else { exit(EXIT_FAILURE) }
+        SideBySideTest.seedSyntheticMail()
         SideBySideTestApp.main()
         #else
         guard !testID, testKey == nil else { exit(EXIT_FAILURE) }
@@ -135,6 +136,118 @@ private enum SideBySideTest {
     static let commit = Bundle.main.url(forResource: "source-revision", withExtension: "txt")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) }
         .flatMap { $0.isEmpty ? nil : $0 } ?? "Not stamped"
+
+    static func rewriteEnvironment(
+        bundle: Bundle = .main,
+        storageIsolated: Bool = SideBySideTest.storageIsolated,
+        parent: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String]? {
+        // Verify the same executable marker checked by the side-by-side installer.
+        guard storageIsolated,
+              bundle.bundleIdentifier == "com.hearth.app.sidebyside-test",
+              bundle.object(forInfoDictionaryKey: "HearthSideBySideTest") as? Bool == true,
+              let executable = bundle.executableURL,
+              let bytes = try? Data(contentsOf: executable, options: .mappedIfSafe),
+              bytes.range(of: Data(launcherMarker.utf8)) != nil else { return nil }
+        // Allow only this feature into the child and preserve any explicit override.
+        let rewrite = "HEARTH_NB_REWRITE_ENABLED"
+        return [rewrite: parent[rewrite] ?? "1"]
+    }
+
+    static func rewritePrompt(
+        for text: String, resources: URL?, environment: [String: String]? = rewriteEnvironment()
+    ) async -> String? {
+        guard let environment, let resources, let python = engineExecutable(in: resources),
+              let input = try? JSONEncoder().encode(text) else { return nil }
+        let runtime = python.deletingLastPathComponent().deletingLastPathComponent()
+        // The signed engine ships its packages in the standalone Python tree.
+        guard let output = try? await MacChecks.output(
+            executable: python, arguments: ["-IBS", "-c", """
+            import json, sys
+            from pathlib import Path
+
+            text = json.load(sys.stdin.buffer)
+            version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+            sys.path.insert(0, str(Path(sys.argv[1]) / "lib" / version / "site-packages"))
+            from hearth_nb.rewrite_turn import parse_rewrite_spec, rewrite_model_user_text, rewrite_turn_enabled
+
+            spec = parse_rewrite_spec(text) if rewrite_turn_enabled() else None
+            print(json.dumps(rewrite_model_user_text(spec) if spec is not None else None))
+            """, runtime.path], environment: environment, directory: resources, input: input
+        ) else { return nil }
+        return try? JSONDecoder().decode(String?.self, from: output)
+    }
+
+    static func engineExecutable(in resources: URL) -> URL? {
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
+        let python = resources.appendingPathComponent("hearth-nb/python-\(arch)/bin/python3")
+        guard python.resolvingSymlinksInPath().path.hasPrefix(resources.resolvingSymlinksInPath().path + "/"),
+              FileManager.default.isExecutableFile(atPath: python.path) else {
+            return nil
+        }
+        return python
+    }
+
+    private static let bundledMailbox = Bundle.main.url(forResource: "hea99-mailbox", withExtension: "json")
+
+    static func seedSyntheticMail() {
+        guard storageIsolated, let bundledMailbox else { return }
+        let directory = support.appendingPathComponent("synthetic-mail", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            // The directory records the seed attempt even if its mailbox is later removed.
+            guard mkdir(directory.path, 0o700) == 0 else { return }
+            try Data(contentsOf: bundledMailbox).write(
+                to: directory.appendingPathComponent("mailbox.json"), options: .withoutOverwriting)
+        } catch {
+            // Chat remains usable and the reader reports unavailable mail.
+        }
+    }
+
+    static func asksForRecentInbox(_ text: String) -> Bool {
+        let prompt = text.lowercased().replacingOccurrences(of: "’", with: "'")
+        let pattern = #"^(?:(?:can|could|would) you )?(?:please )?(?:what(?:'s| is) (?:new|recent) in (?:my |the )?inbox|(?:show|list|summarize|summarise|check) (?:me )?(?:my |the )?(?:inbox|(?:recent|latest) (?:inbox(?: (?:messages|mail))?|e-?mails?|mail)))[.!?]*$"#
+        return prompt.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    static func recentInbox(enabled: Bool) -> String {
+        let unavailable = "Mail is not connected"
+        guard enabled, storageIsolated, let bundledMailbox, let resources = Bundle.main.resourceURL else {
+            return unavailable
+        }
+        #if arch(arm64)
+        let architecture = "arm64"
+        #else
+        let architecture = "x86_64"
+        #endif
+        let python = resources.appendingPathComponent("hearth-nb/python-\(architecture)/bin/python3")
+            .resolvingSymlinksInPath()
+        guard python.path.hasPrefix(resources.resolvingSymlinksInPath().path + "/") else { return unavailable }
+        let output = Pipe()
+        let process = Process()
+        process.executableURL = python
+        process.currentDirectoryURL = support
+        process.arguments = ["-I", "-B", "-m", "hearth_nb.mail.fixture", "recent-inbox", bundledMailbox.path]
+        process.environment = [:]
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardOutput = output
+        do {
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0,
+                  let reply = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !reply.isEmpty else { return unavailable }
+            return reply
+        } catch {
+            return unavailable
+        }
+    }
 }
 
 private struct SideBySideTestApp: App {
@@ -147,8 +260,9 @@ private struct SideBySideTestApp: App {
     }
 }
 
-/// Chat over the existing verified local Ollama route only. Synthetic history stays in `SideBySideTest.support`.
+/// Local chat and the synthetic inbox share history inside the test container.
 private struct SideBySideTestChat: View {
+    @AppStorage("HearthTestSyntheticMail") private var syntheticMailEnabled = true
     @State private var messages = SideBySideTest.storageIsolated ? FirstLocalChatHistory.load(from: SideBySideTest.support) : []
     @State private var draft = ""
     @State private var status = ""
@@ -161,6 +275,7 @@ private struct SideBySideTestChat: View {
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 Text("Model: \(SideBySideTest.model)")
                 Text("Isolation: \(SideBySideTest.launcherMarker)")
+                Toggle("Use sample inbox", isOn: $syntheticMailEnabled)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -184,13 +299,28 @@ private struct SideBySideTestChat: View {
         guard !busy, !text.isEmpty, SideBySideTest.storageIsolated else { return }
         busy = true
         draft = ""
-        status = "Waiting for the local model…"
+        let inbox = SideBySideTest.asksForRecentInbox(text)
+        let mailEnabled = syntheticMailEnabled
+        status = inbox ? "Checking the sample inbox…" : "Waiting for the local model…"
         Task { @MainActor in
             defer { busy = false }
             do {
-                let reply = try await OllamaService.localReply(
-                    model: SideBySideTest.model, messages: messages + [.init(role: "user", content: text)])
-                messages = try await FirstLocalChatHistory.save(user: text, reply: reply, to: SideBySideTest.support)
+                if inbox {
+                    let reply = await Task.detached { SideBySideTest.recentInbox(enabled: mailEnabled) }.value
+                    // This route accepts only whole, fixed inbox phrases and returns fixture headers or a fixed error.
+                    let history = messages + [.init(role: "user", content: text), .init(role: "assistant", content: reply)]
+                    messages = history
+                    if SideBySideTest.storageIsolated {
+                        try FirstLocalChatHistory.write(history, to: SideBySideTest.support)
+                    }
+                } else {
+                    let rewrite = await SideBySideTest.rewritePrompt(for: text, resources: Bundle.main.resourceURL)
+                    let turn = FirstLocalChatMessage(role: "user", content: rewrite ?? text)
+                    // Rewrites are stateless. Send only the current turn and its supplied source text.
+                    let reply = try await OllamaService.localReply(
+                        model: SideBySideTest.model, messages: rewrite == nil ? messages + [turn] : [turn])
+                    messages = try await FirstLocalChatHistory.save(user: text, reply: reply, to: SideBySideTest.support)
+                }
                 status = ""
             } catch {
                 status = "Local chat is unavailable: \(error.localizedDescription)"

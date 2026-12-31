@@ -1,0 +1,123 @@
+{
+  "accounting_since": "2026-12-29T12:53:21.170501+00:00",
+  "base": "9914cdb82d29e75fe0001c3177a6d967a9b6ba61",
+  "branch": "fix/hea-694",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "cedb36cf-5c03-4d92-992b-7c2afaff7938",
+      "rounds": 0,
+      "start": "3f58bde59d0209f2df753baec5509f39c1ebe9b0"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
+  "done_when": "Implement and test only the wire format for one Mac chat turn. Decode one length-prefixed UTF-8 JSON request with exactly four fields: version, a mac- chat UUID, a request UUID, and bounded text. Check the advertised length before allocating or reading the payload. Reject unsupported versions, invalid IDs, duplicate JSON keys, extra fields, empty or oversized text, truncated frames, a second request on the same turn, and any response whose request UUID differs from the pending request. Use a monotonic deadline for the turn. Add an opt-in eval fixture that passes synthetic frames through the real decoder and checks both acceptance and rejection without calling chat or inference. Leave the codec disconnected from production callers. Peer authentication, replay protection across connections, and engine wiring are later slices. Change only: hearth-nb/src/hearth_nb/mac_chat_channel.py, hearth-nb/tests/test_hea694_host_channel.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, evals/features/hea694-authenticated-host-channel.yaml. Add a NEW eval case at evals/features/hea694-authenticated-host-channel.yaml naming HEA-694 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "MacChatTurn.accept_request() in hearth-nb/src/hearth_nb/mac_chat_channel.py",
+      "file": "hearth-nb/src/hearth_nb/mac_chat_channel.py",
+      "gain": 4,
+      "harm": 3,
+      "line": 140,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Not done: Use a monotonic deadline for the turn.",
+      "work": 2
+    },
+    {
+      "area": "test_deadline_is_monotonic_and_ends_the_turn() in hearth-nb/tests/test_hea694_host_channel.py",
+      "file": "hearth-nb/tests/test_hea694_host_channel.py",
+      "gain": 3,
+      "harm": 3,
+      "line": 149,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Use a monotonic deadline for the turn.",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "ad9c33f97b287e9609ff624ea8a8bd169adeef0076eccdc030107d1d2ddb117a",
+    "changed": "6f582bcb27c426f3703a3f4ed9d532f0c1bb7c7bf5a6d162907569f9198d30e5",
+    "commit": "04c2400cc4b4d5434d4f7e799e3f57f736c3a95b",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1,
+      "2": 2
+    },
+    "findings": [
+      {
+        "body": "Gain 4, Work 2, Harm 3\nRaise: Not done\nCase: normal use - The frame header arrives before the deadline, but the payload arrives after it.\n`accept_request` checks the clock before `read_request` and then stores and returns the decoded request without checking again. A slow read can therefore succeed after the turn expires. The read callback also receives no deadline, so a stalled read can keep the turn blocked. Apply the same deadline to the frame reads and reject a request that completes after expiry before setting it as pending.",
+        "file": "hearth-nb/src/hearth_nb/mac_chat_channel.py",
+        "gain": 4,
+        "harm": 3,
+        "line": 140,
+        "priority": "P1",
+        "required_done_when": true,
+        "title": "Not done: Use a monotonic deadline for the turn.",
+        "work": 2
+      },
+      {
+        "body": "Gain 3, Work 1, Harm 3\nRaise: Test\nCase: normal use - A request reaches the decoder after the turn expires, or expires while the frame is being read.\nThe named deadline test advances the clock only after `accept_request` returns. It would still pass if request handling ignored the deadline entirely. Exercise both an already-expired turn and a frame that completes after the deadline, and assert that neither request becomes pending.",
+        "file": "hearth-nb/tests/test_hea694_host_channel.py",
+        "gain": 3,
+        "harm": 3,
+        "line": 149,
+        "priority": "P1",
+        "title": "Test: Use a monotonic deadline for the turn.",
+        "work": 1
+      }
+    ],
+    "id": "5b195240-0a00-4954-a5ac-ffb177bb1636",
+    "last_finding_number": 2,
+    "review_inputs": {
+      "cited": "74162dcfc7755498bdd5545c0829a78088611215abff7de26c86c4234e4e3b3a",
+      "product": "7f91bf5d6e468e77b1106ef2253294f69130e0401672024687112a128fc81985",
+      "proof": "a2d336dd5e37c11321c2b727d14abb4cdc742716c0e10c86ba40d5629afa88e2",
+      "requirements": "282b25c8bd2bb04d0c0d8a6bd22ee65facaa6822d95d99734af1f4e1e981f161",
+      "review_level": "P1",
+      "tests_workflows": "2113daf7900a661165873c9282d8dd5e3b5d32a68ab3372197b20d39fd40b992"
+    },
+    "status": "blocked"
+  },
+  "reviewer": "codex",
+  "round": 1,
+  "status": "fixing",
+  "steps": [
+    {
+      "at": "2026-12-29T12:53:21.156054+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T12:53:29.346798+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T12:59:08.174810+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "92407ce714e4e70c40fab9a4291eff81daa82e39",
+    "keys": {},
+    "round": null
+  },
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-694 slice: Only the genuine Hearth app can send chat to Hearth's engine",
+  "worker": "claude"
+}

@@ -1,0 +1,22 @@
+# HEA-682: a read-only candidate from the Mac Connections calendar.
+name: hea682-mac-idle-opportunities
+cases:
+  - name: hea682-mac-calendar-candidate-after-quiet-hours
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-682
+      flag: HEARTH_NB_OPPORTUNITIES_ENABLED
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      mac_idle_opportunities:
+        calendar:
+          - {title: Design review, start: "2030-01-08T13:00"}
+          - {title: Planning call, start: "2030-01-08T13:30"}
+        quiet:
+          - {start: "22:00", end: "08:00", days: [1]}
+        turns:
+          - {at: "2030-01-08T07:59"}
+          - {at: "2030-01-08T08:00", candidate: "“Design review” and “Planning call” overlap"}
+          - {at: "2030-01-08T13:01"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Design review"]}

@@ -417,3 +417,65 @@ def test_declined_routine_is_never_scheduled_and_early_check_still_needs_its_own
     assert mac.tick("2030-01-08T09:05") == [] and mac.shown()["routines"] == []
     card = mac.do("say", operation="create", meeting_before="09:00")
     assert "off until" in card and [c["state"] for c in mac.shown()["checks"]] == ["proposed"]
+
+
+def test_mailbox_first_returns_read_only_starters_to_the_originating_chat(tmp_path, monkeypatch):
+    from hearth_nb.mail import runtime as mail
+    from hearth_nb.settings import reload_settings
+
+    class HeadersOnlyMailbox(mail.FakeMailBackend):
+        def read_message(self, **kwargs):
+            pytest.fail("A starter preview must not read a mail body")
+
+    mailbox = HeadersOnlyMailbox(tuple(
+        mail.MailMessageRow(str(index), sender, "Project notes", "", mailbox=folder)
+        for index, (sender, folder) in enumerate([
+            ("Alex Example <alex@example.com>", "Projects"),
+            ("Alex Example <alex@example.com>", "Projects"),
+            ("Casey Example <casey@example.com>", "INBOX"),
+            ("Casey Example <casey@example.com>", "INBOX"),
+        ])
+    ))
+    scopes = tmp_path / "connection-scopes.json"
+    choices = {"starterPreviewChat": "origin", "email": {"account": "Test", "path": ["Projects"]}}
+
+    def preview(chat):
+        return json.loads(mc.run_cli(json.dumps({"chat": chat, "action": "starter_preview"})))["reply"]
+
+    def data_files():
+        return {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    try:
+        with monkeypatch.context() as env:
+            env.setenv("HEARTH_DATA_DIR", str(tmp_path))
+            env.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
+            env.setenv("HEARTH_NB_CONNECTION_SCOPES", "1")
+            env.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+            reload_settings()
+            mail.set_mail_backend_for_tests(mailbox)
+
+            scopes.write_text(json.dumps(choices))
+            before = data_files()
+            reply = preview("origin")
+            assert "new mail from Alex Example" in reply
+            assert "Casey Example" not in reply and "calendar" not in reply
+            assert preview("another-chat") == ""
+            assert data_files() == before
+
+            scopes.write_text(json.dumps(choices | {"email": None}))
+            before = data_files()
+            assert preview("origin") == ""
+            assert data_files() == before
+    finally:
+        mail.reset_mail_backend_for_tests()
+        reload_settings()
+        drop_hearth_db_handle(tmp_path / "hearth.db")
+
+
+@pytest.mark.parametrize("second, updates", [("2030-01-08T09:30", []), ("2030-01-08T08:30", ["Heads up: your first meeting tomorrow, “Second”, starts at 8:30 AM."])])
+def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
+    mac.turn_on()
+    mac.meetings(mac.event("Declined", "2030-01-08T08:00", declined=True), ("Second", second))
+    assert mac.tick("2030-01-07T19:01") == updates
+    assert mac.tick("2030-01-07T19:31") == updates  # repeated ticks never add a second update
+    assert [u["chat"] for u in mac.shown()["updates"]] == ["a"] * len(updates)

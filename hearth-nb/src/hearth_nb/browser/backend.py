@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
+import json
 import logging
+import os
 
 import re
 import sys
 from abc import ABC, abstractmethod
 from contextlib import ExitStack, suppress
+from contextvars import Context
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from unicodedata import category
 from urllib.parse import urljoin, urlparse, urlsplit
 from uuid import uuid4
 
@@ -23,7 +29,7 @@ logger = logging.getLogger(__name__)
 # HEA-331: close() waits at most this long for a Playwright startup cancelled mid-start.
 _PLAYWRIGHT_START_CLOSE_TIMEOUT_S = 30.0
 from hearth_nb.browser.content import MAX_BROWSER_VISIBLE_TEXT_CHARS, browser_source_text, cap_browser_visible_text
-from hearth_nb.browser.content import browser_display_url, wrap_browser_page_for_tool
+from hearth_nb.browser.content import browser_display_url, sanitize_browser_text, wrap_browser_page_for_tool
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
     PAGE_BOT_CHECK,
@@ -63,11 +69,17 @@ from hearth_nb.browser.route_policy import (
 from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, navigation_url
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
-from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled, nb_browser_signed_in_profile_enabled
+from hearth_nb.flags import (
+    nb_browser_actions_enabled,
+    nb_browser_confirm_handoff_enabled,
+    nb_browser_form_controls_enabled,
+    nb_browser_signed_in_profile_enabled,
+)
 from hearth_nb.settings import playwright_debugging_enabled
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
+_TAKEOVER_IDLE_SECONDS = 300  # Match the browser-session hold.
 _NAV_TIMEOUT_MS = 25_000
 _NAV_RETRY_TIMEOUT_MS = 15_000
 _MAX_PAGE_BYTES = 2_000_000
@@ -75,11 +87,19 @@ _MAX_PAGE_LINKS = 40
 # HEA-658: look through the whole page for a name the user gave. The model still sees at most 40 links.
 _MAX_NAMED_OPTIONS = 5000
 _MAX_TITLE_CHARS = 300
+_MAX_CONFIRM_TEXT_CHARS = 500
 
 _TEST_BACKEND: BrowserBackend | None = None
 PROFILE_BUSY = "TOOL_ERROR: The Hearth browser profile is in use. Quit the sign-in window or retry after the other browser task."
 PROFILE_UNAVAILABLE = "TOOL_ERROR: The Hearth browser profile could not be opened securely."
 PROFILE_DEBUG_DISABLED = "TOOL_ERROR: Turn off Playwright debugging before using the signed-in Hearth browser."
+
+
+@dataclass(frozen=True)
+class BrowserTableCsv:
+    headers: tuple[str, ...]
+    row_count: int
+    csv_bytes: bytes
 
 
 @dataclass
@@ -473,6 +493,70 @@ _NAMED_CONTROLS = r"""limit => {
 _NO_BROWSER = f"TOOL_ERROR: {PAGE_NO_BROWSER}"
 
 
+# The limits apply before the isolated world returns any cell data to Python.
+_TABLE_CSV_DOM = """(() => {
+    const maxRows = 1001;  // Including the header.
+    const maxColumns = 64;
+    let remainingChars = 256000;
+    let remainingNodes = 100000;
+    const excluded = 'script,style,template,noscript,[hidden],[aria-hidden="true"]';
+    const visible = el => !el.closest(excluded) && el.checkVisibility({
+        opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true,
+    }) && [...el.getClientRects()].some(rect => rect.width && rect.height);
+    let table = null;
+    for (const candidate of document.querySelectorAll('table')) {
+        if (!visible(candidate)) continue;
+        if (table) return null;
+        table = candidate;
+    }
+    if (!table) return null;
+
+    const range = document.createRange();
+    function cellText(node) {
+        if (--remainingNodes < 0) throw new Error('Table exceeds the node limit');
+        if (node.nodeType === Node.TEXT_NODE) {
+            range.selectNodeContents(node);
+            if (![...range.getClientRects()].some(rect => rect.width && rect.height)) return '';
+            remainingChars -= node.length;
+            if (remainingChars < 0) throw new Error('Table exceeds the text limit');
+            return node.data;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE || node.matches(excluded)) return '';
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility !== 'visible' ||
+                style.opacity === '0' || style.contentVisibility === 'hidden') return '';
+        if (node.localName === 'br') return ' ';
+        let text = '';
+        for (const child of node.childNodes) text += cellText(child);
+        return style.display.startsWith('inline') ? text : ' ' + text + ' ';
+    }
+
+    const rows = [];
+    let width;
+    for (const row of table.rows) {
+        if (!visible(row)) continue;
+        if (rows.length === maxRows || !row.cells.length || row.cells.length > maxColumns) return null;
+        width ??= row.cells.length;
+        if (row.cells.length !== width) return null;
+        const tag = rows.length ? 'td' : 'th';
+        if (rows.length && row.parentElement.localName === 'thead') return null;
+        const values = [];
+        for (const cell of row.cells) {
+            if (!visible(cell) || cell.localName !== tag || cell.colSpan !== 1 || cell.rowSpan !== 1) {
+                return null;
+            }
+            values.push(cellText(cell));
+        }
+        rows.push(values);
+    }
+    return rows.length > 1 ? {url: document.URL, rows} : null;
+})()"""
+
+
+class TakeoverFormSetupError(RuntimeError):
+    """The browser could not finish installing form submission protection."""
+
+
 class PlaywrightBrowserBackend(BrowserBackend):
     async def perform_form_action(self, scope, kind, args) -> str:
         from hearth_nb.browser.form_controls import perform_form_control
@@ -586,12 +670,76 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.manual_control = False
         self._page_cdp: Any = None
         self._manual_form_post: TakeoverFormPost | None = None
+        self._manual_idle_timer: asyncio.TimerHandle | None = None
+        self._manual_activity_binding = self._manual_activity_script = ""
         self._manual_origin = self._manual_entry_url = self._handback_url = ""
 
     @staticmethod
     async def _set_window_state(cdp: Any, state: str) -> None:
         window = await cdp.send("Browser.getWindowForTarget")
         await cdp.send("Browser.setWindowBounds", {"windowId": window["windowId"], "bounds": {"windowState": state}})
+
+    async def _watch_manual_activity(self) -> None:
+        binding = self._manual_activity_binding = f"hearth_activity_{uuid4().hex}"
+        self._page_cdp.on("Runtime.bindingCalled", self._manual_activity)
+        await self._page_cdp.send("Page.enable")
+        await self._page_cdp.send("Runtime.enable")
+        await self._page_cdp.send("Runtime.addBinding", {"name": binding, "executionContextName": binding})
+        result = await self._page_cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+            "worldName": binding,
+            "source": f"""
+                for (const type of ['keydown', 'pointerdown', 'pointermove', 'wheel']) {{
+                    addEventListener(type, event => {{
+                        if (event.isTrusted) globalThis[{binding!r}]('');
+                    }}, {{capture: true, passive: true}});
+                }}
+            """,
+        })
+        self._manual_activity_script = result["identifier"]
+
+    async def _unwatch_manual_activity(self) -> None:
+        binding, self._manual_activity_binding = self._manual_activity_binding, ""
+        script, self._manual_activity_script = self._manual_activity_script, ""
+        if not binding or self._page_cdp is None:
+            return
+        with suppress(Exception):
+            self._page_cdp.remove_listener("Runtime.bindingCalled", self._manual_activity)
+        if script:
+            with suppress(Exception):
+                await self._page_cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
+        with suppress(Exception):
+            await self._page_cdp.send("Runtime.removeBinding", {"name": binding})
+
+    def _manual_activity(self, event: dict) -> None:
+        timer = self._manual_idle_timer
+        if (event["name"] == self._manual_activity_binding and timer is not None
+                and asyncio.get_running_loop().time() < timer.when()):
+            self._cancel_manual_idle_timer()
+            self._arm_manual_idle_timer()
+
+    def _arm_manual_idle_timer(self) -> None:
+        loop = asyncio.get_running_loop()
+        self._manual_idle_timer = loop.call_later(
+            _TAKEOVER_IDLE_SECONDS, self._expire_manual_window, context=Context(),
+        )
+
+    def _cancel_manual_idle_timer(self) -> None:
+        if timer := self._manual_idle_timer:
+            timer.cancel()
+            self._manual_idle_timer = None
+
+    def _expire_manual_window(self) -> None:
+        from hearth_nb.browser.takeover import forget_takeover
+
+        self._manual_origin = ""
+        forget_takeover(self)
+        asyncio.get_running_loop().create_task(self._close_expired_window())
+
+    async def _close_expired_window(self) -> None:
+        try:
+            await self.close()
+        except Exception as exc:
+            logger.warning("Could not close the idle browser window (%s)", type(exc).__name__)
 
     async def start_takeover(self, url: str, scope: BrowserHostScope) -> bool:
         if not self.takeover or await self._ensure_primary_page():
@@ -611,9 +759,13 @@ class PlaywrightBrowserBackend(BrowserBackend):
             await self._page.goto("about:blank", wait_until="commit", timeout=_NAV_TIMEOUT_MS)
             self._manual_origin = urlsplit(canonical).netloc
             form_post = TakeoverFormPost(self._page_cdp)
-            with suppress(Exception):  # If isolated-world support is unavailable, keep GET-only take-over.
+            try:
                 await form_post.install()
-                self._manual_form_post = form_post
+            except Exception:
+                raise TakeoverFormSetupError from None
+            self._manual_form_post = form_post
+            with suppress(Exception):  # An unavailable activity hook must still leave the idle deadline in force.
+                await self._watch_manual_activity()
             await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": False})
             for _ in range(MAX_REDIRECT_HOPS + 1):
                 self._manual_entry_url = navigation_url(canonical)
@@ -624,9 +776,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 raise RuntimeError("Too many browser handoff redirects.")
             await self._set_window_state(self._page_cdp, "normal")
             await self._page.bring_to_front()
+            self._arm_manual_idle_timer()
             return True
         except BaseException:
             self._manual_origin = ""
+            self.manual_control = False
             await self.close()
             raise
         finally:
@@ -634,7 +788,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def finish_takeover(self) -> str:
         """Return a same-origin GET target after revoking manual access."""
-        if self._primary_page_closed():
+        timer = self._manual_idle_timer
+        if (not self._manual_origin or self._primary_page_closed()
+                or (timer is not None and asyncio.get_running_loop().time() >= timer.when())):
+            self._cancel_manual_idle_timer()
             raise RuntimeError("The Hearth browser window was closed.")
         location = urlsplit(url := self._page.url)
         path_url = navigation_url(location._replace(query="", fragment="").geturl())
@@ -642,6 +799,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 or browser_display_url(path_url) != path_url or navigation_barrier(url, signed_in_profile=True)):
             return ""
         self._manual_origin = ""
+        self._cancel_manual_idle_timer()
+        await self._unwatch_manual_activity()
         await self._page_cdp.send("Emulation.setScriptExecutionDisabled", {"value": True})
         if form_post := self._manual_form_post:
             self._manual_form_post = None
@@ -759,10 +918,16 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if origin := self._manual_origin:
                 redirects = self._pending_redirects
                 form_post = self._manual_form_post
+
+                def active() -> bool:
+                    timer = self._manual_idle_timer
+                    return (self._pending_redirects is redirects and self._manual_origin == origin
+                            and (timer is None or asyncio.get_running_loop().time() < timer.when()))
+
                 return await dispatch_takeover_route(
                     route, request, page=self._page, origin=origin, entry_url=self._manual_entry_url,
                     record_redirect=redirects.__setitem__,
-                    active=lambda: self._pending_redirects is redirects and self._manual_origin == origin,
+                    active=active,
                     consume_form_post=form_post.consume if form_post else None,
                 )
             await dispatch_browser_route(
@@ -848,6 +1013,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
         text = str(exc).lower()
         return "target closed" in text or "has been closed" in text
 
+    def _confirm_handoff_enabled(self) -> bool:
+        return nb_browser_confirm_handoff_enabled() and not (
+            self.signed_in_profile or self.takeover or self.render or self._inert
+        )
+
     async def _goto_with_recovery(self, url: str) -> Any:
         assert self._context is not None
         last_exc: BaseException | None = None
@@ -865,6 +1035,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 )
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
+                if self._scope and self._scope.handoff and self._confirm_handoff_enabled():
+                    raise
                 if _navigation_timeout(exc) and timeout == _NAV_TIMEOUT_MS and self._scope and self._scope.allow_retry(url):
                     timeout = _NAV_RETRY_TIMEOUT_MS
                     continue
@@ -883,6 +1055,27 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._active_tool = tool
         self._scope = scope
         success = False
+        dialog_context = None
+        current = url
+
+        async def on_dialog(dialog: Any) -> None:
+            # A listener replaces Playwright's defaults for every dialog type.
+            try:
+                if dialog.type == "confirm" and dialog.page is self._page and not scope.handoff:
+                    text = " ".join(sanitize_browser_text(scope.mask_filled(dialog.message)).split())
+                    quoted = json.dumps(
+                        cap_browser_visible_text(text, limit=_MAX_CONFIRM_TEXT_CHARS),
+                        ensure_ascii=False,
+                    )
+                    # Stop before dismissing so resumed page scripts can't advance the task.
+                    scope.stop(
+                        current,
+                        f'I dismissed a website confirmation. The untrusted site text was {quoted}. '
+                        'How would you like to proceed?',
+                    )
+            finally:
+                await dialog.dismiss()
+
         try:
             if scope.note_open(url, tool=tool):
                 return page_fetch_failed_tool_message(url)
@@ -899,7 +1092,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return state
             if boot:
                 return boot
-            current = url
+            if self._confirm_handoff_enabled():
+                dialog_context = self._context
+                dialog_context.on("dialog", on_dialog)
             for hop in range(MAX_REDIRECT_HOPS + 1):
                 if hop == 0 and current == handback_url == self._page.url:
                     break
@@ -979,16 +1174,22 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return scope.handoff
             if full_text and scope.actions_enabled:
                 full_text = await self._with_collapsed_text(full_text)
+            if dialog_context is not None and scope.handoff:
+                return scope.handoff
             self.page = BrowserPageState(
                 url=final_url, html=html, text=text, links=links, title=title, full_text=full_text[:MAX_FULL_TEXT_CHARS],
             )
             success = True
             return self.page
         except Exception as exc:  # noqa: BLE001
+            if dialog_context is not None and scope.handoff:
+                return scope.handoff
             if _navigation_timeout(exc):
                 scope.open_failure = PAGE_TIMEOUT
             return page_fetch_failed_tool_message(url)
         finally:
+            if dialog_context is not None:
+                dialog_context.remove_listener("dialog", on_dialog)
             self._pending_redirects = {}
             scope.finish_open(success=success)
             if not success:
@@ -1161,6 +1362,61 @@ class PlaywrightBrowserBackend(BrowserBackend):
         controls = await self._visible_dom("form")
         return [str(item) for item in controls] if isinstance(controls, list) else []
 
+    async def extract_table_csv(self) -> BrowserTableCsv | None:
+        """Read a single visible table into memory for internal use."""
+        if (os.environ.get("HEARTH_NB_BROWSER_TABLE_CSV_ENABLED") != "1"
+                or self.manual_control or self.signed_in_profile or self._reader_page
+                or self._browser_missing or (self._scope and self._scope.handoff)):
+            return None
+        state = self.current_page()
+        if state is None:
+            return None
+        page = self._page
+        try:
+            session = await self._context.new_cdp_session(page)
+            try:
+                frames = await session.send("Page.getFrameTree")
+                world = await session.send("Page.createIsolatedWorld", {
+                    "frameId": frames["frameTree"]["frame"]["id"],
+                })
+                result = await session.send("Runtime.evaluate", {
+                    "contextId": world["executionContextId"],
+                    "returnByValue": True,
+                    "expression": _TABLE_CSV_DOM,
+                })
+                if "exceptionDetails" in result:
+                    return None
+                snapshot = result["result"]["value"]
+            finally:
+                await session.detach()
+        except Exception:  # Browser errors can include private page data.
+            return None
+        if (snapshot is None or snapshot["url"] != state.url or self._page is not page
+                or self.current_page() is not state or self.manual_control
+                or (self._scope and self._scope.handoff)):
+            return None
+
+        def csv_value(text: str) -> str:
+            normalized = " ".join(text.split())
+            for character in normalized:
+                if character.isspace() or category(character) in {"Cc", "Cf"}:
+                    continue
+                return "'" + normalized if character in "=+-@" else normalized
+            return normalized
+
+        headers, *rows = [tuple(map(csv_value, row)) for row in snapshot["rows"]]
+        if any(not header for header in headers) or len(set(headers)) != len(headers):
+            return None
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(headers)
+        writer.writerows(rows)
+        try:
+            csv_bytes = output.getvalue().encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+        return BrowserTableCsv(headers, len(rows), csv_bytes)
+
     async def _capture_links(self) -> tuple[tuple[str, str], ...] | None:
         if self.signed_in_profile:
             links = await self._visible_dom("links")
@@ -1297,12 +1553,27 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return None, cancellation
 
     async def close(self) -> None:
+        from hearth_nb.browser.takeover import forget_takeover
+
+        self._cancel_manual_idle_timer()
+        self._manual_origin = self._manual_entry_url = ""
+        if self.manual_control:
+            forget_takeover(self)
+        form_post, self._manual_form_post = self._manual_form_post, None
         cancellation: asyncio.CancelledError | None = None
         error: BaseException | None = None
         try:
+            if form_post is not None:
+                # Clear the one-use authorization before the context starts closing.
+                with suppress(Exception):
+                    await form_post.close()
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+        try:
             if self._context is not None:
                 closing = asyncio.ensure_future(self._context.close())
-                _, cancellation, error = await self._wait_despite_cancellation(closing)
+                _, close_cancellation, error = await self._wait_despite_cancellation(closing)
+                cancellation = cancellation or close_cancellation
         except asyncio.CancelledError as exc:
             cancellation = cancellation or exc
         except Exception as exc:  # noqa: BLE001
@@ -1339,8 +1610,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._primary_adopt_next_page = False
             self.manual_control = False
             self._page_cdp = None
-            self._manual_form_post = None
-            self._manual_origin = self._manual_entry_url = self._handback_url = ""
+            self._manual_activity_binding = self._manual_activity_script = self._handback_url = ""
         if cancellation is not None:
             raise cancellation
         if error is not None:

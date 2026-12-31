@@ -15,7 +15,7 @@ All of the following must hold on the **exact commit** at the PR head:
 7. **hearth-nb never silently falls back** to legacy / daemon paths when nb is selected (no quiet downgrade in routing).
 8. **No GPL/AGPL** dependencies in default install paths ([LICENSES.md](./LICENSES.md), [AGENTS.md](../AGENTS.md)).
 
-Ship new **user-facing** behavior behind **default-off feature flags** when the ticket calls for it. Flag **on** is a post-merge product decision, not a merge blocker.
+New non-safety user-facing features ship enabled by default once their own eval passes on current main. Features that send, spend, or change data, and other safety-path features, ship disabled by default and require Forge safety review before enabling them by default. The test copy may enable finished features only against synthetic data.
 
 ### Request-path PRs
 

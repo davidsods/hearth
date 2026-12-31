@@ -14,11 +14,19 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
+        if ["reopen", "connect-offer"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            NSApplication.shared.run()
+        }
         dispatchMain()
     }
 
     @MainActor private static func runChecks() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments[0] == "sidebar-icon" {
+            checkSidebarIcon(arguments)
+            return
+        }
         if arguments[0] == "recovery" {
             try await checkRecovery(arguments)
             return
@@ -47,8 +55,16 @@ private struct Fixture: Decodable {
             print(content.lines(.runtime).joined(separator: "\n"))
             return
         }
+        if arguments[0] == "browser-install" {
+            try await checkBrowserInstall(arguments)
+            return
+        }
         if arguments[0] == "debug" {
             try await checkDebug(arguments)
+            return
+        }
+        if arguments[0] == "connect-offer" {
+            try await checkConnectOffer(arguments)
             return
         }
         let config = URL(fileURLWithPath: arguments[1])
@@ -61,7 +77,7 @@ private struct Fixture: Decodable {
             await seed(store, fixture: fixture)
             checkPalette()
         case "reopen":
-            reopen(store, fixture: fixture)
+            await checkLaunchLock(store, fixture: fixture, arguments: arguments)
         case "unreadable":
             store.load()
             precondition(store.chats.count == 1)
@@ -73,12 +89,277 @@ private struct Fixture: Decodable {
         }
     }
 
+    // SwiftUI's accessibility nodes expose AppKit selectors without formal protocol conformance.
+    @MainActor private static func attribute(_ node: NSObject, _ selector: String) -> Any? {
+        let method = NSSelectorFromString(selector)
+        guard node.responds(to: method) else { return nil }
+        return node.perform(method)?.takeUnretainedValue()
+    }
+    @MainActor private static func descendants(_ node: NSObject) -> [NSObject] {
+        let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+        return [node] + children.flatMap(descendants)
+    }
+    @MainActor private static func checkConnectOffer(_ args: [String]) async throws {
+        struct Scenario: Decodable {
+            let prompt: String
+            let buttons: [String]
+            let reply: String
+            let savedEmail: Bool?
+        }
+        let scenarios = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: URL(fileURLWithPath: args[4])))
+        let weekly = scenarios[0]
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        DaemonManager.launchctlRunner = FakeLaunchctlRunner()
+        let store = WorkspaceChats(
+            support: support,
+            reply: { _ in .init(role: "assistant", content: "Ordinary local reply.") },
+            guardRoot: URL(fileURLWithPath: args[2], isDirectory: true),
+            python: URL(fileURLWithPath: args[3]),
+            runtime: .init(enabled: { false })
+        )
+        store.load()
+        let original = store.activeChats.first?.id ?? store.create()!
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func nodes() -> [NSObject] {
+            guard let host = window.contentView else { return [] }
+            host.layoutSubtreeIfNeeded()
+            return descendants(host)
+        }
+
+        func accessibleText(of node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                attribute(node, $0) as? String
+            }
+        }
+
+        func waitFor(_ required: Set<String>, excluding: Set<String> = []) async -> [String] {
+            let deadline = ContinuousClock.now + .seconds(4)
+            var labels: [String]
+            repeat {
+                labels = nodes().flatMap { accessibleText(of: $0) }
+                if required.isSubset(of: Set(labels)), excluding.isDisjoint(with: labels) { return labels }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(required.subtracting(labels).sorted()) in workspace: \(labels)")
+        }
+
+        func show(_ id: URL) {
+            window.contentView = NSHostingView(rootView: MacWorkspace(store: store, connectionStatus: { _, request in
+                precondition(!request, "Opening Connections requested permission")
+                return .pending
+            }))
+            store.open(chat: id.lastPathComponent, update: "")
+            window.orderFront(nil)
+            window.display()
+        }
+
+        let skip = "Skip for now"
+        let allButtons = Set(scenarios.flatMap(\.buttons))
+        let scopeFile = ConnectionScopes.file(in: support)
+        func turn(_ scenario: Scenario, in id: URL, offered: Bool = true) async throws {
+            store.setDraft(scenario.prompt, in: id)
+            let sent = await store.send(in: id)
+            precondition(sent, "Chat did not accept the request")
+            let saved = try FirstLocalChatHistory.read(from: id)
+            let reply = offered ? scenario.reply : "Ordinary local reply."
+            precondition(saved.suffix(2).map(\.content) == [scenario.prompt, reply],
+                         "Missing saved connection guidance: \(saved.last?.content ?? "<empty>")")
+            let expectedButtons = offered ? Set(scenario.buttons) : []
+            let expectedItems = expectedButtons.union(["Hearth, " + reply]).union(offered ? [skip] : [])
+            let labels = Set(await waitFor(expectedItems))
+            precondition(labels.intersection(allButtons) == expectedButtons && labels.contains(skip) == offered)
+        }
+
+        func press(_ label: String) {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            guard let button = nodes().first(where: {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && accessibleText(of: $0).contains(label)
+            }), button.responds(to: action) else { preconditionFailure("Missing action: \(label)") }
+            _ = button.perform(action)
+        }
+
+        show(original)
+        switch args[5] {
+        case "first-skip", "second-skip":
+            try await turn(weekly, in: original)
+            press(skip)
+            _ = await waitFor(["Hearth, " + weekly.reply], excluding: allButtons.union([skip]))
+        case "relaunch":
+            try await turn(weekly, in: original, offered: false)
+            let separate = store.create()!
+            show(separate)
+            try await turn(weekly, in: separate)
+            for scenario in scenarios.dropFirst() {
+                if scenario.savedEmail == true {
+                    var scopes = ConnectionScopes()
+                    scopes.email = .init(account: "synthetic", label: "Fixture", path: ["Inbox"])
+                    try scopes.save(in: support)
+                }
+                let id = store.create()!
+                show(id)
+                try await turn(scenario, in: id)
+                let before = try? Data(contentsOf: scopeFile)
+                let button = scenario.buttons[0]
+                press(button)
+                let sources: Set<String> = ["Email", "Calendar", "Files"]
+                let labels = await waitFor(sources.union(["Access controls unavailable"]))
+                precondition(labels.first(where: sources.contains) == String(button.dropFirst("Connect ".count)),
+                             "Connections did not open at \(button)")
+                let after = try? Data(contentsOf: scopeFile)
+                precondition(before == after, "Opening Connections changed saved access")
+            }
+        default:
+            fatalError("Unexpected test phase")
+        }
+    }
+
+    @MainActor private static func checkSidebarIcon(_ arguments: [String]) {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let flag = arguments[2]
+        let title = arguments[3]
+        let side = Int(arguments[4])!
+        let scale = Int(arguments[5])!
+        let app = NSApplication.shared
+        // Ask AppKit to materialize SwiftUI's accessibility nodes for this isolated process.
+        app.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let store = WorkspaceChats(support: support, reply: { _ in
+            fatalError("Rendering the sidebar must not send a chat")
+        }, runtime: .init(enabled: { false }))
+
+        func render(checkPixels: (NSBitmapImageRep) -> Void) {
+            let workspace = MacWorkspace(store: store).frame(width: 660, height: 420)
+            let renderer = ImageRenderer(content: workspace)
+            renderer.scale = CGFloat(scale)
+            checkPixels(NSBitmapImageRep(cgImage: renderer.cgImage!))
+
+            let host = NSHostingView(rootView: workspace)
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: 0, width: 660, height: 420),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.orderOut(nil) }
+            window.display()
+            host.layoutSubtreeIfNeeded()
+
+            guard let sidebar = descendants(host).first(where: {
+                attribute($0, "accessibilityIdentifier") as? String == "workspace-sidebar"
+            }) else {
+                preconditionFailure("The accessibility tree must contain the chat sidebar")
+            }
+            let elements = descendants(sidebar)
+            let header = elements.filter {
+                attribute($0, "accessibilityLabel") as? String == title ||
+                    attribute($0, "accessibilityValue") as? String == title
+            }
+            precondition(header.count == 1, "VoiceOver must expose Hearth once")
+            precondition(!elements.contains { attribute($0, "accessibilityRole") as? String == "AXImage" },
+                         "The sidebar mark must be decorative")
+        }
+
+        precondition(UserDefaults.standard.object(forKey: flag) == nil, "Use a fresh defaults profile")
+        // Sample the icon column within the header, away from its text and the New Chat row.
+        let inset = 14 * scale
+        let headerRows = (14 * scale)..<(40 * scale)
+        let iconColumns = inset..<(inset + side * scale)
+        var blankHeader: NSBitmapImageRep?
+        render { off in
+            let background = off.colorAt(x: inset - 1, y: headerRows.lowerBound)
+            precondition(headerRows.allSatisfy { y in
+                iconColumns.allSatisfy { x in off.colorAt(x: x, y: y) == background }
+            }, "The default sidebar header must reserve a blank icon slot")
+            blankHeader = off
+        }
+
+        UserDefaults.standard.register(defaults: [flag: true])
+        render { on in
+            let off = blankHeader!
+            var changedRows = Set<Int>()
+            var colors = Set<NSColor>()
+            for y in headerRows {
+                for x in 0..<(206 * scale) where on.colorAt(x: x, y: y) != off.colorAt(x: x, y: y) {
+                    precondition(iconColumns.contains(x), "The title and surrounding header must stay in place")
+                    changedRows.insert(y)
+                    colors.insert(on.colorAt(x: x, y: y)!)
+                }
+            }
+            precondition(colors.count > 16 && changedRows.count <= side * scale &&
+                         changedRows.count >= side * scale / 2,
+                         "The bundled multicolor icon must render inside the 15-point slot at 2x")
+        }
+    }
+
+    @MainActor private static func checkBrowserInstall(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let cache = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let offlineCheck = cache.appendingPathComponent("offline-check")
+        let attempts = cache.appendingPathComponent("attempts")
+        let appBundle = URL(fileURLWithPath: arguments[8], isDirectory: true)
+        let browser = MacBrowserInstallation(daemon: DaemonManager(paths: HearthPaths(support: support, appBundleURL: appBundle)))
+        let store = WorkspaceChats(
+            support: support, reply: { _ in .init(role: "assistant", content: arguments[6]) },
+            guardRoot: URL(fileURLWithPath: arguments[3]), python: URL(fileURLWithPath: arguments[4]),
+            runtime: .init(enabled: { false }))
+        precondition(!MacBrowserInstallation.enabled)
+        UserDefaults.standard.register(defaults: [MacBrowserInstallation.flag: true])
+
+        await browser.refresh()
+        precondition(browser.state.status == "Not installed", browser.state.status)
+        precondition(browser.state.action == "Install Hearth Browser", browser.state.action ?? "Missing install button")
+        precondition(browser.state.downloadSize == "Approximate download size: \(arguments[7]) MB")
+        precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
+        UserDefaults.standard.register(defaults: [MacBrowserInstallation.flag: false])
+        await browser.install()
+        precondition(browser.state.status == "Not installed")
+        UserDefaults.standard.register(defaults: [MacBrowserInstallation.flag: true])
+        let chat = store.create()!
+        store.setDraft(arguments[5], in: chat)
+        await store.send(in: chat)
+        store.load()
+        precondition(store.chats.first?.messages.map(\.content) == [arguments[5], arguments[6]])
+        precondition(!FileManager.default.fileExists(atPath: attempts.path))
+
+        let firstClick = Task { await browser.install() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while browser.state == .missing && ContinuousClock.now < deadline { await Task.yield() }
+        precondition(browser.state.status == "Installing…" && browser.state.action == nil)
+        await browser.refresh() // Reopening Connections while the download runs.
+        precondition(browser.state == .installing)
+        await browser.install() // A second window cannot start another download.
+        await firstClick.value
+        precondition(browser.state.status.contains("Check your connection and try again"))
+        precondition(browser.state.action == "Retry")
+        let firstAttempt = try String(contentsOf: attempts, encoding: .utf8)
+        precondition(firstAttempt == "download\n")
+        precondition(!FileManager.default.fileExists(atPath: cache.appendingPathComponent("chromium").path))
+
+        await browser.refresh()
+        precondition(browser.state.action == "Retry")
+        try FileManager.default.removeItem(at: offlineCheck)
+        await browser.install()
+        precondition(browser.state.status == "Installed", browser.state.status)
+        precondition(browser.state.action == nil)
+        precondition(browser.state.downloadSize == nil)
+        precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
+        await browser.refresh()
+        precondition(browser.state.status == "Installed")
+    }
+
     @MainActor private static func checkRecovery(_ arguments: [String]) async throws {
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
         let support = URL(fileURLWithPath: arguments[2], isDirectory: true)
         let root = URL(fileURLWithPath: arguments[3], isDirectory: true)
         let python = URL(fileURLWithPath: arguments[4])
         let prompt = fixture.messages[0], other = fixture.messages[1]
+        UserDefaults.standard.register(defaults: [
+            "hearth.macChatPendingMessage.enabled": true,
+            WorkspaceChats.stopReplyFlag: true,
+        ])
+        var whileReplying: (@MainActor () throws -> Void)?
         var localOnly = false
         var delivered: [String] = []
         let request: OllamaService.LocalRequest = { path, payload in
@@ -93,7 +374,8 @@ private struct Fixture: Decodable {
                 precondition(transcript.count == 2)
                 let question = transcript.last!["content"]!
                 delivered.append(question)
-                let response = question == prompt ? fixture.replyPrefix : "Other reply"
+                try await whileReplying?()
+                let response = question == other ? "Other reply" : fixture.replyPrefix
                 return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: response)])
             default: fatalError("Unexpected request")
             }
@@ -114,6 +396,7 @@ private struct Fixture: Decodable {
         store.setDraft(other, in: second)
         await store.send(in: second)
         precondition(delivered == [other] && store.chats[1].messages.last?.content == "Other reply")
+        precondition(store.chats[1].draft.isEmpty)
         precondition(store.chats[0].sendIssue == .unsent && store.chats[0].draft == draft)
         let history = try FirstLocalChatHistory.read(from: first)
         precondition(history.isEmpty)
@@ -122,13 +405,94 @@ private struct Fixture: Decodable {
         precondition(store.chats[0].sendIssue == .localCheck && store.chats[0].draft == draft)
         precondition(delivered == [other])
         localOnly = true
+
+        let credential = "synthetic-workspace-token-673"
+        let question = "\(prompt) Bearer \(credential)"
+        let pendingDraft = "  \(question)  "
+        let guarded = "\(prompt) Bearer <REDACTED>"
+        let otherDraft = "Draft for the second chat"
+        store.setDraft(pendingDraft, in: first)
+        store.setDraft(otherDraft, in: second)
+        let checkPending: @MainActor () throws -> Void = {
+            precondition(delivered.last == question)
+            precondition(store.chats[0].draft.isEmpty, "The composer must clear while the reply is pending.")
+            precondition(store.chats[0].pendingMessage == guarded)
+            precondition(store.chats[0].messages.isEmpty)
+            precondition(store.chats[1].pendingMessage == nil && store.chats[1].draft == otherDraft)
+            precondition(store.chats[1].messages.map(\.content) == [other, "Other reply"])
+            let waitingHistory = try FirstLocalChatHistory.read(from: first)
+            precondition(waitingHistory.isEmpty)
+        }
+        whileReplying = {
+            try checkPending()
+            throw URLError(.networkConnectionLost)
+        }
         await store.send(in: first)
-        precondition(delivered == [other, prompt])
-        precondition(store.chats[0].sendIssue == nil && store.chats[0].draft.isEmpty)
+        precondition(delivered == [other, question])
+        let failed = store.chats[0]
+        precondition(failed.sendIssue == .unfinished && failed.pendingMessage == nil && failed.messages.isEmpty)
+        precondition(failed.draft == pendingDraft && failed.canSend)
+        let failedHistory = try FirstLocalChatHistory.read(from: first)
+        precondition(failedHistory.isEmpty)
+
+        let newerDraft = "Follow-up typed while replying"
+        whileReplying = {
+            try checkPending()
+            store.setDraft(newerDraft, in: first)
+            throw URLError(.networkConnectionLost)
+        }
+        await store.send(in: first)
+        precondition(delivered == [other, question, question])
+        let editedFailure = store.chats[0]
+        precondition(editedFailure.sendIssue == .unfinished && editedFailure.pendingMessage == nil)
+        precondition(editedFailure.draft == newerDraft && editedFailure.canSend)
+        let editedFailureHistory = try FirstLocalChatHistory.read(from: first)
+        precondition(editedFailureHistory.isEmpty)
+
+        store.setDraft(pendingDraft, in: first)
+        whileReplying = {
+            try checkPending()
+            store.setDraft(newerDraft, in: first)
+            guard let task = store.chats[0].pendingText else { fatalError("Expected a stoppable reply.") }
+            store.stopText(in: first, task: task)
+        }
+        let stoppedSend = await store.send(in: first)
+        precondition(!stoppedSend && delivered == [other, question, question, question])
+        let stopped = store.chats[0]
+        precondition(stopped.sendIssue == nil && stopped.pendingMessage == nil && stopped.messages.isEmpty)
+        precondition(stopped.draft == newerDraft && stopped.canSend)
+        let stoppedHistory = try FirstLocalChatHistory.read(from: first)
+        precondition(stoppedHistory.isEmpty)
+
+        store.setDraft(pendingDraft, in: first)
+        whileReplying = {
+            try checkPending()
+            store.setDraft(newerDraft, in: first)
+        }
+        await store.send(in: first)
+        precondition(delivered == [other, question, question, question, question])
+        let completed = store.chats[0]
+        precondition(completed.sendIssue == nil && completed.draft == newerDraft && completed.pendingMessage == nil)
         let saved = try FirstLocalChatHistory.read(from: first)
         precondition(saved.map(\.role) == ["user", "assistant"])
-        precondition(saved.map(\.content) == [prompt, fixture.replyPrefix])
+        precondition(saved.map(\.content) == [guarded, fixture.replyPrefix])
+        precondition(completed.messages.map(\.role) == saved.map(\.role))
+        precondition(completed.messages.map(\.content) == saved.map(\.content))
         precondition(store.chats[1].messages.map(\.content) == [other, "Other reply"])
+        precondition(store.chats[1].draft == otherDraft)
+
+        let guardFailureSupport = support.appendingPathComponent("guard-failure", isDirectory: true)
+        let unavailableGuard = WorkspaceChats(support: guardFailureSupport, reply: { _ in
+            fatalError("A message must not be sent when its display guard fails.")
+        }, guardRoot: nil, python: python, runtime: .init(enabled: { false }))
+        let blockedID = unavailableGuard.create()!
+        unavailableGuard.setDraft(pendingDraft, in: blockedID)
+        await unavailableGuard.send(in: blockedID)
+        let blocked = unavailableGuard.chats[0]
+        precondition(blocked.sendIssue == .unfinished && blocked.pendingMessage == nil && blocked.messages.isEmpty)
+        precondition(blocked.draft == pendingDraft && blocked.canSend)
+        let blockedHistory = try FirstLocalChatHistory.read(from: blockedID)
+        precondition(blockedHistory.isEmpty)
     }
 
     @MainActor private static func checkTelegramLink(_ store: WorkspaceChats, fixture: Fixture) async throws {
@@ -492,6 +856,84 @@ private struct Fixture: Decodable {
             for id in ids { group.addTask { await store.send(in: id) } }
         }
         reopen(store, fixture: fixture)
+    }
+
+    @MainActor private static func checkLaunchLock(_ store: WorkspaceChats, fixture: Fixture, arguments: [String]) async {
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: [AppLock.preference: true])
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        let flagOffStore = makeStore(fixture, arguments: arguments)
+        window.contentView = NSHostingView(rootView: MacWorkspace(store: flagOffStore, authenticate: {
+            fatalError("Workspace requested authentication with the feature flag off")
+        }))
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        let replyLabel = "Hearth, " + fixture.replyPrefix + fixture.messages.last!
+        let workspaceLabels: Set<String> = ["Chat sidebar", "Find in Chats", "New Chat", "Connections", replyLabel]
+        func waitFor(_ expected: Set<String>) async -> Set<String> {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var labels: Set<String>
+            repeat {
+                labels = await Task.detached { workspaceAccessibility().labels }.value
+                if expected.isSubset(of: labels) { return labels }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(expected.subtracting(labels).sorted()) in workspace accessibility tree: \(labels.sorted())")
+        }
+
+        let flagOffLabels = await waitFor(workspaceLabels)
+        precondition(!flagOffLabels.contains("Unlock"), "Workspace showed Unlock with the feature flag off")
+
+        defaults.register(defaults: [AppLock.flag: true])
+        var outcomes: [AppLock.Outcome] = [.failed, .cancelled, .unavailable, .unlocked]
+        window.contentView = NSHostingView(rootView: MacWorkspace(store: store, authenticate: {
+            precondition(!outcomes.isEmpty, "Unexpected authentication attempt")
+            return outcomes.removeFirst()
+        }))
+        func assertLocked(_ expected: Set<String>) async {
+            let labels = await waitFor(expected.union(["Unlock"]))
+            precondition(labels.isDisjoint(with: workspaceLabels),
+                         "Locked workspace exposed content: \(labels.sorted())")
+            precondition(store.chats.isEmpty, "Workspace loaded saved chats before authentication")
+        }
+        func pressUnlock() {
+            // An in-process AX press invokes the SwiftUI button on the caller's thread.
+            precondition(workspaceAccessibility(pressUnlock: true).pressed, "Unlock action was unavailable")
+        }
+        await assertLocked(["Hearth is locked"])
+        for notice in ["Couldn’t unlock Hearth. Try again.", "Unlock cancelled. Try again when you’re ready.",
+                       "Mac authentication is unavailable. Try again."] {
+            pressUnlock()
+            await assertLocked([notice])
+        }
+        pressUnlock()
+        let labels = await waitFor(workspaceLabels)
+        precondition(!labels.contains("Unlock"), "Unlock screen remained after authentication")
+        reopen(store, fixture: fixture)
+    }
+
+    // Read this process's accessibility tree off the main thread so AppKit can serve AX requests.
+    nonisolated private static func workspaceAccessibility(pressUnlock: Bool = false) -> (labels: Set<String>, pressed: Bool) {
+        var labels: Set<String> = []
+        var pressed = false
+        func visit(_ element: AXUIElement) {
+            func read(_ name: String) -> CFTypeRef? {
+                var value: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, name as CFString, &value)
+                return value
+            }
+            let text = ["AXTitle", "AXDescription", "AXValue"].compactMap { read($0) as? String }
+            labels.formUnion(text)
+            if pressUnlock, !pressed, text.contains("Unlock"), read("AXRole") as? String == "AXButton" {
+                pressed = AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+            }
+            for child in read("AXChildren") as? [AXUIElement] ?? [] { visit(child) }
+        }
+        visit(AXUIElementCreateApplication(getpid()))
+        return (labels, pressed)
     }
 
     @MainActor private static func reopen(_ store: WorkspaceChats, fixture: Fixture) {

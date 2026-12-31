@@ -1,11 +1,13 @@
-"""Render the draft's Markdown headings, paragraphs and lists into local files."""
+"""Render draft Markdown into local document bytes."""
 
 import io
 import re
 import textwrap
+from itertools import groupby
 
 _BLOCK = re.compile(r"^(#{1,6}|[-*+]|\d+\.)\s+(.+)$")
 _INLINE = re.compile(r"(\*\*|__|(?<!\w)[*`])(.+?)\1")
+_TABLE_SEPARATOR = re.compile(r":?-{3,}:?")
 
 
 class PdfTextEncodingError(ValueError):
@@ -19,7 +21,27 @@ def _blocks(markdown: str):
         yield marker, _INLINE.sub(r"\2", body)
 
 
-def create_document(title: str, format: str, content_markdown: str) -> bytes:
+def _table_rows(markdown: str) -> list[list[str]]:
+    rows = [
+        [cell.strip() for cell in line.strip()[1:-1].split("|")]
+        for line in markdown.splitlines()
+    ]
+    if (
+        len(rows) < 2
+        or any(len(row) != len(rows[0]) for row in rows)
+        or not all(_TABLE_SEPARATOR.fullmatch(cell) for cell in rows[1])
+    ):
+        return []
+    return [rows[0], *rows[2:]]
+
+
+def create_document(
+    title: str, format: str, content_markdown: str, *, formatted_docx: bool = False,
+) -> bytes:
+    """Render in memory. Formatted DOCX adds a visible title and simple pipe tables.
+
+    Tables use outer pipes, a Markdown header separator and equal-width rows.
+    """
     if format == "md":
         return (content_markdown.rstrip() + "\n").encode()
     output = io.BytesIO()
@@ -28,13 +50,29 @@ def create_document(title: str, format: str, content_markdown: str) -> bytes:
 
         document = Document()
         document.core_properties.title = title
-        for marker, body in _blocks(content_markdown):
-            if marker.startswith("#"):
-                document.add_heading(body, level=len(marker))
-            elif marker in {"-", "*", "+"}:
-                document.add_paragraph(body, style="List Bullet")
-            elif body:
-                document.add_paragraph(f"{marker} {body}" if marker else body)
+        if formatted_docx:
+            document.add_paragraph(title, style="Title")
+        groups = groupby(
+            content_markdown.splitlines(),
+            key=lambda line: formatted_docx and line.strip().startswith("|")
+            and line.strip().endswith("|"),
+        )
+        for pipe_lines, lines in groups:
+            markdown = "\n".join(lines)
+            rows = _table_rows(markdown) if pipe_lines else []
+            if rows:
+                table = document.add_table(rows=0, cols=len(rows[0]), style="Table Grid")
+                for row in rows:
+                    for cell, text in zip(table.add_row().cells, row):
+                        cell.text = _INLINE.sub(r"\2", text)
+                continue
+            for marker, body in _blocks(markdown):
+                if marker.startswith("#"):
+                    document.add_heading(body, level=len(marker))
+                elif marker in {"-", "*", "+"}:
+                    document.add_paragraph(body, style="List Bullet")
+                elif body:
+                    document.add_paragraph(f"{marker} {body}" if marker else body)
         document.save(output)
     elif format == "pdf":
         _write_pdf(title, content_markdown, output)
