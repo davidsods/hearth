@@ -206,10 +206,11 @@ def test_no_roots(docs, monkeypatch):
     assert turn("Compare a.txt and b.txt").reply == file_read_turn.NO_FOLDERS
 
 
-def test_default_off(docs, monkeypatch):
+def test_default_off(docs, monkeypatch, save_connected_folder):
     monkeypatch.delenv("HEARTH_FILE_COMPARE")
     (docs / "a.txt").write_text("Some text.")
     (docs / "b.txt").write_text("Changed text.")
+    save_connected_folder(docs)
     assert turn("Compare a.txt and b.txt") is None
     assert "opened it" in turn("Open a.txt").reply
 

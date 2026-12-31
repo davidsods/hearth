@@ -17,7 +17,7 @@ _BUDGET_ASK = "Find my local file about the quarterly budget, open it and summar
 
 
 @pytest.fixture
-def allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_connected_folder) -> Path:
     folder = tmp_path / "my files"
     folder.mkdir()
     (folder / "quarterly-budget.txt").write_text("BUDGET-MARKER-52. Rent 1000, food 400.")
@@ -32,6 +32,7 @@ def allowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
     monkeypatch.setenv("HEARTH_DOCUMENT_MAX_BYTES", "4000")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(folder))
+    save_connected_folder(folder)
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda term, root: [])
     return folder
 

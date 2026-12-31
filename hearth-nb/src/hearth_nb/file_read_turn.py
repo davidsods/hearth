@@ -412,6 +412,8 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
         # uploaded attachment shares the name.
         roots = connection_scopes.folders()
         if not roots:
+            if not explicit:
+                return None  # a loose name may belong to another handler
             return FileReadTurn(reply=connection_scopes.denied(connection_scopes.NO_CONNECTED_FOLDERS))
         located = await asyncio.to_thread(_locate, name, explicit, roots=roots)
         searched = not (name.startswith("~") or "/" in name) and located not in (None, NO_FOLDERS)

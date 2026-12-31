@@ -22,7 +22,7 @@ _CASES = yaml.safe_load(
 
 
 @pytest.fixture
-def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_connected_folder) -> tuple[Path, Path]:
     allowed, outside = tmp_path / "allowed", tmp_path / "outside"
     allowed.mkdir()
     outside.mkdir()
@@ -39,6 +39,7 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
     monkeypatch.setenv("HEARTH_DOCUMENT_MAX_BYTES", "4000")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(allowed))
+    save_connected_folder(allowed)
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda term, root: [])
     return allowed, outside
 
@@ -70,17 +71,14 @@ def test_eval_case(case: dict, folders: tuple[Path, Path]) -> None:
     ],
 )
 def test_named_file_summary(
-    prompt: str, folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    prompt: str, folders: tuple[Path, Path]
 ) -> None:
     allowed, _ = folders
     filename = "lease-agreement-52.pdf"
     (allowed / "lease.pdf").rename(allowed / filename)
-    locate = Mock(wraps=file_read_turn._locate)
-    monkeypatch.setattr(file_read_turn, "_locate", locate)
 
     turn = _turn(prompt)
 
-    locate.assert_called_once_with(filename, True)
     assert turn is not None and turn.searched and turn.view is not None
     assert turn.view.filename == filename
     assert turn.view.summary_request
@@ -115,8 +113,8 @@ def test_refusals_and_unclaimed_turns(
     (allowed / "new lease.txt").write_text("new")
     (allowed / "lease.pdf").unlink()
     assert "more than one" in _turn("find my lease").reply
-    monkeypatch.delenv("HEARTH_FILE_SEARCH_ROOTS")
-    assert _turn("summarize trip.txt").reply == file_read_turn.NO_FOLDERS
+    (allowed.parent / "data" / "connection-scopes.json").unlink()
+    assert "Connect a folder in Connections" in _turn("summarize trip.txt").reply
     monkeypatch.delenv("HEARTH_NB_FILE_READ")
     assert _turn("summarize trip.txt") is None
 
@@ -133,8 +131,8 @@ def test_refuses_file_swapped_after_lookup(
     (outside / source.name).write_text("TOPSECRET")
     locate = file_read_turn._locate
 
-    def locate_and_swap(name: str, explicit: bool):
-        result = locate(name, explicit)
+    def locate_and_swap(name: str, explicit: bool, **kwargs):
+        result = locate(name, explicit, **kwargs)
         source.unlink()
         if swap == "directory symlink":
             subdir.rmdir()

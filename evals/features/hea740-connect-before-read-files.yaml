@@ -7,6 +7,7 @@ cases:
       source: HEA-740
       nb_recorded_reply: true
       nb_mock_full_turn: true
+      nb_file_search_fixture_connected: false
       HEARTH_NB_CONNECTION_SCOPES: "0"
       mock_reply: "The file request reached the model."
     inputs:

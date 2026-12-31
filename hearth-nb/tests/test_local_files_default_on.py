@@ -23,11 +23,11 @@ def _snapshot(root: Path) -> dict[Path, str | bytes | Path]:
 
 
 def test_local_search_requires_an_allowed_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_connected_folder
 ) -> None:
-    root = tmp_path.resolve()
+    root = tmp_path.resolve() / "sources"
     allowed = root / "allowed"
-    allowed.mkdir()
+    allowed.mkdir(parents=True)
     inside = allowed / "budget-summary.txt"
     inside.write_text("Synthetic summary", encoding="utf-8")
     outside = root / "budget-private.txt"
@@ -36,6 +36,7 @@ def test_local_search_requires_an_allowed_folder(
     escape.symlink_to(outside)
     before = _snapshot(root)
 
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.chdir(root)
     monkeypatch.setenv("HOME", str(root))
     monkeypatch.setenv("USERPROFILE", str(root))
@@ -45,12 +46,12 @@ def test_local_search_requires_an_allowed_folder(
     search = SearchLocalFilesTool()
 
     unconfigured = asyncio.run(search.execute(query="budget"))
-    assert "Select an available folder in Connections" in unconfigured
+    assert "Connect a folder in Connections" in unconfigured
     assert outside.name not in unconfigured
     assert inside.name not in unconfigured
     assert _snapshot(root) == before
 
-    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(allowed))
+    save_connected_folder(allowed)
     found = asyncio.run(search.execute(query="budget"))
     assert inside.name in found
     assert outside.name not in found
