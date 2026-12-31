@@ -26,7 +26,7 @@
   },
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
-  "human_touches": 0,
+  "human_touches": 1,
   "kind": "fix",
   "round": 1,
   "status": "working",
@@ -56,12 +56,11 @@
     "round": null
   },
   "tool": "codex",
+  "touch_ids": [
+    "07fb07d294ff55d2bc9f1da6"
+  ],
   "touch_tracking": true,
+  "touches": 1,
   "why": "HEA-739 slice: Connect-before-read for Contacts and Apple Notes (HEA-709 follow-up)",
-  "worker": "codex",
-  "worker_question": {
-    "at": "2026-12-29T23:42:49.626845+00:00",
-    "question": "Question:\nMay I update the existing Apple Notes test file as a sixth path to give its bridge tests a saved choice and run the new eval fixture through pytest for Forge handback?",
-    "wait_id": "70875c14-ee7d-4087-a079-d1f6e58b5147"
-  }
+  "worker": "codex"
 }
