@@ -1480,8 +1480,8 @@ private struct WorkspaceConnections: View {
     @State private var engineStart: EngineStart = .idle
     @State private var readinessCheck = 0
     @AppStorage(MacWorkspace.startConnectionsEngineFlag) private var startEngineEnabled = false
-    @AppStorage(MacWorkspace.connectFilesFlag) private var wholeServiceConnectionsEnabled = false
-    @AppStorage(MacWorkspace.connectPersonalSourcesFlag) private var connectPersonalSourcesEnabled = false
+    @AppStorage(MacWorkspace.connectFilesFlag) private var wholeServiceConnectionsEnabled = true
+    @AppStorage(MacWorkspace.connectPersonalSourcesFlag) private var connectPersonalSourcesEnabled = true
     @State private var serviceConnectionFailures: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var personalOutcomes: [PersonalConnection: FirstLaunchOutcome] = [:]
     @State private var choosingFolders = false
@@ -1722,7 +1722,7 @@ private struct WorkspaceConnections: View {
             error = "Hearth couldn’t verify access controls. Reopen Connections and try again."
             return false
         }
-        return UserDefaults.standard.bool(forKey: MacWorkspace.connectFilesFlag)
+        return UserDefaults.standard.object(forKey: MacWorkspace.connectFilesFlag) as? Bool ?? true
     }
 
     private func personalSourceRow(_ source: PersonalConnection, choice: WritableKeyPath<ConnectionScopes, Bool?>) -> some View {
@@ -1759,10 +1759,10 @@ private struct WorkspaceConnections: View {
             defer { connectingPersonalSource = false }
             // Check the current service before asking and again before saving the choice.
             guard await DaemonManager.shared.connectionScopeDatabase() == database,
-                  UserDefaults.standard.bool(forKey: MacWorkspace.connectPersonalSourcesFlag) else { return }
+                  UserDefaults.standard.object(forKey: MacWorkspace.connectPersonalSourcesFlag) as? Bool ?? true else { return }
             let outcome = await requestPersonalPermission(source)
             guard await DaemonManager.shared.connectionScopeDatabase() == database,
-                  UserDefaults.standard.bool(forKey: MacWorkspace.connectPersonalSourcesFlag) else { return }
+                  UserDefaults.standard.object(forKey: MacWorkspace.connectPersonalSourcesFlag) as? Bool ?? true else { return }
             if outcome == .connected {
                 save { $0[keyPath: choice] = true }
             } else {

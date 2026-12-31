@@ -35,7 +35,18 @@ Set `HEARTH_FILE_SEARCH_ROOTS` to comma-separated paths to scope search (recomme
 
 - **Calendar:** macOS offers write-only access or [full access](https://developer.apple.com/documentation/eventkit/ekauthorizationstatus/fullaccess) to events. We found no per-calendar or per-account permission. Reading events needs full access.
 - **Mail:** Hearth reads Mail through Apple Events. The [Automation setting](https://support.apple.com/guide/mac-help/mchl07817563/mac) lets one app control another app. We found no per-account or per-mailbox permission.
-- **What Hearth does:** the user picks one calendar and one mailbox in Connections, and Hearth's own code reads only those (HEA-508). The app says this in Connections. Never tell a user that macOS enforces that choice.
+- **What Hearth does:** when you connect Calendar or Email, Hearth saves a choice for the whole service. The legacy pickers let you choose one calendar and one mailbox, and Hearth limits its reads to those selections (HEA-508).
+
+## Connections preferences
+
+When the Connections engine is ready, Files, Calendar, Email, Contacts and Apple Notes show Connect by default. An existing macOS grant does not connect a source in Hearth. Opening or refreshing Connections does not request permission. Connect saves your choice after the permission check or folder selection succeeds, and the row then offers Disconnect.
+
+Both Mac preferences default to `true` when unset. Each rollback works independently. Set the preference to `false` and reopen Connections to see the previous controls. Remove the override to restore the default.
+
+| Mac preference | Behavior when set to `false` |
+|----------------|-----------------------------|
+| `hearth.macWorkspace.connectFiles.enabled` | Files uses Change Folders. Calendar and Email use their legacy selection menus. |
+| `hearth.macWorkspace.connectContactsAndNotes.enabled` | Connections hides the Contacts and Apple Notes rows. |
 
 ## Reminders (EventKit)
 
