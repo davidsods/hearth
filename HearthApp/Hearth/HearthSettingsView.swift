@@ -44,7 +44,14 @@ struct SettingsContent: View {
     let onboarding: Bool
     let openConnections: () -> Void
     let perform: (StatusMenuCommand) -> Void
+    var authenticate: AppLock.Authenticate = {
+        await AppLock.authenticate(reason: "Change your Hearth app lock setting")
+    }
+    @AppStorage(AppLock.flag) private var appLockEnabled = false
+    @AppStorage(AppLock.preference) private var lockOnLaunch = false
     @State private var page: StatusMenuCommand.Location = .menu
+    @State private var authenticating = false
+    @State private var lockNotice: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -62,6 +69,20 @@ struct SettingsContent: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Button("Open Connections", action: openConnections)
+                }
+                if appLockEnabled {
+                    Divider()
+                    Toggle("Lock Hearth with Touch ID", isOn: Binding(
+                        get: { lockOnLaunch },
+                        set: requestLockChange
+                    ))
+                    .toggleStyle(.checkbox)
+                    .disabled(authenticating)
+                    if let lockNotice {
+                        Text(lockNotice)
+                            .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.updatesFrequently)
+                    }
                 }
                 Divider()
                 Button("Advanced…") { page = .advanced }
@@ -94,5 +115,25 @@ struct SettingsContent: View {
         .padding(24)
         .frame(minWidth: 460, minHeight: 370)
         .onDisappear { page = .menu }
+    }
+
+    private func requestLockChange(_ enabled: Bool) {
+        guard !authenticating, enabled != lockOnLaunch else { return }
+        authenticating = true
+        lockNotice = "Waiting for authentication…"
+        Task {
+            defer { authenticating = false }
+            switch await authenticate() {
+            case .unlocked:
+                lockOnLaunch = enabled
+                lockNotice = nil
+            case .failed:
+                lockNotice = "Couldn’t change the app lock. Try again."
+            case .cancelled:
+                lockNotice = "App lock change cancelled."
+            case .unavailable:
+                lockNotice = "Mac authentication is unavailable. Try again."
+            }
+        }
     }
 }

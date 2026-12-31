@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer", "privacy-history"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "app-lock-setting"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -41,6 +41,10 @@ private struct Fixture: Decodable {
         }
         if arguments[0] == "early-meeting" {
             try await checkEarlyMeeting(arguments)
+            return
+        }
+        if arguments[0] == "contact-details" {
+            try await checkContactDetails(arguments)
             return
         }
         if arguments[0] == "experience" {
@@ -82,6 +86,8 @@ private struct Fixture: Decodable {
             checkPalette()
         case "reopen":
             await checkLaunchLock(store, fixture: fixture, arguments: arguments)
+        case "app-lock-setting":
+            await checkAppLockSetting(store, fixture: fixture, phase: arguments[5])
         case "unreadable":
             store.load()
             precondition(store.chats.count == 1)
@@ -244,8 +250,15 @@ private struct Fixture: Decodable {
         }
 
         let skip = "Skip for now"
-        let allButtons = Set(scenarios.flatMap(\.buttons))
+        let allButtons: Set<String> = ["Connect Email", "Connect Calendar", "Connect Files"]
         let scopeFile = ConnectionScopes.file(in: support)
+        func saveScope(for scenario: Scenario) throws {
+            guard scenario.savedEmail == true else { return }
+            var scopes = ConnectionScopes()
+            scopes.email = .init(account: "synthetic", label: "Fixture", path: ["Inbox"])
+            try scopes.save(in: support)
+        }
+
         func turn(_ scenario: Scenario, in id: URL, offered: Bool = true) async throws {
             store.setDraft(scenario.prompt, in: id)
             let sent = await store.send(in: id)
@@ -253,11 +266,11 @@ private struct Fixture: Decodable {
             let saved = try FirstLocalChatHistory.read(from: id)
             let reply = offered ? scenario.reply : "Ordinary local reply."
             precondition(saved.suffix(2).map(\.content) == [scenario.prompt, reply],
-                         "Missing saved connection guidance: \(saved.last?.content ?? "<empty>")")
+                         "Wrong saved reply for \(scenario.prompt): \(saved.last?.content ?? "<empty>")")
             let expectedButtons = offered ? Set(scenario.buttons) : []
             let expectedItems = expectedButtons.union(["Hearth, " + reply]).union(offered ? [skip] : [])
-            let labels = Set(await waitFor(expectedItems))
-            precondition(labels.intersection(allButtons) == expectedButtons && labels.contains(skip) == offered)
+            let excludedItems = allButtons.subtracting(expectedButtons).union(offered ? [] : [skip])
+            _ = await waitFor(expectedItems, excluding: excludedItems)
         }
 
         func press(_ label: String) {
@@ -280,11 +293,7 @@ private struct Fixture: Decodable {
             show(separate)
             try await turn(weekly, in: separate)
             for scenario in scenarios.dropFirst() {
-                if scenario.savedEmail == true {
-                    var scopes = ConnectionScopes()
-                    scopes.email = .init(account: "synthetic", label: "Fixture", path: ["Inbox"])
-                    try scopes.save(in: support)
-                }
+                try saveScope(for: scenario)
                 let id = store.create()!
                 show(id)
                 try await turn(scenario, in: id)
@@ -297,6 +306,13 @@ private struct Fixture: Decodable {
                              "Connections did not open at \(button)")
                 let after = try? Data(contentsOf: scopeFile)
                 precondition(before == after, "Opening Connections changed saved access")
+            }
+        case "natural-phrasing":
+            for scenario in scenarios {
+                try saveScope(for: scenario)
+                let id = store.create()!
+                show(id)
+                try await turn(scenario, in: id, offered: !scenario.buttons.isEmpty)
             }
         default:
             fatalError("Unexpected test phase")
@@ -768,10 +784,90 @@ private struct Fixture: Decodable {
         store.setDraft("Synthetic question", in: id)
         await store.send(in: id)
         precondition(store.chats[1].messages.last?.content == "Ordinary reply")
+
+        // HEA-649: feed a synthetic due update through the app's normal refresh and delivery path.
+        struct MessageRecord: Equatable {
+            let role: String
+            let content: String
+            let update: String?
+        }
+        let reminders = store.create()!, reminderChat = reminders.lastPathComponent
+        func transcripts(_ workspace: WorkspaceChats) -> [URL: [MessageRecord]] {
+            Dictionary(uniqueKeysWithValues: workspace.chats.map { chat in
+                (chat.id, chat.messages.map { MessageRecord(role: $0.role, content: $0.content, update: $0.update) })
+            })
+        }
+        let baseline = transcripts(store)
+        precondition(baseline[other]?.count == 2 && baseline[reminders] == [])
+        let due = "\(reminderChat)/routine-2030-01-08"
+        let text = "Reminder: water the basil"
+        var expected = baseline
+        expected[reminders] = [MessageRecord(role: "assistant", content: text, update: due)]
+        let expectedNotifications = log.notified + [due]
+        try JSONSerialization.data(withJSONObject: ["checks": [], "updates": [["id": due, "chat": reminderChat, "text": text]]])
+            .write(to: snapshot, options: .atomic)
+
+        for _ in 0..<3 {
+            await store.refreshChecks()
+            precondition(transcripts(store) == expected && log.notified == expectedNotifications)
+        }
+        let restarted = make()
+        restarted.load()
+        precondition(transcripts(restarted) == expected)
+        for _ in 0..<2 {
+            await restarted.refreshChecks()
+            precondition(transcripts(restarted) == expected && log.notified == expectedNotifications)
+        }
     }
 
     /// HEA-505: first launch, skip every connection, ask in chat, choose a calendar, approve, and get the update in that chat.
     /// The checks come from the real service (`mac_experience_driver.py`); only the model, calendar and clock are synthetic.
+    @MainActor private static func checkContactDetails(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let guards = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[3])
+        let flag = arguments[4], prompt = arguments[5], reply = arguments[6]
+        let masked = Array(arguments[7...])
+        let defaults = UserDefaults.standard
+        defer { defaults.removeObject(forKey: flag) }
+        defaults.removeObject(forKey: flag)
+        precondition(defaults.object(forKey: flag) == nil, "The default check requires an unset preference.")
+
+        let request: OllamaService.LocalRequest = { path, _ in
+            switch path {
+            case "show": return Data(#"{"model_info":{}}"#.utf8)
+            case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+            case "chat":
+                return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: reply)])
+            default: fatalError("Unexpected model request: \(path)")
+            }
+        }
+        let store = WorkspaceChats(
+            support: support,
+            reply: { try await OllamaService.localReply(
+                model: "synthetic:model", messages: $0, request: request, guardRoot: guards, python: python
+            ) },
+            guardRoot: guards, python: python, runtime: .init(enabled: { false })
+        )
+
+        func checkTurn(expected: [String], mode: String) async throws {
+            let id = store.create()!
+            store.setDraft(prompt, in: id)
+            let sent = await store.send(in: id)
+            let chat = store.chats.first { $0.id == id }!
+            precondition(sent && chat.error == nil, "Workspace send failed for \(mode).")
+            precondition(chat.messages.map(\.role) == ["user", "assistant"])
+            precondition(chat.messages.map(\.content) == expected, "Incorrect bubble content for \(mode).")
+            let reopened = try FirstLocalChatHistory.read(from: id)
+            precondition(reopened.map(\.role) == ["user", "assistant"] && reopened.map(\.content) == expected,
+                         "Saved transcript differs from the expected bubbles for \(mode).")
+        }
+
+        try await checkTurn(expected: [prompt, reply], mode: "unset preference")
+        defaults.set(false, forKey: flag)
+        try await checkTurn(expected: masked, mode: "explicit false")
+    }
+
     @MainActor private static func checkExperience(_ arguments: [String]) async throws {
         struct Reply: Decodable { let reply: String }
         let support = URL(fileURLWithPath: arguments[1], isDirectory: true), python = URL(fileURLWithPath: arguments[3])
@@ -967,7 +1063,7 @@ private struct Fixture: Decodable {
         }
         func pressUnlock() {
             // An in-process AX press invokes the SwiftUI button on the caller's thread.
-            precondition(workspaceAccessibility(pressUnlock: true).pressed, "Unlock action was unavailable")
+            precondition(workspaceAccessibility(press: "Unlock").pressed, "Unlock action was unavailable")
         }
         await assertLocked(["Hearth is locked"])
         for notice in ["Couldn’t unlock Hearth. Try again.", "Unlock cancelled. Try again when you’re ready.",
@@ -981,11 +1077,109 @@ private struct Fixture: Decodable {
         reopen(store, fixture: fixture)
     }
 
+    @MainActor private static func checkAppLockSetting(_ store: WorkspaceChats, fixture: Fixture, phase: String) async {
+        func panel() -> NSPanel {
+            let panel = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                                styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.ignoresMouseEvents = true
+            return panel
+        }
+        let settings = panel(), workspace = panel()
+        defer {
+            for window in [settings, workspace] {
+                window.orderOut(nil)
+                window.contentView = nil
+            }
+        }
+        let toggle = "Lock Hearth with Touch ID"
+        let refusals: [(AppLock.Outcome, String)] = [
+            (.failed, "Couldn’t change the app lock. Try again."),
+            (.cancelled, "App lock change cancelled."),
+            (.unavailable, "Mac authentication is unavailable. Try again."),
+        ]
+        let changesPreference = phase == "enable" || phase == "disable"
+        var outcomes = changesPreference ? refusals.map(\.0) + [.unlocked] : []
+        settings.contentView = NSHostingView(rootView: SettingsContent(
+            available: true, onboarding: false, openConnections: {}, perform: { _ in },
+            authenticate: {
+                precondition(!outcomes.isEmpty, "Unexpected Settings authentication")
+                return outcomes.removeFirst()
+            }
+        ))
+        settings.orderBack(nil)
+
+        func waitFor(_ expected: Set<String>, toggleValue: Bool? = nil) async -> Set<String> {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var state: (labels: Set<String>, pressed: Bool, toggleValue: Bool?)
+            repeat {
+                state = await Task.detached { workspaceAccessibility(toggle: toggle) }.value
+                if expected.isSubset(of: state.labels), toggleValue == nil || state.toggleValue == toggleValue {
+                    return state.labels
+                }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(expected.subtracting(state.labels).sorted()) or wrong toggle value \(String(describing: state.toggleValue)); labels \(state.labels.sorted())")
+        }
+        if phase == "flag-off" {
+            let labels = await waitFor(["Hearth settings"])
+            precondition(!labels.contains(toggle))
+            return
+        }
+
+        let startsEnabled = phase == "disable"
+        let defaults = UserDefaults.standard
+        _ = await waitFor([toggle], toggleValue: startsEnabled)
+        precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
+        let screenCenter = NotificationCenter()
+        let workspaceLabels: Set<String> = ["Chat sidebar", "Find in Chats", "Hearth, " + fixture.history.last!.content]
+        workspace.contentView = NSHostingView(rootView: MacWorkspace(store: store, authenticate: {
+            .unlocked
+        }, screenLockCenter: screenCenter))
+        workspace.orderBack(nil)
+
+        func verifyUnlocked() async {
+            let labels = await waitFor(workspaceLabels)
+            precondition(!labels.contains("Unlock"), "Workspace showed Unlock while unlocked")
+        }
+        func verifyLockedThenUnlock() async {
+            let labels = await waitFor(["Hearth is locked", "Unlock"])
+            precondition(labels.isDisjoint(with: workspaceLabels), "Locked workspace exposed chat content")
+            precondition(workspaceAccessibility(press: "Unlock").pressed, "Unlock action was unavailable")
+            await verifyUnlocked()
+        }
+
+        if startsEnabled { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+
+        if changesPreference {
+            for (_, notice) in refusals {
+                precondition(workspaceAccessibility(press: toggle, toggle: toggle).pressed, "Setting was unavailable")
+                _ = await waitFor([notice], toggleValue: startsEnabled)
+                precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled, "Refused change was saved")
+            }
+            precondition(workspaceAccessibility(press: toggle, toggle: toggle).pressed, "Setting was unavailable")
+            _ = await waitFor([toggle], toggleValue: !startsEnabled)
+            precondition(outcomes.isEmpty, "Changing Settings skipped authentication")
+            precondition(defaults.bool(forKey: AppLock.preference) != startsEnabled, "Successful change was not saved")
+        }
+
+        for (center, event) in [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
+            (screenCenter, Notification.Name("com.apple.screenIsLocked")),
+        ] {
+            center.post(name: event, object: nil)
+            if phase == "enable" { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+        }
+    }
+
     // Read this process's accessibility tree off the main thread so AppKit can serve AX requests.
-    nonisolated private static func workspaceAccessibility(pressUnlock: Bool = false) -> (labels: Set<String>, pressed: Bool) {
+    nonisolated private static func workspaceAccessibility(
+        press: String? = nil, toggle: String? = nil
+    ) -> (labels: Set<String>, pressed: Bool, toggleValue: Bool?) {
         var labels: Set<String> = []
         var pressed = false
+        var toggleValue: Bool?
         func visit(_ element: AXUIElement) {
+            guard !pressed else { return }
             func read(_ name: String) -> CFTypeRef? {
                 var value: CFTypeRef?
                 AXUIElementCopyAttributeValue(element, name as CFString, &value)
@@ -993,13 +1187,24 @@ private struct Fixture: Decodable {
             }
             let text = ["AXTitle", "AXDescription", "AXValue"].compactMap { read($0) as? String }
             labels.formUnion(text)
-            if pressUnlock, !pressed, text.contains("Unlock"), read("AXRole") as? String == "AXButton" {
+            let role = read("AXRole") as? String
+            if let toggle, text.contains(toggle), role == "AXCheckBox",
+               (read("AXEnabled") as? NSNumber)?.boolValue == true {
+                toggleValue = (read("AXValue") as? NSNumber)?.boolValue
+            }
+            if let press, text.contains(press), role == "AXButton" || role == "AXCheckBox" {
                 pressed = AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+                if pressed { return }
             }
             for child in read("AXChildren") as? [AXUIElement] ?? [] { visit(child) }
         }
-        visit(AXUIElementCreateApplication(getpid()))
-        return (labels, pressed)
+        let application = AXUIElementCreateApplication(getpid())
+        if toggle != nil {
+            // Bound AX calls as well as the polling loop when AppKit is busy rebuilding a window.
+            AXUIElementSetMessagingTimeout(application, 0.25)
+        }
+        visit(application)
+        return (labels, pressed, toggleValue)
     }
 
     @MainActor private static func reopen(_ store: WorkspaceChats, fixture: Fixture) {

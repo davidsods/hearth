@@ -327,15 +327,16 @@ struct FirstLaunchChecks {
         let defaults = UserDefaults.standard
         defer { defaults.removeObject(forKey: contact.flag) }
         reply = "Your contact details: \(contact.contactDetails)\n\(credentials)"
-        let defaultReply = try await ask([.init(role: "user", content: contactUser)])
-        let defaultSaved = try await FirstLocalChatHistory.save(
-            user: contactUser, reply: defaultReply, to: history.appendingPathComponent("default"), root: root, python: python
+        defaults.set(false, forKey: contact.flag)
+        let disabledReply = try await ask([.init(role: "user", content: contactUser)])
+        let disabledSaved = try await FirstLocalChatHistory.save(
+            user: contactUser, reply: disabledReply, to: history.appendingPathComponent("disabled"), root: root, python: python
         )
         let maskedContact = "<REDACTED_EMAIL> <REDACTED_PHONE>"
-        require(defaultSaved.map(\.content) == [
+        require(disabledSaved.map(\.content) == [
             "My contact details: \(maskedContact)\n\(maskedCredentials)",
             "Your contact details: \(maskedContact)\n\(maskedCredentials)"
-        ], "Default chat must mask contact details and credentials in both roles.")
+        ], "Explicitly disabled contact details must mask contact details and credentials in both roles.")
 
         defaults.set(true, forKey: contact.flag)
         try checkLogAndTraceRedaction(contact.contactDetails, expected: maskedContact, root: root, python: python)

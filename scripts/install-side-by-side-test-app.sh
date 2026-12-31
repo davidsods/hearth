@@ -19,6 +19,8 @@ LAUNCH=false
 MARKER="hearth-side-by-side-isolated-launcher-v1"  # must match SideBySideTest.launcherMarker in HearthApp.swift
 MAILBOX="hea99-mailbox.json"
 MAIL_SETTING="HearthTestSyntheticMail"
+TRIP_DOCUMENT="hea360-trip-constraints.json"
+PERSONAL_SOURCES="hea795-personal-sources.json"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
@@ -166,6 +168,16 @@ verify_isolation() {
     [[ -s "${app}/Contents/Resources/${MAILBOX}" && ! -L "${app}/Contents/Resources/${MAILBOX}" ]] \
       || die "${what} lacks the bundled synthetic mailbox; refusing"
   fi
+  if grep -aq "${TRIP_DOCUMENT}" "${exe}"; then
+    local document="${app}/Contents/Resources/${TRIP_DOCUMENT}"
+    [[ -f "${document}" && -s "${document}" && ! -L "${document}" ]] \
+      || die "${what} lacks the bundled sample trip document; refusing"
+  fi
+  if grep -aFq "${PERSONAL_SOURCES}" "${exe}"; then
+    local fixture="${app}/Contents/Resources/${PERSONAL_SOURCES}"
+    [[ -f "${fixture}" && -s "${fixture}" && ! -L "${fixture}" ]] \
+      || die "${what} lacks the bundled synthetic personal sources; refusing"
+  fi
   # codesign displays only one slice by default, even when verification checks all slices.
   local architectures
   local -a launcher_arches
@@ -290,6 +302,17 @@ else
   if [[ -f "evals/fixtures/mail/${MAILBOX}" ]] || grep -aq "${MAIL_SETTING}" "${APP}/Contents/MacOS/Hearth"; then
     cp "evals/fixtures/mail/${MAILBOX}" "${APP}/Contents/Resources/${MAILBOX}" \
       || die "could not stage the synthetic mailbox"
+  fi
+  if [[ -f "evals/fixtures/research/${TRIP_DOCUMENT}" ]] || grep -aq "${TRIP_DOCUMENT}" "${APP}/Contents/MacOS/Hearth"; then
+    cp "evals/fixtures/research/${TRIP_DOCUMENT}" "${APP}/Contents/Resources/${TRIP_DOCUMENT}" \
+      || die "could not stage the sample trip document"
+  fi
+  if grep -aFq "${PERSONAL_SOURCES}" "${APP}/Contents/MacOS/Hearth"; then
+    fixture="${APP}/Contents/Resources/${PERSONAL_SOURCES}"
+    [[ ! -e "${fixture}" && ! -L "${fixture}" ]] \
+      || die "unexpected synthetic personal sources already in the build"
+    cp "evals/fixtures/test-copy/${PERSONAL_SOURCES}" "${fixture}" \
+      || die "could not stage the synthetic personal sources"
   fi
   PLIST="${APP}/Contents/Info.plist"
   "${PLISTBUDDY}" -c "Set :CFBundleIdentifier ${BUNDLE_ID}" -c "Set :CFBundleName Hearth Test" "${PLIST}"

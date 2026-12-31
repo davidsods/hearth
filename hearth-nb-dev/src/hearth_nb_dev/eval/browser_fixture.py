@@ -7,9 +7,10 @@ import socket
 import threading
 from collections.abc import Mapping
 from contextlib import ExitStack
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit, urlunsplit
 
 from hearth_nb.browser.backend import (
@@ -292,3 +293,67 @@ def clear_browser_eval_fixture() -> None:
 
 def browser_eval_prompt_base_url() -> str:
     return (os.environ.get("HEARTH_BROWSER_EVAL_BASE_URL") or "").strip()
+
+
+TABLE_URL = "https://table-fixture.example.com/"
+
+
+def table_csv_browser(rows: list[list[str]]) -> tuple[PlaywrightBrowserBackend, list[tuple[str, str]]]:
+    """Run real browser acquisition and extraction against synthetic page and CDP responses."""
+    browser = PlaywrightBrowserBackend()
+    events: list[tuple[str, str]] = []
+    html = "<table>" + "".join(
+        "<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>" for row in rows
+    ) + "</table>"
+    page = Mock(
+        url="about:blank",
+        main_frame=Mock(parent_frame=None),
+        is_closed=lambda: False,
+        content=AsyncMock(return_value=html),
+        inner_text=AsyncMock(return_value="\n".join(" ".join(row) for row in rows)),
+        title=AsyncMock(return_value="Synthetic table"),
+    )
+
+    async def send(method, params=None):
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "fixture"}}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 1}
+        if method == "Runtime.evaluate":
+            if "querySelectorAll('table')" in params["expression"]:
+                events.append(("extract", page.url))
+                return {"result": {"value": {"url": page.url, "rows": rows} if rows else None}}
+            if "querySelectorAll('a[href]')" in params["expression"]:
+                return {"result": {"value": []}}
+        raise AssertionError(f"Unexpected CDP command {method}")
+
+    session = Mock(send=send, detach=AsyncMock())
+    context = Mock(
+        new_cdp_session=AsyncMock(return_value=session),
+        route=AsyncMock(),
+        route_web_socket=AsyncMock(),
+        close=AsyncMock(),
+    )
+
+    async def goto(url, **kwargs):
+        events.append(("navigate", url))
+        if url != TABLE_URL:
+            raise AssertionError(f"Unexpected navigation to {url}")
+        request = Mock(url=url, method="GET", resource_type="document", frame=page.main_frame,
+                       is_navigation_request=lambda: True, redirected_from=None)
+        route = Mock(
+            fetch=AsyncMock(return_value=Mock(status=200, headers={}, dispose=AsyncMock())),
+            fulfill=AsyncMock(),
+            abort=AsyncMock(),
+        )
+        _, route_request = context.route.await_args.args
+        await route_request(route, request)
+        if not route.fulfill.await_count:
+            raise AssertionError("Browser policy refused the fixture page")
+        page.url = url
+        return Mock(status=200, request=request)
+
+    page.goto = goto
+    browser._context = context
+    browser._page = page
+    return browser, events
