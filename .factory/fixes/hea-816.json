@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T23:37:02.677480+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:37:14.571785+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "4462fd953165144e1c2347926f65beb51430ad30",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-816 slice: Follow-up for HEA-783: Browser: handle cookie banners, pop-ups, and post-load dialogs, and fix confirm handoff on Qwen 4 (HEA-420 follow-up)"
+  "why": "HEA-816 slice: Follow-up for HEA-783: Browser: handle cookie banners, pop-ups, and post-load dialogs, and fix confirm handoff on Qwen 4 (HEA-420 follow-up)",
+  "worker": "codex"
 }
