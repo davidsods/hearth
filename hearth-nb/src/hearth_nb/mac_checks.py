@@ -153,8 +153,11 @@ def _rule(check: Check) -> str:
     return f"I'll look at {check.calendar} every day at {_spoken(check.at)} and tell you here if your first meeting the next day starts before {_spoken(check.before)}."
 
 
-def _drop_proposal(conn: Any, table: str, chat: str) -> bool:
-    return conn.execute(f"DELETE FROM {table} WHERE chat=? AND json_extract(body, '$.state')='proposed'", (chat,)).rowcount == 1
+_ROUTINE = "routine/"  # reminders share the mac_checks table under this key prefix, so no new table needs an export decision
+
+
+def _drop_proposal(conn: Any, key: str) -> bool:
+    return conn.execute("DELETE FROM mac_checks WHERE chat=? AND json_extract(body, '$.state')='proposed'", (key,)).rowcount == 1
 
 
 class CheckStore:
@@ -165,7 +168,6 @@ class CheckStore:
         for sql in ("mac_checks (chat TEXT PRIMARY KEY, body TEXT NOT NULL)",
                     "mac_check_updates (chat TEXT NOT NULL, day TEXT NOT NULL, text TEXT NOT NULL, created_s REAL NOT NULL, PRIMARY KEY (chat, day))",
                     "mac_check_runs (run TEXT NOT NULL, chat TEXT NOT NULL, at_s REAL NOT NULL, step TEXT NOT NULL, outcome TEXT NOT NULL)",
-                    "mac_routines (chat TEXT PRIMARY KEY, body TEXT NOT NULL)",
                     "mac_check_beat (id INTEGER PRIMARY KEY CHECK (id=1), at_s REAL NOT NULL)"):
             self._write(f"CREATE TABLE IF NOT EXISTS {sql}")
 
@@ -182,7 +184,7 @@ class CheckStore:
         return Check(**json.loads(rows[0]["body"])) if rows else None
 
     def all(self) -> list[Check]:
-        return [Check(**json.loads(row["body"])) for row in self._rows("SELECT body FROM mac_checks ORDER BY chat")]
+        return [Check(**json.loads(row["body"])) for row in self._rows("SELECT body FROM mac_checks WHERE chat NOT LIKE 'routine/%' ORDER BY chat")]
 
     def save(self, check: Check) -> None:
         self._write("INSERT OR REPLACE INTO mac_checks VALUES (?,?)", (check.chat, json.dumps(asdict(check))))
@@ -195,21 +197,21 @@ class CheckStore:
         self._write("DELETE FROM mac_checks WHERE chat=?", (chat,))
 
     def routine(self, chat: str) -> Routine | None:
-        rows = self._rows("SELECT body FROM mac_routines WHERE chat=?", (chat,))
+        rows = self._rows("SELECT body FROM mac_checks WHERE chat=?", (_ROUTINE + chat,))
         return Routine(**json.loads(rows[0]["body"])) if rows else None
 
     def routines(self) -> list[Routine]:
-        return [Routine(**json.loads(row["body"])) for row in self._rows("SELECT body FROM mac_routines ORDER BY chat")]
+        return [Routine(**json.loads(row["body"])) for row in self._rows("SELECT body FROM mac_checks WHERE chat LIKE 'routine/%' ORDER BY chat")]
 
     @staticmethod
     def _swap(conn: Any, before: Routine | None, after: Routine | None) -> bool:
-        chat, new, old = (before or after).chat, json.dumps(asdict(after)) if after else "", json.dumps(asdict(before)) if before else ""
+        chat, new, old = _ROUTINE + (before or after).chat, json.dumps(asdict(after)) if after else "", json.dumps(asdict(before)) if before else ""
         if before is None:
-            sql, args = "INSERT OR IGNORE INTO mac_routines VALUES (?,?)", (chat, new)
+            sql, args = "INSERT OR IGNORE INTO mac_checks VALUES (?,?)", (chat, new)
         elif after is None:
-            sql, args = "DELETE FROM mac_routines WHERE chat=? AND body=?", (chat, old)
+            sql, args = "DELETE FROM mac_checks WHERE chat=? AND body=?", (chat, old)
         else:
-            sql, args = "UPDATE mac_routines SET body=? WHERE chat=? AND body=?", (new, chat, old)
+            sql, args = "UPDATE mac_checks SET body=? WHERE chat=? AND body=?", (new, chat, old)
         return conn.execute(sql, args).rowcount == 1
 
     def swap_routine(self, before: Routine | None, after: Routine | None) -> bool:
@@ -222,27 +224,27 @@ class CheckStore:
         with self._db.lock, self._db.conn as conn:
             if not self._swap(conn, before, proposal):
                 return False, False
-            return True, _drop_proposal(conn, "mac_checks", proposal.chat)
+            return True, _drop_proposal(conn, proposal.chat)
 
     def propose_check(self, check: Check) -> bool:
         """Store the check proposal and drop this chat's waiting reminder proposal in one transaction. True if one was dropped."""
         with self._db.lock, self._db.conn as conn:
             conn.execute("INSERT OR REPLACE INTO mac_checks VALUES (?,?)", (check.chat, json.dumps(asdict(check))))
-            return _drop_proposal(conn, "mac_routines", check.chat)
+            return _drop_proposal(conn, _ROUTINE + check.chat)
 
     def drop_routine_proposal(self, chat: str) -> None:
         with self._db.lock, self._db.conn as conn:
-            _drop_proposal(conn, "mac_routines", chat)
+            _drop_proposal(conn, _ROUTINE + chat)
 
     def drop_check_proposal(self, chat: str) -> None:
         with self._db.lock, self._db.conn as conn:
-            _drop_proposal(conn, "mac_checks", chat)
+            _drop_proposal(conn, chat)
 
     def finish_routine(self, before: Routine, after: Routine, text: str, now_s: float, day: str) -> None:
         """Move to the next weekday and store the one update for ``day``, unless the user changed the routine meanwhile."""
         with self._db.lock, self._db.conn as conn:
-            changed = conn.execute("UPDATE mac_routines SET body=? WHERE chat=? AND body=?",
-                                   (json.dumps(asdict(after)), before.chat, json.dumps(asdict(before)))).rowcount
+            changed = conn.execute("UPDATE mac_checks SET body=? WHERE chat=? AND body=?",
+                                   (json.dumps(asdict(after)), _ROUTINE + before.chat, json.dumps(asdict(before)))).rowcount
             if changed and text:
                 conn.execute("INSERT OR IGNORE INTO mac_check_updates VALUES (?,?,?,?)", (before.chat, "-".join(filter(None, ("routine", before.id, day))), text, now_s))
 
@@ -387,7 +389,7 @@ async def handle(settings: Any, payload: dict) -> dict:
             if action == "none":
                 return {"reply": ""}
             if action in ("remind", "list_reminders", "stop_reminder"):
-                reply = _routine(store, chat, request, now)
+                reply = _routine(store, chat, request, now, text)
                 store.publish(now)
                 return {"reply": reply}
             if action == "change" and check is None:
@@ -400,9 +402,21 @@ async def handle(settings: Any, payload: dict) -> dict:
     return {"reply": reply, "outcome": outcome} if card_action else {"reply": reply}
 
 
-def _routine(store: CheckStore, chat: str, request: _Request, now: datetime) -> str:
+_FILLER = frozenset("stop cancel delete remove end turn off my the a an reminder reminders routine remind me please about to for of i no longer want dont don t need it".split())
+
+
+def _stop_matches(task: str, text: str, target: str) -> bool:
+    """The reminder is named unambiguously: the classifier's target sits inside its task and every other word the person said is in it too."""
+    in_task = set(re.findall(r"\w+", task.casefold()))
+    spoken = [word for word in re.findall(r"\w+", text.casefold()) if word not in _FILLER]
+    return bool(spoken) and _mentions(task.casefold(), target.casefold()) and all(word in in_task for word in spoken)
+
+
+def _routine(store: CheckStore, chat: str, request: _Request, now: datetime, text: str = "") -> str:
     routine = store.routine(chat)
     active = routine if routine is not None and routine.state == "on" else None
+    if request.operation != "remind" or active is not None:
+        store.drop_check_proposal(chat)  # no new proposal this turn, so a waiting check must not answer the next "yes"
     if request.operation == "list_reminders":
         if active is None:
             return "You have no reminders in this chat."
@@ -411,7 +425,7 @@ def _routine(store: CheckStore, chat: str, request: _Request, now: datetime) -> 
     if request.operation == "stop_reminder":
         if active is not None and not task:
             return "Which reminder should I stop? Say what it's for, like \"stop my basil reminder\"."
-        if active is None or not (_mentions(active.task.casefold(), task.casefold()) or _mentions(task.casefold(), active.task.casefold())):
+        if active is None or not _stop_matches(active.task, text, task):
             return "I couldn't find that reminder in this chat."
         if not store.swap_routine(active, None):
             return _CHANGED

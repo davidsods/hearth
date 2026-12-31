@@ -270,7 +270,7 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
             conn.execute("DELETE FROM mac_checks")
             conn.execute("DELETE FROM mac_check_updates")
             conn.execute("DELETE FROM mac_check_runs")
-            conn.execute("DELETE FROM mac_routines")
+            conn.execute("DELETE FROM mac_checks WHERE chat LIKE 'routine/%'")
         for name in (mac_debug.DELIVERY, mac_checks.SNAPSHOT):
             (settings.data_dir / name).unlink(missing_ok=True)
         for step in script["steps"]:

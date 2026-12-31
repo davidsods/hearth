@@ -438,6 +438,32 @@ def test_stop_matches_whole_words_only(mac):
     assert mac.shown()["routines"] == []
 
 
+def test_stop_needs_an_unambiguous_target(mac):
+    mac.at(MON_10AM)
+    mac.do("say", text="x", **ASK)
+    mac.do("say", text="yes")
+    for text, task in (("Stop my water the cat reminder", "water"), ("Stop my water reminder in the office", "water")):
+        assert "couldn't find" in mac.do("say", text=text, operation="stop_reminder", task=task)
+    assert [r["task"] for r in mac.shown()["routines"]] == ["water the basil"]
+    assert "stopped" in mac.do("say", text="Stop my basil reminder", operation="stop_reminder", task="basil")
+    mac.do("say", text="x", **ASK | {"task": "water plants"})
+    mac.do("say", text="yes")
+    assert "couldn't find" in mac.do("say", text="Stop my water plants in the office reminder", operation="stop_reminder", task="water plants in the office")
+    assert [r["task"] for r in mac.shown()["routines"]] == ["water plants"]
+
+
+@pytest.mark.parametrize("turn", [{"operation": "list_reminders"}, ASK | {"operation": "remind"}])
+def test_yes_after_a_reminder_list_or_refused_add_does_not_confirm_a_waiting_check(mac, turn):
+    mac.at(MON_10AM)
+    mac.choose("cal-1", "Work · Test")
+    mac.do("say", text="x", **ASK)
+    mac.do("say", text="yes")
+    mac.do("say", text="x", operation="create", meeting_before="09:00")
+    mac.do("say", text="x", **turn)
+    assert mac.do("say", text="yes") == ""
+    assert mac.shown()["checks"] == []
+
+
 def test_yes_after_updating_an_active_check_does_not_confirm_a_waiting_reminder(mac):
     mac.at(MON_10AM)
     mac.choose("cal-1", "Work · Test")
