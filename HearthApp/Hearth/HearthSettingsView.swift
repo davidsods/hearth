@@ -67,7 +67,13 @@ struct SettingsContent: View {
             Spacer(minLength: 0)
         }
         .padding(24)
-        .frame(minWidth: 460, minHeight: 370)
+        .frame(minWidth: 460, maxWidth: .infinity, minHeight: 370, maxHeight: .infinity,
+               alignment: .topLeading)
+        .background(WorkspacePalette.salt)
+        .foregroundStyle(WorkspacePalette.ink)
+        .tint(WorkspacePalette.cobalt)
+        .preferredColorScheme(.light)
+        .buttonStyle(.bordered)
         .onChange(of: passwordStoreEnabled) { _, _ in showPasswords = false }
         .onDisappear {
             page = .menu
@@ -79,7 +85,7 @@ struct SettingsContent: View {
         switch page {
         case .menu:
             Text("Hearth settings")
-                .font(.title2.bold())
+                .font(.title2.weight(.semibold))
             Text("Manage access to calendars, mail, folders and Mac notifications in Connections.")
                 .fixedSize(horizontal: false, vertical: true)
             if let message = SettingsNavigation.guidance(
@@ -90,6 +96,7 @@ struct SettingsContent: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Button("Open Connections", action: openConnections)
+                    .buttonStyle(.borderedProminent)
             }
             if appLockEnabled {
                 Divider()
@@ -118,7 +125,7 @@ struct SettingsContent: View {
         case .advanced, .uninstall:
             Button("Back to Settings") { page = .menu }
             Text(page == .advanced ? "Advanced" : "Uninstall")
-                .font(.title2.bold())
+                .font(.title2.weight(.semibold))
             // Only the menu section has a running-dependent command.
             let items = StatusMenuModel.menuItems(daemonRunning: false)
             ForEach(items.filter { $0.command.location == page }, id: \.command) { item in
@@ -171,7 +178,7 @@ private struct PasswordSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Passwords").font(.title2.bold())
+            Text("Passwords").font(.title2.weight(.semibold))
             Text("Passwords stay on this Mac. They go only to the site they belong to.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
