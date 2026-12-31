@@ -374,6 +374,7 @@ def install_stub_flag_lifecycle() -> None:
                     **meta,
                     "HEARTH_NB_BROWSER_ENABLED": "1",
                     "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "0",
+                    "nb_mock_full_turn": True,
                 }
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
@@ -395,7 +396,6 @@ def install_stub_flag_lifecycle() -> None:
                     self.case.inputs = {
                         **inputs, "prompt": f"Use the browser to show the table at {TABLE_URL} as CSV",
                     }
-                    meta = {**meta, "nb_mock_full_turn": True}
             else:
                 self._nb_browser_fixture = apply_browser_eval_fixture({**web_page, **meta})
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)

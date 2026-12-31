@@ -36,7 +36,7 @@ _NOT_OPEN = "I couldn't open that page for CSV export."
 
 
 class _CsvReply(str):
-    """Keep the exact CSV out of the pipeline's plain-text reply appenders."""
+    """Preserve the exact CSV when the chat pipeline adds offers to plain strings."""
 
 
 class BrowserTableCsvHandler:
