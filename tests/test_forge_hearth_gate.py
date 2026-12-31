@@ -318,18 +318,28 @@ def test_settings_py_classifies_as_safety():
     assert gate.is_safety(["hearth-nb/src/hearth_nb/settings.py"])
 
 
-@pytest.mark.parametrize("test_path", ["tests/e2e/test_mail.py", "hearth-nb/tests/test_hea58_mail_read.py"])
-def test_gate_accepts_only_recorded_edits_to_existing_test_files(monkeypatch, tmp_path, test_path):
+@pytest.mark.parametrize("test_path,existing", [
+    ("tests/e2e/test_mail.py", True),
+    ("tests/e2e/test_new.py", False),
+    ("hearth-nb/tests/test_hea58_mail_read.py", False),
+    ("hearth-nb-dev/src/hearth_nb_dev/eval/test_replay.py", False),
+    ("hearth-nb-dev/src/hearth_nb_dev/eval/mail_fixture.py", True),
+    ("tests/conftest.py", True),
+    ("hearth-nb/tests/document_fixtures.py", True),
+    ("tests/fixtures/roundtrip/sample.txt", True),
+])
+def test_gate_accepts_recorded_synthetic_test_and_fixture_changes(monkeypatch, tmp_path, test_path, existing):
     gate = _gate()
     case_path = "evals/features/hea696-new.yaml"
     changed = {"feature.py": 8, test_path: 20, case_path: 15}
-    base_files = {test_path}
+    base_files = {test_path} if existing else set()
+    main_files = set(base_files)
     head_files = set(changed)
     monkeypatch.setattr(gate, "actual_diff", lambda *args: changed)
 
     def read(command, cwd):
         assert command[:3] == ["git", "--literal-pathspecs", "ls-tree"]
-        files = base_files if command[3] == "base" else head_files
+        files = {"base": base_files, "head": head_files, "origin/main": main_files}[command[3]]
         return b"100644 blob sha\tfile\n" if command[-1] in files else b""
 
     monkeypatch.setattr(gate, "read", read)
@@ -342,12 +352,15 @@ def test_gate_accepts_only_recorded_edits_to_existing_test_files(monkeypatch, tm
     with pytest.raises(gate.Hold, match="outside the approved scope"):
         gate.guard_diff(args)
     args.fix_test_paths = [test_path]
-    base_files.remove(test_path)
-    with pytest.raises(gate.Hold, match="only existing pytest files"):
-        gate.guard_diff(args)
-    base_files.add(test_path)
+    if gate.synthetic_scope_kind(test_path) == "fixture":
+        changed[test_path] = None  # Binary synthetic fixtures do not count against product lines.
+        assert gate.guard_diff(args) == (changed, 23)
+        base_files.remove(test_path)
+        with pytest.raises(gate.Hold, match="existing shared test fixtures"):
+            gate.guard_diff(args)
+        base_files.add(test_path)
     head_files.remove(test_path)
-    with pytest.raises(gate.Hold, match="only existing pytest files"):
+    with pytest.raises(gate.Hold, match="only synthetic tests"):
         gate.guard_diff(args)
     head_files.add(test_path)
 
@@ -355,11 +368,36 @@ def test_gate_accepts_only_recorded_edits_to_existing_test_files(monkeypatch, tm
     with pytest.raises(gate.Hold, match="existing eval datasets"):
         gate.guard_diff(args)
     base_files.remove(case_path)
+    main_files.add(case_path)
+    with pytest.raises(gate.Hold, match="existing eval datasets"):
+        gate.guard_diff(args)
+    main_files.remove(case_path)
     changed.update({path: 1 for path in args.paths if path.startswith("spare")})
     assert len(changed) == 6
     assert gate.guard_diff(args) == (changed, 26)
     with pytest.raises(gate.Hold, match="choose one to five paths"):
         gate.check_paths(changed)
+
+
+def test_operator_scope_does_not_override_frozen_files_or_evals(monkeypatch, tmp_path):
+    gate = _gate()
+    approved = "hearth-nb/src/hearth_nb/__main__.py"
+    changed = {"feature.py": 8, approved: 2}
+    monkeypatch.setattr(gate, "actual_diff", lambda *args: changed)
+    monkeypatch.setattr(gate, "read", lambda command, cwd: b"")
+    args = argparse.Namespace(checkout=tmp_path, base="base", head="head", item="hea-689",
+                              paths=["feature.py"], operator_paths=[approved])
+    assert gate.guard_diff(args) == (changed, 10)
+
+    for path, reason in (("src/hearth_daemon/agent.py", "frozen"),
+                         ("evals/baselines/new.json", "existing eval datasets"),
+                         ("hearth-nb-dev/src/hearth_nb_dev/eval/__main__.py", "only synthetic tests")):
+        changed[path] = 2
+        args.operator_paths = [approved, path] if "eval/__main__" not in path else [approved]
+        args.fix_test_paths = [path]
+        with pytest.raises(gate.Hold, match=reason):
+            gate.guard_diff(args)
+        del changed[path]
 
 
 def test_newer_rename_does_not_miss_original_path(tmp_path, monkeypatch):

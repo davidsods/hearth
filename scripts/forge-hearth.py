@@ -134,6 +134,38 @@ def counts_as_non_test(path):
                 or parts[-1].startswith("test_") or parts[-1].endswith(("_test.py", ".test.ts", ".spec.ts")))
 
 
+def synthetic_scope_kind(path):
+    parts = path.split("/")
+    if any(part in ("", ".", "..") or part.startswith(".env") for part in parts):
+        return None
+    in_tests = path.startswith(("tests/", "hearth-nb/tests/"))
+    dev_eval = path.startswith("hearth-nb-dev/src/hearth_nb_dev/eval/")
+    if not (in_tests or dev_eval):
+        return None
+    name = parts[-1]
+    if (name in ("conftest.py", "fixtures.py") or name.endswith(("_fixture.py", "_fixtures.py"))
+            or {"fixtures", "testfixtures", "__fixtures__"}.intersection(parts[:-1])):
+        return "fixture"
+    if fnmatchcase(name, "test_*.py") or name.endswith(("_test.py", ".test.ts", ".spec.ts")):
+        return "test"
+    return None
+
+
+def synthetic_scope_edit(path, base_entry, head_entry):
+    kind = synthetic_scope_kind(path)
+    return (kind is not None and head_entry.startswith(b"100")
+            and (base_entry.startswith(b"100") or (kind == "test" and not base_entry)))
+
+
+def check_new_evals(cwd, paths, refs=("origin/main",)):
+    for path in sorted(paths):
+        if not path.startswith(("evals/", "hearth-nb/evals/")):
+            continue
+        if (path.startswith(("evals/baselines/", "hearth-nb/evals/baselines/"))
+                or any(read(["git", "--literal-pathspecs", "ls-tree", ref, "--", path], cwd) for ref in refs)):
+            raise Hold("existing eval datasets and baselines are outside the approved scope")
+
+
 def grok_build_paths_ok(paths):
     paths = set(paths)
     excluded = r"browser|mail|calendar|contact|messag|telegram|whatsapp|slack|(?:^|/)channels/"
@@ -146,22 +178,23 @@ def grok_build_paths_ok(paths):
 def guard_diff(args):
     changed = actual_diff(args.checkout, args.base, args.head, args.item)
     check_paths(changed, limit_scope=False)
-    extra = set(changed) - set(args.paths)
+    operator_paths = getattr(args, "operator_paths", ())
+    if operator_paths:
+        check_paths(operator_paths, limit_scope=False)
+    extra = set(changed) - set(args.paths) - set(operator_paths)
     if extra - set(getattr(args, "fix_test_paths", ())):
         raise Hold("actual changes include paths outside the approved scope")
-    evals = [p for p in changed if p.startswith(("evals/", "hearth-nb/evals/"))]
-    for path in sorted(extra | set(evals)):
-        base_entry = read(["git", "--literal-pathspecs", "ls-tree", args.base, "--", path], args.checkout)
-        if path in evals:
-            if base_entry or path.startswith("evals/baselines/"):
-                raise Hold("existing eval datasets and baselines are outside the approved scope")
-        else:
-            head_entry = read(["git", "--literal-pathspecs", "ls-tree", args.head, "--", path], args.checkout)
-            if not (path.startswith(("tests/", "hearth-nb/tests/"))
-                    and fnmatchcase(PurePosixPath(path).name, "test_*.py")
-                    and base_entry.startswith(b"100") and head_entry.startswith(b"100")):
-                raise Hold("only existing pytest files may extend the approved scope for a fix")
-    product = [lines for path, lines in changed.items() if counts_as_non_test(path)]
+    check_new_evals(args.checkout, changed, (args.base, "origin/main"))
+    synthetic = set()
+    for path in sorted(extra):
+        def entry(ref):
+            return read(["git", "--literal-pathspecs", "ls-tree", ref, "--", path], args.checkout)
+
+        if (not synthetic_scope_edit(path, entry(args.base), entry(args.head))
+                or (changed[path] is None and synthetic_scope_kind(path) != "fixture")):
+            raise Hold("only synthetic tests and updates to existing shared test fixtures may extend the scope")
+        synthetic.add(path)
+    product = [lines for path, lines in changed.items() if path not in synthetic and counts_as_non_test(path)]
     if None in product:
         raise Hold("item parked: binary changes cannot be counted against the line cap")
     count = sum(product)
@@ -317,11 +350,13 @@ def dispatch(args):
     if record.exists():
         data = json.loads(record.read_text())
         declared = data.get("scope") or data.get("paths") or data.get("files")
-        if declared and not set(declared) <= set(args.paths):
+        if declared and not set(declared) <= set(args.paths) | set(getattr(args, "operator_paths", ())):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
     with ExitStack() as stack:
-        acquire_build(args.paths, stack)
-        count = preflight(args.paths, args.item)
+        paths = [*args.paths, *getattr(args, "operator_paths", ())]
+        check_new_evals(args.checkout, paths)
+        acquire_build(paths, stack)
+        count = preflight(paths, args.item)
         print(f"Dispatch gate passed with {count} open non-draft PRs", flush=True)
         if args.check:
             return
@@ -353,12 +388,13 @@ def main():
         child.add_argument("--checkout", type=Path, default=ROOT)
         child.add_argument("--item", required=True)
         child.add_argument("--paths", nargs="+", required=True)
+        child.add_argument("--operator-paths", nargs="+", default=[], help="explicit operator-approved scope additions")
         child.add_argument("--safety", choices=["normal", "architecture"], required=True)
         if command != "dispatch":
             child.add_argument("--base", required=True)
             child.add_argument("--head", default="HEAD")
             child.add_argument("--fix-test-paths", nargs="+", default=[],
-                               help="existing pytest files added to scope during a fix round")
+                               help="recorded synthetic test and shared fixture paths outside normal scope")
         if command == "review":
             child.add_argument("--round", type=int, required=True)
             child.add_argument("--review-head", required=True)
@@ -374,6 +410,8 @@ def main():
     args = parser.parse_args()
     try:
         check_paths(args.paths)
+        if args.operator_paths:
+            check_paths(args.operator_paths, limit_scope=False)
         {"dispatch": dispatch, "review": review, "verify": verify}[args.command](args)
     except (Hold, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"HOLD: {error}", file=sys.stderr)
