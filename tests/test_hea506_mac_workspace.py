@@ -698,3 +698,32 @@ def test_hea773_mac_connect_offer_in_thread(workspace_host, tmp_path):
         subprocess.run([
             str(executable), "connect-offer", str(support), str(guards), sys.executable, str(fixture), phase,
         ], check=True, timeout=30, env=env)
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea746_what_left_your_mac_is_opt_in_and_read_only(workspace_host, tmp_path):
+    _, binary, _ = workspace_host
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea746-what-left-your-mac-view.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    support = tmp_path / "profile"
+    support.mkdir()
+    log = support / "synthetic-egress.jsonl"
+    original = "".join(
+        (row if isinstance(row, str) else json.dumps(row)) + "\n"
+        for row in case["metadata"]["records"]
+    ).encode() + b"\xff\n"
+    log.write_bytes(original)
+    (support / ".env").write_text(f"HEARTH_EGRESS_LOG={log}\n")
+    fixture = tmp_path / "privacy.json"
+    fixture.write_text(json.dumps(case["metadata"]))
+    venv = support / "venv-nb"
+    env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+           "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
+                   env=env, check=True, timeout=15)
+    site_packages = next(venv.glob("lib/python*/site-packages"))
+    (site_packages / "hearth_nb").symlink_to(ROOT / "hearth-nb/src/hearth_nb", target_is_directory=True)
+    subprocess.run([str(executable), "privacy-history", str(support), str(log), str(fixture),
+                    "-AppleLocale", "en_US"], env=env, check=True, timeout=30)
