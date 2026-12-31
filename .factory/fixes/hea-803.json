@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-803 slice: Follow-up for HEA-782: Mac chat: match natural missing-source phrasing for Connect offers (HEA-773 follow-up)",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-31T22:40:27.821500+00:00",
+    "question": "Question:\n\nCan you paste the two email-and-calendar prompts verbatim from the original ticket?",
+    "wait_id": "6a2e7b40-043d-4dd8-86f0-277df6d853c3"
+  }
 }
