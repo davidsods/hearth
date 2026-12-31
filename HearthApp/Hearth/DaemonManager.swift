@@ -1219,8 +1219,18 @@ final class DaemonManager {
 
     struct MacCheckReply: Decodable {
         enum Outcome: String, Decodable { case changed, unchanged }
+        struct Starter: Decodable {
+            let suggestion, calendarID, summary: String
+            enum CodingKeys: String, CodingKey { case suggestion, calendarID = "calendar_id", summary }
+        }
         let reply: String
         let outcome: Outcome?
+        let starter: Starter?
+    }
+
+    func macStarter(_ payload: [String: String]) async throws -> MacCheckReply {
+        let line = try await macHelper("mac-check", input: JSONEncoder().encode(payload))
+        return try JSONDecoder().decode(MacCheckReply.self, from: line)
     }
 
     func macCheck(_ payload: [String: String]) async throws -> String {
