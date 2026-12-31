@@ -43,9 +43,15 @@ def lock_signed_in_profile() -> Iterator[Path]:
             # A later session cannot certify that an interrupted launch ended.
             yield path
             return
-        # Leave the marker behind if the launcher dies or unwinds before a
-        # normal close, including before Chromium creates its singleton lock.
-        yield path
+        # Leave the marker behind if the launcher dies or is interrupted
+        # (BaseException), including before Chromium creates its singleton lock.
+        try:
+            yield path
+        except Exception:
+            # An ordinary failure, such as a missing executable or a nonzero
+            # Chromium exit, confirms that no browser is left running.
+            os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
+            raise
         os.rmdir(_LAUNCH_MARKER, dir_fd=fd)
 
 
@@ -173,7 +179,7 @@ class SiteInventory:
     domains: tuple[str, ...] = ()
 
 
-def _read_cookie_store(profile_fd: int) -> bytes | None:
+def _open_cookie_store(profile_fd: int, cleanup: ExitStack) -> int | None:
     # The snapshot relies on Hearth's exclusive ownership and on there being
     # no transaction sidecars to recover or replay.
     def check_directory(fd: int) -> None:
@@ -182,7 +188,7 @@ def _read_cookie_store(profile_fd: int) -> bytes | None:
             raise PermissionError("Unsafe Chromium cookie directory")
 
     check_directory(profile_fd)
-    with ExitStack() as cleanup:
+    if True:  # keeps the loop's indentation; the caller owns ``cleanup``
         for *folders, name in _COOKIE_FILES:
             fd = profile_fd
             try:
@@ -202,22 +208,14 @@ def _read_cookie_store(profile_fd: int) -> bytes | None:
                 store_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
             except FileNotFoundError:
                 continue
-            with os.fdopen(store_fd, "rb") as store:
-                info = os.fstat(store_fd)
-                if (
-                    not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
-                    or info.st_nlink != 1 or info.st_size > _MAX_COOKIE_DB_BYTES
-                ):
-                    raise OSError("Unsafe Chromium cookie file")
-                snapshot = store.read(_MAX_COOKIE_DB_BYTES + 1)
-                if len(snapshot) != info.st_size:
-                    raise OSError("Chromium cookie file changed size")
-            # SQLite deserialization requires rollback format. With no
-            # sidecars, a checkpointed WAL database needs only this change
-            # to the format bytes of the in-memory copy.
-            if snapshot.startswith(b"SQLite format 3\x00") and snapshot[18:20] == b"\x02\x02":
-                snapshot = snapshot[:18] + b"\x01\x01" + snapshot[20:]
-            return snapshot
+            cleanup.callback(os.close, store_fd)
+            info = os.fstat(store_fd)
+            if (
+                not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or info.st_nlink != 1 or info.st_size > _MAX_COOKIE_DB_BYTES
+            ):
+                raise OSError("Unsafe Chromium cookie file")
+            return store_fd
     return None
 
 
@@ -249,6 +247,12 @@ def _normalize_domain(host_key: object) -> str | None:
     return domain if len(domain) <= 253 and _DOMAIN.fullmatch(domain) else None
 
 
+def _only_cookie_metadata(action: int, table: str | None, column: str | None, *_: object) -> int:
+    if action == sqlite3.SQLITE_READ and table == "cookies" and column not in {"host_key", "expires_utc"}:
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
 def list_signed_in_sites() -> SiteInventory:
     """List domains with unexpired stored cookies, reading only host and expiry columns.
 
@@ -257,21 +261,21 @@ def list_signed_in_sites() -> SiteInventory:
     if not nb_browser_signed_in_profile_enabled():
         return SiteInventory("disabled")
     try:
-        with _signed_in_profile_lock(create=False) as (_, profile_fd):
+        with _signed_in_profile_lock(create=False) as (_, profile_fd), ExitStack() as cleanup:
             _require_idle_browser(profile_fd)
-            snapshot = _read_cookie_store(profile_fd)
-            if snapshot is None:
+            store_fd = _open_cookie_store(profile_fd, cleanup)
+            if store_fd is None:
                 return SiteInventory("ok")
             now = int(time.time() * 1_000_000) + _CHROMIUM_EPOCH_OFFSET_US
-            # SQLite never opens a profile path. It sees only the bytes read
-            # from the verified file descriptor.
-            with closing(sqlite3.connect(":memory:")) as db:
-                if not hasattr(db, "deserialize"):
-                    return SiteInventory("unavailable")
-                db.deserialize(snapshot)
+            # SQLite opens the verified descriptor read-only and immutable. The
+            # file is never copied into Hearth's memory, and the authorizer
+            # denies every cookie column except host and expiry.
+            uri = f"file:/dev/fd/{store_fd}?mode=ro&immutable=1"
+            with closing(sqlite3.connect(uri, uri=True)) as db:
                 db.execute("PRAGMA query_only=ON")
                 db.execute("PRAGMA trusted_schema=OFF")
                 _require_cookie_columns(db)
+                db.set_authorizer(_only_cookie_metadata)
                 rows = db.execute(
                     "SELECT host_key FROM main.cookies NOT INDEXED "
                     "WHERE typeof(expires_utc) = 'integer' AND expires_utc > ?",

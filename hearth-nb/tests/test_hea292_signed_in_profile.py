@@ -281,6 +281,27 @@ with lock_signed_in_profile():
         connect.assert_not_called()
 
 
+def test_site_inventory_recovers_after_confirmed_launch_failure(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with pytest.raises(subprocess.CalledProcessError), profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+        raise subprocess.CalledProcessError(1, "chromium")
+    with pytest.raises(OSError), profile.lock_signed_in_profile():
+        raise FileNotFoundError("no chromium")
+    with profile.lock_signed_in_profile():
+        pass
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
+
+
+def test_site_inventory_never_reads_cookie_file_into_memory(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    with mock_patch.object(profile.os, "fdopen") as fdopen:
+        assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
+        fdopen.assert_not_called()
+
+
 @pytest.mark.parametrize("substitution", ["view", "virtual column", "stored generated column"])
 def test_site_inventory_refuses_derived_cookie_metadata(hearth_data, monkeypatch, substitution):
     monkeypatch.setenv(SIGNED_IN_FLAG, "1")
