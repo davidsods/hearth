@@ -20,6 +20,12 @@ enum DaemonManagerError: LocalizedError {
     }
 }
 
+enum ConnectionEngineReadiness {
+    case stopped
+    case waitingForAccessChoices
+    case ready(database: String)
+}
+
 struct LaunchAgentSnapshot {
     let pid: Int?
     let runs: Int?
@@ -752,12 +758,22 @@ final class DaemonManager {
 
     func loadLaunchAgent() async throws {
         try await engineOperations.perform {
-            try await self.loadLaunchAgentBody()
+            try await self.loadLaunchAgentBody(engine: self.activeEngineConfig())
         }
     }
 
-    private func loadLaunchAgentBody() async throws {
-        let engine = activeEngineConfig()
+    func startConnectionsEngine() async throws {
+        try await engineOperations.perform {
+            let engine = activeEngineConfig()
+            guard engine.kind == .nb else {
+                throw DaemonManagerError.bootstrapFailed("Hearth’s Connections engine is not selected")
+            }
+            if await isLiveProcessRunning(label: engine.launchAgentLabel) { return }
+            try await loadLaunchAgentBody(engine: engine)
+        }
+    }
+
+    private func loadLaunchAgentBody(engine: HearthEngineConfig) async throws {
         if engine.kind == .nb, let bundled = paths.bundledNbRoot(), !environmentIsInstalled(engine) {
             try await bootstrapNbEnvironment(repoRoot: bundled)
         }
@@ -1131,6 +1147,20 @@ final class DaemonManager {
 
     func connectionScopeDatabase() async -> String? {
         guard activeEngineConfig().kind == .nb, let pid = await launchAgentSnapshot().pid else { return nil }
+        return connectionScopeDatabase(for: pid)
+    }
+
+    func connectionEngineReadiness() async -> ConnectionEngineReadiness {
+        let engine = activeEngineConfig()
+        guard let pid = await readLaunchAgentSnapshot(label: engine.launchAgentLabel).pid,
+              let process = pid_t(exactly: pid), kill(process, 0) == 0 else { return .stopped }
+        guard engine.kind == .nb, let database = connectionScopeDatabase(for: pid) else {
+            return .waitingForAccessChoices
+        }
+        return .ready(database: database)
+    }
+
+    private func connectionScopeDatabase(for pid: Int) -> String? {
         let marker = paths.dataDirectory.appendingPathComponent("connection-scopes-runtime.json")
         guard let data = try? Data(contentsOf: marker), let state = try? JSONDecoder().decode([String].self, from: data), state.count == 2, state[0] == String(pid) else { return nil }
         return state[1]

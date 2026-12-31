@@ -6,11 +6,16 @@ struct ConnectionsAXChecks {
     struct Fixture: Decodable {
         let title, reply: String
         let mixed, fallback, connect: [String]?
+        let engineRecovery: EngineRecovery?
         let files: Files?
         let calendarEmail: CalendarEmail?
 
         struct CalendarEmail: Decodable {
             let flag, calendarDenied, emailCancelled: String
+        }
+
+        struct EngineRecovery: Decodable {
+            let flag, stopped, waiting, failed: String
         }
         let personalSources: PersonalSources?
 
@@ -174,6 +179,56 @@ struct ConnectionsAXChecks {
             rail[connections ? 2 : 1].performClick(nil)
             try await settle()
         }
+        if let recovery = fixture.engineRecovery {
+            let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
+            precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
+            try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+            let marker = data.appendingPathComponent("connection-scopes-runtime.json")
+            let defaults = UserDefaults(suiteName: "hea787-\(UUID())")!
+            defaults.register(defaults: [HearthNbCutoverStore.userDefaultsKey: true,
+                                         HearthEngineStore.userDefaultsKey: "nb"])
+            DaemonManager.preferences = defaults
+            let fake = FakeLaunchctlRunner()
+            DaemonManager.launchctlRunner = fake
+            let service = "gui/\(getuid())/com.hearth.nb"
+            simulated = [.calendar: .denied, .email: .denied]
+            func expect(_ wanted: [String], absent: [String] = [], seconds: Int = 5) async throws {
+                let deadline = ContinuousClock.now + .seconds(seconds)
+                repeat {
+                    let pane = await Task.detached { inspect() }.value.joined(separator: " ")
+                    if wanted.allSatisfy(pane.contains) && !absent.contains(where: pane.contains) { return }
+                    try await Task.sleep(for: .milliseconds(150))
+                } while ContinuousClock.now < deadline
+                let seen = await Task.detached { inspect() }.value
+                preconditionFailure("Expected \(wanted), absent \(absent), saw \(seen)")
+            }
+            let retry = "AXButton:Retry"
+            let start = "AXButton:Start Hearth"
+            let managed = "macOS grants full Calendar access"
+            try await navigate(connections: true)
+            try await expect([recovery.stopped, retry], absent: [start, managed])
+            try await navigate(connections: false)
+            UserDefaults.standard.register(defaults: [recovery.flag: true])
+            try await navigate(connections: true)
+            try await expect([recovery.stopped, retry, start], absent: [managed])
+            precondition(press("Start Hearth", in: view))
+            try await expect([recovery.failed, retry], absent: [managed])
+            precondition(!FileManager.default.fileExists(atPath: marker.path))
+
+            // Launchd now reports a live process with a stale marker. Clicking Retry checks it right away.
+            let pid = String(getpid())
+            fake.responses[service] = "pid = \(pid)"
+            let database = data.appendingPathComponent("fictional.sqlite").path
+            try JSONEncoder().encode(["0", database]).write(to: marker, options: .atomic)
+            precondition(press("Retry", in: view))
+            try await expect([recovery.waiting, retry], absent: [recovery.failed, start, managed], seconds: 2)
+
+            // The existing refresh observes the matching runtime marker without another press.
+            try JSONEncoder().encode([pid, database]).write(to: marker, options: .atomic)
+            try await expect([managed], absent: [retry, start])
+            precondition(requests.isEmpty && personalRequests.isEmpty && folderRequests == 0)
+            return
+        }
         if fixture.files != nil || fixture.personalSources != nil || fixture.calendarEmail != nil {
             let fm = FileManager.default
             let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
@@ -184,12 +239,12 @@ struct ConnectionsAXChecks {
                                          HearthEngineStore.userDefaultsKey: "nb"])
             DaemonManager.preferences = defaults
             let fake = FakeLaunchctlRunner()
-            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = 42"
+            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = \(getpid())"
             DaemonManager.launchctlRunner = fake
             let database = data.appendingPathComponent("synthetic-index.sqlite")
             let indexContents = Data("synthetic index contents".utf8)
             try indexContents.write(to: database)
-            try JSONEncoder().encode(["42", database.path])
+            try JSONEncoder().encode([String(getpid()), database.path])
                 .write(to: data.appendingPathComponent("connection-scopes-runtime.json"))
             simulated = [.calendar: .denied, .email: .denied]
             var seeded = ConnectionScopes()
@@ -370,7 +425,7 @@ struct ConnectionsAXChecks {
                     forName: UserDefaults.argumentDomain)
                 try Data("[]".utf8).write(to: marker, options: .atomic)
                 try await navigate(connections: true)
-                await expect(["Access controls unavailable"], absent: [connectContacts, connectNotes])
+                await expect(["Hearth’s engine is running and is still checking your saved access choices."], absent: [connectContacts, connectNotes])
                 try readyMarker.write(to: marker, options: .atomic)
                 await expect([contacts + "=Disconnected", notes + "=Disconnected",
                               "AXButton:" + connectContacts, "AXButton:" + connectNotes], absent: ["(no press)"])
@@ -500,7 +555,7 @@ struct ConnectionsAXChecks {
                                          HearthEngineStore.userDefaultsKey: "nb"])
             DaemonManager.preferences = defaults
             let fake = FakeLaunchctlRunner()
-            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = 42"
+            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = \(getpid())"
             DaemonManager.launchctlRunner = fake
             func writeMarker(_ pid: String) throws {
                 try JSONEncoder().encode([pid, data.appendingPathComponent("fictional.sqlite").path])
@@ -584,7 +639,7 @@ struct ConnectionsAXChecks {
             if phase != "first" {
                 precondition(saved(), "Saved preference must survive the relaunch")
                 UserDefaults.standard.set(true, forKey: MacWorkspace.connectNotificationsFlag)
-                try writeMarker("42")
+                try writeMarker(String(getpid()))
                 simulated[.notifications] = phase == "restart" ? .connected : .pending
                 try await navigate(connections: true)
                 if phase == "restart" {
@@ -603,7 +658,7 @@ struct ConnectionsAXChecks {
                 return
             }
             // Default off: the old toggle stays, no Connect button, nothing is requested.
-            try writeMarker("42")
+            try writeMarker(String(getpid()))
             try await navigate(connections: true)
             try await expect("flag off", ["=Files"], absent: [connectButton, "Notifications="])
             precondition(requests.isEmpty)
@@ -638,22 +693,22 @@ struct ConnectionsAXChecks {
             precondition(requests.count == 2 && !saved())
 
             // Saved access lost between polls: the still-visible button must not ask macOS.
-            try writeMarker("41")
+            try writeMarker("0")
             precondition(Self.press("Connect Notifications", in: view), "Stale Connect button was not rendered")
             try await settle()
             precondition(requests.count == 2 && !saved(), "Stale Connect asked macOS after access was lost")
-            try writeMarker("42")
-            try await expect("restored", ["Notifications=" + off, connectButton], absent: ["Access controls unavailable"])
+            try writeMarker(String(getpid()))
+            try await expect("restored", ["Notifications=" + off, connectButton], absent: ["Hearth’s engine is running and is still checking your saved access choices."])
 
             // Saved access lost while macOS asks: permission is granted but nothing is saved.
             granting = .connected
             pauseRequest = true
             try await press()
             precondition(resumeRequest != nil)
-            try writeMarker("41")
+            try writeMarker("0")
             pauseRequest = false
             resumeRequest?.resume()
-            try await expect("lost access", ["Access controls unavailable", "Reopen Connections"],
+            try await expect("lost access", ["Hearth’s engine is running and is still checking your saved access choices.", "AXButton:Retry"],
                              absent: ["Notifications=" + on, "Notifications=" + off])
             // Exact button labels: "AXButton:Connect" is a prefix of the sidebar "AXButton:Connections".
             let lost = await texts()
@@ -663,7 +718,7 @@ struct ConnectionsAXChecks {
             precondition(!saved())
 
             // Access verified again, permission still pending: Connect grants it, saves, and the first render shows Connected.
-            try writeMarker("42")
+            try writeMarker(String(getpid()))
             simulated[.notifications] = .pending
             try await expect("recovered", ["Notifications=" + off, connectButton])
             let before = requests.count
@@ -793,7 +848,7 @@ struct ConnectionsAXChecks {
             await check(fallback)
             precondition(reads == FirstLaunchConnection.allCases)
             let text = await Task.detached { inspect() }.value.joined(separator: " ")
-            precondition(text.contains("Access controls unavailable") && text.contains("Reopen Connections"))
+            precondition(text.contains("Hearth’s engine isn’t running.") && text.contains("AXButton:Retry"))
             precondition(!text.contains("macOS grants full Calendar access") && !text.contains("=Connected"))
 
             // Exercise the real marker check in a disposable HOME. Never take either
@@ -809,7 +864,7 @@ struct ConnectionsAXChecks {
                                          HearthEngineStore.userDefaultsKey: "nb"])
             DaemonManager.preferences = defaults
             let fake = FakeLaunchctlRunner()
-            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = 42"
+            fake.responses["gui/\(getuid())/com.hearth.nb"] = "pid = \(getpid())"
             DaemonManager.launchctlRunner = fake
             func writeMarker(_ pid: String) throws {
                 try JSONEncoder().encode([pid, data.appendingPathComponent("fictional.sqlite").path])
@@ -820,20 +875,20 @@ struct ConnectionsAXChecks {
                     try await settle()
                     let pane = await Task.detached { inspect() }.value.joined(separator: " ")
                     if pane.contains("macOS grants full Calendar access") == visible &&
-                        pane.contains("Access controls unavailable") != visible { return }
+                        pane.contains("Hearth’s engine is running and is still checking your saved access choices.") != visible { return }
                 }
                 let texts = await Task.detached { inspect() }.value
                 preconditionFailure("Expected managed controls \(visible), saw \(texts)")
             }
-            try writeMarker("41")
+            try writeMarker("0")
             try await navigate(connections: true)
             try await expectControls(false)
             await check(["Access denied", "Access denied", "Unconfirmed", "Unconfirmed"])
-            try writeMarker("42")
+            try writeMarker(String(getpid()))
             let verified = await DaemonManager.shared.connectionScopeDatabase()
             precondition(verified == data.appendingPathComponent("fictional.sqlite").path, "Expected verified fake marker")
             try await expectControls(true)
-            try writeMarker("41")
+            try writeMarker("0")
             try await expectControls(false)
             await check(["Access denied", "Access denied", "Unconfirmed", "Unconfirmed"])
             print("HEA-567 unavailable, stale, verified and lost marker checks passed")

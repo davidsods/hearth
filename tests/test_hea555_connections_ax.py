@@ -119,3 +119,17 @@ def test_hea796_calendar_and_email_connect_and_disconnect(tmp_path, connections_
         "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
         "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
     })
+
+
+@pytest.mark.timeout(240)
+def test_hea787_connections_engine_recovery(tmp_path, connections_binary):
+    case = yaml.safe_load((ROOT / "evals/features/hea787-connections-engine-retry.yaml").read_text())["cases"][0]
+    metadata = case["metadata"]
+    subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
+        "title": case["inputs"]["prompt"],
+        "reply": metadata["mock_reply"],
+        "engineRecovery": metadata["engineRecovery"],
+    }), text=True, check=True, timeout=30, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
