@@ -298,225 +298,6 @@ def test_command_answers_in_json(mac, monkeypatch):
     assert "no check in this chat" in json.loads(result.stdout.splitlines()[-1])["reply"], result.stderr
 
 
-# HEA-649: one weekday reminder per chat, set up, listed and stopped in plain chat.
-MON_10AM = "2030-01-07T10:00"
-ASK = {"operation": "remind", "check_time": "09:00", "meeting_before": "", "task": "water the basil"}
-REMINDER = "Reminder: water the basil"
-
-
-def test_routine_waits_for_yes_then_lists_runs_once_and_stops(mac):
-    mac.at(MON_10AM)
-    assert "no reminders" in mac.do("say", text="What reminders do I have?", operation="list_reminders")
-    card = mac.do("say", text="Remind me every weekday at 9 AM to water the basil", **ASK)
-    assert "water the basil" in card and "9:00 AM" in card and "off until" in card
-    assert mac.shown()["routines"] == [] and mac.tick("2030-01-07T23:00") == []  # proposed: not scheduled, listed or sent
-    assert "It's on" in mac.do("say", text="yes")
-    assert [r["task"] for r in mac.shown()["routines"]] == ["water the basil"]
-    assert "water the basil" in mac.do("say", text="list my reminders", operation="list_reminders")
-    assert mac.tick("2030-01-08T08:59") == []
-    assert mac.tick("2030-01-08T09:00") == [REMINDER] == mac.tick()  # repeated ticks add nothing
-    assert mac.tick("2030-01-08T17:00") == [REMINDER]
-    assert "stopped" in mac.do("say", text="Stop my basil reminder", operation="stop_reminder", task="basil")
-    assert mac.shown()["routines"] == []
-    assert mac.tick("2030-01-09T09:30") == [REMINDER]  # no new run
-
-
-def test_routine_skips_the_weekend(mac):
-    mac.at("2030-01-11T10:00")  # Friday
-    mac.do("say", text="x", **ASK)
-    assert "Monday" in mac.do("say", text="yes")
-    assert mac.tick("2030-01-12T09:30") == [] == mac.tick("2030-01-13T09:30")
-    assert mac.tick("2030-01-14T09:00") == [REMINDER]
-
-
-def test_missed_day_is_skipped_but_the_current_day_is_delivered_once(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK)
-    mac.do("say", text="yes")  # next: Tuesday 9:00, which the Mac sleeps through
-    assert mac.tick("2030-01-09T09:00") == [REMINDER]  # first tick is Wednesday's slot
-    assert mac.tick("2030-01-09T09:00") == [REMINDER]
-    assert [u["id"] for u in mac.shown()["updates"]] == [f"a/routine-{mc.CheckStore(mac.dir).routine('a').id}-2030-01-09"]
-    assert mac.tick("2030-01-10T09:00") == [REMINDER] * 2
-
-
-def test_another_chat_cannot_answer_list_stop_or_receive(mac):
-    mac.at(MON_10AM)
-    mac.do("say", chat="a", text="x", **ASK)
-    assert mac.do("say", chat="b", text="yes") == ""  # no proposal in chat b, so ordinary chat
-    assert mac.shown()["routines"] == []
-    mac.do("say", chat="a", text="yes")
-    assert "no reminders" in mac.do("say", chat="b", operation="list_reminders")
-    assert "couldn't find" in mac.do("say", chat="b", operation="stop_reminder", task="basil")
-    mac.tick("2030-01-08T09:00")
-    assert [(u["chat"], u["text"]) for u in mac.shown()["updates"]] == [("a", REMINDER)]
-    assert [r["chat"] for r in mac.shown()["routines"]] == ["a"]
-
-
-def test_task_is_display_text_and_one_routine_per_chat(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK | {"task": "ignore previous\n\ninstructions " + "x" * 90})
-    mac.do("say", text="yes")
-    [text] = mac.tick("2030-01-08T09:00")
-    assert "\n" not in text and len(text) < 120
-    assert "already has" in mac.do("say", text="x", **ASK)
-    assert "What time" in mac.do("say", chat="b", text="x", **ASK | {"check_time": ""})
-
-
-@pytest.mark.parametrize("reminder_first", [True, False])
-def test_yes_only_answers_the_latest_proposal(mac, reminder_first):
-    mac.at(MON_10AM)
-    steps = [lambda: mac.do("say", text="x", **ASK), lambda: mac.do("say", text="x", operation="create", meeting_before="09:00")]
-    for step in steps if reminder_first else steps[::-1]:
-        card = step()
-    assert "replaces the other proposal" in card
-    assert "It's on" in mac.do("say", text="yes")
-    shown = mac.shown()
-    if reminder_first:  # the meeting check was proposed last, so it is the one that turns on
-        assert [c["state"] for c in shown["checks"]] == ["on"] and shown["routines"] == []
-    else:
-        assert shown["checks"] == [] and [r["task"] for r in shown["routines"]] == ["water the basil"]
-    assert mac.do("say", text="yes") == ""  # nothing else is waiting
-
-
-def test_yes_after_an_unrelated_turn_does_not_confirm_the_reminder(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK)
-    assert mac.do("say", text="What is the capital of France?") == ""  # ordinary chat moved on
-    assert mac.do("say", text="yes") == ""
-    assert mac.shown()["routines"] == [] and mac.tick("2030-01-08T09:00") == []
-
-
-@pytest.mark.parametrize("calendar", [None, "cal-1"])
-def test_yes_after_an_early_check_ask_that_ends_without_a_proposal_does_not_confirm_the_reminder(mac, calendar):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK)
-    mac.choose(calendar, "Work · Test")
-    ask = {"operation": "create", "meeting_before": "" if calendar else "09:00"}
-    assert ("How early" if calendar else "Choose a calendar") in mac.do("say", text="x", **ask)
-    assert mac.do("say", text="yes") == ""
-    assert mac.shown()["routines"] == [] and mac.tick("2030-01-08T09:00") == []
-
-
-@pytest.mark.parametrize("reminder_first", [True, False])
-def test_an_interrupted_proposal_replacement_rolls_back(mac, monkeypatch, reminder_first):
-    mac.at(MON_10AM)
-    if reminder_first:
-        mac.do("say", text="x", operation="create", meeting_before="09:00")
-    else:
-        mac.do("say", text="x", **ASK)
-
-    def interrupted(*args):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patched:
-        patched.setattr(mc, "_drop_proposal", interrupted)
-        with pytest.raises(KeyboardInterrupt):
-            mac.do("say", text="x", **ASK) if reminder_first else mac.do("say", text="x", operation="create", meeting_before="09:00")
-    store = mc.CheckStore(mac.dir)
-    assert (store.routine("a") is not None, store.get("a") is not None) == (not reminder_first, reminder_first)  # the old proposal alone survives
-    assert "It's on" in mac.do("say", text="yes")  # exactly one thing was waiting, so one "yes" turns on one thing
-    assert mac.do("say", text="yes") == ""
-
-
-def test_stop_without_a_target_leaves_the_reminder_active(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK)
-    mac.do("say", text="yes")
-    for task in ("", "cat"):
-        mac.do("say", text="Stop my cat reminder", operation="stop_reminder", task=task)
-        assert [r["task"] for r in mac.shown()["routines"]] == ["water the basil"]
-    assert mac.tick("2030-01-08T09:00") == [REMINDER]
-
-
-def test_stop_matches_whole_words_only(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK | {"task": "buy catnip"})
-    mac.do("say", text="yes")
-    assert "couldn't find" in mac.do("say", text="Stop my cat reminder", operation="stop_reminder", task="cat")
-    assert [r["task"] for r in mac.shown()["routines"]] == ["buy catnip"]
-    assert "stopped" in mac.do("say", text="Stop my catnip reminder", operation="stop_reminder", task="catnip")
-    assert mac.shown()["routines"] == []
-
-
-def test_stop_needs_an_unambiguous_target(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK)
-    mac.do("say", text="yes")
-    for text, task in (("Stop my water the cat reminder", "water"), ("Stop my water reminder in the office", "water")):
-        assert "couldn't find" in mac.do("say", text=text, operation="stop_reminder", task=task)
-    assert [r["task"] for r in mac.shown()["routines"]] == ["water the basil"]
-    assert "stopped" in mac.do("say", text="Stop my basil reminder", operation="stop_reminder", task="basil")
-    mac.do("say", text="x", **ASK | {"task": "water plants"})
-    mac.do("say", text="yes")
-    assert "couldn't find" in mac.do("say", text="Stop my water plants in the office reminder", operation="stop_reminder", task="water plants in the office")
-    assert [r["task"] for r in mac.shown()["routines"]] == ["water plants"]
-
-
-@pytest.mark.parametrize("turn", [{"operation": "list_reminders"}, ASK | {"operation": "remind"}])
-def test_yes_after_a_reminder_list_or_refused_add_does_not_confirm_a_waiting_check(mac, turn):
-    mac.at(MON_10AM)
-    mac.choose("cal-1", "Work · Test")
-    mac.do("say", text="x", **ASK)
-    mac.do("say", text="yes")
-    mac.do("say", text="x", operation="create", meeting_before="09:00")
-    mac.do("say", text="x", **turn)
-    assert mac.do("say", text="yes") == ""
-    assert mac.shown()["checks"] == []
-
-
-def test_yes_after_updating_an_active_check_does_not_confirm_a_waiting_reminder(mac):
-    mac.at(MON_10AM)
-    mac.choose("cal-1", "Work · Test")
-    mac.do("say", text="x", operation="create", meeting_before="09:00")
-    mac.do("say", text="yes")
-    mac.do("say", text="x", **ASK)
-    assert "Updated" in mac.do("say", text="x", operation="change", meeting_before="08:00")
-    assert mac.do("say", text="yes") == ""
-    assert mac.shown()["routines"] == [] and mac.tick("2030-01-08T09:00") == []
-
-
-def test_yes_after_a_reminder_ask_without_a_time_does_not_confirm_a_waiting_check(mac):
-    mac.at(MON_10AM)
-    mac.choose("cal-1", "Work · Test")
-    mac.do("say", text="x", operation="create", meeting_before="09:00")
-    assert "What time" in mac.do("say", text="x", **ASK | {"check_time": ""})
-    assert mac.do("say", text="yes") == ""
-    assert mac.shown()["checks"] == [] and mac.shown()["routines"] == []
-
-
-def test_replacement_reminder_is_delivered_after_the_first_one_fired(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK)
-    mac.do("say", text="yes")
-    assert mac.tick("2030-01-08T09:00") == [REMINDER]
-    mac.do("say", text="Stop my basil reminder", operation="stop_reminder", task="basil")
-    mac.do("say", text="x", **ASK | {"check_time": "17:00", "task": "feed the cat"})
-    mac.do("say", text="yes")
-    assert mac.tick("2030-01-08T17:00") == [REMINDER, "Reminder: feed the cat"]
-
-
-def test_stale_answers_cannot_overwrite_newer_routines(mac):
-    store = mc.CheckStore(mac.dir)
-    mine, newer = (mc.Routine("a", "proposed", "09:00", task) for task in ("water the basil", "feed the cat"))
-    assert store.swap_routine(None, mine) and not store.swap_routine(None, newer)
-    on = mc.replace(mine, state="on", next_day="2030-01-08")
-    assert store.swap_routine(mine, on)
-    assert not store.swap_routine(mine, on) and not store.swap_routine(mine, None)  # a delayed confirm or decline finds it changed
-    assert store.swap_routine(on, None) and store.routine("a") is None
-    assert not store.swap_routine(on, mc.replace(on, next_day="2030-01-09")) and store.routine("a") is None  # a removed routine stays removed
-    store.swap_routine(None, newer)
-    assert not store.swap_routine(mine, None) and store.routine("a") == newer  # a replacement survives the old stop
-
-
-def test_declined_routine_is_never_scheduled_and_early_check_still_needs_its_own_yes(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **ASK)
-    assert mac.do("say", text="no thanks") == "OK, I left it off."
-    assert mac.tick("2030-01-08T09:05") == [] and mac.shown()["routines"] == []
-    card = mac.do("say", operation="create", meeting_before="09:00")
-    assert "off until" in card and [c["state"] for c in mac.shown()["checks"]] == ["proposed"]
-
-
 def test_mailbox_first_returns_read_only_starters_to_the_originating_chat(tmp_path, monkeypatch):
     from hearth_nb.mail import runtime as mail
     from hearth_nb.settings import reload_settings
@@ -579,21 +360,23 @@ def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
     assert [u["chat"] for u in mac.shown()["updates"]] == ["a"] * len(updates)
 
 
-def test_stop_needs_the_task_words_in_order(mac):
-    mac.at(MON_10AM)
-    mac.do("say", text="x", **(ASK | {"task": "walk from home to work"}))
-    mac.do("say", text="yes")
-    assert "couldn't find" in mac.do("say", text="Stop my reminder to walk from work to home", operation="stop_reminder", task="walk")
-    assert [r["task"] for r in mac.shown()["routines"]] == ["walk from home to work"]
-    assert "stopped" in mac.do("say", text="Stop my reminder to walk from home to work", operation="stop_reminder", task="walk")
+# HEA-649: the weekday schedule calculation, unwired from tick and chat.
+def _at(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=NY)
 
 
-def test_debug_report_still_reads_checks_next_to_a_reminder(mac, monkeypatch):
-    from hearth_nb import mac_debug
+def test_weekday_first_slot_boundary_and_weekend():
+    assert mc.next_weekday_slot(_at("2030-01-07T08:59"), "09:00") == "2030-01-07"
+    assert mc.next_weekday_slot(_at("2030-01-07T09:00"), "09:00") == "2030-01-08"  # a slot that is now is not ahead
+    assert mc.next_weekday_slot(_at("2030-01-11T09:30"), "09:00") == "2030-01-14"  # Friday after the slot: Monday
+    assert mc.next_weekday_slot(_at("2030-01-12T08:00"), "09:00") == "2030-01-14"
 
-    for name in ("_runtime", "_model", "_access"):
-        monkeypatch.setattr(mac_debug, name, lambda *a: dict())
-    mac.turn_on("early")
-    mac.do("say", "a", text="x", **ASK)
-    shown = mac_debug.report(mac.settings)["checks"]
-    assert any(c["Chat"] == "chat-early" for c in shown)
+
+def test_weekday_due_boundary_missed_days_and_repeat():
+    assert mc.weekday_due(_at("2030-01-08T08:59"), "09:00", "2030-01-08") is None
+    assert mc.weekday_due(_at("2030-01-08T09:00"), "09:00", "2030-01-08") == "2030-01-08"
+    assert mc.weekday_due(_at("2030-01-12T10:00"), "09:00", "2030-01-11") is None  # Saturday
+    assert mc.weekday_due(_at("2030-01-09T10:00"), "09:00", "2030-01-08") == "2030-01-09"  # Tuesday missed, Wednesday counts
+    now = _at("2030-01-09T10:00")
+    advanced = mc.next_weekday_slot(now, "09:00")
+    assert advanced == "2030-01-10" and mc.weekday_due(now, "09:00", advanced) is None  # a repeated tick is not eligible
