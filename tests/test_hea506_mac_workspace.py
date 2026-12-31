@@ -677,7 +677,7 @@ def test_hea773_mac_connect_offer_in_thread(workspace_host, tmp_path):
 
 @requires_swift
 @pytest.mark.timeout(225)
-def test_hea782_mac_connect_offer_matches_natural_phrasing(workspace_host, tmp_path):
+def test_hea782_mac_connect_offer_natural_phrasing(workspace_host, tmp_path):
     run_connect_offer_cases(workspace_host, tmp_path, "hea782-mac-connect-offer-natural-phrasing",
                             ("natural-phrasing",))
 
