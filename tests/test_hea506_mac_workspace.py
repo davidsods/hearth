@@ -399,6 +399,7 @@ import Foundation
 
 
 @requires_swift
+@pytest.mark.timeout(240)  # Allow the shared Swift build and the bundled icon render.
 def test_hea721_sidebar_renders_bundled_flame_keyhole(workspace_host, tmp_path):
     fixture_app, fixture_binary, _ = workspace_host
     dataset = ROOT / "evals/features/hea721-mac-brand-icon-flame-keyhole.yaml"
@@ -427,6 +428,9 @@ def test_hea713_mac_chat_displays_and_copies_markdown_headings(tmp_path):
     dataset = ROOT / "evals/features/hea713-mac-chat-markdown-headings.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
     metadata = case["metadata"]
+    rollout = yaml.safe_load(
+        (ROOT / "evals/features/hea781-mac-default-on-non-safety.yaml").read_text()
+    )["cases"][0]["metadata"]
     driver = tmp_path / "HeadingJourney.swift"
     driver.write_text(r"""
 import AppKit
@@ -435,7 +439,10 @@ import AppKit
     @MainActor static func main() {
         let args = CommandLine.arguments
         let support = URL(fileURLWithPath: args[1], isDirectory: true)
-        let enabled = args[2] == "enabled"
+        let enabled = args[2] == "default"
+        let defaults = UserDefaults.standard
+        precondition(defaults.object(forKey: args[5]) == nil, "Use a fresh defaults profile")
+        if !enabled { defaults.register(defaults: [args[5]: false]) }
         let store = WorkspaceChats(support: support, runtime: .init(enabled: { false }))
         store.load()
         let chat = store.activeChats[0]
@@ -491,12 +498,12 @@ import AppKit
     history.write_text(json.dumps([
         {"role": "user", "content": case["inputs"]["prompt"]},
         {"role": "assistant", "content": metadata["mock_reply"]},
-        {"role": "assistant", "content": metadata["heading_only"]},
+        {"role": "assistant", "content": rollout["mock_reply"]},
     ]))
     env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path), TMPDIR=str(tmp_path))
-    for mode, flags in (("default", []), ("enabled", ["-" + metadata["flag"], "YES"])):
+    for mode in ("default", "disabled"):
         subprocess.run([
-            str(binary), str(tmp_path), mode, metadata["copied_text"], metadata["heading_text"], *flags,
+            str(binary), str(tmp_path), mode, metadata["copied_text"], rollout["heading_text"], metadata["flag"],
         ], check=True, timeout=10, env=env)
 
 
