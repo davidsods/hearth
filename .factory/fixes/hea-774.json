@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T10:41:28.418879+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T10:41:39.021690+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "36688df381edf6691ebdf0280fc8e1065df8ddb8",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-774 slice: Mac chat: Copy draft button on drafted emails and texts"
+  "why": "HEA-774 slice: Mac chat: Copy draft button on drafted emails and texts",
+  "worker": "codex"
 }
