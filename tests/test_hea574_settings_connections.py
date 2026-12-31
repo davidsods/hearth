@@ -145,3 +145,27 @@ def test_hea722_sleep_notice_precedes_telegram_linking(settings_binary, tmp_path
         home = tmp_path / ("default" if enabled else "disabled")
         home.mkdir()
         run_settings(settings_binary, home, case, notice_enabled=enabled)
+
+
+def test_hea802_settings_and_workspace_render_light_and_keep_accessible_routes(tmp_path):
+    from test_hea506_mac_workspace import build_workspace
+
+    case = yaml.safe_load((ROOT / "evals/features/hea802-settings-salt-cobalt.yaml").read_text())["cases"][0]
+    fixture = tmp_path / "settings.json"
+    history = [
+        {"role": "user", "content": case["inputs"]["prompt"]},
+        {"role": "assistant", "content": case["metadata"]["mock_reply"]},
+    ]
+    fixture.write_text(json.dumps({"messages": [], "replyPrefix": "", "history": history}))
+    binary = tmp_path / "settings-appearance"
+    build_workspace(ROOT / "HearthApp/Verification/WorkspaceChecks.swift", binary, tmp_path / "modules")
+    for repeat in range(5):
+        home = tmp_path / f"run-{repeat}"
+        home.mkdir()
+        (home / "local-chat-v3.json").write_text(json.dumps(history))
+        subprocess.run(
+            [str(binary), "settings-appearance", str(fixture), str(home), str(home), sys.executable],
+            check=True, timeout=15, env={
+                "HOME": str(home), "CFFIXED_USER_HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin",
+            },
+        )
