@@ -49,9 +49,12 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
 class HearthAgentRunner(AgentRunner):
     resume_browser = False
 
-    def __init__(self, entry_hint: str | None = None) -> None:
+    def __init__(
+        self, entry_hint: str | None = None, *, fallback_open_url: str | None = None,
+    ) -> None:
         super().__init__()
         self._entry_hint = entry_hint
+        self._fallback_open_url = fallback_open_url
         self._opened_named_page = False
         self._finished_edits: list[tuple[str, dict[str, str]]] = []
 
@@ -90,11 +93,16 @@ class HearthAgentRunner(AgentRunner):
             call = ToolCallRequest(uuid4().hex, "browser_open", {"url": scope.named_clicks[0].page})
             return LLMResponse(None, [call], finish_reason="tool_calls")
         entry_hint, self._entry_hint = self._entry_hint, None
+        fallback_open_url, self._fallback_open_url = self._fallback_open_url, None
         if entry_hint or self._untried_edit(spec):
             # The first reply may be retried before delivery, so defer streaming its text.
             kwargs = {**kwargs, "on_content_delta": None, "on_thinking_delta": None}
         response = await super()._invoke_model(spec, state, kwargs, record_timing=record_timing)
         if entry_hint and response.finish_reason == "stop" and not response.has_tool_calls:
+            if fallback_open_url and "browser_open" in spec.tools.tool_names:
+                # The user named this URL. Run it through the same tool checks as a model call.
+                call = ToolCallRequest(uuid4().hex, "browser_open", {"url": fallback_open_url})
+                return LLMResponse(None, [call], finish_reason="tool_calls", usage=response.usage)
             messages = [*kwargs["messages"], {"role": "user", "content": (
                 f"No browser action has run yet. {entry_hint}"
             )}]
@@ -252,7 +260,9 @@ class AgentLoopHandler:
             elif resume_browser and runner_type is HearthAgentRunner:
                 runner = HearthAgentRunner(browser_entry.hint) if browser_entry else runner_type()
             elif browser_entry:
-                runner = HearthAgentRunner(browser_entry.hint)
+                runner = HearthAgentRunner(
+                    browser_entry.hint, fallback_open_url=browser_entry.fallback_open_url,
+                )
             elif scheduled_run_active():
                 runner = ReadFirstRunner(ctx.user_text, state)
             elif source := read_check.source_to_check(ctx):

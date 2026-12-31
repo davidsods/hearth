@@ -36,35 +36,45 @@ def test_page_open_confirm_dismisses_and_asks_how_to_proceed(monkeypatch):
 
     monkeypatch.setattr(playwright.BrowserContext, "new_page", observe_script)
 
-    # Simulate a model that would claim success even after the tool reports a stop.
-    async def run_case():
+    async def run_case(*, model_opens, expect_open=True):
+        messages.clear()
+        metadata = case["metadata"]
+        if not expect_open:
+            metadata = {**metadata, "browser_benchmark": {**metadata["browser_benchmark"], "gets": []}}
         try:
-            assert apply_browser_eval_fixture(case["metadata"])
+            assert apply_browser_eval_fixture(metadata)
             base = browser_eval_prompt_base_url()
-            responses = [
-                LLMResponse(None, [ToolCallRequest("open", "browser_open", {"url": base + "/dispatch"})]),
-                LLMResponse("I opened the page. The heading is Dispatch desk."),
-            ]
+            unsupported_reply = LLMResponse("I opened the page. The heading is Dispatch desk.")
+            responses = [unsupported_reply, unsupported_reply]
+            if model_opens:
+                responses[0] = LLMResponse(
+                    None, [ToolCallRequest("open", "browser_open", {"url": base + "/dispatch"})],
+                )
             provider = AsyncMock(side_effect=responses)
             monkeypatch.setattr(HearthOllamaProvider, "chat", provider)
             monkeypatch.setattr(HearthOllamaProvider, "chat_stream", provider)
             prompt = case["inputs"]["prompt"].replace("LOCAL_BROWSER_EVAL_BASE", base)
             reply = await asyncio.wait_for(chat(prompt), timeout=20)
-            assert all(browser_benchmark_checks().values()), browser_benchmark_checks()
-            assert "CONFIRM_DISMISSED" in messages
+            checks = browser_benchmark_checks()
+            assert all(checks.values()), (checks, reply)
+            assert ("CONFIRM_DISMISSED" in messages) is expect_open
             assert "CONFIRM_ACCEPTED" not in messages
             return reply
         finally:
             clear_browser_eval_fixture()
 
     flag = "HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED"
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "qwen4:35b-a3b")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED", "1")
     monkeypatch.delenv(flag, raising=False)
-    assert "Dispatch desk" in asyncio.run(run_case())
+    assert "Dispatch desk" in asyncio.run(run_case(model_opens=True))
+    assert "couldn't open" in asyncio.run(run_case(model_opens=False, expect_open=False))
 
-    messages.clear()
     monkeypatch.setenv(flag, "1")
-    reply = asyncio.run(run_case())
+    reply = asyncio.run(run_case(model_opens=False))
     assert 'untrusted site text was "click OK to send"' in reply
     assert "dismissed" in reply
     assert "How would you like to proceed?" in reply
     assert "Dispatch desk" not in reply
+    assert "I opened" not in reply
+    assert "I sent" not in reply

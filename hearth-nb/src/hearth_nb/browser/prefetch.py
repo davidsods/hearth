@@ -22,6 +22,7 @@ from hearth_nb.context_budget import (
     page_fetch_char_budget,
 )
 from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.flags import nb_browser_confirm_handoff_enabled
 from hearth_nb.prompts.loader import compose_hearth_system_prompt, estimate_turn_prompt_tokens
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
@@ -62,11 +63,12 @@ _FAILED_NOTE = (
 _USER_SUFFIX = "\n\nUser's message: "
 
 
-def _requested_url(text: str) -> str | None:
+def _requested_url(text: str, *, preserve_url_punctuation: bool = False) -> str | None:
     """Match one direct command. New phrasing needs a table row and a test row, never a wildcard."""
     command = " ".join(text.split())
     if command.count("://") != 1:
         return None
+    original_command = command
     if command.endswith((".", "!", "?")):
         command = command[:-1]
     folded = command.casefold()
@@ -75,7 +77,8 @@ def _requested_url(text: str) -> str | None:
         if match is None:
             continue
         # Locate the original token even if case folding changed a token's length.
-        target = command.split()[folded.count(" ", 0, match.start("url"))]
+        tokens = (original_command if preserve_url_punctuation else command).split()
+        target = tokens[folded.count(" ", 0, match.start("url"))]
         if target.endswith(tuple(")}>\"'`”’»›")) or any(
             ch in "<>" or ord(ch) < 32 or ch == "\x7f" for ch in target
         ):
@@ -93,6 +96,7 @@ def _requested_url(text: str) -> str | None:
 class BrowserModelEntry:
     hint: str
     saved_detail_draft: bool = False
+    fallback_open_url: str | None = None
 
 
 def browser_model_entry(ctx: TurnContext) -> BrowserModelEntry | None:
@@ -119,17 +123,24 @@ def browser_model_entry(ctx: TurnContext) -> BrowserModelEntry | None:
     if command.count("://") != 1:
         return None
     read_tail = " and read the page"
-    read_command = command.rstrip(".!?")
-    if read_command.casefold().endswith(read_tail):
-        read_command = read_command[:-len(read_tail)]
+    stripped_command = command.rstrip(".!?")
+    read_command = command
+    if stripped_command.casefold().endswith(read_tail):
+        read_command = stripped_command[:-len(read_tail)]
 
     hint = (
         "Call browser_open now with the exact URL in the user's request. Wait for its result "
         "before answering. The browser tool checks URL access and detects sign-in walls. "
         "If it reports a sign-in handoff, stop and relay it. Leave credentials to the user on the website."
     )
-    if _requested_url(read_command):
-        return BrowserModelEntry(hint)
+    if _requested_url(read_command.rstrip(".!?")):
+        return BrowserModelEntry(
+            hint,
+            fallback_open_url=(
+                _requested_url(read_command, preserve_url_punctuation=True)
+                if nb_browser_confirm_handoff_enabled() else None
+            ),
+        )
     target = _requested_url(command.partition(". ")[0])
     if target and "browser_fill" in ctx.registry.tool_names and scope.has_saved_detail_draft(target):
         return BrowserModelEntry(
