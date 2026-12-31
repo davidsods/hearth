@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T06:12:16.869845+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T06:12:33.287130+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "22f9e321d07f0d260e10117571b1c9d056e7efe3",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-764 slice: Mac chat: show quoted drafts as quotes and tolerate slightly malformed bold"
+  "why": "HEA-764 slice: Mac chat: show quoted drafts as quotes and tolerate slightly malformed bold",
+  "worker": "codex"
 }
