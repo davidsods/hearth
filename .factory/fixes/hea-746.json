@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T04:47:29.251630+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T04:47:38.096870+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "a20bde053be805b1eb4e1ec2cdc49435ad6a07ba",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-746 slice: Privacy: \"What left your Mac\" view in the Mac app (HEA-725 slice 2)"
+  "why": "HEA-746 slice: Privacy: \"What left your Mac\" view in the Mac app (HEA-725 slice 2)",
+  "worker": "codex"
 }
