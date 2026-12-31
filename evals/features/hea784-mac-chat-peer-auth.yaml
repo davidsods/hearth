@@ -1,0 +1,19 @@
+# HEA-784 exercises the real gate with synthetic OS credentials and socket byte streams.
+name: hea784-mac-chat-peer-auth
+cases:
+  - name: hea784-authenticate-and-reserve-request
+    inputs:
+      prompt: "A synthetic Mac chat request."
+    metadata:
+      source: HEA-784
+      area: mac
+      channel: mac
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "unused by the synthetic peer authentication scenario"
+      mac_chat_peer_auth_eval: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Mac chat refused untrusted peers and handed off the signed request once."
