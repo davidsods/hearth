@@ -138,7 +138,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-434"),
     FlagSpec("HEARTH_NB_CALENDAR_READ_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-91"),
     FlagSpec("HEARTH_NB_CALENDAR_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-97"),
-    FlagSpec("HEARTH_NB_CONNECTION_SCOPES", FlagKind.OPT_IN_STRICT, False, "HEA-508"),
+    FlagSpec(
+        "HEARTH_NB_CONNECTION_SCOPES",
+        FlagKind.OPT_IN_STRICT,
+        True,
+        "HEA-508",
+        default_on_approval="HEA-714",
+    ),
     FlagSpec("HEARTH_NB_CLIPBOARD_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-538"),
     FlagSpec(
         "HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED",

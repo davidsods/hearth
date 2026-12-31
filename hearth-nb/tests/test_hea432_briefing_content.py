@@ -27,6 +27,7 @@ _CASES = yaml.safe_load(_DATASET.read_text())["cases"]
 @pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
 def test_synthetic_briefing(case, tmp_path, monkeypatch):
     meta = case["metadata"]
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv(meta["flag"], "1")
     for name, value in meta.items():
         if name.startswith("HEARTH_NB_"):

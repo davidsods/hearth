@@ -55,6 +55,7 @@ def boundary(monkeypatch, tmp_path):
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda *_: [])
     allowed = tmp_path / "allowed"
     allowed.mkdir()
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(allowed))
     settings = load_settings()
     replies, uploads = [], []

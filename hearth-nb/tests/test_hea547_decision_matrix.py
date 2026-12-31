@@ -341,6 +341,7 @@ def test_named_files_use_allowed_file_read(setup, monkeypatch, tmp_path):
     outside.write_text("SYNTHETIC OUTSIDE CONTENT", encoding="utf-8")
     (allowed / "outside-link.md").symlink_to(outside)
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(allowed))
     request = 'Build a decision matrix for Alder and Birch from file "studio.md".'
     assert TABLE in chat(request)
