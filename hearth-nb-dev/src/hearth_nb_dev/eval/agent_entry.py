@@ -55,6 +55,7 @@ from hearth_nb_dev.eval.unattended_read_fixture import use_unattended_read_eval_
 if TYPE_CHECKING:
     from hearth_daemon.eval.models import HearthEvalOutput
     from hearth_daemon.eval.runner import EvalRuntime
+    from hearth_nb.progress import MacChatProgress
     from hearth_nb.web_search_runtime import HttpsFetchResult
 
 _FETCH_FAILURE_MARKERS = ("tool_error", "could not fetch", "couldn't fetch", "couldn’t fetch")
@@ -406,6 +407,116 @@ async def run_mac_chat_frame_turn_scenario(data_dir: Path, prompt: str) -> None:
         reload_settings()
 
 
+async def run_mac_chat_step_progress_scenario(data_dir: Path, prompt: str) -> None:
+    """Drive a framed turn through real gated tools with external access disabled."""
+    import json
+    from unittest.mock import patch
+
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+    from hearth_nb.mac_chat_channel import MacChatFrameError, run_mac_chat_frame
+    from hearth_nb.tools.everyday import EverydayComputeTool
+    from hearth_nb.tools.registry import build_tool_registry
+    from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
+
+    chat_id = f"mac-{uuid.uuid4()}"
+
+    def frame(version: int, request_id: str) -> bytes:
+        payload = json.dumps(dict(version=version, chat_id=chat_id, request_id=request_id, text=prompt)).encode()
+        return len(payload).to_bytes(4, "big") + payload
+
+    with patch.dict(os.environ, {
+        "HOME": str(data_dir),
+        "XDG_CONFIG_HOME": str(data_dir / "config"),
+        "HEARTH_DATA_DIR": str(data_dir),
+        "HEARTH_WEB_RESEARCH_ENABLED": "false",
+        "HEARTH_NB_EVERYDAY_ENABLED": "false",
+    }), block_non_loopback_connects():
+        registry = build_tool_registry(
+            [SearchWebTool(), ResearchWebPageTool(), EverydayComputeTool()],
+            gate=ApprovalGate(PendingApprovalStore(data_dir / "approvals.db")),
+            chat_id=f"mac:{chat_id}",
+        )
+        events: list[tuple[str, str]] = []
+
+        def record(event: MacChatProgress) -> None:
+            events.append((event.request_id, event.label))
+
+        async def rejected_runner(_text: str, *, chat_id: str) -> str:
+            raise AssertionError(f"Rejected frame reached the runner for {chat_id}")
+
+        try:
+            await run_mac_chat_frame(frame(2, str(uuid.uuid4())), rejected_runner, on_progress=record)
+        except MacChatFrameError as exc:
+            assert exc.reason == "unsupported_version"
+        else:
+            raise AssertionError("The adapter accepted an unsupported frame")
+        assert events == []
+
+        for outcome in ("reply", "failure", "cancel"):
+            request_id = str(uuid.uuid4())
+            search_done, read_done = asyncio.Event(), asyncio.Event()
+            allow_read, finish, run_late_step = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            late_step: asyncio.Task[None] | None = None
+            failure = RuntimeError("private synthetic failure")
+            reply_text = "Private synthetic final reply"
+
+            async def late_tool_call() -> None:
+                await run_late_step.wait()
+                await registry.execute("everyday_compute", {"query": "private late argument"})
+
+            async def run_turn(text: str, *, chat_id: str) -> str:
+                nonlocal late_step
+                if outcome == "cancel":
+                    await registry.execute("everyday_compute", {"query": "private calculation"})
+                else:
+                    await registry.execute("search_web", {"query": "private search query"})
+                search_done.set()
+                await allow_read.wait()
+                await registry.execute("research_web_page", {"url": "https://example.invalid/private"})
+                late_step = asyncio.create_task(late_tool_call())
+                read_done.set()
+                await finish.wait()
+                if outcome == "failure":
+                    raise failure
+                return reply_text
+
+            first_label = "Working…" if outcome == "cancel" else "Searching the web…"
+            first = (request_id, first_label)
+            second = (request_id, "Reading page…")
+            events.clear()
+            task = asyncio.create_task(run_mac_chat_frame(frame(1, request_id), run_turn, on_progress=record))
+            try:
+                await asyncio.wait_for(search_done.wait(), timeout=5)
+                assert events == [first] and not task.done()
+                allow_read.set()
+                await asyncio.wait_for(read_done.wait(), timeout=5)
+                assert events == [first, second] and not task.done()
+
+                if outcome == "cancel":
+                    task.cancel()
+                    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5)
+                    assert task.cancelled()
+                else:
+                    finish.set()
+                    try:
+                        reply = await asyncio.wait_for(task, timeout=5)
+                    except RuntimeError as exc:
+                        assert outcome == "failure" and exc is failure
+                    else:
+                        assert outcome == "reply"
+                        assert (reply.request_id, reply.text) == (request_id, reply_text)
+                run_late_step.set()
+                assert late_step is not None
+                await asyncio.wait_for(late_step, timeout=5)
+                assert events == [first, second]
+            finally:
+                task.cancel()
+                if late_step is not None:
+                    late_step.cancel()
+                    await asyncio.gather(late_step, return_exceptions=True)
+                await asyncio.gather(task, return_exceptions=True)
+
+
 async def run_mac_composer_idle_scenario(data_dir: Path) -> None:
     """Exercise the marker and checkpoint boundary with a synthetic Ollama transport."""
     import json
@@ -658,6 +769,15 @@ async def run_nb_full_agent_turn(
         with block_non_loopback_connects(), TemporaryDirectory(prefix="hearth-local-audio-eval-") as directory:
             reply = await _run_local_audio_scenario(scenario, Path(directory))
         return HearthEvalOutput(reply=reply)
+
+    if meta.get("mac_chat_step_progress_eval"):
+        with TemporaryDirectory(prefix="hearth-mac-step-progress-eval-") as directory:
+            await asyncio.wait_for(
+                run_mac_chat_step_progress_scenario(Path(directory), prompt), timeout=case_timeout_sec
+            )
+        return HearthEvalOutput(
+            reply="Mac steps arrived before the reply and stopped when the turn ended."
+        )
 
     if meta.get("mac_chat_frame_turn_eval"):
         with TemporaryDirectory(prefix="hearth-mac-frame-turn-eval-") as directory:
