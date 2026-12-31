@@ -36,5 +36,10 @@
   "tool": "codex",
   "touch_tracking": true,
   "why": "HEA-805 slice: Follow-up for HEA-787: Connections: when Hearth's engine isn't running, explain it in plain words and offer Start Hearth / Retry instead of 'Access controls unavailable' (HEA-714 slice 2)",
-  "worker": "codex"
+  "worker": "codex",
+  "worker_question": {
+    "at": "2026-12-31T23:01:13.895876+00:00",
+    "question": "Question:  \nHas Forge approved enabling Start Hearth and Notifications Connect by default?",
+    "wait_id": "83a12184-f7ca-47f8-9c3a-082cf2898f12"
+  }
 }
