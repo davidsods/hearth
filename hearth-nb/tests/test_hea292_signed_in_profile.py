@@ -261,12 +261,8 @@ def test_site_inventory_reads_validated_store_after_path_replacement(hearth_data
         return read(*args, **kwargs)
 
     monkeypatch.setattr(profile, "_read_host_keys", replace_before_sqlite_open)
-    # Linux resolves /dev/fd to a pathname, so a replaced file may be refused;
-    # either way the substitute store is never read.
-    result = profile.list_signed_in_sites()
-    assert result in (profile.SiteInventory("ok", ("original.example",)), profile.SiteInventory("unavailable"))
-    if replace_directory:
-        assert result.status == "ok"
+    # The child reads the verified descriptor's bytes, never a pathname.
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("original.example",))
 
 
 def test_site_inventory_refuses_interrupted_launch_before_chromium_lock(hearth_data, monkeypatch):

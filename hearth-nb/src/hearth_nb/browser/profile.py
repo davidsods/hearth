@@ -270,34 +270,35 @@ def _normalize_domain(host_key: object) -> str | None:
     return domain if len(domain) <= 253 and _DOMAIN.fullmatch(domain) else None
 
 
-# Runs in a short-lived child interpreter so SQLite's page cache, which holds
-# whole cookie rows, never enters Hearth's process. SQLite must read the table
-# pages holding each row, so the child does see those bytes in memory; the
-# authorizer limits what SQL returns and the child prints only host keys, with
-# an empty environment.
+# Runs in a short-lived child interpreter with an empty environment. It reads
+# the verified descriptor itself and hands the bytes to SQLite as an in-memory
+# database, so no pathname can be swapped between the check and the open.
+# The file pages, which hold cookie values, are in the child's memory; SQL
+# cannot avoid them. The authorizer limits what a query returns and the child
+# prints only host keys, so values never reach Hearth's process.
 _READER = r"""
 import json, os, sqlite3, sys
 now = int(sys.argv[2])
-fd_path = f"/dev/fd/{int(sys.argv[1])}"
-def same_file():
-    # SQLite opens a pathname, and on Linux resolves /proc/self/fd links to the
-    # real path. Require that the path it opened still names the verified file.
-    opened = db.execute("PRAGMA database_list").fetchone()[2]
-    if opened == fd_path:
-        return True  # macOS duplicates the descriptor; there is no pathname to reopen.
-    a, b = os.stat(opened), os.fstat(int(sys.argv[1]))
-    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+fd = int(sys.argv[1])
+size = os.fstat(fd).st_size
+if size > int(sys.argv[3]):
+    raise SystemExit(1)
+data = b""
+while len(data) < size:
+    chunk = os.pread(fd, size - len(data), len(data))
+    if not chunk:
+        raise SystemExit(1)
+    data += chunk
 def deny(action, table, column, *_):
     if action == sqlite3.SQLITE_READ and table == "cookies" and column not in {"host_key", "expires_utc"}:
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
-# immutable=1: no journal or WAL handling (the parent verified there are no
-# sidecars). Pages load lazily into a small cache, so the file is never copied
-# wholesale and free or overflow pages are not read.
-db = sqlite3.connect(f"file:{fd_path}?mode=ro&immutable=1", uri=True)
-if not same_file():
-    raise SystemExit(1)
-db.execute("PRAGMA cache_size=-256")
+if len(data) > 19 and data[18:20] == b"\x02\x02":
+    # WAL header flag with no sidecar (the parent checked): read as a plain file.
+    data = data[:18] + b"\x01\x01" + data[20:]
+db = sqlite3.connect(":memory:")
+db.deserialize(data)
+del data
 db.execute("PRAGMA query_only=ON")
 db.execute("PRAGMA trusted_schema=OFF")
 table = db.execute("PRAGMA main.table_list('cookies')").fetchone()
@@ -310,8 +311,6 @@ if columns != {"host_key": ("TEXT", 0), "expires_utc": ("INTEGER", 0)}:
 db.set_authorizer(deny)
 rows = db.execute("SELECT host_key FROM main.cookies "
                   "WHERE typeof(expires_utc) = 'integer' AND expires_utc > ?", (now,)).fetchall()
-if not same_file():
-    raise SystemExit(1)
 json.dump([r[0] for r in rows if isinstance(r[0], str)], sys.stdout)
 """
 
@@ -319,7 +318,7 @@ json.dump([r[0] for r in rows if isinstance(r[0], str)], sys.stdout)
 def _read_host_keys(store_fd: int, now: int) -> list[object]:
     try:
         result = subprocess.run(
-            [sys.executable, "-I", "-c", _READER, str(store_fd), str(now)],
+            [sys.executable, "-I", "-c", _READER, str(store_fd), str(now), str(_MAX_COOKIE_DB_BYTES)],
             pass_fds=(store_fd,), env={}, stdin=subprocess.DEVNULL, capture_output=True,
             timeout=15, check=False,
         )

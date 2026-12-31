@@ -142,7 +142,8 @@ class _ProfileReplay(BrowserRouteFixture):
 async def probe_signed_in_profile() -> dict[str, bool]:
     with TemporaryDirectory(prefix="hea292-eval-") as folder:
         root = Path(folder).resolve()
-        with isolated_environment(root):
+        # Synthetic process check: never list the host's real process arguments.
+        with isolated_environment(root), patch.object(profile, "_profile_in_use", lambda _path: False):
             fixed = root / profile.SIGNED_IN_PROFILE_NAME
             linked = root / "symlink-target"
             linked.mkdir()
