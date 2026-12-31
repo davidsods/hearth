@@ -737,7 +737,7 @@ def run_connect_offer_cases(workspace_host, tmp_path, dataset_name, phases):
 
 @requires_swift
 @pytest.mark.timeout(225)
-def test_hea746_what_left_your_mac_is_opt_in_and_read_only(workspace_host, tmp_path):
+def test_hea746_what_left_your_mac_view(workspace_host, tmp_path):
     _, binary, _ = workspace_host
     executable = shutil.copy2(binary, tmp_path / "workspace-check")
     dataset = ROOT / "evals/features/hea746-what-left-your-mac-view.yaml"
