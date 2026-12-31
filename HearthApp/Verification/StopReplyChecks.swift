@@ -38,6 +38,15 @@ struct StopReplyChecks {
         return nil
     }
 
+    static func configureReplyFlags(stop: Bool, pendingMessage: Bool) {
+        // These checks share an executable name across runs. Keep their flags in memory.
+        let defaults = UserDefaults.standard
+        var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments[WorkspaceChats.stopReplyFlag] = stop
+        arguments["hearth.macChatPendingMessage.enabled"] = pendingMessage
+        defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+    }
+
     static func verify() async throws {
         let input = FileHandle.standardInput.readDataToEndOfFile()
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -48,7 +57,7 @@ struct StopReplyChecks {
         }
         let fixture = try JSONDecoder().decode(Fixture.self, from: input)
         try await verifyFlagOff(fixture, root: root)
-        UserDefaults.standard.set(true, forKey: WorkspaceChats.stopReplyFlag)
+        configureReplyFlags(stop: true, pendingMessage: false)
         try await verifyStop(fixture, root: root, lateFailure: false)
         try await verifyStop(fixture, root: root, lateFailure: true)
         try await verifyStop(fixture, root: root, lateFailure: false, afterRetry: true)
@@ -58,8 +67,7 @@ struct StopReplyChecks {
 
     static func verifyStreaming(_ fixture: StreamingFixture, root: URL) async throws {
         precondition(fixture.chunks.count == 3 && (1...2000).contains(fixture.firstWordDeadlineMs))
-        UserDefaults.standard.set(true, forKey: WorkspaceChats.stopReplyFlag)
-        UserDefaults.standard.set(true, forKey: "hearth.macChatPendingMessage.enabled")
+        configureReplyFlags(stop: true, pendingMessage: true)
         var requests = 0
         var firstChunk: ContinuousClock.Instant?
         var releaseNext: CheckedContinuation<Void, Never>?
@@ -90,7 +98,7 @@ struct StopReplyChecks {
         let origin = store.create()!
         let other = store.create()!
         var copied: [String] = []
-        var workspace = MacWorkspace(store: store) { _, _ in fatalError("Permission") }
+        var workspace = MacWorkspace(store: store, connectionStatus: { _, _ in fatalError("Permission") })
         workspace.writeReply = { copied.append($0); return true }
         let view = NSHostingView(rootView: workspace)
         let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
@@ -207,7 +215,8 @@ struct StopReplyChecks {
         let second = store.create()!
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 480),
                               styleMask: [.borderless], backing: .buffered, defer: false)
-        let view = NSHostingView(rootView: MacWorkspace(store: store) { _, _ in fatalError("Permission") })
+        let workspace = MacWorkspace(store: store, connectionStatus: { _, _ in fatalError("Permission") })
+        let view = NSHostingView(rootView: workspace)
         window.contentView = view
         func settle() async throws {
             try await Task.sleep(for: .milliseconds(170))
@@ -364,7 +373,7 @@ struct StopReplyChecks {
 
     static func verifyFlagOff(_ fixture: Fixture, root: URL) async throws {
         // Default-off: a pending tool-free reply exposes no Stop task.
-        UserDefaults.standard.removeObject(forKey: WorkspaceChats.stopReplyFlag)
+        configureReplyFlags(stop: false, pendingMessage: false)
         var release: CheckedContinuation<Void, Never>?
         let store = WorkspaceChats(support: root.appendingPathComponent(UUID().uuidString),
             reply: { _ in
