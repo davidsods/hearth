@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T05:04:15.712977+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T05:04:29.207835+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "1ec19f4405c6034fd41f6a991b57b539961b2299",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-763 slice: Mac chat: the composer doesn't offer one-time codes from Mail"
+  "why": "HEA-763 slice: Mac chat: the composer doesn't offer one-time codes from Mail",
+  "worker": "codex"
 }
