@@ -9,6 +9,7 @@ enum HearthLauncher {
         #if HEARTH_SIDE_BY_SIDE_TEST
         guard testID, testKey as? Bool == true else { exit(EXIT_FAILURE) }
         SideBySideTest.seedSyntheticMail()
+        SideBySideTest.seedSampleTrip()
         SideBySideTestApp.main()
         #else
         guard !testID, testKey == nil else { exit(EXIT_FAILURE) }
@@ -193,6 +194,51 @@ private enum SideBySideTest {
     }
 
     private static let bundledMailbox = Bundle.main.url(forResource: "hea99-mailbox", withExtension: "json")
+    private static let tripFilename = "hea360-trip-constraints.json"
+    private static let documents = support.appendingPathComponent("synthetic-documents", isDirectory: true)
+    private static let bundledTrip = Bundle.main.url(forResource: tripFilename, withExtension: nil)
+    private static let tripQuestion = "What is the first hotel option in the sample trip document?"
+
+    static func seedSampleTrip() {
+        guard storageIsolated, let bundledTrip else { return }
+        do {
+            let data = try Data(contentsOf: bundledTrip)
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+            // Keep the seed attempt even if the document is later removed.
+            guard mkdir(documents.path, 0o700) == 0 else { return }
+            try data.write(to: documents.appendingPathComponent(tripFilename), options: .withoutOverwriting)
+        } catch {
+            // The chat route reports unavailable files if seeding fails.
+        }
+    }
+
+    static func asksForSampleTrip(_ text: String) -> Bool {
+        text.caseInsensitiveCompare(tripQuestion) == .orderedSame
+    }
+
+    static func firstSampleHotel(enabled: Bool) -> String {
+        struct Trip: Decodable {
+            struct Option: Decodable {
+                struct Hotel: Decodable { let quote: String }
+                let hotel: Hotel
+            }
+            let trip_options: [Option]
+        }
+
+        let unavailable = "Files are not connected"
+        guard enabled, storageIsolated, let bundledTrip,
+              let signedData = try? Data(contentsOf: bundledTrip) else { return unavailable }
+        let path = documents.appendingPathComponent(tripFilename).path
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard descriptor >= 0 else { return unavailable }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              let data = try? file.read(upToCount: signedData.count + 1), data == signedData,
+              let quote = (try? JSONDecoder().decode(Trip.self, from: data))?.trip_options.first?.hotel.quote,
+              !quote.isEmpty else { return unavailable }
+        return quote
+    }
 
     static func seedSyntheticMail() {
         guard storageIsolated, let bundledMailbox else { return }
@@ -260,9 +306,9 @@ private struct SideBySideTestApp: App {
     }
 }
 
-/// Local chat and the synthetic inbox share history inside the test container.
+/// Local chat and synthetic source replies share history inside the test container.
 private struct SideBySideTestChat: View {
-    @AppStorage("HearthTestSyntheticMail") private var syntheticMailEnabled = true
+    @AppStorage("HearthTestSyntheticMail") private var syntheticSourcesEnabled = true
     @State private var messages = SideBySideTest.storageIsolated ? FirstLocalChatHistory.load(from: SideBySideTest.support) : []
     @State private var draft = ""
     @State private var status = ""
@@ -275,7 +321,7 @@ private struct SideBySideTestChat: View {
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 Text("Model: \(SideBySideTest.model)")
                 Text("Isolation: \(SideBySideTest.launcherMarker)")
-                Toggle("Use sample inbox", isOn: $syntheticMailEnabled)
+                Toggle("Use sample inbox and trip document", isOn: $syntheticSourcesEnabled)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
@@ -300,14 +346,18 @@ private struct SideBySideTestChat: View {
         busy = true
         draft = ""
         let inbox = SideBySideTest.asksForRecentInbox(text)
-        let mailEnabled = syntheticMailEnabled
-        status = inbox ? "Checking the sample inbox…" : "Waiting for the local model…"
+        let trip = SideBySideTest.asksForSampleTrip(text)
+        let sourcesEnabled = syntheticSourcesEnabled
+        status = inbox ? "Checking the sample inbox…" :
+            trip ? "Checking the sample trip document…" : "Waiting for the local model…"
         Task { @MainActor in
             defer { busy = false }
             do {
-                if inbox {
-                    let reply = await Task.detached { SideBySideTest.recentInbox(enabled: mailEnabled) }.value
-                    // This route accepts only whole, fixed inbox phrases and returns fixture headers or a fixed error.
+                if inbox || trip {
+                    let reply = await Task.detached {
+                        if trip { return SideBySideTest.firstSampleHotel(enabled: sourcesEnabled) }
+                        return SideBySideTest.recentInbox(enabled: sourcesEnabled)
+                    }.value
                     let history = messages + [.init(role: "user", content: text), .init(role: "assistant", content: reply)]
                     messages = history
                     if SideBySideTest.storageIsolated {
