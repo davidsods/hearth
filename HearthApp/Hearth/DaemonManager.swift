@@ -1260,8 +1260,10 @@ final class DaemonManager {
     }
 
     var macChecksEnabled: Bool {
-        MacWorkspace.enabled
-            && ["1", "true", "yes", "on"].contains(macCheckSettings["HEARTH_NB_MAC_CHECKS_ENABLED"]?.lowercased())
+        guard MacWorkspace.enabled else { return false }
+        let setting = macCheckSettings["HEARTH_NB_MAC_CHECKS_ENABLED"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return setting.isEmpty || ["1", "true", "yes", "on"].contains(setting)
     }
 
     /// Only the settings the check needs, on top of the health check's allowlist. No secrets.

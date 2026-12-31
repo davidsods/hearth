@@ -61,8 +61,16 @@ async def _replay_starter_preview(data_dir, script):
     from hearth_nb.mail import runtime as mail
     from hearth_nb.settings import reload_settings
 
+    reads = []
+
+    class Calendar(calendar_read.FakeCalendarBackend):
+        def list_events(self, **kwargs):
+            reads.append("calendar")
+            return super().list_events(**kwargs)
+
     class HeaderMailbox:
         def list_recent(self, *, limit, mailbox, since_hours):
+            reads.append("email")
             assert mailbox == "Projects", mailbox
             return mail.MailListResult(tuple(
                 mail.MailMessageRow(str(i), sender, "Project notes", "", False, "")
@@ -73,7 +81,7 @@ async def _replay_starter_preview(data_dir, script):
     now = datetime.now(ZONE)
     meetings = [calendar_read.CalendarEvent("Weekly planning", now + timedelta(days=d),
                  now + timedelta(days=d, minutes=30)) for d in (1, 8)]
-    calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend(meetings))
+    calendar_read.set_calendar_backend_for_tests(Calendar(meetings))
     mail.set_mail_backend_for_tests(HeaderMailbox())
     try:
         with patch.dict(os.environ, {
@@ -82,6 +90,7 @@ async def _replay_starter_preview(data_dir, script):
             "HEARTH_NB_CONNECTION_SCOPES": "1",
             "HEARTH_USER_TIMEZONE": ZONE.key,
         }):
+            os.environ.pop("HEARTH_NB_MAC_CHECKS_ENABLED", None)
             reload_settings()
 
             async def preview(chat):
@@ -91,6 +100,24 @@ async def _replay_starter_preview(data_dir, script):
             choices = {"calendar": {"id": "synthetic", "label": "Work"},
                        "email": {"account": "Test", "path": ["Projects"]},
                        "starterPreviewChat": CHAT}
+            scopes.write_text(json.dumps({"starterPreviewChat": CHAT}))
+            assert await preview(CHAT) == ""
+            assert not reads
+
+            for omitted, selected in (("calendar", "email"), ("email", "calendar")):
+                reads.clear()
+                scopes.write_text(json.dumps(choices | {omitted: None}))
+                before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+                reply = await preview(CHAT)
+                expected = "new mail" if selected == "email" else "what's on your calendar"
+                unexpected = "what's on your calendar" if selected == "email" else "new mail"
+                assert expected in reply and unexpected not in reply, reply
+                assert set(reads) == {selected}
+                reads.clear()
+                assert await preview("another-chat") == ""
+                assert not reads
+                assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
+
             scopes.write_text(json.dumps(choices))
             before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
             reply = await preview(CHAT)
@@ -99,11 +126,6 @@ async def _replay_starter_preview(data_dir, script):
             assert await preview("another-chat") == ""
             with patch.dict(os.environ, {"HEARTH_NB_CONNECTION_SCOPES": "0"}):
                 assert await preview(CHAT) == ""
-            assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
-            scopes.write_text(json.dumps(choices | {"email": None}))
-            before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
-            reply = await preview(CHAT)
-            assert "what's on your calendar" in reply and "new mail" not in reply, reply
             assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
     finally:
         mail.reset_mail_backend_for_tests()
@@ -121,7 +143,7 @@ async def _replay_starter_activation(data_dir):
         scopes = root / "connection-scopes.json"
         choices = {"starterPreviewChat": CHAT, "calendar": {"id": "synthetic", "label": "Work"}}
         env = {"HEARTH_DATA_DIR": directory, "HEARTH_HEARTH_DB": str(root / "hearth.db"),
-               "HEARTH_NB_CONNECTION_SCOPES": "1", "HEARTH_NB_MAC_CHECKS_ENABLED": "1",
+               "HEARTH_NB_CONNECTION_SCOPES": "1",
                "HEARTH_USER_TIMEZONE": ZONE.key}
 
         async def action(name, chat=CHAT, **fields):
@@ -145,6 +167,7 @@ async def _replay_starter_activation(data_dir):
         calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend([]))
         try:
             with patch.dict(os.environ, env):
+                os.environ.pop("HEARTH_NB_MAC_CHECKS_ENABLED", None)
                 reload_settings()
                 scopes.write_text(json.dumps(choices | {"calendar": None}))
                 assert "starter" not in await action("starter_preview")
