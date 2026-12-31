@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T19:38:48.836016+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T19:38:56.894130+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "35838fad3bb6028340008cdc395851cee9ad9e01",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-770 slice: Mac app: delete all Hearth data after a clear confirmation"
+  "why": "HEA-770 slice: Mac app: delete all Hearth data after a clear confirmation",
+  "worker": "codex"
 }
