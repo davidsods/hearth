@@ -62,6 +62,7 @@ final class WorkspaceChats {
     private let guardRoot: URL?
     private let python: URL
     private let runtime: MacChecks.Runtime
+    private let vault: KeychainVault
     private var loaded = false
     private var quitting = false
     private(set) var chats: [Chat] = []
@@ -75,10 +76,11 @@ final class WorkspaceChats {
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
+    private var migrationError: String?
     private var creationError: String?
     private var archiveError: String?
     var error: String? {
-        let errors = [archiveError, creationError, listError].compactMap { $0 }
+        let errors = [archiveError, creationError, listError, migrationError].compactMap { $0 }
         return errors.isEmpty ? nil : errors.joined(separator: "\n")
     }
     private(set) var checks: [String: MacChecks.Check] = [:]
@@ -93,10 +95,12 @@ final class WorkspaceChats {
         reply: @escaping Reply = WorkspaceChats.localReply,
         guardRoot: URL? = OllamaService.chatGuardRoot,
         python: URL = OllamaService.chatGuardPython,
-        runtime: MacChecks.Runtime = .init()
+        runtime: MacChecks.Runtime = .init(),
+        vault: KeychainVault = .init()
     ) {
         self.support = support
         self.runtime = runtime
+        self.vault = vault
         self.reply = reply
         self.guardRoot = guardRoot
         self.python = python
@@ -132,7 +136,7 @@ final class WorkspaceChats {
         load()
         let id = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
-            try FirstLocalChatHistory.write([], to: id)
+            try FirstLocalChatHistory.write([], to: id, vault: vault)
             chats.append(Chat(id: id))
             creationError = nil
             return id
@@ -371,8 +375,8 @@ final class WorkspaceChats {
         let id = chats[index].id
         let savedReply = safe == "[send request redacted]"
             ? FirstLocalChatMessage(role: reply.role, content: "[send approval prompt redacted]") : reply
-        let messages = try FirstLocalChatHistory.read(from: id) + [.init(role: "user", content: safe), savedReply]
-        try FirstLocalChatHistory.write(messages, to: id)
+        let messages = try FirstLocalChatHistory.read(from: id, vault: vault) + [.init(role: "user", content: safe), savedReply]
+        try FirstLocalChatHistory.write(messages, to: id, vault: vault)
         chats[index].messages = messages
     }
 
@@ -483,13 +487,13 @@ final class WorkspaceChats {
         checksRunning = checks.isEmpty ? true : await runtime.running()
         for update in latest.updates {
             guard let index = chats.firstIndex(where: { key($0.id) == update.chat }) else { continue }
-            guard chats[index].readable, let saved = try? FirstLocalChatHistory.read(from: chats[index].id) else {
+            guard chats[index].readable, let saved = try? FirstLocalChatHistory.read(from: chats[index].id, vault: vault) else {
                 MacDelivery.record(.chat, .failed, reason: .chatUnreadable, run: update.run, in: support)
                 continue
             }
             guard !saved.contains(where: { $0.update == update.id }) else { continue }
             let messages = saved + [.init(role: "assistant", content: update.text, update: update.id)]
-            guard (try? FirstLocalChatHistory.write(messages, to: chats[index].id)) != nil else {
+            guard (try? FirstLocalChatHistory.write(messages, to: chats[index].id, vault: vault)) != nil else {
                 MacDelivery.record(.chat, .failed, reason: .writeFailed, run: update.run, in: support)
                 continue
             }
@@ -507,7 +511,13 @@ final class WorkspaceChats {
 
     private func read(_ id: URL, draft: String) -> Chat {
         let archived = FileManager.default.fileExists(atPath: archiveMarker(in: id).path)
-        do { return Chat(id: id, messages: try FirstLocalChatHistory.read(from: id), draft: draft, archived: archived) }
+        do {
+            let history = try FirstLocalChatHistory.readForWorkspace(from: id, vault: vault)
+            if history.migrationFailed {
+                migrationError = "Hearth couldn’t encrypt some saved chats. Their originals are still available. Reopen Hearth to try again."
+            }
+            return Chat(id: id, messages: history.messages, draft: draft, archived: archived)
+        }
         catch { return Chat(id: id, draft: draft, error: "Hearth couldn’t read this chat.", readable: false, archived: archived) }
     }
 
