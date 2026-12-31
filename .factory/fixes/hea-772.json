@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T15:58:23.841899+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T15:58:40.770321+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "d5093856a043847426c6218eec2ba8da2490d5ed",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-772 slice: Connectors: use read-only tools from a local MCP server the user adds"
+  "why": "HEA-772 slice: Connectors: use read-only tools from a local MCP server the user adds",
+  "worker": "codex"
 }
