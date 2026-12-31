@@ -428,6 +428,36 @@ def test_stop_without_a_target_leaves_the_reminder_active(mac):
     assert mac.tick("2030-01-08T09:00") == [REMINDER]
 
 
+def test_stop_matches_whole_words_only(mac):
+    mac.at(MON_10AM)
+    mac.do("say", text="x", **ASK | {"task": "buy catnip"})
+    mac.do("say", text="yes")
+    assert "couldn't find" in mac.do("say", text="Stop my cat reminder", operation="stop_reminder", task="cat")
+    assert [r["task"] for r in mac.shown()["routines"]] == ["buy catnip"]
+    assert "stopped" in mac.do("say", text="Stop my catnip reminder", operation="stop_reminder", task="catnip")
+    assert mac.shown()["routines"] == []
+
+
+def test_yes_after_updating_an_active_check_does_not_confirm_a_waiting_reminder(mac):
+    mac.at(MON_10AM)
+    mac.choose("cal-1", "Work · Test")
+    mac.do("say", text="x", operation="create", meeting_before="09:00")
+    mac.do("say", text="yes")
+    mac.do("say", text="x", **ASK)
+    assert "Updated" in mac.do("say", text="x", operation="change", meeting_before="08:00")
+    assert mac.do("say", text="yes") == ""
+    assert mac.shown()["routines"] == [] and mac.tick("2030-01-08T09:00") == []
+
+
+def test_yes_after_a_reminder_ask_without_a_time_does_not_confirm_a_waiting_check(mac):
+    mac.at(MON_10AM)
+    mac.choose("cal-1", "Work · Test")
+    mac.do("say", text="x", operation="create", meeting_before="09:00")
+    assert "What time" in mac.do("say", text="x", **ASK | {"check_time": ""})
+    assert mac.do("say", text="yes") == ""
+    assert mac.shown()["checks"] == [] and mac.shown()["routines"] == []
+
+
 def test_replacement_reminder_is_delivered_after_the_first_one_fired(mac):
     mac.at(MON_10AM)
     mac.do("say", text="x", **ASK)

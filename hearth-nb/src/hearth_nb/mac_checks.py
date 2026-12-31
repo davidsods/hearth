@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import asdict, dataclass, replace
@@ -233,6 +234,10 @@ class CheckStore:
         with self._db.lock, self._db.conn as conn:
             _drop_proposal(conn, "mac_routines", chat)
 
+    def drop_check_proposal(self, chat: str) -> None:
+        with self._db.lock, self._db.conn as conn:
+            _drop_proposal(conn, "mac_checks", chat)
+
     def finish_routine(self, before: Routine, after: Routine, text: str, now_s: float, day: str) -> None:
         """Move to the next weekday and store the one update for ``day``, unless the user changed the routine meanwhile."""
         with self._db.lock, self._db.conn as conn:
@@ -406,7 +411,7 @@ def _routine(store: CheckStore, chat: str, request: _Request, now: datetime) -> 
     if request.operation == "stop_reminder":
         if active is not None and not task:
             return "Which reminder should I stop? Say what it's for, like \"stop my basil reminder\"."
-        if active is None or (task.casefold() not in active.task.casefold() and active.task.casefold() not in task.casefold()):
+        if active is None or not (_mentions(active.task.casefold(), task.casefold()) or _mentions(task.casefold(), active.task.casefold())):
             return "I couldn't find that reminder in this chat."
         if not store.swap_routine(active, None):
             return _CHANGED
@@ -416,12 +421,17 @@ def _routine(store: CheckStore, chat: str, request: _Request, now: datetime) -> 
     if not request.check_time or not task:
         if routine is not None:
             store.swap_routine(routine, None)  # an unfinished ask is another turn, so the waiting proposal is dropped
+        store.drop_check_proposal(chat)  # no new proposal this turn, so a waiting check must not answer the next "yes"
         return "What time, and what should I remind you of? For example: \"every weekday at 9 AM to water the basil\". Nothing is turned on yet."
     proposal = Routine(chat, "proposed", request.check_time, task, id=uuid.uuid4().hex[:8])
     stored, replaced = store.propose_routine(routine, proposal)
     if not stored:
         return _CHANGED
     return f"Here's the reminder I'd set up. {_routine_rule(proposal)} It's off until you turn it on.{_REPLACED if replaced else ''}"
+
+
+def _mentions(text: str, part: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(part)}(?!\w)", text) is not None
 
 
 def _answer_routine(store: CheckStore, routine: Routine, yes: bool, now: datetime) -> str:
@@ -440,6 +450,7 @@ def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, n
         return "How early is early? For example: \"if my first meeting starts before 9 AM\". Nothing is turned on yet."
     if check is not None and check.state != "proposed":
         # Already approved: a new time is the user's own instruction, for this chat's check only.
+        store.drop_routine_proposal(chat)  # this turn ends with no new proposal
         check = replace(check, at=request.check_time or check.at, before=before)
         check = _scheduled(check, now) if check.state == "on" else check
         store.save(check)
