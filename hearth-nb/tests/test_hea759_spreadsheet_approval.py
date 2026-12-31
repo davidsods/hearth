@@ -30,6 +30,7 @@ def test_preview_approval_saves_only_the_requesters_complete_table(tmp_path, mon
         "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "0",
         "HEARTH_NB_BROWSER_TABLE_CSV_ENABLED": "1",
         "HEARTH_NB_THREAD_HISTORY_ENABLED": "1",
+        "HEARTH_NB_REWRITE_ENABLED": "1",
         "HEARTH_NB_URL_PREFETCH_ENABLED": "0",
     }.items():
         monkeypatch.setenv(key, value)
@@ -66,10 +67,11 @@ def test_preview_approval_saves_only_the_requesters_complete_table(tmp_path, mon
         async def send(message):
             sent.append(message)
 
-        async def deliver(text, room=chat_id):
+        async def deliver(text, room=chat_id, *, reply_target=None):
             count = len(sent)
             await deliver_turn(SimpleNamespace(send=send), settings, "", InboundMessage(
                 channel="telegram", chat_id=room, sender_id="101", content=text,
+                metadata={"reply_target_text": reply_target} if reply_target else None,
             ))
             assert len(sent) > count
             return sent[-1].content
@@ -126,6 +128,8 @@ def test_preview_approval_saves_only_the_requesters_complete_table(tmp_path, mon
         assert not requests
         assert await turn("What is the color of an orange?") == "Ordinary answer."
         assert requests and "Train 5" not in json.dumps(requests)
+        assert await deliver("Translate this into French", reply_target=preview) == "Ordinary answer."
+        assert "Train 5" not in json.dumps(requests)
 
     set_browser_backend_for_tests(browser)
     try:

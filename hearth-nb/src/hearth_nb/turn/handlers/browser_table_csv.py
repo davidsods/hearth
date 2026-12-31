@@ -52,6 +52,7 @@ _SAVE_REQUEST = re.compile(
 )
 _SAVE_FLAG = "HEARTH_NB_BROWSER_TABLE_CSV_SAVE_ENABLED"
 _SAVE_EXPIRED = "That spreadsheet preview has expired. Request a new preview."
+_PREVIEW_HEADING = "Spreadsheet preview (CSV):\n"
 _MAX_SNAPSHOTS = 32
 _SnapshotKey = tuple[Path, str, str] | Path
 
@@ -107,7 +108,7 @@ def table_save_preview(destination: str, prompt: str) -> str | None:
         (row if len(row) <= 240 else row[:239] + "…").replace("`", "｀")
         for row in rows if row
     )
-    return f"Spreadsheet preview (CSV):\n```\n{excerpt}\n```\n\n{prompt}"
+    return f"{_PREVIEW_HEADING}```\n{excerpt}\n```\n\n{prompt}"
 
 
 def _request_save(ctx: TurnContext, root: Path, body: bytes) -> str:
@@ -182,13 +183,21 @@ class BrowserTableCsvHandler:
 
     def match(self, ctx: TurnContext) -> bool:
         text = ctx.user_text.strip()
-        return _REQUEST.fullmatch(text) is not None or _SAVE_REQUEST.fullmatch(text) is not None
+        return (
+            (ctx.reply_target_text or "").startswith(_PREVIEW_HEADING)
+            or _REQUEST.fullmatch(text) is not None
+            or _SAVE_REQUEST.fullmatch(text) is not None
+        )
 
-    async def handle(self, ctx: TurnContext) -> HandlerResult:
+    async def handle(self, ctx: TurnContext) -> HandlerResult | None:
+        # Telegram supplies quoted reply text separately from thread history.
+        if (ctx.reply_target_text or "").startswith(_PREVIEW_HEADING):
+            ctx.reply_target_text = None
         text = ctx.user_text.strip()
         save = _SAVE_REQUEST.fullmatch(text)
         request = save or _REQUEST.fullmatch(text)
-        assert request is not None
+        if request is None:
+            return None
         reply = await self._reply(ctx, request["url"], save=save is not None)
         # A future turn must never replay this reply as model context.
         return HandlerResult(reply=reply, remember_history=False)
