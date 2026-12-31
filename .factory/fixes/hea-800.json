@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T09:41:05.855847+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T09:41:13.996087+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "6edad9328ce07cd22aeb2a0d1e17f2200a47ff7c",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-800 slice: Mac chat: Hearth knows it is a private assistant on the user's Mac (Mac app names, local-first suggestions)"
+  "why": "HEA-800 slice: Mac chat: Hearth knows it is a private assistant on the user's Mac (Mac app names, local-first suggestions)",
+  "worker": "codex"
 }
