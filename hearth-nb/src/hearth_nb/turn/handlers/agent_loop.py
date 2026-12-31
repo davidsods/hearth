@@ -10,34 +10,26 @@ from uuid import uuid4
 
 _log = logging.getLogger(__name__)
 
-from nanobot.agent.context_governance import (
-    ContextWindowExceededError,
-    ModelRequestState,
-)
+from nanobot.agent.context_governance import ContextWindowExceededError, ModelRequestState
 from nanobot.agent.hook import CompositeHook
-from nanobot.agent.runner import AgentRunner, AgentRunResult, AgentRunSpec
+from nanobot.agent.runner import AgentRunResult, AgentRunSpec, AgentRunner
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 from nanobot.utils.llm_runtime import LLMRuntime
 
-from hearth_nb import read_check
+from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.content import browser_display_url
 from hearth_nb.browser.evidence import TOOL_RESULTS_DIR, safe_tool_result_filename
-from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.runtime import browser_host_scope
-from hearth_nb.browser.takeover import (
-    BrowserTakeoverTool,
-    offer_takeover,
-    takeover_turn_active,
-)
-from hearth_nb.context_budget import (
-    effective_turn_budget_tokens,
-    estimated_tokens_to_chars,
-)
+from hearth_nb.browser.takeover import BrowserTakeoverTool, offer_takeover, takeover_turn_active
+from hearth_nb import read_check
+from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.explicit_web_search import (
     ExplicitWebSearchRunner,
     required_web_search_query,
     web_lookup_restricted,
 )
+from hearth_nb.web_turn_hint import web_turn_hint
+from hearth_nb.web_turn_retry import WebTurnRetry
 from hearth_nb.flags import flag_env_value
 from hearth_nb.prompts.loader import (
     compose_hearth_system_prompt,
@@ -58,8 +50,6 @@ from hearth_nb.turn_policy import (
     user_message_wants_browser_read_turn_no_url,
 )
 from hearth_nb.turn_trace import update_turn
-from hearth_nb.web_turn_hint import web_turn_hint
-from hearth_nb.web_turn_retry import WebTurnRetry
 from hearth_nb.why_command import record_why_for_completed_turn, record_why_handler
 
 

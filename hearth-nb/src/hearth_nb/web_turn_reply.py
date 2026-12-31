@@ -11,9 +11,8 @@ import os
 import re
 from typing import TYPE_CHECKING, Sequence
 
-from hearth_nb.action_verify import ToolResultRecord
-from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.research_url_policy import urls_from_user_text
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.turn_policy import user_message_requests_web_research
 from hearth_nb.web_turn_context import (
     failed_user_url_keys,
@@ -21,6 +20,7 @@ from hearth_nb.web_turn_context import (
     succeeded_user_url_keys,
     web_turn_context_from_tool_results,
 )
+from hearth_nb.action_verify import ToolResultRecord
 
 if TYPE_CHECKING:
     from hearth_nb.browser.evidence import PageObservation
