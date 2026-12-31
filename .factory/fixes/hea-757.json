@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2026-12-31T13:25:31.856144+00:00",
       "step": "start"
+    },
+    {
+      "at": "2026-12-31T13:25:43.913351+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "f6a161e4d3184bb716dce7e0cfa77d2a570668df",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-757 slice: Browser: read prices again after a page changes its address without reloading (HEA-734 follow-up)"
+  "why": "HEA-757 slice: Browser: read prices again after a page changes its address without reloading (HEA-734 follow-up)",
+  "worker": "codex"
 }
