@@ -26,6 +26,7 @@ from hearth_nb.memory import bootstrap
 from hearth_nb.memory.knowledge_crawl import contacts_memory_access
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 from hearth_nb.runtime_control import track_turn
+from hearth_nb.tools.mac_app_control import frontmost_app_reply, is_mac_app_inspection
 from hearth_nb.turn.completion import (
     complete_approval_pending_path,
     complete_handler_path,
@@ -334,6 +335,8 @@ async def run_chat_handler_pipeline(
         try:
             if "browser_resume_url" in ctx.handler_notes:
                 return await run_handler_pipeline(ctx)
+            if is_mac_app_inspection(ctx.user_text):
+                return "You can inspect the active Mac app from local Mac chat."
             bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
             starter_allowed = starter_routines.eligible(ctx)  # checked here because the turn's context is gone afterwards
             offer_allowed = routine_offers.eligible(ctx)
@@ -450,6 +453,10 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
     memory write, scheduled work, save, send or confirmation delivery can run. The registry is
     fresh and holds at most the built-in scoped Mail search.
     """
+    if is_mac_app_inspection(user_text):
+        # Return the desktop metadata directly, before constructing any model input or tool registry.
+        return await asyncio.to_thread(frontmost_app_reply)
+
     from hearth_nb import connection_scopes
     from hearth_nb.app import _provider
     from hearth_nb.mail.flags import nb_mail_read_enabled

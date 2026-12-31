@@ -1,0 +1,36 @@
+name: hea733-control-other-mac-apps
+cases:
+  - name: mac-chat-reports-the-frontmost-app-and-focused-window
+    inputs:
+      prompt: "What is the frontmost app and focused window title?"
+    metadata:
+      source: HEA-733
+      channel: mac
+      nb_mock_full_turn: true
+      nb_recorded_reply: true
+      mock_reply: "Unexpected model fallback."
+      mac_app_fixture:
+        app: Fixture Editor
+        has_window: true
+        window: Project outline
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Frontmost app, Fixture Editor, Focused window, Project outline]
+          forbid_substrings: [Unexpected model fallback]
+  - name: mac-chat-explains-missing-accessibility-permission
+    inputs:
+      prompt: "What is the frontmost app and focused window title?"
+    metadata:
+      source: HEA-733
+      channel: mac
+      nb_mock_full_turn: true
+      nb_recorded_reply: true
+      mock_reply: "Unexpected model fallback."
+      mac_app_fixture:
+        permission_denied: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["System Settings → Privacy & Security → Accessibility"]
+          forbid_substrings: [Unexpected model fallback]
