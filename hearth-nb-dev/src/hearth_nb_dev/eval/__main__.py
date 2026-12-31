@@ -367,6 +367,14 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_page_evaluators is not None:
                 # The existing HEA-72 case explicitly exercises context truncation.
                 meta = {HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED_ENV: "1", **meta}
+            table_csv = next((ev for ev in self.case.evaluators if isinstance(ev, BrowserTableCsvContract)), None)
+            if table_csv is not None:
+                # Allow the synthetic browser even when live web research is disabled.
+                meta = {
+                    **meta,
+                    "HEARTH_NB_BROWSER_ENABLED": "1",
+                    "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "0",
+                }
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
@@ -376,7 +384,6 @@ def install_stub_flag_lifecycle() -> None:
             # HEA-416: a page given to the web fetch is the same page when Hearth opens it in the browser.
             inputs = self.case.inputs if isinstance(self.case.inputs, dict) else {}
             web_page = {key: inputs[key] for key in ("web_fixture_url", "web_fixture_html") if inputs.get(key)}
-            table_csv = next((ev for ev in self.case.evaluators if isinstance(ev, BrowserTableCsvContract)), None)
             if table_csv is not None:
                 from hearth_nb_dev.eval.browser_fixture import TABLE_URL
 
