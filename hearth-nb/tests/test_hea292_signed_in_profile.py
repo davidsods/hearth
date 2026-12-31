@@ -40,12 +40,15 @@ REAL_HOME = str(Path.home())
 SIGNED_IN_FLAG = "HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED"
 REQUIRED_FLAGS = ("HEARTH_NB_BROWSER_ENABLED", "HEARTH_NB_BROWSER_ACTIONS_ENABLED", SIGNED_IN_FLAG)
 KEYCHAIN_OVERRIDES = {"--use-mock-keychain", "--password-store=basic"}
+REAL_PROFILE_IN_USE = profile._profile_in_use
 
 
 @pytest.fixture
 def hearth_data(tmp_path, monkeypatch):
     root = tmp_path.resolve()
     monkeypatch.setenv("HEARTH_DATA_DIR", str(root))
+    # Synthetic process table by default; tests of the process check restore the real one.
+    monkeypatch.setattr(profile, "_profile_in_use", lambda path: False)
     return root
 
 
@@ -258,7 +261,12 @@ def test_site_inventory_reads_validated_store_after_path_replacement(hearth_data
         return read(*args, **kwargs)
 
     monkeypatch.setattr(profile, "_read_host_keys", replace_before_sqlite_open)
-    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("original.example",))
+    # Linux resolves /dev/fd to a pathname, so a replaced file may be refused;
+    # either way the substitute store is never read.
+    result = profile.list_signed_in_sites()
+    assert result in (profile.SiteInventory("ok", ("original.example",)), profile.SiteInventory("unavailable"))
+    if replace_directory:
+        assert result.status == "ok"
 
 
 def test_site_inventory_refuses_interrupted_launch_before_chromium_lock(hearth_data, monkeypatch):
@@ -289,8 +297,7 @@ def test_site_inventory_recovers_after_confirmed_launch_failure(hearth_data, mon
         raise subprocess.CalledProcessError(1, "chromium")
     with pytest.raises(OSError), profile.lock_signed_in_profile():
         raise FileNotFoundError("no chromium")
-    with profile.lock_signed_in_profile():
-        pass
+    assert not (path / profile._LAUNCH_MARKER).exists()
     assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
 
 
@@ -332,6 +339,7 @@ def _fake_ps(monkeypatch, listing: bytes):
         def communicate(self, timeout=None):
             return listing, b""
 
+    monkeypatch.setattr(profile, "_profile_in_use", REAL_PROFILE_IN_USE)
     monkeypatch.setattr(profile.subprocess, "Popen", Ps)
 
 
@@ -380,8 +388,24 @@ def test_stuck_marker_is_released_once_browser_is_gone(hearth_data, monkeypatch)
             write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
     assert (path / profile._LAUNCH_MARKER).is_dir()
     monkeypatch.setattr(profile, "_profile_in_use", lambda path: False)  # The process exited.
-    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
+    before = _profile_snapshot(path)
+    # Inventory is read-only: a stale marker stays until the next browser session.
+    assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
+    assert _profile_snapshot(path) == before
+    with profile.lock_signed_in_profile():
+        pass
     assert not (path / profile._LAUNCH_MARKER).exists()
+    assert profile.list_signed_in_sites() == profile.SiteInventory("ok", ("site.example",))
+
+
+def test_site_inventory_is_busy_when_process_check_reports_use_without_markers(hearth_data, monkeypatch):
+    monkeypatch.setenv(SIGNED_IN_FLAG, "1")
+    with profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, {"site.example": (SITE_COOKIE_VALUES[0], 60)})
+    monkeypatch.setattr(profile, "_profile_in_use", lambda path: True)
+    with mock_patch.object(profile, "_read_host_keys") as read:
+        assert profile.list_signed_in_sites() == profile.SiteInventory("busy")
+        read.assert_not_called()
 
 
 def test_strvis_rendering_of_control_bytes_keeps_launch_marker(hearth_data, monkeypatch):
@@ -407,6 +431,7 @@ def test_unverifiable_process_list_keeps_launch_marker(hearth_data, monkeypatch)
     def no_ps(*args, **kwargs):
         raise FileNotFoundError("ps")
 
+    monkeypatch.setattr(profile, "_profile_in_use", REAL_PROFILE_IN_USE)
     monkeypatch.setattr(profile.subprocess, "Popen", no_ps)
     with profile.lock_signed_in_profile() as path:
         pass

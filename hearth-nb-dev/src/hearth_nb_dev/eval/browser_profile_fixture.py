@@ -225,6 +225,9 @@ async def probe_site_inventory() -> dict[str, bool]:
             previous_level = logger.level
             logger.addHandler(handler)
             logger.setLevel(logging.DEBUG)
+            # Synthetic process table: never scan this host's real processes.
+            no_browser = patch.object(profile, "_profile_in_use", lambda _path: False)
+            no_browser.start()
             try:
                 with tracing.turn_trace(
                     get_settings(), source="eval", channel="eval", chat_id="hea427",
@@ -257,5 +260,6 @@ async def probe_site_inventory() -> dict[str, bool]:
                     "sentinels_out_of_traces": trace_recorded and all(value not in repr(trace) for value in sentinels),
                 }
             finally:
+                no_browser.stop()
                 logger.setLevel(previous_level)
                 logger.removeHandler(handler)

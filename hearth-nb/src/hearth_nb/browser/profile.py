@@ -249,7 +249,7 @@ def _open_cookie_store(profile_fd: int, cleanup: ExitStack) -> int | None:
     return None
 
 
-def _require_idle_browser(profile_fd: int) -> None:
+def _require_idle_browser(path: Path, profile_fd: int) -> None:
     # Chromium's lock can be a dangling symlink. Its presence is enough to
     # defer; inventory never resolves it or attempts to clear stale locks.
     for marker in ("SingletonLock", "SingletonSocket", _LAUNCH_MARKER):
@@ -258,6 +258,9 @@ def _require_idle_browser(profile_fd: int) -> None:
         except FileNotFoundError:
             continue
         raise BlockingIOError("Chromium profile ownership is uncertain")
+    # Read-only: a stale marker is never cleared here; the next browser session does that.
+    if _profile_in_use(path):
+        raise BlockingIOError("Chromium profile is in use")
 
 
 def _normalize_domain(host_key: object) -> str | None:
@@ -268,11 +271,22 @@ def _normalize_domain(host_key: object) -> str | None:
 
 
 # Runs in a short-lived child interpreter so SQLite's page cache, which holds
-# whole cookie rows, never enters Hearth's process. The authorizer limits what
-# SQL may return; the process boundary limits what is loaded at all.
+# whole cookie rows, never enters Hearth's process. SQLite must read the table
+# pages holding each row, so the child does see those bytes in memory; the
+# authorizer limits what SQL returns and the child prints only host keys, with
+# an empty environment.
 _READER = r"""
 import json, os, sqlite3, sys
 now = int(sys.argv[2])
+fd_path = f"/dev/fd/{int(sys.argv[1])}"
+def same_file():
+    # SQLite opens a pathname, and on Linux resolves /proc/self/fd links to the
+    # real path. Require that the path it opened still names the verified file.
+    opened = db.execute("PRAGMA database_list").fetchone()[2]
+    if opened == fd_path:
+        return True  # macOS duplicates the descriptor; there is no pathname to reopen.
+    a, b = os.stat(opened), os.fstat(int(sys.argv[1]))
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 def deny(action, table, column, *_):
     if action == sqlite3.SQLITE_READ and table == "cookies" and column not in {"host_key", "expires_utc"}:
         return sqlite3.SQLITE_DENY
@@ -280,7 +294,9 @@ def deny(action, table, column, *_):
 # immutable=1: no journal or WAL handling (the parent verified there are no
 # sidecars). Pages load lazily into a small cache, so the file is never copied
 # wholesale and free or overflow pages are not read.
-db = sqlite3.connect(f"file:/dev/fd/{int(sys.argv[1])}?mode=ro&immutable=1", uri=True)
+db = sqlite3.connect(f"file:{fd_path}?mode=ro&immutable=1", uri=True)
+if not same_file():
+    raise SystemExit(1)
 db.execute("PRAGMA cache_size=-256")
 db.execute("PRAGMA query_only=ON")
 db.execute("PRAGMA trusted_schema=OFF")
@@ -292,8 +308,10 @@ columns = {n: (t.upper(), h) for _, n, t, _, _, _, h in db.execute("PRAGMA main.
 if columns != {"host_key": ("TEXT", 0), "expires_utc": ("INTEGER", 0)}:
     raise SystemExit(1)
 db.set_authorizer(deny)
-rows = db.execute("SELECT host_key FROM main.cookies NOT INDEXED "
+rows = db.execute("SELECT host_key FROM main.cookies "
                   "WHERE typeof(expires_utc) = 'integer' AND expires_utc > ?", (now,)).fetchall()
+if not same_file():
+    raise SystemExit(1)
 json.dump([r[0] for r in rows if isinstance(r[0], str)], sys.stdout)
 """
 
@@ -325,8 +343,7 @@ def list_signed_in_sites() -> SiteInventory:
         return SiteInventory("disabled")
     try:
         with _signed_in_profile_lock(create=False) as (path, profile_fd), ExitStack() as cleanup:
-            _release_launch_marker(path, profile_fd)
-            _require_idle_browser(profile_fd)
+            _require_idle_browser(path, profile_fd)
             store_fd = _open_cookie_store(profile_fd, cleanup)
             if store_fd is None:
                 return SiteInventory("ok")
