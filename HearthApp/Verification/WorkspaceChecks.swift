@@ -184,7 +184,10 @@ private struct Fixture: Decodable {
     }
 
     @MainActor private static func checkPrivacyHistory(_ args: [String]) async throws {
-        struct Scenario: Decodable { let spoken, hidden: [String] }
+        struct Scenario: Decodable {
+            let spoken, hidden: [String]
+            let checkUnreadable: Bool?
+        }
         let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[3])))
         let support = URL(fileURLWithPath: args[1], isDirectory: true)
         let log = URL(fileURLWithPath: args[2])
@@ -260,6 +263,27 @@ private struct Fixture: Decodable {
         press(title)
         _ = await waitFor(["Privacy history is unavailable."])
         precondition(!FileManager.default.fileExists(atPath: log.path))
+
+        if fixture.checkUnreadable == true {
+            press("Connections")
+            _ = await waitFor(["Connections"], excluding: ["Privacy history is unavailable."])
+            try original.write(to: log)
+            let files = FileManager.default
+            let permissions = try files.attributesOfItem(atPath: log.path)[.posixPermissions]!
+            try files.setAttributes([.posixPermissions: 0], ofItemAtPath: log.path)
+            defer { try? files.setAttributes([.posixPermissions: permissions], ofItemAtPath: log.path) }
+            precondition(!files.isReadableFile(atPath: log.path), "Fixture must deny read access")
+            press(title)
+            let unavailable = await waitFor(["Privacy history is unavailable."])
+            let spoken = unavailable.joined(separator: " ")
+            precondition(!spoken.contains(log.path) && !spoken.contains("PermissionError"))
+            precondition(!fixture.hidden.contains(where: spoken.contains))
+            let after = try files.attributesOfItem(atPath: log.path)
+            precondition(after[.posixPermissions] as? Int == 0)
+            try files.setAttributes([.posixPermissions: permissions], ofItemAtPath: log.path)
+            let restored = try Data(contentsOf: log)
+            precondition(restored == original, "Reading the unreadable log changed it")
+        }
         preferences.removeObject(forKey: preference)
         _ = await waitFor(["Connections"], excluding: [title, "Privacy history is unavailable."])
     }
