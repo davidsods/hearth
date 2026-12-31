@@ -11,6 +11,14 @@ struct StopReplyChecks {
         let prompt, other, reply: String
     }
 
+    struct StreamingFixture: Decodable {
+        let prompt, lateChunk, copiedText: String
+        let chunks: [String]
+        let chunkDelayMs, firstWordDeadlineMs: Int
+    }
+
+    static var guardRoot: URL { URL(fileURLWithPath: CommandLine.arguments[3]) }
+
     static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
@@ -30,16 +38,171 @@ struct StopReplyChecks {
         return nil
     }
 
+    static func configureReplyFlags(stop: Bool, pendingMessage: Bool) {
+        // These checks share an executable name across runs. Keep their flags in memory.
+        let defaults = UserDefaults.standard
+        var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments[WorkspaceChats.stopReplyFlag] = stop
+        arguments["hearth.macChatPendingMessage.enabled"] = pendingMessage
+        defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+    }
+
     static func verify() async throws {
-        let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let input = FileHandle.standardInput.readDataToEndOfFile()
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        if CommandLine.arguments.last == "streaming" {
+            let fixture = try JSONDecoder().decode(StreamingFixture.self, from: input)
+            try await verifyStreaming(fixture, root: root)
+            return
+        }
+        let fixture = try JSONDecoder().decode(Fixture.self, from: input)
         try await verifyFlagOff(fixture, root: root)
-        UserDefaults.standard.set(true, forKey: WorkspaceChats.stopReplyFlag)
+        configureReplyFlags(stop: true, pendingMessage: false)
         try await verifyStop(fixture, root: root, lateFailure: false)
         try await verifyStop(fixture, root: root, lateFailure: true)
         try await verifyStop(fixture, root: root, lateFailure: false, afterRetry: true)
         try await verifyStop(fixture, root: root, lateFailure: true, afterRetry: true)
         try await verifyHelperFallback(fixture, root: root)
+    }
+
+    static func verifyStreaming(_ fixture: StreamingFixture, root: URL) async throws {
+        precondition(fixture.chunks.count == 3 && (1...2000).contains(fixture.firstWordDeadlineMs))
+        configureReplyFlags(stop: true, pendingMessage: true)
+        var requests = 0
+        var firstChunk: ContinuousClock.Instant?
+        var releaseNext: CheckedContinuation<Void, Never>?
+        var releaseStop: CheckedContinuation<Void, Never>?
+        var releaseFinal: CheckedContinuation<Void, Never>?
+        let store = WorkspaceChats(support: root.appendingPathComponent("streaming"),
+            reply: { _ in fatalError("Synthetic text must use the injected source") },
+            syntheticReply: { messages, emit in
+                precondition(messages.map(\.content) == [fixture.prompt])
+                requests += 1
+                let attempt = requests
+                try await Task.sleep(for: .milliseconds(fixture.chunkDelayMs))
+                if attempt == 1 { firstChunk = .now }
+                emit(fixture.chunks[0])
+                if attempt == 1 { await withCheckedContinuation { releaseNext = $0 } }
+                try await Task.sleep(for: .milliseconds(fixture.chunkDelayMs))
+                emit(fixture.chunks[1])
+                if attempt == 1 {
+                    // Deliberately ignore cancellation and send another chunk after the retry begins.
+                    await withCheckedContinuation { releaseStop = $0 }
+                    emit(fixture.lateChunk)
+                } else {
+                    await withCheckedContinuation { releaseFinal = $0 }
+                    emit(fixture.chunks[2])
+                }
+            }, guardRoot: guardRoot, python: URL(fileURLWithPath: CommandLine.arguments[2]),
+            runtime: .init(enabled: { false }))
+        let origin = store.create()!
+        let other = store.create()!
+        var copied: [String] = []
+        var workspace = MacWorkspace(store: store, connectionStatus: { _, _ in fatalError("Permission") })
+        workspace.writeReply = { copied.append($0); return true }
+        let view = NSHostingView(rootView: workspace)
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.contentView = view
+        window.ignoresMouseEvents = true
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func attribute(_ selector: String, of node: NSObject) -> Any? {
+            let method = NSSelectorFromString(selector)
+            guard node.responds(to: method) else { return nil }
+            return node.perform(method)?.takeUnretainedValue()
+        }
+        func accessibleNode(containing text: String, in node: NSObject, button: Bool = false,
+                            exact: Bool = false) -> NSObject? {
+            let labels = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"]
+            if (!button || attribute("accessibilityRole", of: node) as? String == "AXButton"),
+               labels.contains(where: {
+                   guard let label = attribute($0, of: node) as? String else { return false }
+                   return exact ? label == text : label.contains(text)
+               }) {
+                return node
+            }
+            for child in attribute("accessibilityChildren", of: node) as? [NSObject] ?? [] {
+                if let match = accessibleNode(containing: text, in: child, button: button, exact: exact) { return match }
+            }
+            return nil
+        }
+        func renderedMarkdown(in node: NSView) -> Bool {
+            if let text = node as? NSTextView, text.string == fixture.copiedText { return true }
+            return node.subviews.contains { renderedMarkdown(in: $0) }
+        }
+        func waitFor(_ description: String, until deadline: ContinuousClock.Instant = .now + .seconds(4),
+                     _ ready: () -> Bool) async throws {
+            while ContinuousClock.now < deadline {
+                view.layoutSubtreeIfNeeded()
+                if ready() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            fatalError("Streaming check timed out: \(description)")
+        }
+        func press(_ label: String) async throws {
+            try await waitFor("\(label) available") { accessibleNode(containing: label, in: view, button: true) != nil }
+            let button = accessibleNode(containing: label, in: view, button: true)!
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            precondition(button.responds(to: action))
+            _ = button.perform(action)
+        }
+
+        store.open(chat: origin.lastPathComponent, update: "latest")
+        try await waitFor("origin selected") { store.target == nil && field(in: view) != nil }
+        store.setDraft(fixture.prompt, in: origin)
+        let stopped = Task { await store.send(in: origin) }
+        try await waitFor("first chunk emitted") { releaseNext != nil }
+        try await waitFor("first words visible", until: firstChunk! + .milliseconds(fixture.firstWordDeadlineMs)) {
+            accessibleNode(containing: fixture.chunks[0], in: view) != nil
+        }
+        let bubble = store.chats[0].streamedReply!.id
+        precondition(store.chats[0].draft.isEmpty)
+        releaseNext!.resume()
+        let partial = fixture.chunks.prefix(2).joined()
+        try await waitFor("growing reply visible") {
+            releaseStop != nil && accessibleNode(containing: partial, in: view) != nil
+        }
+        precondition(store.chats[0].streamedReply?.id == bubble && store.chats[0].messages.isEmpty)
+        precondition(store.chats[1].streamedReply == nil && store.chats[1].messages.isEmpty)
+        precondition(accessibleNode(containing: "Copy reply", in: view) == nil)
+
+        try await press("Stop waiting")
+        try await waitFor("Stop ends the send") { !store.chats[0].sending }
+        precondition(store.chats[0].draft == fixture.prompt && store.chats[0].canSend)
+        precondition(store.chats[0].stoppedReplies[0]?.first?.text == partial)
+        try await waitFor("stopped reply visible") { accessibleNode(containing: "Stopped", in: view) != nil }
+        precondition(accessibleNode(containing: partial, in: view) != nil)
+        let before = try FirstLocalChatHistory.read(from: origin)
+        precondition(before.isEmpty)
+
+        let retry = Task { await store.send(in: origin) }
+        try await waitFor("retry streaming") { releaseFinal != nil }
+        releaseStop!.resume()
+        let acceptedStoppedTurn = await stopped.value
+        precondition(!acceptedStoppedTurn && store.chats[0].streamedReply?.text == partial)
+        precondition(store.chats[0].stoppedReplies[0]?.first?.text == partial)
+        precondition(accessibleNode(containing: fixture.lateChunk, in: view) == nil)
+        releaseFinal!.resume()
+        let completed = await retry.value
+        precondition(completed && store.chats[0].streamedReply == nil && store.chats[0].draft.isEmpty)
+        let history = try FirstLocalChatHistory.read(from: origin)
+        precondition(history.map(\.content) == [fixture.prompt, fixture.chunks.joined()])
+        try await waitFor("completed Markdown replaces the stopped preview") {
+            renderedMarkdown(in: view)
+                && accessibleNode(containing: "Stopped", in: view) == nil
+                && accessibleNode(containing: partial, in: view, exact: true) == nil
+                && accessibleNode(containing: "Hearth, \(partial)", in: view, exact: true) == nil
+        }
+        precondition(store.chats[0].stoppedReplies.isEmpty)
+        try await press("Copy reply, message 2")
+        try await waitFor("full reply copied") { copied == [fixture.copiedText] }
+        store.open(chat: other.lastPathComponent, update: "latest")
+        try await waitFor("other chat hides the reply") {
+            store.target == nil && accessibleNode(containing: fixture.chunks[0], in: view) == nil
+        }
     }
 
     static func verifyStop(_ fixture: Fixture, root: URL, lateFailure: Bool,
@@ -56,13 +219,14 @@ struct StopReplyChecks {
                 try await withCheckedThrowingContinuation { pending[text] = $0 }
             } onCancel: { cancelled.signal() }
             return .init(role: "assistant", content: fixture.reply)
-        }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
+        }, guardRoot: guardRoot, python: URL(fileURLWithPath: CommandLine.arguments[2]),
            runtime: .init(enabled: { false }))
         let first = store.create()!
         let second = store.create()!
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 480),
                               styleMask: [.borderless], backing: .buffered, defer: false)
-        let view = NSHostingView(rootView: MacWorkspace(store: store) { _, _ in fatalError("Permission") })
+        let workspace = MacWorkspace(store: store, connectionStatus: { _, _ in fatalError("Permission") })
+        let view = NSHostingView(rootView: workspace)
         window.contentView = view
         func settle() async throws {
             try await Task.sleep(for: .milliseconds(170))
@@ -219,13 +383,13 @@ struct StopReplyChecks {
 
     static func verifyFlagOff(_ fixture: Fixture, root: URL) async throws {
         // Default-off: a pending tool-free reply exposes no Stop task.
-        UserDefaults.standard.removeObject(forKey: WorkspaceChats.stopReplyFlag)
+        configureReplyFlags(stop: false, pendingMessage: false)
         var release: CheckedContinuation<Void, Never>?
         let store = WorkspaceChats(support: root.appendingPathComponent(UUID().uuidString),
             reply: { _ in
                 await withCheckedContinuation { release = $0 }
                 return .init(role: "assistant", content: fixture.reply)
-            }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
+            }, guardRoot: guardRoot, python: URL(fileURLWithPath: CommandLine.arguments[2]),
             runtime: .init(enabled: { false }))
         let id = store.create()!
         store.setDraft(fixture.prompt, in: id)
@@ -247,7 +411,7 @@ struct StopReplyChecks {
                 reply: { _ in
                     await withCheckedContinuation { release = $0 }
                     return .init(role: "assistant", content: fixture.reply)
-                }, guardRoot: root.appendingPathComponent("chat-guards"), python: URL(fileURLWithPath: CommandLine.arguments[2]),
+                }, guardRoot: guardRoot, python: URL(fileURLWithPath: CommandLine.arguments[2]),
                 runtime: .init(enabled: { enabled }, running: { false }, run: { _ in
                     await withCheckedContinuation { helper = $0 }
                 }))

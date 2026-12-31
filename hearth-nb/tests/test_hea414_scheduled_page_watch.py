@@ -53,12 +53,22 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(watch, "fetch_page_html", unexpected)
     settings = load_settings()
     yield settings
+    asyncio.run(watch.stop_watch_cron())
     _GATES.pop(str(settings.data_dir.resolve()), None)
     drop_hearth_db_handle(tmp_path / "nb" / "hearth.db")
 
 
-@pytest.mark.parametrize("request_text", [PROMPT, f"Watch {URL} daily at 6pm for a price below 200"])
-def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkeypatch, request_text):
+@pytest.mark.parametrize(
+    ("request_text", "wake_at", "next_evening"),
+    [
+        (PROMPT, at(1, 18), at(2, 18)),
+        (f"Watch {URL} daily at 6pm for a price below 200", at(3, 9), at(3, 18)),
+    ],
+    ids=["on-time", "after-sleep"],
+)
+def test_yes_creates_one_watch_and_delivers_once_on_time_or_after_sleep(
+    env, monkeypatch, request_text, wake_at, next_evening,
+):
     fetched, sent = [], []
     now, price = at(1, 16), 225
     html = FIXTURE.read_text(encoding="utf-8")
@@ -116,15 +126,19 @@ def test_yes_creates_one_watch_and_ticks_at_the_requested_local_time(env, monkey
         now, price = at(1, 18) - 1, 195
         await service.check_due()
         assert len(fetched) == 1 and sent == []
-        now = at(1, 18)
-        await service.check_due()
-        await service.check_due()
-        assert fetched[-1] == (at(1, 18), URL) and len(fetched) == 2
+        # Skip two evening slots in the sleep case, then reload the saved watch.
+        now = wake_at
+        resumed = watch.WatchService(env.data_dir, fetch=fetch, deliver=deliver, clock=lambda: now)
+        await resumed.check_due()
+        await resumed.check_due()
+        assert fetched == [(at(1, 16), URL), (now, URL)]
         ((recipient, alert),) = sent
         assert recipient == CHAT and "Current value: 195" in alert
-        assert service.list_for_chat(CHAT)[0]["next_check"] == at(2, 18)
-        now, price = at(2, 18), 180
-        await service.check_due()
+        (saved,) = service.list_for_chat(CHAT)
+        assert saved["next_check"] == next_evening
+        assert saved["met"] == 1
+        now, price = next_evening, 180
+        await resumed.check_due()
         assert len(fetched) == 3 and len(sent) == 1  # still below, so the alert is not repeated
 
     asyncio.run(run())
@@ -330,16 +344,21 @@ def test_disabled_scheduled_tasks_do_not_turn_calendar_watch_into_interval_watch
     assert approval_gate_for(env).get_pending(CHAT) is None
 
 
-def test_disabling_feature_before_yes_prevents_creation(env, monkeypatch):
-    from hearth_nb.watch.scheduled import scheduled_watch_request
-
+@pytest.mark.parametrize("flag", [
+    "HEARTH_NB_SCHEDULED_TASKS_ENABLED",
+    "HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED",
+    "HEARTH_NB_WATCH_PAGE_ENABLED",
+])
+def test_explicitly_disabling_each_flag_before_yes_prevents_watch_creation(env, monkeypatch, flag):
     async def run():
         prompt = await chat(PROMPT, settings=env, chat_id=CHAT, user_id=USER)
         assert "Reply **yes**" in prompt
-        monkeypatch.delenv("HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED")
-        assert scheduled_watch_request(PROMPT) is None
+        gate = approval_gate_for(env)
+        assert gate.get_pending(CHAT).action_type == "schedule_page_watch"
+        monkeypatch.setenv(flag, "0")
         reply = await chat("yes", settings=env, chat_id=CHAT, user_id=USER)
-        assert "disabled" in reply
+        assert "Scheduled page watches are disabled" in reply
+        assert watch.WatchService(env.data_dir).list_for_chat(CHAT) == []
         assert open_store(env.data_dir).list_for_chat(CHAT) == []
 
     asyncio.run(run())

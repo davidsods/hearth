@@ -20,6 +20,12 @@ enum DaemonManagerError: LocalizedError {
     }
 }
 
+enum ConnectionEngineReadiness {
+    case stopped
+    case waitingForAccessChoices
+    case ready(database: String)
+}
+
 struct LaunchAgentSnapshot {
     let pid: Int?
     let runs: Int?
@@ -752,12 +758,22 @@ final class DaemonManager {
 
     func loadLaunchAgent() async throws {
         try await engineOperations.perform {
-            try await self.loadLaunchAgentBody()
+            try await self.loadLaunchAgentBody(engine: self.activeEngineConfig())
         }
     }
 
-    private func loadLaunchAgentBody() async throws {
-        let engine = activeEngineConfig()
+    func startConnectionsEngine() async throws {
+        try await engineOperations.perform {
+            let engine = activeEngineConfig()
+            guard engine.kind == .nb else {
+                throw DaemonManagerError.bootstrapFailed("Hearth’s Connections engine is not selected")
+            }
+            if await isLiveProcessRunning(label: engine.launchAgentLabel) { return }
+            try await loadLaunchAgentBody(engine: engine)
+        }
+    }
+
+    private func loadLaunchAgentBody(engine: HearthEngineConfig) async throws {
         if engine.kind == .nb, let bundled = paths.bundledNbRoot(), !environmentIsInstalled(engine) {
             try await bootstrapNbEnvironment(repoRoot: bundled)
         }
@@ -1131,13 +1147,27 @@ final class DaemonManager {
 
     func connectionScopeDatabase() async -> String? {
         guard activeEngineConfig().kind == .nb, let pid = await launchAgentSnapshot().pid else { return nil }
+        return connectionScopeDatabase(for: pid)
+    }
+
+    func connectionEngineReadiness() async -> ConnectionEngineReadiness {
+        let engine = activeEngineConfig()
+        guard let pid = await readLaunchAgentSnapshot(label: engine.launchAgentLabel).pid,
+              let process = pid_t(exactly: pid), kill(process, 0) == 0 else { return .stopped }
+        guard engine.kind == .nb, let database = connectionScopeDatabase(for: pid) else {
+            return .waitingForAccessChoices
+        }
+        return .ready(database: database)
+    }
+
+    private func connectionScopeDatabase(for pid: Int) -> String? {
         let marker = paths.dataDirectory.appendingPathComponent("connection-scopes-runtime.json")
         guard let data = try? Data(contentsOf: marker), let state = try? JSONDecoder().decode([String].self, from: data), state.count == 2, state[0] == String(pid) else { return nil }
         return state[1]
     }
 
     func browserIsInstalled() async throws -> Bool {
-        let line = try await runBrowserCommand([
+        let line = try await runNbPython([
             "-c", "import playwright; from hearth_nb.browser.install import chromium_installed; print(int(chromium_installed()))",
         ], offline: true)
         if line == Data("1".utf8) { return true }
@@ -1146,13 +1176,35 @@ final class DaemonManager {
     }
 
     func installBrowser() async throws {
-        _ = try await runBrowserCommand(["-m", "hearth_nb", "browser", "install"], offline: false)
+        _ = try await runNbPython(["-m", "hearth_nb", "browser", "install"], offline: false)
     }
 
-    private func runBrowserCommand(_ arguments: [String], offline: Bool) async throws -> Data {
+    struct PageFetchEntry: Decodable {
+        let timestamp: Date
+        let host, reason: String
+    }
+
+    /// Reads the configured engine log without starting the engine or exposing helper errors.
+    func pageFetchHistory() async -> [PageFetchEntry]? {
+        let key = "HEARTH_EGRESS_LOG"
+        let config = EnvConfigStore.statusEnvironment(
+            base: ProcessInfo.processInfo.environment, file: paths.envFile
+        ) { $0 == key }
+        guard let log = config[key] else { return nil }
+        do {
+            let result = try await runNbPython([
+                "-c", "import json; from hearth_nb.egress_logger import read_page_fetch_history; print(json.dumps(read_page_fetch_history()))",
+            ], offline: true, settings: [key: log])
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .secondsSince1970
+            return try decoder.decode([PageFetchEntry]?.self, from: result)
+        } catch { return nil }
+    }
+
+    private func runNbPython(_ arguments: [String], offline: Bool, settings: [String: String] = [:]) async throws -> Data {
         let python: URL
         // The release packager stages both packages in this interpreter's
-        // site-packages before signing. Browser setup needs no daemon release.
+        // site-packages before signing. These helpers need no daemon release.
         if let bundle = paths.bundledNbRoot() {
             #if arch(arm64)
             python = bundle.appendingPathComponent("python-arm64/bin/python3")
@@ -1176,7 +1228,8 @@ final class DaemonManager {
         return try await MacChecks.output(
             executable: offline ? URL(fileURLWithPath: "/usr/bin/sandbox-exec") : python,
             arguments: offline ? ["-p", profile, python.path] + invocation : invocation,
-            environment: environment, directory: paths.appSupportDirectory, input: Data())
+            environment: environment.merging(settings) { existing, _ in existing },
+            directory: paths.appSupportDirectory, input: Data())
     }
 
     func clearLocalIndex(confirmedDatabase: String) async throws -> String {
@@ -1207,8 +1260,10 @@ final class DaemonManager {
     }
 
     var macChecksEnabled: Bool {
-        MacWorkspace.enabled
-            && ["1", "true", "yes", "on"].contains(macCheckSettings["HEARTH_NB_MAC_CHECKS_ENABLED"]?.lowercased())
+        guard MacWorkspace.enabled else { return false }
+        let setting = macCheckSettings["HEARTH_NB_MAC_CHECKS_ENABLED"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return setting.isEmpty || ["1", "true", "yes", "on"].contains(setting)
     }
 
     /// Only the settings the check needs, on top of the health check's allowlist. No secrets.
@@ -1217,11 +1272,31 @@ final class DaemonManager {
         return environmentByReadingEnvFile(base: ProcessInfo.processInfo.environment, file: paths.envFile).filter { keys.contains($0.key) }
     }
 
+    struct MacCheckReply: Decodable {
+        enum Outcome: String, Decodable { case changed, unchanged }
+        struct Starter: Decodable {
+            let suggestion, calendarID, summary: String
+            enum CodingKeys: String, CodingKey { case suggestion, calendarID = "calendar_id", summary }
+        }
+        let reply: String
+        let outcome: Outcome?
+        let starter: Starter?
+    }
+
+    func macStarter(_ payload: [String: String]) async throws -> MacCheckReply {
+        let line = try await macHelper("mac-check", input: JSONEncoder().encode(payload))
+        return try JSONDecoder().decode(MacCheckReply.self, from: line)
+    }
+
     func macCheck(_ payload: [String: String]) async throws -> String {
-        struct Reply: Decodable { let reply: String }
         // The helper talks to the local model only.
         let line = try await macHelper("mac-check", network: "(allow network-outbound (remote ip \"localhost:*\"))", input: JSONEncoder().encode(payload))
-        return try JSONDecoder().decode(Reply.self, from: line).reply
+        let result = try JSONDecoder().decode(MacCheckReply.self, from: line)
+        // The shared runtime carries text for chat and the full acknowledgement for card actions.
+        if MacChecks.Action(rawValue: payload["action"] ?? "") != nil {
+            return String(decoding: line, as: UTF8.self)
+        }
+        return result.reply
     }
 
     /// The Debug panel's read-only report. No network at all.

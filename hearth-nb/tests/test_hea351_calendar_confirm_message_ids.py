@@ -32,6 +32,7 @@ def send_setup(request, monkeypatch, tmp_path: Path):
     data_dir = tmp_path / "data"
     monkeypatch.setenv("HEARTH_DATA_DIR", str(data_dir))
     monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1" if request.param == "persisted" else "0")
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
     settings = HearthSettings(
         ollama_base_url="http://127.0.0.1:1/v1",

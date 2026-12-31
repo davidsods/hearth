@@ -1,0 +1,18 @@
+# The mock chat turn is a synthetic fixture. WorkspaceChecks verifies the native launch lock.
+name: hea724-touch-id-app-lock
+cases:
+  - name: hea724-workspace-stays-locked-until-authenticated
+    inputs:
+      prompt: "What color are ripe plums?"
+    metadata:
+      source: HEA-724
+      flag: hearth.macWorkspace.appLock.enabled
+      preference: hearth.macWorkspace.lockOnLaunch
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ripe plums can be purple."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ripe plums can be purple."

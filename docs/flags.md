@@ -19,6 +19,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BRIEFING_ENABLED` | off | HEA-61 |  |
 | `HEARTH_NB_BROWSER_ACTIONS_ENABLED` | on | HEA-289 | HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026) |
 | `HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED` | off | HEA-658 |  |
+| `HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED` | off | HEA-420 |  |
 | `HEARTH_NB_BROWSER_ENABLED` | on | HEA-227 | HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026) |
 | `HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED` | off | HEA-426 |  |
 | `HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED` | on | HEA-524 | HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026) |
@@ -32,7 +33,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_CALENDAR_WRITE_ENABLED` | off | HEA-97 |  |
 | `HEARTH_NB_CLIPBOARD_ENABLED` | off | HEA-538 |  |
 | `HEARTH_NB_CONFIRM_BUTTONS_ENABLED` | off | HEA-103 |  |
-| `HEARTH_NB_CONNECTION_SCOPES` | off | HEA-508 |  |
+| `HEARTH_NB_CONNECTION_SCOPES` | on | HEA-508 | HEA-714 |
 | `HEARTH_NB_CONTACTS_ENABLED` | off | HEA-92 |  |
 | `HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED` | off | HEA-444 |  |
 | `HEARTH_NB_DATA_EXPORT_ENABLED` | off | HEA-543 |  |
@@ -61,7 +62,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_KNOWLEDGE_CRAWL_ENABLED` | off | HEA-502 |  |
 | `HEARTH_NB_LISTS_ENABLED` | on | HEA-220 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_LIST_DEADLINES_ENABLED` | off | HEA-439 |  |
-| `HEARTH_NB_MAC_CHECKS_ENABLED` | off | HEA-509 |  |
+| `HEARTH_NB_MAC_CHECKS_ENABLED` | on | HEA-509 | HEA-775 |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |
 | `HEARTH_NB_MAIL_READ_ENABLED` | off | HEA-58 |  |
 | `HEARTH_NB_MAKE_SPREADSHEET_ENABLED` | off | HEA-113 |  |
@@ -82,6 +83,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_ORGANIZE_FILES_ENABLED` | off | HEA-91 |  |
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
 | `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE` | off | HEA-176 |  |
+| `HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED` | off | HEA-725 |  |
 | `HEARTH_NB_PACKAGE_TRACKING_ENABLED` | off | HEA-100 |  |
 | `HEARTH_NB_PAGE_CONTEXT_TRUNCATION_ENABLED` | off | HEA-528 |  |
 | `HEARTH_NB_PAGE_SAVE_ENABLED` | off | HEA-428 |  |

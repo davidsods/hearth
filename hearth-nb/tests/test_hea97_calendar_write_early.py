@@ -34,6 +34,7 @@ TZ = "America/Los_Angeles"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> FakeCalendarWriteBackend:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "true")
     monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "true")
     monkeypatch.setattr("hearth_nb.reminders.runtime.default_user_timezone", lambda: TZ)

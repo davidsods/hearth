@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
+from collections import OrderedDict
 
 # Telegram Bot API embeds the token in the URL path: .../bot<chat_id>:<secret>/method
 # httpx/httpcore may log the colon URL-encoded as %3A.
@@ -58,7 +59,9 @@ _LONG_RUN = re.compile(r"[A-Za-z0-9]{16,}")
 _BEARER_VALUE = re.compile(r"(Bearer)\s+(\S+)", re.IGNORECASE)
 
 _MIN_EXACT_SECRET_LEN = 6
+_MAX_URL_PATH_SECRETS = 128
 _EXACT_SECRETS: set[str] = set()
+_URL_PATH_SECRETS: OrderedDict[str, re.Pattern[str]] = OrderedDict()
 _EXACT_LOCK = threading.Lock()
 
 
@@ -80,18 +83,38 @@ def unregister_exact_secret(value: str) -> None:
         _EXACT_SECRETS.discard(cleaned)
 
 
+def register_url_path_secret(value: str) -> None:
+    """Mask a recent path credential in literal and percent-encoded text."""
+    # Redaction applies to all text, where short values often occur on their own.
+    if len(value) < _MIN_EXACT_SECRET_LEN:
+        return
+    with _EXACT_LOCK:
+        if value in _URL_PATH_SECRETS:
+            _URL_PATH_SECRETS.move_to_end(value)
+            return
+        pieces = []
+        for char in value:
+            encoded = "".join(f"%{byte:02X}" for byte in char.encode())
+            pieces.append(rf"(?:{re.escape(char)}|(?i:{encoded}))")
+        _URL_PATH_SECRETS[value] = re.compile("".join(pieces))
+        if len(_URL_PATH_SECRETS) > _MAX_URL_PATH_SECRETS:
+            _URL_PATH_SECRETS.popitem(last=False)
+
+
 def reset_exact_secrets_for_tests() -> None:
     """Clear the in-memory exact-secret registry (hermetic tests only)."""
     with _EXACT_LOCK:
         _EXACT_SECRETS.clear()
+        _URL_PATH_SECRETS.clear()
 
 
 def _apply_exact_secrets(text: str) -> str:
     with _EXACT_LOCK:
-        if not _EXACT_SECRETS:
-            return text
+        path_secrets = [_URL_PATH_SECRETS[key] for key in sorted(_URL_PATH_SECRETS, key=len, reverse=True)]
         secrets = sorted(_EXACT_SECRETS, key=len, reverse=True)
     redacted = text
+    for pattern in path_secrets:
+        redacted = pattern.sub("<REDACTED>", redacted)
     for secret in secrets:
         if secret in redacted:
             redacted = redacted.replace(secret, "<REDACTED>")

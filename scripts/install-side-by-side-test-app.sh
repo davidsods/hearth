@@ -17,6 +17,10 @@ AGENTS="${HOME}/Library/LaunchAgents"
 PLISTBUDDY="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 LAUNCH=false
 MARKER="hearth-side-by-side-isolated-launcher-v1"  # must match SideBySideTest.launcherMarker in HearthApp.swift
+MAILBOX="hea99-mailbox.json"
+MAIL_SETTING="HearthTestSyntheticMail"
+TRIP_DOCUMENT="hea360-trip-constraints.json"
+PERSONAL_SOURCES="hea795-personal-sources.json"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
@@ -158,8 +162,58 @@ verify_isolation() {
   fi
   [[ "$("${PLISTBUDDY}" -c "Print :HearthSideBySideTest" "${app}/Contents/Info.plist" 2>/dev/null || true)" == "true" ]] || die "${what} lacks the test identity key; refusing"
   [[ "$(bundle_id_of "${app}")" == "${BUNDLE_ID}" ]] || die "${what} bundle identifier is not ${BUNDLE_ID}; refusing"
-  codesign -d --entitlements :- "${app}" 2>/dev/null | tr -d '[:space:]' | grep '<key>com.apple.security.app-sandbox</key><true/>' >/dev/null \
-    || die "${what} is not signed with App Sandbox; refusing"
+  [[ "$("${PLISTBUDDY}" -c "Print :CFBundleExecutable" "${app}/Contents/Info.plist" 2>/dev/null || true)" == "Hearth" ]] \
+    || die "${what} does not name Hearth as its launcher; refusing"
+  if grep -aq "${MAIL_SETTING}" "${exe}"; then
+    [[ -s "${app}/Contents/Resources/${MAILBOX}" && ! -L "${app}/Contents/Resources/${MAILBOX}" ]] \
+      || die "${what} lacks the bundled synthetic mailbox; refusing"
+  fi
+  if grep -aq "${TRIP_DOCUMENT}" "${exe}"; then
+    local document="${app}/Contents/Resources/${TRIP_DOCUMENT}"
+    [[ -f "${document}" && -s "${document}" && ! -L "${document}" ]] \
+      || die "${what} lacks the bundled sample trip document; refusing"
+  fi
+  if grep -aFq "${PERSONAL_SOURCES}" "${exe}"; then
+    local fixture="${app}/Contents/Resources/${PERSONAL_SOURCES}"
+    [[ -f "${fixture}" && -s "${fixture}" && ! -L "${fixture}" ]] \
+      || die "${what} lacks the bundled synthetic personal sources; refusing"
+  fi
+  # codesign displays only one slice by default, even when verification checks all slices.
+  local architectures
+  local -a launcher_arches
+  architectures="$(lipo -archs "${exe}" 2>/dev/null)" && read -r -a launcher_arches <<< "${architectures}" \
+    && [[ "${#launcher_arches[@]}" -gt 0 ]] || die "${what} has no readable launcher architectures; refusing"
+  for arch in "${launcher_arches[@]}"; do
+    codesign -d --architecture "${arch}" --entitlements - --xml "${app}" 2>/dev/null | python3 -c '
+import sys
+from xml.etree import ElementTree
+
+try:
+    plist = ElementTree.parse(sys.stdin.buffer).getroot()
+except (ElementTree.ParseError, LookupError, ValueError):
+    sys.exit(1)
+
+# Validate the XML structure before turning keys into a set, so duplicates cannot collapse.
+if plist.tag != "plist" or plist.attrib != {"version": "1.0"} or len(plist) != 1:
+    sys.exit(1)
+entitlements = plist[0]
+if entitlements.tag != "dict" or entitlements.attrib or len(entitlements) != 4:
+    sys.exit(1)
+if any(node.text and node.text.strip() for node in (plist, entitlements)):
+    sys.exit(1)
+if any(node.tail and node.tail.strip() for node in plist.iter()):
+    sys.exit(1)
+if any(node.attrib or len(node) for node in entitlements):
+    sys.exit(1)
+
+keys = {"com.apple.security.app-sandbox", "com.apple.security.network.client"}
+sys.exit(not (
+    all(node.tag == "key" for node in entitlements[::2])
+    and {node.text for node in entitlements[::2]} == keys
+    and all(node.tag == "true" and not node.text for node in entitlements[1::2])
+))
+' || die "${what} has invalid launcher entitlements for ${arch}; expected only App Sandbox and the Ollama network client enabled; refusing"
+  done
   for arch in arm64 x86_64; do
     python="$(hearth_test_engine_executable "${app}" "${arch}")" \
       || die "${what} hearth-nb Python for ${arch} is missing or outside the bundle, or has the wrong executable type; refusing"
@@ -245,6 +299,21 @@ else
   # The built commit must already carry the isolated launcher; otherwise its executable would start production Hearth.
   grep -aq "${MARKER}" "${APP}/Contents/MacOS/Hearth" || die "origin/main ${SHA} builds the normal Hearth entry point, not the isolated test launcher; nothing installed"
   [[ "${FROM_ARTIFACT}" == true ]] || bash scripts/package-bundled-daemon.sh "${APP}"
+  if [[ -f "evals/fixtures/mail/${MAILBOX}" ]] || grep -aq "${MAIL_SETTING}" "${APP}/Contents/MacOS/Hearth"; then
+    cp "evals/fixtures/mail/${MAILBOX}" "${APP}/Contents/Resources/${MAILBOX}" \
+      || die "could not stage the synthetic mailbox"
+  fi
+  if [[ -f "evals/fixtures/research/${TRIP_DOCUMENT}" ]] || grep -aq "${TRIP_DOCUMENT}" "${APP}/Contents/MacOS/Hearth"; then
+    cp "evals/fixtures/research/${TRIP_DOCUMENT}" "${APP}/Contents/Resources/${TRIP_DOCUMENT}" \
+      || die "could not stage the sample trip document"
+  fi
+  if grep -aFq "${PERSONAL_SOURCES}" "${APP}/Contents/MacOS/Hearth"; then
+    fixture="${APP}/Contents/Resources/${PERSONAL_SOURCES}"
+    [[ ! -e "${fixture}" && ! -L "${fixture}" ]] \
+      || die "unexpected synthetic personal sources already in the build"
+    cp "evals/fixtures/test-copy/${PERSONAL_SOURCES}" "${fixture}" \
+      || die "could not stage the synthetic personal sources"
+  fi
   PLIST="${APP}/Contents/Info.plist"
   "${PLISTBUDDY}" -c "Set :CFBundleIdentifier ${BUNDLE_ID}" -c "Set :CFBundleName Hearth Test" "${PLIST}"
   "${PLISTBUDDY}" -c "Add :HearthSideBySideTest bool true" -c "Add :HearthTestModel string ${MODEL}" "${PLIST}"

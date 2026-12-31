@@ -1,0 +1,41 @@
+name: hea644-decision-matrix-contraction
+cases:
+  - name: hea644-contracted-field-vetoes-explicit-note
+    inputs:
+      prompt: |-
+        Build a decision matrix for Alder and Birch using note "Studio trials".
+        Use note "Travel estimates".
+        Note: Studio trials isn't working
+    metadata:
+      source: HEA-644
+      flag: HEARTH_NB_DECISION_MATRIX_ENABLED
+      HEARTH_NB_APPLE_NOTES_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Unexpected fallback
+      notes_eval_forbidden_read_ids: [studio-trials]
+      notes_eval_messages:
+        - id: studio-trials
+          title: Studio trials
+          body: Birch Travel 3/10
+        - id: travel-estimates
+          title: Travel estimates
+          body: |-
+            Travel weight 60
+            Alder Travel 8/10
+      decision_matrix_eval_extraction:
+        options: [Alder, Birch]
+        criteria:
+          - {name: Travel, weight: {source: 1, quote: Travel weight 60}}
+        cells:
+          - {option: Alder, criterion: Travel, evidence: {source: 1, quote: Alder Travel 8/10}}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [decision_matrix]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - '| Travel | 100.00% | 8/10 · Alder Travel 8/10 [2] | Unknown |'
+            - '[2] Travel estimates'
+          forbid_substrings: [Studio trials, Source gaps]

@@ -121,6 +121,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         default_on_approval="HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026)",
     ),
     FlagSpec("HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-658"),
+    FlagSpec("HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-420"),
     FlagSpec("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-426"),
     FlagSpec(
         "HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED",
@@ -137,7 +138,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-434"),
     FlagSpec("HEARTH_NB_CALENDAR_READ_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-91"),
     FlagSpec("HEARTH_NB_CALENDAR_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-97"),
-    FlagSpec("HEARTH_NB_CONNECTION_SCOPES", FlagKind.OPT_IN_STRICT, False, "HEA-508"),
+    FlagSpec(
+        "HEARTH_NB_CONNECTION_SCOPES",
+        FlagKind.OPT_IN_STRICT,
+        True,
+        "HEA-508",
+        default_on_approval="HEA-714",
+    ),
     FlagSpec("HEARTH_NB_CLIPBOARD_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-538"),
     FlagSpec(
         "HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED",
@@ -182,6 +189,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         FlagKind.OPT_IN_EMPTY_STRIP,
         False,
         "HEA-176",
+    ),
+    FlagSpec(
+        "HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-725",
+        description="Record page-fetch request metadata in the configured local egress log.",
     ),
     FlagSpec(
         "HEARTH_NB_EVERYDAY_ENABLED",
@@ -398,7 +412,8 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     ),
     FlagSpec("HEARTH_NB_SCHEDULED_PAGE_WATCH_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-414"),
     FlagSpec("HEARTH_NB_TELEGRAM_PAIRING", FlagKind.OPT_IN_STRICT, False, "HEA-511"),
-    FlagSpec("HEARTH_NB_MAC_CHECKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-509"),
+    FlagSpec("HEARTH_NB_MAC_CHECKS_ENABLED", FlagKind.OPT_IN_STRICT, True, "HEA-509",
+             default_on_approval="HEA-775"),
     FlagSpec("HEARTH_NB_EVENT_TRIGGERS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-492"),
     FlagSpec("HEARTH_NB_PAGE_SAVE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-428"),
     FlagSpec("HEARTH_NB_IMAGE_TOOLKIT_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-545"),
@@ -565,6 +580,10 @@ def nb_browser_actions_enabled() -> bool:
     return nb_browser_enabled() and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
 
 
+def nb_browser_confirm_handoff_enabled() -> bool:
+    return nb_browser_enabled() and flag_env_value("HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED")
+
+
 def nb_browser_signed_in_profile_enabled() -> bool:
     return nb_browser_actions_enabled() and flag_env_value("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED")
 
@@ -598,6 +617,8 @@ def flag_env_value(name: str) -> bool:
     spec = FLAG_REGISTRY.get(name)
     if spec is None:
         raise KeyError(f"unknown feature flag: {name}")
+    if name not in os.environ:
+        return spec.default
     return _evaluate_kind(spec.kind, name, default=spec.default)
 
 

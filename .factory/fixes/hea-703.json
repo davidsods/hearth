@@ -1,0 +1,57 @@
+{
+  "accounting_since": "2026-12-30T02:27:14.128405+00:00",
+  "base": "37e9eb451f3e0cd93ae0c31eeb5dc672bfefea68",
+  "branch": "fix/hea-703",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4c6-19a3-77b2-a893-5b98b2aa11fb",
+    "head": null,
+    "start": "dd1dc9ebf81010825813223a94d730441ba00e09"
+  },
+  "done_when": "Hold until HEA-701 lands the sandboxed engine launch on main. The merged HEA-701 slice packages and signs the engine, but the test app still calls Ollama directly. Once the launch is available, enable one class (a) feature, local rewrite, by setting HEARTH_NB_REWRITE_ENABLED=1 in the isolated engine child's environment only when the bundle ID is com.hearth.app.sidebyside-test, the isolated launcher marker is present, and the existing sandbox check passes. Preserve explicit off values and use the existing sanitized child environment. Exercise the launch environment with synthetic inputs for both identity checks, explicit off, and the normal launch path. Check that the switch adds no class (b), (c), or (d) flags and production defaults are unchanged. Add a synthetic rewrite eval using only supplied text. Remaining HEA-703 work includes the rest of the class (a) allowlist, including a parser that ignores its default, class (b) activation after HEA-702 and HEA-704 provide isolation proof and synthetic samples, and any class (c) activation backed by a synthetic outbox. Class (d) stays excluded. Change only: HearthApp/Hearth/HearthApp.swift, hearth-nb/tests/test_hea240_settings_flags.py, evals/features/hea703-test-copy-feature-switch.yaml. Add a NEW eval case at evals/features/hea703-test-copy-feature-switch.yaml naming HEA-703 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "drop": {
+    "at": "2026-12-30T03:10:30.184175+00:00",
+    "because": "Parked on the Hearth work list",
+    "by": "davidsods <97199732+davidsods@users.noreply.github.com> 1798600230 -0400",
+    "pull_request": 925,
+    "restored_at": "2026-12-31T00:57:52.793282+00:00",
+    "status": "working"
+  },
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "reviewer": "claude",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-30T02:27:14.112704+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T02:27:25.386581+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T03:10:30.184338+00:00",
+      "step": "drop"
+    },
+    {
+      "at": "2026-12-31T00:57:52.793661+00:00",
+      "step": "restore"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "badcf1956bb208824b54e7e4312d1c8955950ff8",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-703 slice: Test-copy switch that turns finished features on",
+  "worker": "codex"
+}

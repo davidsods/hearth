@@ -6,7 +6,10 @@ import json
 import os
 import pwd
 import re
+import stat
+import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -160,11 +163,15 @@ def resolve_mail_fixture_path(raw: str) -> Path:
 
 def _load_mailbox(path: Path) -> tuple[MailMessageRow, ...]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return _parse_mailbox(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read mailbox fixture {path}: {exc}") from exc
+
+
+def _parse_mailbox(text: str) -> tuple[MailMessageRow, ...]:
+    data = json.loads(text)
     if not isinstance(data, list):
-        raise ValueError(f"mailbox fixture must be a JSON list: {path}")
+        raise ValueError("mailbox fixture must be a JSON list")
     rows: list[MailMessageRow] = []
     for item in data:
         if not isinstance(item, dict):
@@ -350,3 +357,37 @@ def fixture_backend_has_no_send_surface(backend: object) -> bool:
         if _SEND_LIKE.search(name):
             return False
     return True
+
+
+def _test_copy_inbox_reply(bundled_mailbox: Path) -> str:
+    """Read from the test launcher's verified working directory."""
+    try:
+        expected = bundled_mailbox.read_bytes()
+        directory = os.open("synthetic-mail", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open("mailbox.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as mailbox:
+                info = os.fstat(mailbox.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("mailbox must be a regular file in the container")
+                # Refuse substituted data before parsing or rendering it.
+                data = mailbox.read(len(expected) + 1)
+                if data != expected:
+                    raise ValueError("mailbox differs from the signed resource")
+        finally:
+            os.close(directory)
+        inbox = [row for row in _parse_mailbox(data.decode("utf-8")) if row_in_mailbox(row, "INBOX")]
+        inbox.sort(key=lambda row: datetime.fromisoformat(row.date), reverse=True)
+    except (OSError, TypeError, ValueError):
+        return "Mail is not connected"
+
+    if not inbox:
+        return "The sample inbox is empty."
+    lines = [f"• {row.sender} — {row.subject}" for row in inbox[:5]]
+    return "\n".join(("Recent sample inbox messages:", *lines))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "recent-inbox":
+        raise SystemExit("usage: python -m hearth_nb.mail.fixture recent-inbox BUNDLED_MAILBOX")
+    print(_test_copy_inbox_reply(Path(sys.argv[2])))
