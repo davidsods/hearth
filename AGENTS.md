@@ -183,10 +183,12 @@ Plan choice cards may group questions.
 
 ## Hearth Forge lane
 
-Use small fix items with an explicit path list, at most five changed files, and
-at most 400 added plus removed lines outside tests and fixtures. Park items over
-the line cap. Run the local gate in `scripts/forge-hearth.py`
-before dispatch and again against the actual diff before review.
+Use small fix items with up to five approved file paths and at most 400 added
+plus removed lines outside tests and fixtures. Builders may add or update
+synthetic tests and update existing shared test fixtures outside those five
+paths. Record each extra path before review. Keep existing eval datasets and
+baselines protected. Park items over the line cap. Run the local gate in
+`scripts/forge-hearth.py` before dispatch and against the actual diff before review.
 
 Start builds only with `python3 scripts/forge-hearth.py dispatch`. Do not run
 native `forge work` directly. The repo wrapper `scripts/forge` refuses `forge work`
