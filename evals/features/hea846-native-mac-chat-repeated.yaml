@@ -1,0 +1,31 @@
+# HEA-846 replays the two HEA-837 prompts with synthetic replies in CI.
+# The dispatcher opts in to ten independent live Mac turns with HEARTH_HEA846_LIVE=1
+# and tests/test_hea506_mac_workspace.py::test_hea846_native_mac_chat_live.
+name: hea846-native-mac-chat-repeated
+cases:
+  - name: hea846-spreadsheet-app
+    inputs:
+      prompt: "Which app should I use to make a simple spreadsheet for tracking book swaps?"
+    metadata:
+      source: HEA-846
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Use Numbers on your Mac to make a simple book swap spreadsheet."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Use Numbers on your Mac to make a simple book swap spreadsheet."
+  - name: hea846-weekday-website-check
+    inputs:
+      prompt: "Can you check whether a website has changed every weekday morning and let me know?"
+    metadata:
+      source: HEA-846
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Start with a repeating weekday reminder in Reminders to open the site in Safari. I can draft the reminder text and explain how to set it up in chat."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Start with a repeating weekday reminder in Reminders to open the site in Safari. I can draft the reminder text and explain how to set it up in chat."

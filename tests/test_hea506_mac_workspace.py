@@ -22,6 +22,7 @@ APP = ROOT / "HearthApp"
 PROJECT = APP / "Hearth.xcodeproj"
 DATASET = ROOT / "evals/features/hea506-salt-cobalt-mac-workspace.yaml"
 HEA837_DATASET = ROOT / "evals/features/hea837-native-mac-chat-verification.yaml"
+HEA846_DATASET = ROOT / "evals/features/hea846-native-mac-chat-repeated.yaml"
 requires_swift = pytest.mark.skipif(
     sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required",
 )
@@ -301,6 +302,70 @@ def test_hea837_native_mac_chat_live(workspace_host, tmp_path):
             _assert_spreadsheet_avoids_windows_only(reply)
         else:
             _assert_weekday_website_local_first(reply)
+
+
+@requires_swift
+@pytest.mark.timeout(240)
+def test_hea846_native_mac_chat_replay(workspace_host, tmp_path):
+    original = yaml.safe_load(HEA837_DATASET.read_text())["cases"]
+    replay = yaml.safe_load(HEA846_DATASET.read_text())["cases"]
+    assert [case["inputs"]["prompt"] for case in replay] == [
+        case["inputs"]["prompt"] for case in original
+    ]
+    check_mac_chat_context(workspace_host, tmp_path, HEA846_DATASET.stem)
+
+
+@requires_swift
+@pytest.mark.skipif(
+    os.environ.get("HEARTH_HEA846_LIVE") != "1",
+    reason="requires HEARTH_HEA846_LIVE=1 and local qwen4:35b-a3b with Ollama cloud disabled",
+)
+@pytest.mark.timeout(2250)  # Allow a cold Swift build and all ten subprocess deadlines.
+def test_hea846_native_mac_chat_live(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    env = {
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    }
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=5,
+    ).strip()
+    checks = {
+        "hea846-spreadsheet-app": _assert_spreadsheet_avoids_windows_only,
+        "hea846-weekday-website-check": _assert_weekday_website_local_first,
+    }
+    attempts = []
+    cases = yaml.safe_load(HEA846_DATASET.read_text())["cases"]
+    for case in cases:
+        name, prompt = case["name"], case["inputs"]["prompt"]
+        for number in range(1, 6):
+            # The driver sends only this user message and uses tool-free loopback Ollama.
+            reply = reason = None
+            try:
+                result = subprocess.run(
+                    [str(binary), "mac-chat-context", str(guards), sys.executable, prompt],
+                    capture_output=True, encoding="utf-8", errors="replace", timeout=195, env=env,
+                )
+                reply = result.stdout.removesuffix("\n") or None
+                if result.returncode:
+                    reason = f"WorkspaceChecks exited with status {result.returncode}: {result.stderr.strip()}"
+                elif not reply or not reply.strip():
+                    reason = f"WorkspaceChecks returned no reply: {result.stderr.strip()}"
+                else:
+                    checks[name](reply)
+            except (OSError, subprocess.TimeoutExpired, AssertionError) as error:
+                reason = str(error)
+            attempts.append({
+                "case": name, "prompt": prompt, "attempt": number, "reply": reply,
+                "status": "fail" if reason is not None else "pass", "reason": reason,
+            })
+
+    report = tmp_path / "hea846-live-replies.json"
+    report.write_text(json.dumps({"commit": commit, "model": "qwen4:35b-a3b", "attempts": attempts},
+                                 indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"HEA-846 live report: {report}")
+    passed = sum(attempt["status"] == "pass" for attempt in attempts)
+    assert passed == len(attempts) == 10, f"{passed}/{len(attempts)} turns passed. Full report: {report}"
 
 
 def check_mac_chat_context(workspace_host, tmp_path, dataset_name):
