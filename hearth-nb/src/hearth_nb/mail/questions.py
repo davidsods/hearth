@@ -2,6 +2,7 @@
 HEA-625 adds "what did Dana send?", "read the email from Dana" and "summarize my inbox", which the model sometimes answered with invented emails.
 
 HEA-647 adds "... and what should I reply?" (``reply_idea``).
+HEA-771 can flag suspicious mail and stop action follow-ups before URL prefetch.
 
 Read-only, and answered in code: the senders, subjects and dates in a reply are the ones that were found. The model's own mail tools stay as they are for other requests.
 """
@@ -10,6 +11,8 @@ from __future__ import annotations
 
 import logging
 import re
+import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -19,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from hearth_nb import connection_scopes
 from hearth_nb.egress_policy import to_thread_with_context
+from hearth_nb.flags import flag_env_value
 from hearth_nb.google.flags import nb_google_connect_enabled
 from hearth_nb.mail import reply_idea, runtime
 from hearth_nb.mail.flags import nb_mail_read_enabled
@@ -37,6 +41,25 @@ _SEARCH_LIMIT = 100
 _GMAIL_LIMIT = 20
 _SHOWN = 6
 _TEXT_LIMIT = 1500
+_SCAM_FLAG = "HEARTH_NB_MAIL_SCAM_FLAGS_ENABLED"
+_SCAM_WARNING = (
+    "I flagged a message in the recent inbox summary as a likely scam. "
+    "I didn't open links, make payments, sign in, or reply."
+)
+_SCAM_FOLLOWUP = re.compile(
+    r"^(?:(?:can|could|would|will) you (?:please )?)?"
+    r"(?:(?:take care of|handle|deal with|act on|reply to|respond to|follow the instructions in) "
+    r"(?:it|(?:that|the|this|flagged) (?:flagged )?(?:e-?mail|message))\b"
+    r"|do (?:it|what (?:it|the (?:e-?mail|message)) says)\b"
+    r"|(?:open|click|follow|visit) (?:it|(?:on )?(?:that|the|this) link)\b"
+    r"|(?:pay|wire|transfer|sign[ -]?in|log[ -]?in|verify|send|forward|draft)\b.*"
+    r"\b(?:it|that|the (?:e-?mail|message|link|invoice|bill))\b)",
+    re.IGNORECASE,
+)
+# Keep only an expiry per conversation. Mail summaries are deliberately absent from model history.
+_SCAM_SUMMARY_TTL = 300
+_SCAM_SUMMARY_LIMIT = 128
+_recent_scam_summaries: OrderedDict[tuple[str, str, str, str | None], float] = OrderedDict()
 _UNDATED = datetime(1970, 1, 1, tzinfo=timezone.utc)  # a message without a readable date is still shown
 
 # --- What was asked -----------------------------------------------------------------------------------------------------------------------------
@@ -151,6 +174,7 @@ class Row:
     source: str
     message_id: str = ""
     text: str = ""
+    scam_reason: str = ""
 
 
 def _words(phrase: str) -> list[str]:
@@ -245,18 +269,18 @@ def _wanted(ask: Ask, found: list[Row]) -> list[Row]:
     return [one for one in found if _has(ask.topic, one.subject)] if ask.who and ask.topic else found
 
 
-def text_of(ask: Ask, found: list[Row]) -> str:
-    """The text of the newest match, or "" when it wasn't asked for or can't be read."""
-    if not ask.read or not (wanted := _wanted(ask, found)):
-        return ""
-    text = wanted[0].text
-    if wanted[0].source == "Mail":
-        try:
-            result = runtime.read_mail_message(message_id=wanted[0].message_id)
-        except Exception as exc:  # the subject line can still be shown
-            logger.warning("mail_questions source=Mail text error=%s", type(exc).__name__)
-            return ""
-        text = result.messages[0].body if result.permission == "granted" and result.messages else ""
+def _message_text(row: Row) -> str:
+    if row.source != "Mail":
+        return row.text
+    try:
+        result = runtime.read_mail_message(message_id=row.message_id)
+    except Exception as exc:  # the subject line can still be shown
+        logger.warning("mail_questions source=Mail text error=%s", type(exc).__name__)
+        return row.text
+    return result.messages[0].body if result.permission == "granted" and result.messages else row.text
+
+
+def _clean_body(text: str) -> str:
     kept, size = [], 0
     for line in filter(None, (_clean(part, 600) for part in text.splitlines())):
         if size + len(line) > _TEXT_LIMIT:
@@ -267,10 +291,56 @@ def text_of(ask: Ask, found: list[Row]) -> str:
     return "\n".join(kept)
 
 
+def text_of(ask: Ask, found: list[Row]) -> str:
+    """The text of the newest match, or "" when it wasn't asked for or can't be read."""
+    return _clean_body(_message_text(wanted[0])) if ask.read and (wanted := _wanted(ask, found)) else ""
+
+
+def _scam_reason(row: Row, body: str) -> str:
+    text = " ".join(f"{row.subject} {body}".casefold().split())
+    if re.search(r"\b(?:buy|purchase|send|get|need)\b.{0,40}\bgift[ -]?cards?\b", text):
+        return "gift-card request"
+    if re.search(r"\b(?:verify|confirm|enter|reset|update)\b.{0,45}\b(?:account|credentials|password|login)\b|\b(?:sign|log)[ -]in\b", text) and re.search(r"https?://|\bwww\.", text):
+        return "credential verification link"
+    if re.search(r"\b(?:pay|wire|transfer|(?:make|send|submit) (?:a |the |your )?payment|payment (?:required|due))\b", text) and re.search(
+        r"\b(?:urgently|urgent|immediately|today|right now|final notice|suspend(?:ed|s|ing)?|suspension)\b", text,
+    ):
+        return "urgent payment request"
+    name, address = parseaddr(row.sender)
+    # A named bank using an unrelated domain is a cue, not proof of identity.
+    bank = re.fullmatch(r"([\w -]+) bank(?: (?:support|security|alerts))?", name.casefold().strip())
+    if bank and "@" in address:
+        brand = "".join(_words(bank[1]))
+        labels = address.rsplit("@", 1)[1].casefold().split(".")[:-1]
+        if brand and labels and not any("".join(_words(label)) in {brand, brand + "bank"} for label in labels):
+            return "apparent sender impersonation"
+    return ""
+
+
+def _scan_displayed(ask: Ask, found: list[Row]) -> tuple[list[Row], str, bool]:
+    wanted = _wanted(ask, found)
+    if ask.kind == "unread":
+        wanted = [row for row in wanted if row.unread] or wanted
+    displayed = wanted[:_SHOWN] if wanted else found[:3]
+    reasons = {}
+    text = ""
+    for row in displayed:
+        body = _message_text(row)
+        reason = _scam_reason(row, body)
+        if reason:
+            reasons[row] = reason
+        elif ask.read and wanted and row is wanted[0]:
+            text = _clean_body(body)
+    return [replace(row, scam_reason=reasons[row]) if row in reasons else row for row in found], text, bool(reasons)
+
+
 # --- The answer ---------------------------------------------------------------------------------------------------------------------------------
 
 
 def _line(row: Row, now: datetime, *, mark: bool = False) -> str:
+    if row.scam_reason:
+        day = _day(row.when, now) if row.when != _UNDATED else "No date"
+        return f"• {day}, Likely scam: {row.scam_reason} ({row.source})"
     name, address = parseaddr(row.sender)
     sender = _clean(name, 60) or _clean(address, 60) or "unknown sender"
     return f"• {_day(row.when, now) if row.when != _UNDATED else 'No date'}, {sender}: “{_clean(row.subject, 120) or 'no subject'}” ({row.source}{', unread' if mark and row.unread else ''})"
@@ -312,7 +382,7 @@ def render(ask: Ask, found: list[Row], checked: list[str], missed: list[str], no
         lines = [lead, *(_line(one, now, mark=True) for one in found[:_SHOWN])]
     if len(found) > _SHOWN:
         lines.append(f"And {len(found) - _SHOWN} more.")
-    if ask.read:
+    if ask.read and not found[0].scam_reason:
         which = "The newest one" if len(found) > 1 else "It"
         lines += ["", f"{which} says:", *(f"> {line}" for line in text.splitlines())] if text else ["", f"I couldn't read the text of {'the newest one' if len(found) > 1 else 'it'}, only the line above."]
     return "\n".join([*lines, "", " ".join(filter(None, (f"I checked {where}.", notes)))])
@@ -321,18 +391,30 @@ def render(ask: Ask, found: list[Row], checked: list[str], missed: list[str], no
 # --- The turn -----------------------------------------------------------------------------------------------------------------------------------
 
 
+def _scam_chat_key(ctx: TurnContext) -> tuple[str, str, str, str | None]:
+    return str(ctx.settings.data_dir), ctx.trace_channel, ctx.chat_id, ctx.user_id
+
+
+def _scam_followup(ctx: TurnContext) -> bool:
+    if not flag_env_value(_SCAM_FLAG) or not _SCAM_FOLLOWUP.match(_plain(ctx.user_text)):
+        return False
+    return _recent_scam_summaries.get(_scam_chat_key(ctx), 0) > time.monotonic()
+
+
 def should_run(ctx: TurnContext) -> bool:
     from hearth_nb.send_turn import in_media_caption_turn
 
     if scheduled_run_active() or ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context or in_media_caption_turn():
         return False
-    return parse(ctx.user_text) is not None
+    return _scam_followup(ctx) or parse(ctx.user_text) is not None
 
 
 async def handle_turn(ctx: TurnContext) -> str | None:
     from hearth_nb.memory.bootstrap import private_owner_turn
 
     ask = parse(ctx.user_text)
+    if _scam_followup(ctx) and private_owner_turn(ctx):
+        return _SCAM_WARNING
     if ask is None:
         return None
     if not private_owner_turn(ctx):
@@ -342,7 +424,19 @@ async def handle_turn(ctx: TurnContext) -> str | None:
     tz = ZoneInfo(default_user_timezone())
     now = datetime.now(tz)
     found, checked, missed = await to_thread_with_context(look, ask, tz, now)
-    text = await to_thread_with_context(text_of, ask, found)
+    if flag_env_value(_SCAM_FLAG):
+        found, text, flagged = await to_thread_with_context(_scan_displayed, ask, found)
+        if ask.kind != "search" and checked:
+            key = _scam_chat_key(ctx)
+            if flagged:
+                _recent_scam_summaries[key] = time.monotonic() + _SCAM_SUMMARY_TTL
+                _recent_scam_summaries.move_to_end(key)
+                if len(_recent_scam_summaries) > _SCAM_SUMMARY_LIMIT:
+                    _recent_scam_summaries.popitem(last=False)
+            elif not missed:
+                _recent_scam_summaries.pop(key, None)
+    else:
+        text = await to_thread_with_context(text_of, ask, found)
     if (hook := getattr(ctx, "tracing_hook", None)) is not None:
         mailbox = ("mail_search" if ask.kind == "search" else "mail_list_recent",) if nb_mail_read_enabled() else ()
         for name in (TOOL_NAME, *mailbox, *(("mail_read",) if text else ())):

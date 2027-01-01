@@ -257,6 +257,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-58",
     ),
+    FlagSpec(
+        "HEARTH_NB_MAIL_SCAM_FLAGS_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-771",
+        description="Flag likely scams in private inbox summaries and block action follow-ups.",
+    ),
     FlagSpec("HEARTH_NB_MAKE_SPREADSHEET_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-113"),
     FlagSpec("HEARTH_NB_PDF_FORMS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-236"),
     FlagSpec(

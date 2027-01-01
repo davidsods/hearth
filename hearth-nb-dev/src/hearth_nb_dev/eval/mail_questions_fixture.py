@@ -101,15 +101,22 @@ def use_mail_questions_eval_fixture(metadata):
         try:
             for turn in script["turns"]:
                 on = {"HEARTH_NB_MAIL_READ_ENABLED": "0" if turn.get("off") else "1", "HEARTH_NB_CALENDAR_READ_ENABLED": "1" if script.get("events") else "0", "HEARTH_NB_GOOGLE_CONNECT_ENABLED": "1" if "google" in turn else "0", "HEARTH_USER_TIMEZONE": "America/New_York"}
+                if "scam_flags" in turn:
+                    on["HEARTH_NB_MAIL_SCAM_FLAGS_ENABLED"] = "1" if turn["scam_flags"] else "0"
                 with patch.dict(os.environ, on), model(turn), google(turn), ideas(turn):
                     reload_settings()
                     mailbox.looks = calendar.looks = 0
                     mailbox.permission = calendar.permission = "denied" if turn.get("denied") else "granted"
                     calendar.fails = bool(turn.get("mac_fails"))
                     calendar._events = tuple(event(row) for row in turn.get("events", script.get("events", ())))
-                    reply = await chat(turn["say"], settings=settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id)
+                    reply = await chat(
+                        turn["say"], settings=settings, approval_gate=gate, chat_id=chat_id,
+                        user_id=chat_id, prefetch_eligible=turn.get("prefetch_eligible", False),
+                    )
                 low = reply.casefold()
                 assert not (gone := [one for one in turn.get("reply", ()) if one.casefold() not in low]), (turn["say"], gone, reply)
+                if "likely_scams" in turn:
+                    assert low.count("likely scam:") == turn["likely_scams"], (turn["say"], reply)
                 # A question about received mail must never get these. General advice, such as how to email a photo, is the model's own.
                 never = [*turn.get("never", ()), *(("nothing was sent", "mcp") if turn["looks"] or turn.get("off") else ())]
                 assert not (extra := [one for one in never if one.casefold() in low]), (turn["say"], extra, reply)
