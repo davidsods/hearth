@@ -149,14 +149,26 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
                                    "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
 
 
-@requires_swift
-@pytest.mark.timeout(405)  # Allow the cold Swift build and native confirmation check.
-def test_hea770_delete_all_data_confirmation(tmp_path):
-    """Drive the native Settings confirmation with an isolated reset target."""
-    dataset = ROOT / "evals/features/hea770-mac-delete-all-data.yaml"
+@pytest.fixture(scope="module")
+def delete_confirmation_binary(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("delete-confirmation")
     binary = tmp_path / "delete-confirmation"
     build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules", timeout=360)
-    check_delete_confirmation(binary, dataset, tmp_path)
+    return binary
+
+
+@requires_swift
+@pytest.mark.timeout(405)  # Allow the cold Swift build and native confirmation check.
+def test_hea770_delete_all_data_confirmation(delete_confirmation_binary, tmp_path):
+    dataset = ROOT / "evals/features/hea770-mac-delete-all-data.yaml"
+    check_delete_confirmation(delete_confirmation_binary, dataset, tmp_path)
+
+
+@requires_swift
+@pytest.mark.timeout(405)
+def test_hea822_delete_all_data_purges_file_stores(delete_confirmation_binary, tmp_path):
+    dataset = ROOT / "evals/features/hea822-mac-reset-stores.yaml"
+    check_delete_confirmation(delete_confirmation_binary, dataset, tmp_path)
 
 
 @requires_swift

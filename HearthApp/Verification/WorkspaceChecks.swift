@@ -1566,10 +1566,14 @@ private struct Fixture: Decodable {
             let flag: String
             let reply: String
             let invalidConfirmations: [String]
+            let removed: [String]
+            let preserved: [String]
         }
         NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
         let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
-        let data = URL(fileURLWithPath: arguments[2])
+        let support = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let home = URL(fileURLWithPath: arguments[3], isDirectory: true)
+        let paths = HearthPaths(support: support, appBundleURL: home.appendingPathComponent("Applications/Hearth.app"))
         let suite = "hearth.delete-fixture.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         let settings = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 640, height: 480),
@@ -1584,10 +1588,15 @@ private struct Fixture: Decodable {
         let title = "Delete all Hearth data?"
         let confirmation = "Delete all Hearth data"
         var resetCount = 0
+        var resetError: Error?
         var authentication: CheckedContinuation<AppLock.Outcome, Never>?
         let reset: @MainActor () -> Void = {
             resetCount += 1
-            try! FileManager.default.removeItem(at: data)
+            do {
+                try HearthUninstallService.resetData(paths: paths, home: home)
+            } catch {
+                resetError = error
+            }
         }
         func show(reset: (@MainActor () -> Void)?) {
             settings.contentView = NSHostingView(rootView: SettingsContent(
@@ -1608,8 +1617,10 @@ private struct Fixture: Decodable {
         }
         func expectIntact() throws {
             precondition(resetCount == 0 && authentication == nil)
-            let contents = try String(contentsOf: data, encoding: .utf8)
-            precondition(contents == scenario.reply, "Confirmation changed the synthetic chat")
+            for relative in scenario.removed + scenario.preserved {
+                let contents = try String(contentsOf: home.appendingPathComponent(relative), encoding: .utf8)
+                precondition(contents == scenario.reply, "Confirmation changed \(relative)")
+            }
         }
         func nodes() -> [NSObject] {
             guard let view = settings.contentView else { return [] }
@@ -1733,7 +1744,32 @@ private struct Fixture: Decodable {
             let visible = labels()
             return resetCount == 1 && visible.contains(entry) && !visible.contains(title)
         }
-        precondition(!FileManager.default.fileExists(atPath: data.path))
+        if let resetError { throw resetError }
+        let files = FileManager.default
+        for relative in scenario.removed {
+            precondition(!files.fileExists(atPath: home.appendingPathComponent(relative).path),
+                         "Confirmed reset left \(relative) behind")
+        }
+        for relative in scenario.preserved {
+            let contents = try Data(contentsOf: home.appendingPathComponent(relative))
+            precondition(contents == Data(scenario.reply.utf8), "Confirmed reset changed \(relative)")
+        }
+        try HearthUninstallService.resetData(paths: paths, home: home)
+
+        let blocked = home.appendingPathComponent("blocked-reset", isDirectory: true)
+        try files.createDirectory(at: blocked, withIntermediateDirectories: false)
+        let blockedPaths = HearthPaths(support: blocked, appBundleURL: paths.appBundleURL)
+        let chat = FirstLocalChatHistory.file(in: blocked)
+        try scenario.reply.write(to: chat, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: blocked.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blocked.path) }
+        do {
+            try HearthUninstallService.resetData(paths: blockedPaths, home: home)
+            preconditionFailure("Reset hid a deletion permission error")
+        } catch CocoaError.fileWriteNoPermission {
+            let contents = try String(contentsOf: chat, encoding: .utf8)
+            precondition(contents == scenario.reply, "Failed deletion changed the chat")
+        }
     }
 
     @MainActor private static func checkSettingsAppearance(_ store: WorkspaceChats) async {
