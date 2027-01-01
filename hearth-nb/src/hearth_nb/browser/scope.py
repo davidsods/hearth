@@ -195,6 +195,25 @@ def _named_action_urls(text: str) -> Iterable[str]:
                 yield normalized
 
 
+def _exact_addresses(text: str) -> dict[str, set[str]]:
+    """HEA-690: each address as the user wrote it (quoted punctuation and fragment kept), by its loose form."""
+    found: dict[str, set[str]] = {}
+    for match in _INTENT_ADDRESS.finditer(text):
+        quoted = 0 < match.start() and match.end() < len(text) and text[match.start() - 1] in "\"'“‘" and text[match.end()] in "\"'”’"
+        address = match[0] if quoted else match[0].rstrip(".!?,;:)]}…")
+        loose = next(iter(_named_action_urls(match[0])), "")
+        full = address if "://" in address else f"https://{address}"
+        if loose and (exact := navigation_url(full)):
+            fragment = urlsplit(full).fragment
+            found.setdefault(navigation_url(loose), set()).add(exact + (f"#{fragment}" if fragment else ""))
+    return found
+
+
+def same_exact_page(wanted: str, url: str) -> bool:
+    """The same address, fragment included. A different fragment is a different place for a tick."""
+    return bool(wanted) and navigation_url(wanted) == navigation_url(url) and urlsplit(wanted).fragment == urlsplit(url).fragment
+
+
 def _mask_intent_address(match: re.Match[str]) -> str:
     address = match[0].rstrip(".!?,;:)]}…")
     # Keep punctuation for sentence detection and an opaque target for verbs.
@@ -228,11 +247,15 @@ class ControlOption(ClickOption):
 
 
 _TICK_VERB = re.compile(
-    r"""(["“][^"”]*["”]|(?<!\w)['‘][^'’]*['’](?!\w)|https?://[^\s<>"']*[^\s<>"'.,;:!?)]|(?<![\w.-])(?:[\w-]+\.)+[\w-]+)"""
+    r"""(["“][^"”]*["”]|(?<!\w)['‘][^'’]*['’](?!\w)|https?://[^\s<>"']*[^\s<>"'.,;:!?)](?:\s+(tick)(?= (?:the )?["'“‘\w]))?|(?<![\w.-])(?:[\w-]+\.)+[\w-]+)"""
     r"""|((?:(?:^|[.,;!?\n])\s*|\b(?:and|then)\s+)(?:(?:and|then|please|now|next|finally|first|ok|okay|hearth"""
     r"""|(?:can|could|would|will) you|i(?:'d like| want| need) you to)[,:]?\s+)*)(click|tick(?= (?:the )?["'“‘\w]))""",
     re.I,
 )
+# A tick that waits on the user or on something else is not a command to tick now.
+_CONDITIONAL = re.compile(
+    r"\b(?:if|unless|until|once|only|when|whenever|after|before|pending|provided|assuming|depending|wait|confirm\w*|approv\w*)\b", re.I)
+_TICK_SKIP = re.compile(r"[\"“][^\"”]*[\"”]|(?<!\w)['‘][^'’]*['’](?!\w)|\S+://\S+|\b(?:[\w-]+\.)+[a-z][\w-]*(?:[/?#]\S*)?", re.I)
 
 
 def _ticks_as_clicks(text: str) -> tuple[str, tuple[bool, ...]]:
@@ -240,11 +263,14 @@ def _ticks_as_clicks(text: str) -> tuple[str, tuple[bool, ...]]:
     ticks: list[bool] = []
 
     def swap(match: re.Match[str]) -> str:
-        if not match[3]:
+        if match[2]:  # An address followed by "tick <name>".
+            ticks.append(True)
+            return match[0][:-4] + "click"
+        if not match[4]:
             return match[0]
-        ticks.append(match[3].lower() == "tick")
+        ticks.append(match[4].lower() == "tick")
         # A "?" before the verb ends the sentence like a ".", which the address and command rules understand.
-        return re.sub(r"^\?", ".", match[2]) + "click" if ticks[-1] else match[0]
+        return re.sub(r"^\?", ".", match[3]) + "click" if ticks[-1] else match[0]
 
     return _TICK_VERB.sub(swap, text), tuple(ticks)
 
@@ -440,9 +466,16 @@ class BrowserHostScope:
         plain, ticks = _ticks_as_clicks(user_turn_text)
         self.named_clicks = () if self._follow_intent else named_clicks(plain)
         # One verb per named click, in order. If they don't line up, a tick can't be told from a click.
-        self._ticks = ticks if len(ticks) == len(self.named_clicks) else ()
-        if any(ticks) and not self._ticks:
-            self.named_clicks = ()
+        # Each tick carries the exact address the user gave, or "" when that address is unclear.
+        exact = _exact_addresses(user_turn_text)
+        self._ticks = tuple(
+            (pages.pop() if len(pages := exact.get(navigation_url(click.page), set())) == 1 else "") if tick else ""
+            for tick, click in zip(ticks, self.named_clicks)
+        ) if len(ticks) == len(self.named_clicks) else ()
+        # A tick that waits on something ("only after I confirm") is not a request to tick now.
+        if any(ticks) and (not self._ticks or any(t and not p for t, p in zip(ticks, self._ticks))
+                           or _CONDITIONAL.search(_TICK_SKIP.sub(" ", user_turn_text))):
+            self.named_clicks, self._ticks = (), ()
         self.click_by_name = bool(self.named_clicks)
         self._click_options: tuple[ClickOption, ...] | None = None
         self._opening_named_link = False
@@ -553,6 +586,11 @@ class BrowserHostScope:
     def tick_requested(self) -> bool:
         return bool(self._ticks and self._ticks[0])
 
+    @property
+    def tick_page(self) -> str:
+        """The exact address, fragment included, the tick was asked for."""
+        return self._ticks[0] if self._ticks else ""
+
     def nameless_click_target(self) -> str:
         """HEA-690: "label:<the user's name>" when the one match is a checkbox with no ID and the user said tick."""
         found = self.click_matches()
@@ -561,7 +599,7 @@ class BrowserHostScope:
         one = self.tick_requested and found and len(found) == 1 and found[0].kind == "box" and not found[0].target and not getattr(found[0], "has_id", False)
         # Only the exact address the user gave, never another page of the same host. Next and Continue
         # keep the form rules.
-        here = click and navigation_url(click.page) == navigation_url(self._page_url)
+        here = click and same_exact_page(self.tick_page, self._page_url)
         return f"label:{name}" if one and here and 0 < len(name) <= 120 and "\n" not in name and (
             " ".join(name.casefold().split()) not in {"next", "continue"}) else ""
 

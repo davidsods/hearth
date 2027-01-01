@@ -67,7 +67,7 @@ from hearth_nb.browser.route_policy import (
     dispatch_browser_route,
     dispatch_takeover_route,
 )
-from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, ControlOption, navigation_url
+from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, ControlOption, navigation_url, same_exact_page
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.flags import (
@@ -480,39 +480,49 @@ _SENSITIVE_BOX = ((_ACCOUNT_CHANGE, ACCOUNT_CHANGE),)
 # HEA-658: visible names of boxes and buttons, so a name the user gave can be matched to one of them.
 _NAMED_CONTROLS = r"""([limit, tick, live]) => {
     const out = [];
+    if (!tick) {
+        // A click by name keeps its original scan: the document only, one label, disabled controls skipped.
+        for (const el of document.querySelectorAll('input,button')) {
+            const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
+            const button = el.localName === 'button' || ['button', 'submit', 'image', 'reset'].includes(el.type);
+            if (!box && !button || el.matches(':disabled')) continue;
+            const label = box ? el.labels?.[0] : null;
+            if (![el, label].some(node => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible')) continue;
+            const text = (box ? label?.textContent : el.localName === 'button' ? el.textContent : el.value) || '';
+            out.push([box ? 'box' : 'button', /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) ? el.id : '',
+                (text.trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200),
+                false, out.length, false, false]);
+            if (out.length === limit) break;
+        }
+        return out;
+    }
     let control = 0;
-    // Open shadow roots count too, so a duplicate inside one is never missed.
+    // HEA-690: a tick also reads open shadow roots, so a duplicate inside one is never missed.
     const found = [];
     const gather = root => {
         for (const node of root.querySelectorAll('*')) {
-            if (node.matches('input,button')) found.push(node);
+            if (node.matches('input')) found.push(node);
             if (node.shadowRoot) gather(node.shadowRoot);
         }
     };
     gather(document);
+    // The rule the click itself uses: hidden, transparent and collapsed nodes are not visible.
+    const seen = node => node?.getClientRects().length && !node.closest('[hidden],[aria-hidden="true"]') &&
+        node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
     for (const el of found) {
-        const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
-        const button = el.localName === 'button' || ['button', 'submit', 'image', 'reset'].includes(el.type);
-        if (!box && !button || tick && !(box && el.type === 'checkbox')) continue;
-        // Only a tick counts a disabled control. Every other click skips it, as before.
+        if (el.type !== 'checkbox' || !seen(el)) continue;  // A visible label can't stand in for the box.
         const disabled = el.matches(':disabled');
-        if (disabled && !tick) continue;
-        // The rule the click itself uses: hidden, transparent and collapsed nodes are not visible.
-        const seen = node => node?.getClientRects().length && !node.closest('[hidden],[aria-hidden="true"]') &&
-            node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
-        // Every visible label names the box. Each one is a row, and the live element says they are one control.
-        const labels = box ? [...(el.labels || [])].filter(seen) : [];
-        // A tick needs the box itself visible, the rule the click applies. A visible label can't stand in for it.
-        if (tick ? !seen(el) : !seen(el) && !labels.length) continue;
-        // innerText, so text the page hides doesn't change the name the user sees.
-        const texts = box ? labels.map(label => label.innerText) : [el.localName === 'button' ? el.innerText : el.value];
-        control += 1;  // Every row of one control carries this number.
-        for (const text of texts.length ? texts : ['']) {
+        // Every visible label names the box. Each is a row, and the live element says they are one control.
+        const labels = [...(el.labels || [])].filter(seen);
+        control += 1;
+        for (const label of labels.length ? labels : [null]) {
+            // Text cut short could hide a second match, so an over-long label fails closed.
+            const text = (label ? label.innerText : '') || '';
+            if (text.length > 2000) return null;
             // An ID inside a shadow root can't be reached as #id from the document.
             const usable = !disabled && el.getRootNode() === document && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id);
-            out.push([box ? 'box' : 'button', usable ? el.id : '',
-                ((text || '').trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200),
-                disabled, control, box && el.type === 'radio', el.id !== '', ...(live ? [el] : [])]);
+            out.push(['box', usable ? el.id : '', text.trim() || el.getAttribute('aria-label') || '',
+                disabled, control, false, el.id !== '', ...(live ? [el] : [])]);
         }
         if (out.length >= limit) break;
     }
@@ -615,8 +625,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         """HEA-690: the visible boxes and buttons, disabled ones too, each with its own live element."""
         rows = await self._page.evaluate_handle(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, True, True])
         found = []
-        summary = await rows.evaluate("rows => rows.map(row => row.slice(0, 7))")
-        if len(summary) >= _MAX_NAMED_OPTIONS:
+        summary = await rows.evaluate("rows => rows && rows.map(row => row.slice(0, 7))")
+        if summary is None or len(summary) >= _MAX_NAMED_OPTIONS:
             return None  # HEA-690: a cut-off list can't prove a name is unique.
         for index, (kind, control, label, disabled, group, radio, has_id) in enumerate(summary):
             element = await (await rows.get_property(str(index))).get_property("7")
@@ -631,9 +641,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
         click = scope.named_clicks[0] if scope.named_clicks else None
         # The permission belongs to the address the user gave and the document opened for it, not to the host.
         if (self.manual_control or not self._inert or not self.page or self._primary_page_closed() or not click
-                or not scope.tick_requested or self.page.url != self._page.url or navigation_url(click.page) != navigation_url(self.page.url)):
+                or not scope.tick_requested or self.page.url != self._page.url or not same_exact_page(click.page, self.page.url)):
             return unknown
-        if step := page_barrier(self.page.url, await self._page.content(), await self._page.inner_text("body")):
+        if step := (page_barrier(self.page.url, await self._page.content(), await self._page.inner_text("body"))
+                    or navigation_barrier(self.page.url, signed_in_profile=True)):
             return scope.stop(self.page.url, step, origin_only=True)
         # The matcher runs again on the live document, disabled controls included. One element then
         # authorizes, clicks and is verified.
@@ -1464,7 +1475,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         try:
             tick = bool(self._scope and self._scope.tick_requested)
             rows = await self._page.evaluate(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, tick, False])
-            if len(rows) >= _MAX_NAMED_OPTIONS:
+            if tick and (rows is None or len(rows) >= _MAX_NAMED_OPTIONS):
                 return None  # HEA-690: a cut-off list can't prove a name is unique.
             return [ControlOption(kind, control, label, group, radio, has_id) for kind, control, label, _, group, radio, has_id in rows]
         except Exception:  # Browser errors can include private page data.
