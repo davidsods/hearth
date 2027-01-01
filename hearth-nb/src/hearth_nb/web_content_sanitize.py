@@ -176,12 +176,15 @@ _NOTE_NOT_SUBJECT = (
 # The request must ask for the transform (imperative, "can you ...", or "give me a summary"),
 # so a question that merely mentions the word "rewrite" stays ordinary chat. Question words
 # only count before the request verb, so "summarize the note about how to ..." still matches.
+# Request characters: no newline or colon, except colons inside (...), between digits, or in a URL scheme.
+_HEAD_CH = r"(?:[^\n:(]|\([^\n)]*\)|(?<=\d):(?=\d)|(?<=[A-Za-z]):(?=//))"
 _PASTED_NOTE_REQUEST = re.compile(
     rf"^\s*(?P<head>(?:{_NOTE_ADV}{_NOTE_VERB}{_NOTE_NOT_SUBJECT}"
     rf"|(?:(?!\b(?:how|why|explain|teach|learn\w*|whether|if|tell|ask|wonder|know|should"
-    rf"|(?:need|want|have|got)\s+to)\b)(?:[^\n:]|:(?=\S))){{0,200}}?"
+    rf"|forgot|forget|forgotten|remember\w*|plan\w*|meant|hope\w*|wish\w*|tried|try|trying"
+    rf"|(?:need|want|have|got)\s+to)\b){_HEAD_CH}){{0,200}}?"
     rf"\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
-    rf"\b(?:[^\n:]|:(?=\S)){{0,200}})(?:(?P<colon>:)(?=\s|$)[ \t]*\r?\n?|[ \t]*\r?\n)(?P<note>.*)$",
+    rf"\b{_HEAD_CH}{{0,200}})(?:(?P<colon>:)[ \t]*\r?\n?|[ \t]*\r?\n)(?P<note>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 
