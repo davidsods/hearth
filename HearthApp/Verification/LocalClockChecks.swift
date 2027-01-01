@@ -163,6 +163,23 @@ import Foundation
         _ = try await send([label])
         let labelRow = rows()[1]["content"]!
         precondition(labelRow.hasPrefix("Summarize this note (keep the label Time: as written):\n\n") && labelRow.contains("Team picnic is Saturday at noon.\nHEARTH_UNTRUSTED_PAGE_END:"))
+        // Compare the complete request text before the wrapper and the exact note inside it.
+        let body = "Team picnic is Saturday at noon."
+        for request in [
+            "Would you be able to summarize this note?", "Can I get a summary of this note?",
+            "Summarize this note and keep the label '[Time: as written]':",
+        ] {
+            _ = try await send([.init(role: "user", content: "\(request)\n\(body)")])
+            let row = rows()[1]["content"]!
+            let marker = "\n\nContent from pasted-note:\n\n"
+            let head = row.components(separatedBy: marker)[0]
+            let lines = row.components(separatedBy: "\n")
+            let start = lines.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
+            precondition(head == request && lines[start + 1] == body && lines.count == start + 3, request)
+        }
+        let past = FirstLocalChatMessage(role: "user", content: "Summarized my notes yesterday.\nI can send them later.")
+        _ = try await send([past])
+        precondition(rows()[1]["content"] == past.content)
         let essay = FirstLocalChatMessage(role: "user", content: "I forgot to rewrite my essay.\nCan I still submit it?")
         _ = try await send([essay])
         precondition(rows()[1]["content"] == essay.content && bodies.last!["tools"] == nil)

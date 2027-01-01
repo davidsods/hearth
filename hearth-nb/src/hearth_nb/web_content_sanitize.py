@@ -158,10 +158,10 @@ def _wrap_untrusted_page(url: str, plain: str, *, nonce: str | None = None) -> s
     )
 
 
-_NOTE_VERB = r"(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proofread|tl;?dr)"
+_NOTE_VERB = r"(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proofread|tl;?dr)\b"
 _NOTE_ADV = r"(?:(?:just|also|\w+ly)\s+)*"
 _NOTE_LEAD = (
-    r"(?:please|kindly|can\s+you|could\s+you|would\s+you|will\s+you"
+    r"(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+be\s+able\s+to)?"
     r"|(?:i|we)\s+(?:need|want)\s+you\s+to|i(?:'d|\s+would)\s+like\s+(?:you\s+)?to|help(?:\s+me)?|and|then)"
 )
 _NOTE_NOUN = (
@@ -185,7 +185,7 @@ _NOTE_NOT_REQUEST = re.compile(
     r"|remember\w*|plan\w*|meant|hope\w*|wish\w*|tried|try|trying|(?:need|want|have|got)\s+to)\b",
     re.IGNORECASE,
 )
-_NOTE_POLITE_QUESTION = re.compile(r"\s*(?:please|kindly|can you|could you|would you|will you|do you mind)\b", re.IGNORECASE)
+_NOTE_POLITE_QUESTION = re.compile(r"\s*(?:please|kindly|(?:can|could|would|will)\s+(?:you|i|we)|do\s+you\s+mind)\b", re.IGNORECASE)
 _NOTE_HEAD_MAX = 400
 _CLOSING_QUOTE = {'"': '"', "“": "”", "'": "'", "‘": "’"}
 
@@ -201,7 +201,7 @@ def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
         if close:
             if ch == close and (ch not in "'’" or not nxt.isalnum()):
                 close = ""
-        elif ch in _CLOSING_QUOTE and (ch not in "'‘" or (prev in " ([" and nxt.isalnum())):
+        elif ch in _CLOSING_QUOTE and (ch not in "'‘" or (prev in " ([" and nxt not in " \t\r")):
             close = _CLOSING_QUOTE[ch]
         elif ch == "(":
             depth += 1
