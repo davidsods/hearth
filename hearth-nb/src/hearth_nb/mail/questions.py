@@ -426,14 +426,14 @@ async def handle_turn(ctx: TurnContext) -> str | None:
     found, checked, missed = await to_thread_with_context(look, ask, tz, now)
     if flag_env_value(_SCAM_FLAG):
         found, text, flagged = await to_thread_with_context(_scan_displayed, ask, found)
-        if ask.kind != "search" and checked:
+        if checked:
             key = _scam_chat_key(ctx)
             if flagged:
                 _recent_scam_summaries[key] = time.monotonic() + _SCAM_SUMMARY_TTL
                 _recent_scam_summaries.move_to_end(key)
                 if len(_recent_scam_summaries) > _SCAM_SUMMARY_LIMIT:
                     _recent_scam_summaries.popitem(last=False)
-            elif not missed:
+            elif ask.kind != "search" and not missed:
                 _recent_scam_summaries.pop(key, None)
     else:
         text = await to_thread_with_context(text_of, ask, found)
