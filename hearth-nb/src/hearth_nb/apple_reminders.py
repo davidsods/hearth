@@ -47,7 +47,7 @@ _MSG_ASK_BACKEND = (
     "Say which one and repeat the reminder."
 )
 _EK_REMINDER_ENTITY = 1
-_EK_FULL_READ_ACCESS = 3
+_EK_AUTHORIZED_STATUSES = frozenset({3, 4})
 _REMINDER_FETCH_TIMEOUT_SECONDS = 5
 _MSG_READ_FAILED = "I couldn't read Apple Reminders. Try again later."
 _APPLE_NAMED = re.compile(
@@ -413,8 +413,8 @@ class EventKitAppleRemindersBackend:
         try:
             import EventKit  # type: ignore[import-not-found] # macOS-only PyObjC framework
 
-            status = EventKit.EKEventStore.authorizationStatusForEntityType_(_EK_REMINDER_ENTITY)
-            if status != _EK_FULL_READ_ACCESS:
+            status = int(EventKit.EKEventStore.authorizationStatusForEntityType_(_EK_REMINDER_ENTITY))
+            if status not in _EK_AUTHORIZED_STATUSES:
                 return _MSG_PERMISSION
             store = EventKit.EKEventStore.alloc().init()
             predicate = store.predicateForIncompleteRemindersWithDueDateStarting_ending_calendars_(None, None, None)
@@ -445,7 +445,7 @@ class EventKitAppleRemindersBackend:
         except ImportError:
             return "unavailable"
         status = int(EventKit.EKEventStore.authorizationStatusForEntityType_(_EK_REMINDER_ENTITY))
-        if status in {3, 4}:
+        if status in _EK_AUTHORIZED_STATUSES:
             return "granted"
         if status == 0:
             return "not_determined"

@@ -81,7 +81,6 @@ async def _run_reminders_fixture(data_dir: Path) -> str:
     from hearth_nb.turn_policy import TurnRoute
 
     event_store = Mock()
-    event_store.authorizationStatusForEntityType_.return_value = 3
     store = event_store.alloc.return_value.init.return_value
 
     def fetch(_predicate, completion):
@@ -126,13 +125,17 @@ async def _run_reminders_fixture(data_dir: Path) -> str:
             assert await ask("-100123") == "Ask in a private chat to see your Apple Reminders."
             assert not event_store.mock_calls
 
-            event_store.authorizationStatusForEntityType_.return_value = 4
+            event_store.authorizationStatusForEntityType_.return_value = 2
             assert "System Settings" in await ask()
+            event_store.alloc.assert_not_called()
             store.fetchRemindersMatchingPredicate_completion_.assert_not_called()
 
-            event_store.authorizationStatusForEntityType_.return_value = 3
-            connected_reply = await ask()
-            store.fetchRemindersMatchingPredicate_completion_.assert_called()
+            for status in (3, 4):
+                event_store.reset_mock()
+                event_store.authorizationStatusForEntityType_.return_value = status
+                connected_reply = await ask()
+                assert connected_reply == "Your open Apple Reminders:\n- Water the synthetic basil"
+                store.fetchRemindersMatchingPredicate_completion_.assert_called_once()
 
             event_store.reset_mock()
             scope_file.write_text('{"reminders": false}')
