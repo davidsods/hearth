@@ -12,12 +12,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from test_hea506_mac_workspace import ROOT, requires_swift, workspace_host
+from test_hea506_mac_workspace import ROOT, requires_swift, workspace_guards, workspace_host
 
 
 def test_confirmed_reminder_controls_preserve_chat_scope_and_delivery(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "hearth-nb-dev/src"))
-    monkeypatch.syspath_prepend(str(ROOT / "hearth-nb/src"))
     from hearth_nb_dev.eval.mac_checks_fixture import replay_reminder_controls
 
     @dataclass
@@ -35,11 +33,9 @@ def test_confirmed_reminder_controls_preserve_chat_scope_and_delivery(tmp_path, 
 
 @requires_swift
 @pytest.mark.timeout(255)  # The workspace fixture compiles the native harness.
-def test_typed_reminder_controls_stay_in_saved_macos_chats(workspace_host, tmp_path, monkeypatch):
+def test_typed_reminder_controls_stay_in_saved_macos_chats(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     sources = [str(ROOT / project / "src") for project in ("hearth-nb", "hearth-nb-dev")]
-    for source in sources:
-        monkeypatch.syspath_prepend(source)
     from hearth_nb_dev.eval.mac_checks_fixture import seed_confirmed_reminders
 
     support = tmp_path / "profile"
