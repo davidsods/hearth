@@ -569,7 +569,7 @@ struct MacWorkspace: View {
                 if let origin { loadStarterPreview(in: origin) }
             }
         case .activity:
-            Activity(support: store.support)
+            Activity(support: store.support, navigation: navigation)
         case .privacyHistory:
             if privacyHistoryEnabled { PrivacyHistory(support: store.support) }
         case .debug:
@@ -586,16 +586,30 @@ struct MacWorkspace: View {
 
     private struct Activity: View {
         let support: URL
+        let navigation: SettingsNavigation?
         @State private var journal: Result<[HearthActivityEntry], Error>?
+        @State private var reload = 0
 
         var body: some View {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Activity").font(.title2).accessibilityHeading(.h1)
+                Text("Activity").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 switch journal {
                 case nil:
                     ProgressView("Loading activity…")
-                case .failure:
-                    ContentUnavailableView("Activity is unavailable", systemImage: "exclamationmark.circle")
+                case .failure(let error):
+                    let needsCurrentEngine = (error as? HearthActivityJournal.ReadError) == .currentEngineRequired
+                    ContentUnavailableView {
+                        Label(needsCurrentEngine ? "Activity appears once Hearth's current engine is running."
+                              : "Hearth couldn't read its activity log.", systemImage: "exclamationmark.circle")
+                    } actions: {
+                        Button("Retry") {
+                            journal = nil
+                            reload += 1
+                        }
+                        if needsCurrentEngine, let navigation {
+                            Button("Open Advanced Settings") { navigation.openAdvanced() }
+                        }
+                    }
                 case .success(let entries) where entries.isEmpty:
                     ContentUnavailableView("Hearth hasn't done anything for you yet.", systemImage: "clock")
                 case .success(let entries):
@@ -615,8 +629,9 @@ struct MacWorkspace: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(24)
-            .task {
-                journal = await Task.detached { Result { try HearthActivityJournal.read(in: support) } }.value
+            .task(id: reload) {
+                let result = await Task.detached { Result { try HearthActivityJournal.read(in: support) } }.value
+                if !Task.isCancelled { journal = result }
             }
         }
     }

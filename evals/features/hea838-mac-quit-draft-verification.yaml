@@ -1,0 +1,19 @@
+# The recorded reply seeds saved history. The native Quit harness checks restoration.
+name: hea838-mac-quit-draft-verification
+cases:
+  - name: hea838-quit-draft-verification-with-reply-in-flight
+    inputs:
+      prompt: "Sketch a rooftop pollinator garden"
+    metadata:
+      source: HEA-838
+      flag: hearth.macWorkspace.enabled
+      unsent: "  Add lavender and sage.\nLeave a path for bees.  "
+      in_flight: "  Map the sunny beds.\nMark the windbreak corner.  "
+      mock_reply: "Start with shallow planters on the south edge."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Start with shallow planters on the south edge."

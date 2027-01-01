@@ -8,6 +8,33 @@ enum HearthUninstallMode: String, Equatable {
 }
 
 enum HearthUninstallService {
+    /// Removes the profile's owned stores using the filesystem paths in the uninstall plan.
+    static func resetData(paths: HearthPaths, home: URL) throws {
+        let support = paths.appSupportDirectory
+        let stores = [
+            FirstLocalChatHistory.file(in: support),
+            support.appendingPathComponent("local-chat-v2.json"),
+            support.appendingPathComponent("workspace-chats"),
+            support.appendingPathComponent("workspace-drafts.json"),
+            support.appendingPathComponent("imessage-inbox.jsonl"),
+            paths.dataDirectory,
+            paths.logsDirectory,
+            paths.envFile,
+            support.appendingPathComponent("secrets"),
+            home.appendingPathComponent(".hearth/telegram-bot-token"),
+            home.appendingPathComponent("Library/Preferences/com.hearth.app.plist"),
+            home.appendingPathComponent("Library/Caches/com.hearth.app"),
+            home.appendingPathComponent("Library/Saved Application State/com.hearth.app.savedState"),
+        ]
+        for store in stores {
+            do {
+                try FileManager.default.removeItem(at: store)
+            } catch CocoaError.fileNoSuchFile {
+                // A fresh profile or an earlier reset can leave this store absent.
+            }
+        }
+    }
+
     private static var protectionRequested: Bool {
         let flag = ProcessInfo.processInfo.environment["HEARTH_NB_KEYCHAIN_DATA_PROTECTION"] ?? ""
         return ["1", "true", "yes", "on"].contains(flag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())

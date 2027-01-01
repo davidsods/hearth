@@ -122,13 +122,23 @@ struct HearthActivityEntry: Identifiable, Sendable {
 }
 
 enum HearthActivityJournal {
-    private enum ReadError: Error { case unavailable }
+    enum ReadError: Error { case unavailable, currentEngineRequired }
 
     static func read(in support: URL) throws -> [HearthActivityEntry] {
         let url = HearthPaths(support: support).nbDataDirectory.appendingPathComponent("hearth.db")
         var database: OpaquePointer?
         defer { sqlite3_close(database) }
         guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            if HearthEngineStore.effectiveKind() == .legacy {
+                do {
+                    _ = try FileManager.default.attributesOfItem(atPath: url.path)
+                } catch let error as CocoaError where
+                    error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                    throw ReadError.currentEngineRequired
+                } catch {
+                    throw ReadError.unavailable
+                }
+            }
             throw ReadError.unavailable
         }
 
