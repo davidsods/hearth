@@ -49,14 +49,17 @@ enum KeychainVaultChecks {
         })
         let preserved = baseline.filter { fixture.preserved.contains($0.key) }
         var items = baseline
-        var deleteFailure: OSStatus?
+        var settingsDeleteFailure: OSStatus?
         var system = KeychainVault.System()
         system.appIdentifier = { privateGroup }
         system.hasTouchID = { _ in preconditionFailure("Reset must not request Touch ID in the vault") }
         system.add = { _ in preconditionFailure("Reset must not write credentials") }
         system.copy = { _ in preconditionFailure("Reset must not read credentials") }
         system.delete = { query in
-            if let deleteFailure { return deleteFailure }
+            if let settingsDeleteFailure,
+               query[kSecAttrService as String] as? String == "com.hearth.app.settings-passwords" {
+                return settingsDeleteFailure
+            }
             let matching = items.keys.filter { $0.matches(query, privateGroup: privateGroup) }
             for item in matching { items.removeValue(forKey: item) }
             return matching.isEmpty ? errSecItemNotFound : errSecSuccess
@@ -68,12 +71,12 @@ enum KeychainVaultChecks {
         try KeychainVault(system: system).purgeForReset()
         precondition(items == preserved, "Retry must preserve unrelated entries")
 
-        // An absent password service must not prevent other owned entries from being erased.
-        items = baseline.filter {
+        // Let the local-password deletion succeed before Security rejects the next deletion.
+        items = baseline
+        let afterPartialPurge = baseline.filter {
             $0.key.service != "com.hearth.app.local-passwords" || fixture.preserved.contains($0.key)
         }
-        let beforeFailure = items
-        deleteFailure = errSecNotAvailable
+        settingsDeleteFailure = errSecNotAvailable
         do {
             try vault.purgeForReset()
             preconditionFailure("Reset must report a Keychain deletion error")
@@ -81,9 +84,10 @@ enum KeychainVaultChecks {
             precondition(error as? KeychainVault.Failure == .storageFailed)
             precondition(!String(reflecting: error).contains(credential))
             precondition(!error.localizedDescription.contains(credential))
-            precondition(items == beforeFailure, "A rejected deletion must leave entries intact")
+            precondition(items == afterPartialPurge, "Reset must stop at the rejected deletion")
         }
-        deleteFailure = nil
+        // The now-absent local-password service must not prevent the remaining deletions.
+        settingsDeleteFailure = nil
         try vault.purgeForReset()
         precondition(items == preserved, "Retry must erase remaining owned entries")
     }
