@@ -92,6 +92,7 @@ from hearth_nb.channels.telegram_pairing import CALLBACK_PREFIX, TelegramPairing
 from hearth_nb.documents.classify import classify_document, fallback_filename, safe_display_name
 from hearth_nb.document_memory import hearth_db_store
 from hearth_nb.documents.draft import document_creation_enabled
+from hearth_nb.documents.draft_turn import WORD_SAVE_FLAG, PendingWordSave, word_save_turn
 from hearth_nb.documents.files import make_download_dir, safe_file_key
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
 from hearth_nb.documents.sanitize import sanitize_document_text
@@ -601,6 +602,7 @@ class HearthTelegramChannel(TelegramChannel):
         self._pairing = TelegramPairing(settings.data_dir) if flag_env_value("HEARTH_NB_TELEGRAM_PAIRING") else None
         self._unrestricted = self._pairing is None and bool(settings.telegram_allow_unrestricted)
         self._background_preempted_updates: set[int] = set()
+        self._pending_word_saves: dict[str, PendingWordSave] = {}
         self.send_progress = False
         self.send_tool_hints = False
         self.show_reasoning = False
@@ -1954,6 +1956,25 @@ async def _deliver_turn_body(
     forwarded = meta.get("telegram_forwarded")
     forwarded_approval = forwarded and confirmation is not None
     message_ids = (meta.get("message_id"), meta.get("reply_to_message_id"))
+    if (
+        os.environ.get(WORD_SAVE_FLAG, "").strip().lower() in {"1", "true", "yes", "on"}
+        and approval_user_id == chat_id
+        and chat_id in map(str, channel._allowed)
+    ):
+        trusted_reply = memory_reply_target(message)
+        if telegram_prefetch_eligible(message) or trusted_reply is not None:
+            async def send_word_reply(text: str) -> int:
+                if int(chat_id) not in channel._allowed:
+                    return 0
+                app = channel._require_app()
+                sent = await channel._call_with_retry(app.bot.send_message, chat_id=int(chat_id), text=text)
+                return getattr(sent, "message_id", 0)
+
+            if await word_save_turn(
+                settings, channel._pending_word_saves, approval_user_id, message.content,
+                trusted_reply, other_approval=pending_before is not None, send=send_word_reply,
+            ):
+                return
     memory_draft = None
     message_id, reply_id = message_ids
     if (

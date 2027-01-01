@@ -1389,6 +1389,16 @@ async def run_nb_full_agent_turn(
                 )
             elif eval_channel == "mac":
                 turn_call = _run_eval_mac_turn(nb_settings, gate, chat_id, prompt, meta)
+            elif word_fixture := meta.get("telegram_word_save_eval"):
+                from hearth_nb.eval_recorded_reply import eval_script_armed
+                from hearth_nb_dev.eval.telegram_entry import run_word_save_scenario
+
+                hermetic = os.environ.get("HEARTH_EVAL_HERMETIC_ONLY") == "1" or eval_script_armed()
+                turn_call = run_word_save_scenario(
+                    nb_settings, prompt, word_fixture,
+                    preview_id=meta["telegram_eval_messages"]["Yes"]["reply_to_message_id"],
+                    recorded_draft=meta["mock_reply"] if hermetic else None,
+                )
             elif eval_channel == "telegram":
                 from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
 

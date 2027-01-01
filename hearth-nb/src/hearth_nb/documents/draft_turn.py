@@ -8,9 +8,11 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
+from typing import Awaitable, Callable
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -27,7 +29,7 @@ from hearth_nb.documents.draft import (
 )
 from hearth_nb.documents.draft_source import named_source_request, resolve_named_source
 from hearth_nb.documents.limits import COULD_NOT_READ
-from hearth_nb.documents.render import PdfTextEncodingError, create_document
+from hearth_nb.documents.render import PdfTextEncodingError, _blocks, create_document
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.documents.send_file import send_file
 from hearth_nb.secret_redaction import redact_credentials
@@ -42,6 +44,134 @@ _TOO_LONG = (
     "That’s too long for my local model to handle without cutting text off, so I didn’t "
     "change anything. Try a shorter request or quote, or ask for a new, shorter document."
 )
+
+
+WORD_SAVE_FLAG = "HEARTH_NB_SAVE_WORD_DOCUMENT_ENABLED"
+_WORD_REQUEST = re.compile(
+    r"(?:please\s+)?(?:create|write|draft|make|prepare)\s+(?:me\s+)?"
+    r"(?:(?:a|an|the)\s+)?(?:word\s+(?:document|file|doc)|docx)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class PendingWordSave:
+    document: DocumentArgs
+    path: Path
+    preview_id: int
+
+
+def _available_word_path(folder: Path, title: str) -> Path:
+    stem = re.sub(r"[^\w-]+", "-", title).strip("-_")[:48] or "Document"
+    path = folder / f"{stem}.docx"
+    version = 2
+    while os.path.lexists(path):
+        path = folder / f"{stem}-{version}.docx"
+        version += 1
+    return path
+
+
+def _publish_word(document: DocumentArgs, path: Path) -> None:
+    rendered = create_document(**document.model_dump(), formatted_docx=True)
+    with NamedTemporaryFile(dir=path.parent, prefix=".hearth-word-", delete=False) as temp:
+        temporary = Path(temp.name)
+        try:
+            temp.write(rendered)
+            temp.flush()
+            os.fsync(temp.fileno())
+            temp.close()
+            # Link fails atomically if the destination is any kind of existing entry.
+            os.link(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+async def word_save_turn(
+    settings, pending: dict[str, PendingWordSave], sender: str, text: str,
+    reply_id: int | None, *, other_approval: bool, send: Callable[[str], Awaitable[int]],
+) -> bool:
+    """Handle a verified Telegram turn. Only a delivered preview can arm a save."""
+    previous = pending.get(sender)
+    answer = text.strip().casefold()
+    if previous and answer in {"yes", "no"}:
+        if reply_id != previous.preview_id:
+            if other_approval:
+                return False
+            await send("Please reply directly to the Word document preview with Yes or No.")
+            return True
+        del pending[sender]
+        if answer == "no":
+            await send("Word document save canceled.")
+            return True
+        document = previous.document
+        folder = previous.path.parent
+        try:
+            _publish_word(document, previous.path)
+        except FileExistsError:
+            notice = "That filename is already taken. Confirm this new path to save.\n\n"
+        except Exception as exc:
+            logger.warning("Word document publish failed reason=%s", type(exc).__name__)
+            await send("I couldn’t save the Word document in Documents. Please try a new request.")
+            return True
+        else:
+            await send(f"Saved the Word document to {previous.path}.")
+            return True
+    elif reply_id is None and not other_approval and _WORD_REQUEST.match(text):
+        pending.pop(sender, None)
+        folder = Path.home().resolve() / "Documents"
+        if not folder.is_dir():
+            await send(f"I couldn’t find the Documents folder at {folder}.")
+            return True
+        request = {
+            "request": (
+                "Draft a new Word document from the request below. Use only its supplied material. "
+                "Preserve every supplied section heading, bullet and table row. "
+                "Use Markdown for headings, bullets and pipe tables. Use <br> for each line break "
+                "in content_markdown. Put the document title in the title field only.\n\n"
+                + sanitize_document_text(redact_credentials(text))
+            ),
+            "quoted_source": "",
+            "last_document": None,
+        }
+        if not prompt_fits_context(settings, request):
+            await send(_TOO_LONG)
+            return True
+        try:
+            decision = await draft_document(settings, request)
+            if decision.action != "create" or decision.document is None:
+                await send("Please include the text for the new Word document in your request.")
+                return True
+            title = " ".join(redact_credentials(decision.document.title).split())
+            markdown = re.sub(
+                r"<br\s*/?>", "\n", redact_credentials(decision.document.content_markdown), flags=re.I,
+            )
+            first, _, body = markdown.lstrip().partition("\n")
+            # The formatted renderer supplies the title separately.
+            if first.casefold() == f"# {title.casefold()}":
+                markdown = body
+            document = DocumentArgs(title=title, format="docx", content_markdown=markdown)
+        except Exception as exc:
+            logger.warning("Word document draft failed reason=%s", type(exc).__name__)
+            await send(_FAILED_DRAFT)
+            return True
+        notice = ""
+    else:
+        return False
+
+    path = _available_word_path(folder, document.title)
+    headings = [body for marker, body in _blocks(document.content_markdown) if marker.startswith("#")]
+    summary = "\n".join(f"• {heading}" for heading in headings) or "None"
+    preview = (
+        f"{notice}Word document: {document.title}\n\nSection headings:\n{summary}\n\n"
+        f"Save to {path}\n\nReply directly to this preview with Yes to save or No to cancel."
+    )
+    if len(preview.encode("utf-16-le")) // 2 > 4096:
+        await send("The Word preview is too long for Telegram. Please ask for fewer or shorter headings.")
+        return True
+    preview_id = await send(preview)
+    if type(preview_id) is int and preview_id > 0:
+        pending[sender] = PendingWordSave(document, path, preview_id)
+    return True
 
 
 def _key(*parts) -> str:
