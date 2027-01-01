@@ -44,6 +44,27 @@ struct StopReplyChecks {
         return view.subviews.contains { containsTranscript(text, in: $0) }
     }
 
+    static func attribute(_ selector: String, of node: NSObject) -> Any? {
+        let method = NSSelectorFromString(selector)
+        guard node.responds(to: method) else { return nil }
+        return node.perform(method)?.takeUnretainedValue()
+    }
+    static func accessibleNode(containing text: String, in node: NSObject, button: Bool = false,
+                        exact: Bool = false) -> NSObject? {
+        let labels = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"]
+        if (!button || attribute("accessibilityRole", of: node) as? String == "AXButton"),
+           labels.contains(where: {
+               guard let label = attribute($0, of: node) as? String else { return false }
+               return exact ? label == text : label.contains(text)
+           }) {
+            return node
+        }
+        for child in attribute("accessibilityChildren", of: node) as? [NSObject] ?? [] {
+            if let match = accessibleNode(containing: text, in: child, button: button, exact: exact) { return match }
+        }
+        return nil
+    }
+
     static func configureReplyFlags(stop: Bool? = nil, pendingMessage: Bool? = nil) {
         // These checks share an executable name across runs. Keep their flags in memory.
         let defaults = UserDefaults.standard
@@ -123,26 +144,6 @@ struct StopReplyChecks {
         window.orderFront(nil)
         defer { window.orderOut(nil); window.contentView = nil }
 
-        func attribute(_ selector: String, of node: NSObject) -> Any? {
-            let method = NSSelectorFromString(selector)
-            guard node.responds(to: method) else { return nil }
-            return node.perform(method)?.takeUnretainedValue()
-        }
-        func accessibleNode(containing text: String, in node: NSObject, button: Bool = false,
-                            exact: Bool = false) -> NSObject? {
-            let labels = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"]
-            if (!button || attribute("accessibilityRole", of: node) as? String == "AXButton"),
-               labels.contains(where: {
-                   guard let label = attribute($0, of: node) as? String else { return false }
-                   return exact ? label == text : label.contains(text)
-               }) {
-                return node
-            }
-            for child in attribute("accessibilityChildren", of: node) as? [NSObject] ?? [] {
-                if let match = accessibleNode(containing: text, in: child, button: button, exact: exact) { return match }
-            }
-            return nil
-        }
         func renderedMarkdown(in node: NSView) -> Bool {
             if let text = node as? NSTextView, text.string == fixture.copiedText { return true }
             return node.subviews.contains { renderedMarkdown(in: $0) }
@@ -359,7 +360,7 @@ struct StopReplyChecks {
         let corrected = prompt + " people"
         let saved = guarded + " people"
         try await pressReturn(shift: false)
-        precondition(pending[corrected] != nil)
+        try await waitUntil("the edited retry") { pending[corrected] != nil }
         store.stopText(in: first, task: stopped)
         precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
         let retry = store.chats[0].pendingText!
@@ -495,20 +496,28 @@ struct StopReplyChecks {
         }
         let store = make()
         let origin = store.create()!, other = store.create()!
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 480),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        let view = NSHostingView(rootView: MacWorkspace(store: store) { _, _ in fatalError("Permission") })
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        let view = NSHostingView(rootView: MacWorkspace(store: store, connectionStatus: { _, _ in fatalError("Permission") }))
         window.contentView = view
+        window.ignoresMouseEvents = true
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
         store.open(chat: origin.lastPathComponent, update: "latest")
-        try await waitUntil { store.target == nil }
+        try await waitUntil("the origin composer") {
+            view.layoutSubtreeIfNeeded()
+            return store.target == nil && field(in: view)?.isEnabled == true
+        }
         store.setDraft(vet, in: origin)
+        let started = ContinuousClock.now
         let send = Task { await store.send(in: origin) }
         try await waitUntil("the Stop button with default checks", timeout: .seconds(1)) {
             view.layoutSubtreeIfNeeded()
-            let pdf = PDFDocument(data: view.dataWithPDF(inside: view.bounds))
-            return pdf?.string?.components(separatedBy: .newlines).contains("Stop") == true
+            return accessibleNode(containing: "Stop", in: view, button: true, exact: true) != nil
         }
-        try await waitUntil("vet reminder classification") { classified != nil }
+        precondition(ContinuousClock.now - started < .seconds(1))
+        try await waitUntil("vet reminder classification", timeout: .seconds(10)) { classified != nil }
         let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: ".",
             charactersIgnoringModifiers: ".", isARepeat: false, keyCode: 47)!
@@ -523,7 +532,7 @@ struct StopReplyChecks {
         precondition(scheduled.updates.isEmpty, "The stopped reminder fired")
         store.setDraft(calendar, in: origin)
         let change = Task { await store.send(in: origin) }
-        try await waitUntil("the saved calendar check") { submitted != nil }
+        try await waitUntil("the saved calendar check", timeout: .seconds(10)) { submitted != nil }
         precondition(window.performKeyEquivalent(with: key), "Command-period did not reach the submitted turn")
         store.open(chat: other.lastPathComponent, update: "latest")
         submitted!.resume()
@@ -532,7 +541,8 @@ struct StopReplyChecks {
         let reopened = make()
         await reopened.refreshChecks()
         precondition(reopened.check(in: origin)?.state == .proposed && reopened.check(in: other) == nil)
-        await reopened.act(.approve, in: origin)
+        await store.act(.approve, in: origin)
+        await reopened.refreshChecks()
         precondition(reopened.savedCheck(in: origin)?.state == .on, "Existing approval did not activate the saved check")
     }
 
