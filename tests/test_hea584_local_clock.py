@@ -290,6 +290,22 @@ def test_hea675_boundary_detection_and_exact_note():
         'Summarize this note and keep the label "Time: as written":'
         f"{start}Team picnic is Saturday at noon.{block}"
     )
+    note = "Team picnic is Saturday at noon."
+    for request, sep in (
+        ("Would you mind summarizing this note?", "\n"),
+        ("Please draft a summary of the following:", "\n"),
+        ("Summarize this note and keep the label 'Time: as written':", "\n"),
+        ("Summarize this note and keep the label ‘Time: as written’:", "\n"),
+    ):
+        assert wrap(f"{request}{sep}{note}", nonce="n") == f"{request}{start}{note}{block}", request
+    for chat in ("Do you want a summary?\nI can send one later.", "I said \"a: b\" and \"c: d\" and \"e: f\" and \"g: h\" and \"i: j\" ok\nhi"):
+        assert wrap(chat) == chat
+    import time
+
+    began = time.monotonic()
+    wrap('"a" ' * 90 + "\nhello")
+    wrap("Can you " + '"a:b" ' * 40 + "\nhello")
+    assert time.monotonic() - began < 0.5
     for gap in ("\t\t", "  ", "    "):
         assert f"START:n\n{gap}Team picnic" in wrap(f"Rewrite this note:{gap}Team picnic is Saturday at noon.", nonce="n")
     for case in HEA675_CASES:

@@ -165,7 +165,7 @@ _NOTE_LEAD = (
     r"|(?:i|we)\s+(?:need|want)\s+you\s+to|i(?:'d|\s+would)\s+like\s+(?:you\s+)?to|help(?:\s+me)?|and|then)"
 )
 _NOTE_NOUN = (
-    r"(?:provide|give|write|make|need|want|get)\s+(?:me\s+)?(?:an?\s+)?(?:\w+\s+)?"
+    r"(?:provide|give|write|draft|make|need|want|get)\s+(?:me\s+)?(?:an?\s+)?(?:\w+\s+)?"
     r"(?:summary|tl;?dr|rewrite|paraphrase)"
 )
 # "Rewrite is a command ..." names the word; it does not ask for the transform.
@@ -173,20 +173,56 @@ _NOTE_NOT_SUBJECT = (
     r"(?![ \t]+(?:is|are|was|were|means|does|did|has|had|will|would|can|could|should"
     r"|command|function|option|button|tool|feature)\b)"
 )
-# The request must ask for the transform (imperative, "can you ...", or "give me a summary"),
-# so a question that merely mentions the word "rewrite" stays ordinary chat. Question words
-# only count before the request verb, so "summarize the note about how to ..." still matches.
-# Request characters: no newline or colon, except colons inside "..." or (...), between digits, or in a URL scheme.
-_HEAD_CH = r"(?:\"[^\"\n]*\"|“[^”\n]*”|[^\n:(]|\([^\n)]*\)|(?<=\d):(?=\d)|(?<=[A-Za-z]):(?=//))"
-_PASTED_NOTE_REQUEST = re.compile(
-    rf"^\s*(?P<head>(?:{_NOTE_ADV}{_NOTE_VERB}{_NOTE_NOT_SUBJECT}"
-    rf"|(?:(?!\b(?:how|why|explain|teach|learn\w*|whether|if|tell|ask|wonder|know|should"
-    rf"|forgot|forget|forgotten|remember\w*|plan\w*|meant|hope\w*|wish\w*|tried|try|trying"
-    rf"|(?:need|want|have|got)\s+to)\b){_HEAD_CH}){{0,200}}?"
-    rf"\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
-    rf"\b{_HEAD_CH}{{0,200}})(?:(?P<colon>:)(?:[ \t]*\r?\n| (?=\S))?|[ \t]*\r?\n)(?P<note>.*)$",
-    re.IGNORECASE | re.DOTALL,
+_NOTE_VERB_ING = r"(?:summari[sz]ing|rewriting|rephrasing|paraphrasing|condensing|shortening|proofreading)"
+_NOTE_DIRECT = re.compile(rf"\s*{_NOTE_ADV}{_NOTE_VERB}{_NOTE_NOT_SUBJECT}", re.IGNORECASE)
+_NOTE_ASK = re.compile(
+    rf"\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|(?:would|do)\s+you\s+mind\s+{_NOTE_ADV}{_NOTE_VERB_ING}|{_NOTE_NOUN})",
+    re.IGNORECASE,
 )
+# Words before the request verb that make the line a question or a statement about rewriting.
+_NOTE_NOT_REQUEST = re.compile(
+    r"\b(?:how|why|explain|teach|learn\w*|whether|if|tell|ask|wonder|know|should|forgot|forget|forgotten"
+    r"|remember\w*|plan\w*|meant|hope\w*|wish\w*|tried|try|trying|(?:need|want|have|got)\s+to)\b",
+    re.IGNORECASE,
+)
+_NOTE_POLITE_QUESTION = re.compile(r"\s*(?:please|kindly|can you|could you|would you|will you|do you mind)\b", re.IGNORECASE)
+_NOTE_HEAD_MAX = 400
+_CLOSING_QUOTE = {'"': '"', "“": "”", "'": "'", "‘": "’"}
+
+
+def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
+    """Split at the first newline, or the first colon outside quotes, parentheses, times and URLs."""
+    close, depth = "", 0
+    for i in range(min(len(text), _NOTE_HEAD_MAX)):
+        ch, prev = text[i], text[i - 1] if i else " "
+        nxt = text[i + 1] if i + 1 < len(text) else " "
+        if ch == "\n":
+            return text[:i].rstrip(" \t\r"), "", text[i + 1 :]
+        if close:
+            if ch == close and (ch not in "'’" or not nxt.isalnum()):
+                close = ""
+        elif ch in _CLOSING_QUOTE and (ch not in "'‘" or (prev in " ([" and nxt.isalnum())):
+            close = _CLOSING_QUOTE[ch]
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == ":" and not depth:
+            if (prev.isdigit() and nxt.isdigit()) or (prev.isalpha() and text[i + 1 : i + 3] == "//"):
+                continue
+            rest = text[i + 1 :]
+            after = re.match(r"[ \t]*\r?\n| (?=\S)", rest)
+            return text[:i], ":", rest[after.end() :] if after else rest
+    return None
+
+
+def _is_note_request(head: str) -> bool:
+    if head.rstrip().endswith("?") and not _NOTE_POLITE_QUESTION.match(head):
+        return False
+    if _NOTE_DIRECT.match(head):
+        return True
+    ask = _NOTE_ASK.search(head)
+    return bool(ask) and not _NOTE_NOT_REQUEST.search(head[: ask.start()])
 
 
 def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:
@@ -196,10 +232,11 @@ def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:
     byte for byte (no scrubbing or stripping) so it stays usable as source material.
     Messages without an explicit request-then-note boundary return unchanged.
     """
-    match = _PASTED_NOTE_REQUEST.match(text or "")
-    if not match or not match["note"].strip():
+    split = _split_note_boundary(text or "")
+    if not split or not split[2].strip() or not _is_note_request(split[0]):
         return text
-    return f"{match['head'].rstrip()}{match['colon'] or ''}\n\n{_wrap_untrusted_page('pasted-note', match['note'], nonce=nonce)}"
+    head, colon, note = split
+    return f"{head.rstrip()}{colon}\n\n{_wrap_untrusted_page('pasted-note', note, nonce=nonce)}"
 
 
 def adopt_research_page_for_tool(url: str, body: str) -> str:
