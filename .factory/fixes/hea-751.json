@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2027-01-01T13:27:08.133549+00:00",
+  "base": "09597adbb625a5c7c5f6367123a8a2ca8f3c123e",
+  "branch": "fix/hea-751",
+  "done_when": "With the new flag explicitly enabled, both existing memory confirmation paths preserve Calendar as the source of newly saved Calendar notes. Existing untagged notes and pre-existing duplicates keep their original provenance. A local notebook operation forgets only active notes explicitly tagged Calendar in one transaction, using the existing deletion semantics so those notes disappear from memory review and search. Other notes, preferences, people, and caches are untouched. The flag defaults off, and the operation has no UI or CLI entry point in this slice. Regenerate docs/flags.md with scripts/gen-flags-table.py. Run the new eval with a hea751- case ID against synthetic Calendar data and use local qwen4:35b-a3b for extraction. Extend the existing mac_checks_fixture.py replay to exercise the real confirmation, deletion, and memory review, and record that fixture change for review. Change only: hearth-nb/src/hearth_nb/memory/bootstrap.py, hearth-nb/src/hearth_nb/notebook/store.py, hearth-nb/src/hearth_nb/flags.py, evals/features/hea751-disconnect-keep-memory.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea751-disconnect-keep-memory.yaml naming HEA-751. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2027-01-01T13:27:08.107564+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-751 slice: Connections: on disconnect, ask whether to keep what Hearth learned from that service"
+}
