@@ -21,8 +21,6 @@ from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_docu
 from hearth_nb.flags import flag_env_value, nb_semantic_preference_routing_enabled
 from hearth_nb.memory_learn import (
     LearnedFact,
-    _is_chat_text,
-    _sensitive,
     memory_learn_enabled,
     resolve_offer,
     stage_offer,
@@ -638,20 +636,18 @@ async def apply_preference_turn_before_agent(
             auto_turn = (
                 get_reminder_turn_context() if flag_env_value("HEARTH_NB_AUTOMATIC_MEMORY_SAVE_ENABLED") else None
             )
-            if auto_turn is not None and (diet := _DIET_DISCLOSURE.fullmatch(user_text)):
-                # The exact wording grounds both the fixed key and the value.
-                # Other disclosures still need the learner's semantic checks.
-                if _is_chat_text(user_text) and not _sensitive(user_text):
-                    fact = LearnedFact("diet", diet[1].lower())
-                    setup.early_reply = _save_ordinary_preference(store, fact, auto_turn, settings.data_dir)
-                return setup
             setup.offer = await stage_offer(settings, store, user_text, extracted=pref and pref.consent_fact)
-            if (
-                setup.offer is not None
-                and auto_turn is not None
-                and _ORDINARY_PREFERENCE_DISCLOSURE.fullmatch(user_text.strip())
-            ):
-                fact, setup.offer = setup.offer, None
+            if setup.offer is not None and auto_turn is not None:
+                text = user_text.strip()
+                fact = setup.offer
+                if diet := _DIET_DISCLOSURE.fullmatch(text):
+                    if fact.value.casefold() != diet[1].lower():
+                        return setup
+                    # Keep a single diet row even if the learner picks another valid key.
+                    fact = LearnedFact("diet", diet[1].lower())
+                elif not _ORDINARY_PREFERENCE_DISCLOSURE.fullmatch(text):
+                    return setup
+                setup.offer = None
                 setup.early_reply = _save_ordinary_preference(store, fact, auto_turn, settings.data_dir)
         elif channel == "telegram" and (draft := telegram_offer_draft.get()) is not None:
             if turn := get_reminder_turn_context():

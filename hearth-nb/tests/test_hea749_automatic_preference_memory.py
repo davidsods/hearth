@@ -60,6 +60,12 @@ def test_local_chat_saves_reuses_and_can_undo_ordinary_preference(tmp_path, monk
         ))
 
     disclosure = "I’m vegetarian."
+    rejected = say(disclosure)
+    assert "Saved to memory" not in rejected
+    assert "Want me to remember" not in rejected
+    assert store.list_preferences() == []
+
+    classifier_key = "diet"
     reply = say(disclosure)
     assert "Saved to memory" in reply
     assert "Want me to remember" not in reply
@@ -72,7 +78,6 @@ def test_local_chat_saves_reuses_and_can_undo_ordinary_preference(tmp_path, monk
     assert "removed saved preference diet" in say("Undo that.")
     assert store.list_preferences() == []
 
-    classifier_key = "diet"
     for secret in (
         "I prefer the password SyntheticPass.",
         "I prefer card number 4111 1111 1111 1111.",

@@ -1,12 +1,23 @@
 """Cover unsuccessful automatic saves through the local chat entry point."""
 
 import asyncio
+import json
 import sqlite3
 
 import httpx
 
 from hearth_nb.app import HearthSettings, chat
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
+
+
+def test_insert_preference_reports_only_a_new_row(tmp_path):
+    store = HearthDbStore(tmp_path / "hearth.db")
+
+    saved = store.insert_preference("diet", "vegetarian")
+    assert saved is not None
+    assert (saved.key, saved.value) == ("diet", "vegetarian")
+    assert store.insert_preference(" DIET ", "vegan") is None
+    assert store.get_preference("diet") == saved
 
 
 def test_automatic_memory_receipt_requires_a_new_row(tmp_path, monkeypatch):
@@ -21,6 +32,12 @@ def test_automatic_memory_receipt_requires_a_new_row(tmp_path, monkeypatch):
 
     async def ollama(_transport, request):
         assert request.url.host == "127.0.0.1"
+        if request.url.path == "/api/chat":
+            source = json.loads(json.loads(request.content)["messages"][-1]["content"])["message"]
+            value = "vegetarian" if "vegetarian" in source else "vegan"
+            return httpx.Response(
+                200, json={"message": {"content": json.dumps({"key": "dietary_preference", "value": value})}},
+            )
         assert request.url.path == "/v1/chat/completions"
         return httpx.Response(
             200,
@@ -54,7 +71,7 @@ def test_automatic_memory_receipt_requires_a_new_row(tmp_path, monkeypatch):
         assert say("I’m vegetarian.") == "I couldn't save that to memory."
         assert store.list_preferences() == []
 
-    assert "Saved to memory" in say("I’m vegetarian.")
+    assert "Saved to memory" in say("  I’m vegetarian.  ")
     saved, = store.list_preferences()
     assert (saved.key, saved.value) == ("diet", "vegetarian")
 
