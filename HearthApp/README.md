@@ -39,7 +39,7 @@ Native **menu bar** supervisor for `hearth-daemon`: guided onboarding, LaunchAge
 |--------------|------------|-----------------------|---------|
 | `hearth.macWorkspace.appLock.enabled` | Shows **Lock Hearth with Touch ID** and honors the lock preference | Hides the switch and disables the workspace lock | HEA-828 approved the visible-by-default switch |
 | `hearth.macWorkspace.lockOnLaunch` | The switch is off and chat opens without authentication | Chat opens without authentication | Turning the switch on or off requires Mac authentication |
-| `hearth.passwordStore.settings.enabled` | Shows **Passwords…** | Hides **Passwords…** | HEA-828 |
+| `hearth.passwordStore.settings.enabled` | Hides **Passwords…** | Hides **Passwords…** | Explicit enablement required |
 
 ## What the app manages
 

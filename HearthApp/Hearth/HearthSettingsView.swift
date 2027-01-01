@@ -57,7 +57,7 @@ struct SettingsContent: View {
     @AppStorage(Self.deleteAllDataFlag) private var deleteAllDataEnabled = false
     @AppStorage(AppLock.flag) private var appLockEnabled = AppLock.defaultEnabled
     @AppStorage(AppLock.preference) private var lockOnLaunch = false
-    @AppStorage("hearth.passwordStore.settings.enabled") private var passwordStoreEnabled = true
+    @AppStorage("hearth.passwordStore.settings.enabled") private var passwordStoreEnabled = false
     @State private var showDeleteConfirmation = false
     @State private var showPasswords = false
     @State private var page: StatusMenuCommand.Location = .menu

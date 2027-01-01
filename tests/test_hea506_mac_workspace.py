@@ -1091,7 +1091,8 @@ struct AppLockSettingsCheck {
             return
         }
         let startsEnabled = phase == "disable"
-        _ = await waitFor([toggle, "Passwords…"], in: settings, toggle: startsEnabled)
+        let visible = await waitFor([toggle], in: settings, toggle: startsEnabled)
+        precondition(!visible.contains("Passwords…"), "Passwords visible with its flag unset")
         precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
 
         let store = makeStore(support)
@@ -1260,9 +1261,8 @@ def run_app_lock_settings_journey(app_lock_driver, tmp_path, case, *, explicit_e
     support.mkdir()
     (support / "local-chat-v3.json").write_text(json.dumps(history))
     executable = copy_app_lock_driver(app_lock_driver, tmp_path)
-    flags = ["-" + case["metadata"]["flag"], "YES",
-             "-hearth.passwordStore.settings.enabled", "YES"] if explicit_enable else []
+    lock_flag = "-" + case["metadata"]["flag"]
+    enabled_flags = [lock_flag, "YES"] if explicit_enable else []
     for phase in ("flag-off", "enable", "disable", "disabled"):
-        phase_flags = ["-" + case["metadata"]["flag"], "NO",
-                       "-hearth.passwordStore.settings.enabled", "NO"] if phase == "flag-off" else flags
+        phase_flags = [lock_flag, "NO", "-hearth.passwordStore.settings.enabled", "NO"] if phase == "flag-off" else enabled_flags
         run_app_lock_driver(executable, tmp_path, phase, support, reply, *phase_flags)
