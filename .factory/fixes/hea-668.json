@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T17:40:31.366723+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T17:40:47.211601+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "5d8c23d15508a71180fb983640ea2b69acf19dfb",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-668 slice: Browser: click by name in a follow-up message, including tap and tick"
+  "why": "HEA-668 slice: Browser: click by name in a follow-up message, including tap and tick",
+  "worker": "codex"
 }
