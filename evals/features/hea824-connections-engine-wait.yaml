@@ -1,0 +1,20 @@
+# The native Connections AX check drives recovery with synthetic LaunchAgent snapshots and markers.
+name: hea824-connections-engine-wait
+cases:
+  - name: hea824-connections-engine-wait
+    inputs:
+      prompt: "Synthetic chat for Connections access recovery"
+    metadata:
+      source: HEA-824
+      engineWait:
+        legacy: "Connections need Hearth's current engine, which isn't running on this Mac."
+        waiting: "Hearth’s engine is running and is still checking your saved access choices."
+        timedOut: "Hearth couldn't load your access choices."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

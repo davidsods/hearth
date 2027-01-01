@@ -7,6 +7,11 @@ struct ConnectionsAXChecks {
         let title, reply: String
         let mixed, fallback, connect: [String]?
         let engineRecovery: EngineRecovery?
+        let engineWait: EngineWait?
+
+        struct EngineWait: Decodable {
+            let legacy, waiting, timedOut: String
+        }
         let files: Files?
         let calendarEmail: CalendarEmail?
         let defaultRows: DefaultRows?
@@ -94,8 +99,9 @@ struct ConnectionsAXChecks {
         var folderRequests = 0
         var personalRequests: [PersonalConnection] = []
         var notesPermission: FirstLaunchOutcome = .denied
+        let navigation = SettingsNavigation()
         func makeView() -> NSHostingView<AnyView> {
-            NSHostingView(rootView: AnyView(MacWorkspace(store: store, chooseFolders: {
+            NSHostingView(rootView: AnyView(MacWorkspace(store: store, navigation: navigation, chooseFolders: {
                 folderRequests += 1
                 return chosenFolders
             }, requestPersonalPermission: { source in
@@ -182,7 +188,7 @@ struct ConnectionsAXChecks {
             print("AX rows", rows)
         }
 
-        if let recovery = fixture.engineRecovery {
+        if fixture.engineRecovery != nil || fixture.engineWait != nil {
             let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
             precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
             try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
@@ -211,6 +217,57 @@ struct ConnectionsAXChecks {
             let retry = "AXButton:Retry"
             let start = "AXButton:Start Hearth"
             let managed = "macOS grants full Calendar access"
+            if let wait = fixture.engineWait {
+                let controls = ["Calendar", "Email", "Files", "Contacts", "Apple Notes"]
+                    .map { "AXButton:Connect " + $0 }
+                let legacyService = "gui/\(getuid())/com.hearth.daemon"
+                let running = "pid = \(getpid())"
+                defaults.set("legacy", forKey: HearthEngineStore.userDefaultsKey)
+                fake.responses[legacyService] = running
+                try await navigate(connections: true)
+                try await expect([wait.legacy, "AXButton:Open Advanced Settings"], absent: controls, seconds: 2)
+
+                var requestedSettings = false
+                let observer = NotificationCenter.default.addObserver(forName: .hearthOpenSettings,
+                                                                      object: nil, queue: .main) { _ in
+                    MainActor.assumeIsolated { requestedSettings = true }
+                }
+                defer { NotificationCenter.default.removeObserver(observer) }
+                precondition(press("Open Advanced Settings", in: view))
+                precondition(requestedSettings, "The recovery button did not open Hearth Settings")
+                let settings = NSHostingView(rootView: HearthSettingsView(navigation: navigation)
+                    .environmentObject(AppState()))
+                let settingsWindow = NSWindow(contentRect: window.frame, styleMask: [.titled],
+                                              backing: .buffered, defer: false)
+                settingsWindow.alphaValue = 0
+                settingsWindow.contentView = settings
+                settingsWindow.orderBack(nil)
+                let settingsDeadline = ContinuousClock.now + .seconds(2)
+                while find("Run health check", in: settings) == nil && ContinuousClock.now < settingsDeadline {
+                    try await Task.sleep(for: .milliseconds(100))
+                    settings.layoutSubtreeIfNeeded()
+                }
+                precondition(find("Run health check", in: settings) != nil, "Settings did not open to Advanced")
+                settingsWindow.orderOut(nil)
+
+                defaults.set("nb", forKey: HearthEngineStore.userDefaultsKey)
+                fake.responses[legacyService] = nil
+                fake.responses[service] = running
+                let began = ContinuousClock.now
+                precondition(press("Retry", in: view))
+                try await expect([wait.waiting, retry], absent: controls, seconds: 2)
+                let database = data.appendingPathComponent("fictional.sqlite").path
+                try JSONEncoder().encode(["0", database]).write(to: marker, options: .atomic)
+                try await expect([wait.timedOut, retry], absent: controls, seconds: 17)
+                precondition(ContinuousClock.now - began < .seconds(18), "Checking access exceeded its deadline")
+                try JSONEncoder().encode([String(getpid()), database]).write(to: marker, options: .atomic)
+                precondition(press("Retry", in: view))
+                try await expect(controls, absent: [wait.timedOut, retry], seconds: 2)
+                precondition(requests.isEmpty && personalRequests.isEmpty && folderRequests == 0)
+                precondition(!FileManager.default.fileExists(atPath: ConnectionScopes.file(in: support).path))
+                return
+            }
+            guard let recovery = fixture.engineRecovery else { return }
             try await navigate(connections: true)
             try await expect([recovery.stopped, retry], absent: [start, managed])
             try await navigate(connections: false)

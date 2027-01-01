@@ -5,6 +5,18 @@ import SwiftUI
 @MainActor @Observable
 final class SettingsNavigation {
     private(set) var request: UUID?
+    private(set) var advancedRequest: UUID?
+
+    func openAdvanced() {
+        advancedRequest = UUID()
+        NotificationCenter.default.post(name: .hearthOpenSettings, object: nil)
+    }
+
+    func consumeAdvanced(_ id: UUID?) -> Bool {
+        guard let id, id == advancedRequest else { return false }
+        advancedRequest = nil
+        return true
+    }
 
     func openConnections(available: Bool, presentWorkspace: () -> Void) {
         guard available else { return }
@@ -35,7 +47,7 @@ struct HearthSettingsView: View {
             navigation.openConnections(available: appState.canOpenWorkspace) {
                 NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
             }
-        }, perform: { StatusMenuModel.perform($0, appState: appState) })
+        }, perform: { StatusMenuModel.perform($0, appState: appState) }, navigation: navigation)
     }
 }
 
@@ -46,6 +58,7 @@ struct SettingsContent: View {
     let onboarding: Bool
     let openConnections: () -> Void
     let perform: (StatusMenuCommand) -> Void
+    var navigation: SettingsNavigation? = nil
     var passwordVault = KeychainVault()
     var authenticate: AppLock.Authenticate = {
         await AppLock.authenticate(reason: "Change your Hearth app lock setting")
@@ -87,6 +100,12 @@ struct SettingsContent: View {
         .preferredColorScheme(.light)
         .buttonStyle(.bordered)
         .onChange(of: passwordStoreEnabled) { _, _ in showPasswords = false }
+        .onChange(of: navigation?.advancedRequest, initial: true) { _, request in
+            guard navigation?.consumeAdvanced(request) == true else { return }
+            showPasswords = false
+            showDeleteConfirmation = false
+            page = .advanced
+        }
         .onDisappear {
             page = .menu
             showPasswords = false

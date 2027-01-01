@@ -22,6 +22,7 @@ enum DaemonManagerError: LocalizedError {
 
 enum ConnectionEngineReadiness {
     case stopped
+    case legacyRunning
     case waitingForAccessChoices
     case ready(database: String)
 }
@@ -1153,10 +1154,14 @@ final class DaemonManager {
     func connectionEngineReadiness() async -> ConnectionEngineReadiness {
         let engine = activeEngineConfig()
         guard let pid = await readLaunchAgentSnapshot(label: engine.launchAgentLabel).pid,
-              let process = pid_t(exactly: pid), kill(process, 0) == 0 else { return .stopped }
-        guard engine.kind == .nb, let database = connectionScopeDatabase(for: pid) else {
-            return .waitingForAccessChoices
+              let process = pid_t(exactly: pid), process > 0, kill(process, 0) == 0 else {
+            if engine.kind == .nb, await isLiveProcessRunning(label: engine.peerLaunchAgentLabel) {
+                return .legacyRunning
+            }
+            return .stopped
         }
+        guard engine.kind == .nb else { return .legacyRunning }
+        guard let database = connectionScopeDatabase(for: pid) else { return .waitingForAccessChoices }
         return .ready(database: database)
     }
 
