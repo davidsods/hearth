@@ -89,5 +89,12 @@ import Foundation
             precondition(prompt.contains("no tools") && prompt.contains("cannot check live conditions"))
             precondition(!prompt.contains(fixture.reply))
         }
+        // Explicit true (existing opt-in) still samples the clock and includes it.
+        messages.append(user)
+        defaults.set(true, forKey: OllamaService.macLocalClockFlag)
+        try await capture()
+        precondition(samples == 5 && prompts.count == 7)
+        precondition(prompts[6].contains("Thursday, 2026-01-01 04:00:00 +00:00 (Etc/UTC)"))
+        precondition(prompts[6].contains("no tools") && prompts[6].contains("cannot check live conditions"))
     }
 }
