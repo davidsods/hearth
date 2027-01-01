@@ -265,7 +265,13 @@ def test_first_launch_completion_hands_off_to_workspace(workspace_host, workspac
 def test_early_meeting_check_lives_in_its_own_chat(workspace_host, tmp_path):
     """HEA-509: card, approval, one update per chat, restart, notification target and failures."""
     _, binary, guards = workspace_host
-    subprocess.run([str(binary), "early-meeting", str(tmp_path), str(guards), sys.executable], check=True, timeout=60)
+    subprocess.run([
+        str(binary), "early-meeting", str(tmp_path / "profile"), str(guards), sys.executable,
+        "-hearth.macChatOneTurn.enabled", "NO",
+    ], check=True, timeout=60, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
 
 
 @requires_swift
