@@ -20,6 +20,7 @@ async def run_connection_scope_fixture(data_dir: Path, fixture: dict) -> str:
     if fixture.get("whole_calendar_read"):
         # The eval runner replaces the native reader globally to protect real Calendar data.
         # Run the real reader in a fresh process, with only the EventKit edge faked.
+        # Keep pytest's checkout paths ahead of any installed Hearth packages.
         result = subprocess.run(
             [sys.executable, "-c",
              "import sys; from pathlib import Path; "
@@ -27,6 +28,7 @@ async def run_connection_scope_fixture(data_dir: Path, fixture: dict) -> str:
              "print(_run_whole_calendar_read_fixture(Path(sys.argv[1])))",
              str(data_dir)],
             capture_output=True, text=True, timeout=20,
+            env=dict(os.environ, PYTHONPATH=os.pathsep.join(entry for entry in sys.path if entry)),
         )
         assert result.returncode == 0, result.stderr
         return result.stdout.strip()
