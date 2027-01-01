@@ -58,6 +58,7 @@ def local(monkeypatch, tmp_path):
     flags = ("MEETING_NOTES", "APPLE_REMINDERS", "APPLE_NOTES", "APPLE_NOTES_WRITE", "MAIL_READ", "MAIL_DRAFT")
     for name, value in {
         "HOME": str(tmp_path), "HEARTH_DATA_DIR": str(tmp_path / "data"), "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:9",
+        "HEARTH_NB_CONNECTION_SCOPES": "0",
         "HEARTH_EGRESS_EVAL_MODE": "1", "HEARTH_FILE_SEARCH_ROOTS": str(folder), "HEARTH_NB_FILE_READ": "1", "HEARTH_USER_TIMEZONE": "America/New_York",
         "HEARTH_NB_PERSISTED_APPROVALS_ENABLED": "0", "HEARTH_NB_CONFIRM_BUTTONS_ENABLED": "0",
     }.items() | {f"HEARTH_NB_{flag}_ENABLED": "1" for flag in flags}.items():

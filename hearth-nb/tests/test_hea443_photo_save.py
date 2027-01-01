@@ -31,6 +31,7 @@ _USER = "12345"
 
 @pytest.fixture
 def local(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:9")

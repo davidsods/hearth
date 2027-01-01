@@ -1,0 +1,19 @@
+# The native workspace check uses this synthetic provider reply for both preference states.
+name: hea798-mac-contact-details-default-on
+cases:
+  - name: hea798-workspace-keeps-typed-contact-details
+    inputs:
+      prompt: "Repeat exactly: jamie.fox@example.com and 555-0199. Full phone: +12025550123."
+    metadata:
+      source: HEA-798
+      flag: hearth.macChatContactDetails.enabled
+      email: jamie.fox@example.com
+      full_phone: "+12025550123"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "jamie.fox@example.com and 555-0199. Full phone: +12025550123."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "jamie.fox@example.com and 555-0199. Full phone: +12025550123."

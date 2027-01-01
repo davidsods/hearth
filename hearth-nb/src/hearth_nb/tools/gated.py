@@ -19,6 +19,7 @@ from hearth_nb.file_organize import (
     BOUND_HASH_PAYLOAD_KEY,
     BOUND_PLAN_PAYLOAD_KEY,
 )
+from hearth_nb.progress import notify_mac_tool_start
 from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES
 
 _ORGANIZE_TOOL_NAME = APPLY_FILE_ORGANIZE_PLAN_TOOL_NAME
@@ -203,6 +204,7 @@ class ApprovalGatedTool(Tool):
     async def execute(self, **kwargs: Any) -> ToolResult:
         from hearth_nb.channels.telegram_progress import notify_telegram_tool_start
 
+        notify_mac_tool_start(self._inner.name)
         if isinstance(self._inner, _BrowserActionTool):
             await notify_telegram_tool_start(self._inner.name)
             return await self._inner.execute_with_gate(self._gate, self._chat_id, kwargs)

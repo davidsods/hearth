@@ -3,24 +3,37 @@ import UserNotifications
 
 @MainActor
 final class HearthAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    var presentQuitAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
-
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard MacWorkspace.enabled, HearthServices.chats.chats.contains(where: { !$0.draft.isEmpty }) else {
-            return .terminateNow
+        if MacWorkspace.enabled { HearthServices.chats.prepareToQuit() }
+        if let modal = sender.modalWindow {
+            sender.abortModal()
+            modal.orderOut(nil)
         }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Discard chat drafts and quit?"
-        alert.informativeText = "Drafts in all chats will be lost when you quit. Return to your chats to keep editing."
-        alert.addButton(withTitle: "Return to Drafts").keyEquivalent = "\r"
-        alert.addButton(withTitle: "Discard and Quit").hasDestructiveAction = true
-        if presentQuitAlert(alert) == .alertSecondButtonReturn { return .terminateNow }
-        NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
-        return .terminateCancel
+        for window in sender.windows {
+            for sheet in window.sheets.reversed() {
+                window.endSheet(sheet, returnCode: .cancel)
+                sheet.orderOut(nil)
+            }
+        }
+        return .terminateNow
+    }
+
+    @objc private func allowTerminationWithWindow(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        if window.preventsApplicationTerminationWhenModal {
+            window.preventsApplicationTerminationWhenModal = false
+        }
+        for sheet in window.sheets where sheet.preventsApplicationTerminationWhenModal {
+            sheet.preventsApplicationTerminationWhenModal = false
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // AppKit can reject Quit before calling the delegate when a presentation blocks it.
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didUpdateNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(allowTerminationWithWindow(_:)),
+                                                   name: name, object: nil)
+        }
         let onboardingIncomplete = !UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         Self.applyActivationPolicy(onboardingIncomplete: onboardingIncomplete)
 

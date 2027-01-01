@@ -39,6 +39,7 @@ def _at(hour: int, minute: int = 0, second: int = 0) -> datetime:
 
 @pytest.fixture
 def lane(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv(BOOKING_FLAG, "1")
     monkeypatch.setenv("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")

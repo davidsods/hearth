@@ -11,10 +11,12 @@ import asyncio
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as day_time
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from unicodedata import normalize
@@ -41,10 +43,15 @@ if TYPE_CHECKING:
 
 FLAG = "HEARTH_NB_PAGE_SAVE_ENABLED"
 ARCHIVE_FLAG = "HEARTH_NB_BROWSER_ARCHIVE_ENABLED"
+PDF_ARCHIVE_FLAG = "HEARTH_NB_BROWSER_ARCHIVE_PDF_ENABLED"
 _ARCHIVE_CUE = re.compile(r"\barchive\b.*\b(?:this|that|page|receipt|confirmation|markdown)\b", re.I | re.S)
 _ARCHIVE_REQUEST = re.compile(
     r"(?:please\s+)?archive\s+(?:this|that|it|(?:this|that|the)\s+(?:page|receipt|confirmation))"
     r"\s+as\s+markdown[.!]?", re.I,
+)
+_PDF_ARCHIVE_REQUEST = re.compile(
+    r"(?:please\s+)?(?:archive|save)\s+(?:this|that|it|(?:(?:this|that|the)\s+)?(?:current\s+)?(?:web\s+)?"
+    r"(?:page|receipt|confirmation))\s+as\s+(?:a\s+)?pdf\b", re.I,
 )
 _ARCHIVE_FOLDER = "browser-archive"
 _ARCHIVE_CAPTURE = re.compile(r"^(?:Opened [^\n]+\n\n)?Content from ([^\n]+):\n\n")
@@ -130,8 +137,8 @@ def _expire_archive_capture(owner: _ArchiveOwner, reference: str) -> None:
         _ARCHIVE_LATEST.pop(owner, None)
 
 
-def _archive_enabled() -> bool:
-    return os.environ.get(ARCHIVE_FLAG, "").strip().casefold() in {"1", "true", "yes", "on"}
+def _archive_enabled(flag: str = ARCHIVE_FLAG) -> bool:
+    return os.environ.get(flag, "").strip().casefold() in {"1", "true", "yes", "on"}
 
 
 def _archive_owner(ctx: TurnContext) -> _ArchiveOwner:
@@ -193,7 +200,14 @@ def _propose_archive(ctx: TurnContext) -> str:
     from hearth_nb.approvals import ImpactTag
     from hearth_nb.channels.telegram_approvals import approval_gate_for
 
-    if not _ARCHIVE_REQUEST.fullmatch(ctx.user_text.strip()):
+    request = ctx.user_text.strip()
+    pdf = bool(_PDF_ARCHIVE_REQUEST.match(request))
+    if pdf:
+        if not _archive_enabled(PDF_ARCHIVE_FLAG):
+            return "PDF browser archiving is disabled."
+        if not _PDF_ARCHIVE_REQUEST.fullmatch(request.rstrip(".!")):
+            return "I can only save to Hearth's browser archive folder. Say “save this as a PDF” to use it."
+    elif not _ARCHIVE_REQUEST.fullmatch(request):
         return "I can only save to Hearth's browser archive folder. Say “archive this as Markdown” to use it."
     owner = _archive_owner(ctx)
     reference = _ARCHIVE_LATEST.get(owner, "")
@@ -201,7 +215,8 @@ def _propose_archive(ctx: TurnContext) -> str:
         return _ARCHIVE_MISSING
 
     root, chat_id, user_id = owner
-    name = f"page-{uuid4().hex}.md"
+    extension = "pdf" if pdf else "md"
+    name = f"page-{uuid4().hex}.{extension}"
     destination = root / _ARCHIVE_FOLDER / _archive_chat_folder(chat_id) / name
     ctx.approval_gate = gate = ctx.approval_gate or approval_gate_for(ctx.settings)
     reply = gate.request(
@@ -215,29 +230,69 @@ def _propose_archive(ctx: TurnContext) -> str:
     return reply
 
 
+async def _render_archive_pdf(capture: _ArchiveCapture) -> bytes:
+    try:
+        from playwright.async_api import Error, async_playwright
+    except ImportError:
+        return b""
+
+    markup = (
+        '<!doctype html><meta charset="utf-8">'
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
+        '<title>Browser archive</title>'
+        '<style>body{font:11pt sans-serif} pre{font:inherit;white-space:pre-wrap}'
+        'body{overflow-wrap:anywhere}</style>'
+        '<h1>Browser archive</h1>'
+        f'<p>Source: {escape(capture.source)}</p>'
+        f'<p>Captured at: {capture.captured_at.isoformat()}</p>'
+        f'<pre>{escape(capture.text)}</pre>'
+    )
+    try:
+        async with asyncio.timeout(20), async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel="chromium", headless=True, chromium_sandbox=True)
+            try:
+                page = await browser.new_page(java_script_enabled=False, offline=True, service_workers="block")
+                await page.route("**/*", lambda route: route.abort())
+                await page.set_content(markup)
+                return await page.pdf(format="A4", margin={"top": "18mm", "bottom": "18mm", "left": "18mm", "right": "18mm"})
+            finally:
+                await browser.close()
+    except (Error, OSError, TimeoutError):
+        return b""
+
+
 def register_archive_executor(gate: ApprovalGate, root: Path) -> None:
     def save(payload: dict[str, Any]) -> str:
-        if not _archive_enabled() or scheduled_run_active():
+        destination = Path(payload["destination"])
+        pdf = destination.suffix == ".pdf"
+        if not _archive_enabled(PDF_ARCHIVE_FLAG if pdf else ARCHIVE_FLAG) or scheduled_run_active():
             return "Browser archiving is disabled."
         capture = _archive_capture(payload["capture_ref"])
         if capture is None:
             return _ARCHIVE_MISSING
-        destination = Path(payload["destination"])
         chat_id = payload["_hearth_chat_id"]
         if capture.owner[:2] != (root, chat_id):
             return _ARCHIVE_MISSING
         chat_folder = _archive_chat_folder(chat_id)
         folder = root / _ARCHIVE_FOLDER / chat_folder
-        if destination.parent != folder or not re.fullmatch(r"page-[a-f0-9]{32}\.md", destination.name):
+        if destination.parent != folder or not re.fullmatch(r"page-[a-f0-9]{32}\.(?:md|pdf)", destination.name):
             return "I can only save to Hearth's browser archive folder."
 
-        # Indent the captured text so page markup remains literal in Markdown viewers.
-        body = "\n".join(f"    {line}" for line in capture.text.splitlines())
-        markdown = (
-            "# Browser archive\n\n"
-            f"Source:\n\n    {capture.source}\n\n"
-            f"Captured at: {capture.captured_at.isoformat()}\n\n{body}\n"
-        )
+        kind = "PDF" if pdf else "Markdown"
+        if pdf:
+            # Approval executors are synchronous, including when invoked inside a chat event loop.
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                content = worker.submit(lambda: asyncio.run(_render_archive_pdf(capture))).result()
+            if not content.startswith(b"%PDF-"):
+                return "I couldn't render the PDF archive."
+        else:
+            # Indent the captured text so page markup remains literal in Markdown viewers.
+            body = "\n".join(f"    {line}" for line in capture.text.splitlines())
+            content = (
+                "# Browser archive\n\n"
+                f"Source:\n\n    {capture.source}\n\n"
+                f"Captured at: {capture.captured_at.isoformat()}\n\n{body}\n"
+            ).encode("utf-8")
         try:
             with ExitStack() as cleanup:
                 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -254,12 +309,12 @@ def register_archive_executor(gate: ApprovalGate, root: Path) -> None:
                 staged = "." + destination.name
                 fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
                 cleanup.callback(os.unlink, staged, dir_fd=directory)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(markdown)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(content)
                 os.link(staged, destination.name, src_dir_fd=directory, dst_dir_fd=directory)
         except OSError:
-            return "I couldn't save the Markdown archive in Hearth's archive folder."
-        return f"Saved Markdown archive to {destination}"
+            return f"I couldn't save the {kind} archive in Hearth's archive folder."
+        return f"Saved {kind} archive to {destination}"
 
     gate.register_executor(BROWSER_ARCHIVE_ACTION, save)
 
@@ -291,7 +346,7 @@ def _pasted(text: str) -> str:
 
 def remember_turn(ctx: TurnContext) -> None:
     """At the end of a turn: keep the page it read, and let an older one go after a few turns."""
-    archive_enabled = _archive_enabled()
+    archive_enabled = _archive_enabled() or _archive_enabled(PDF_ARCHIVE_FLAG)
     if not (enabled() or archive_enabled) or not ctx.user_id or scheduled_run_active():
         return
     from hearth_nb.send_turn import in_media_caption_turn
@@ -329,10 +384,14 @@ def _source(ctx: TurnContext) -> _Page | None:
     return None if _URL.search(ctx.user_text) else _current(_key(ctx))
 
 
+def _is_archive_request(text: str) -> bool:
+    return bool(_PDF_ARCHIVE_REQUEST.match(text.strip()) or (_archive_enabled() and _ARCHIVE_CUE.search(text)))
+
+
 def should_run(ctx: TurnContext) -> bool:
     if not ctx.user_id or scheduled_run_active() or ctx.handler_notes.get("page_save_checked"):
         return False
-    if _archive_enabled() and _ARCHIVE_CUE.search(ctx.user_text):
+    if _is_archive_request(ctx.user_text):
         return True
     if not enabled():
         return False
@@ -346,7 +405,7 @@ def should_run(ctx: TurnContext) -> bool:
 
 async def handle_turn(ctx: TurnContext) -> str | None:
     ctx.handler_notes["page_save_checked"] = True
-    if _archive_enabled() and _ARCHIVE_CUE.search(ctx.user_text):
+    if _is_archive_request(ctx.user_text):
         return _propose_archive(ctx)
     page = _source(ctx)
     if page is None:

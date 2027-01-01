@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-30T06:58:09.970686+00:00",
+  "base": "8c61d2f11ce630a2ed47e742b5a62f875a090e1b",
+  "branch": "fix/hea-761",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c5be-2905-7662-bb02-4ab963700daf",
+    "head": null,
+    "start": "836af1c557f7561050d428e395ac18c319115407"
+  },
+  "done_when": "The HEA-679 preview offers one actionable suggestion when a calendar is selected: the existing HEA-509 early-meeting check. The preview shows the selected calendar, schedule, and meeting cutoff before the user chooses it. An explicit tap creates exactly one check in the originating chat and immediately refreshes its existing card with Pause and Resume. The backend validates the suggestion, originating chat, and calendar selection before writing. Repeated taps preserve the existing check, and skipping the preview creates nothing. Keep activation behind the existing default-off Mac checks and starter-preview controls. Extend the synthetic Mac eval fixture to cover skip, invalid selection, wrong chat, changed calendar, repeated activation, and pause/resume, with a 5/5 pass for the new hea761- case. The other HEA-679 suggestions remain preview-only. Adding support for those suggestions and enabling activation by default remain follow-up work. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/DaemonManager.swift, hearth-nb/src/hearth_nb/mac_checks.py, hearth-nb-dev/src/hearth_nb_dev/eval/mac_checks_fixture.py, evals/features/hea761-starter-check-activation.yaml. Add a NEW eval case at evals/features/hea761-starter-check-activation.yaml naming HEA-761 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-30T06:58:09.955416+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T06:58:22.283451+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "bf6bd9b67fc40a58668fc79893b5eeff0ccd582d",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-761 slice: First use: choosing a starter suggestion turns on exactly that check, shown as a card that can be paused (HEA-679 slice 2)",
+  "worker": "codex"
+}

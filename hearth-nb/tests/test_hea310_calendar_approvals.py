@@ -45,6 +45,7 @@ EVENT_ARGS = {"title": "Synthetic planning session", "start": "2026-12-16T16:00:
 
 @pytest.fixture
 def backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeCalendarWriteBackend]:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.delenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", raising=False)
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))

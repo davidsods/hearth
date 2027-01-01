@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb import connection_scopes
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.flags import flag_env_value
@@ -254,6 +255,8 @@ def _invoke(arguments: dict[str, Any]) -> Any:
                     return {"text": str(row.get("body") or ""), "truncated": False}
             return {"locked": False}
         return _fixture_search(arguments)
+    if not connection_scopes.has_saved_connection("apple_notes"):
+        raise NotesError(connection_scopes.denied("Connect Apple Notes in Connections, then ask again."))
     return _invoke_live(_SCRIPT, arguments)
 
 

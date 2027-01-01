@@ -1,0 +1,46 @@
+# The Swift workspace host verifies the load state, including the failed request.
+# The nb eval checks the synthetic prompt and reply.
+name: hea779-mac-model-loading-status
+cases:
+  - name: hea779-cold-send
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-779
+      model_state: cold
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"
+  - name: hea779-warm-send
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-779
+      model_state: warm
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"
+  - name: hea779-load-failure-send
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-779
+      model_state: load-failure
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"

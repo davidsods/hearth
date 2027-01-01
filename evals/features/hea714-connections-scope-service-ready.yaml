@@ -1,0 +1,21 @@
+# The source selections below also drive the synthetic engine startup regression in pytest.
+name: hea714-connections-scope-service-ready
+cases:
+  - name: fresh-profile-and-saved-source-selections
+    inputs:
+      prompt: "Synthetic check for Connections service readiness."
+    metadata:
+      source: HEA-714
+      scope_service:
+        database: synthetic-hearth.db
+        calendar: {id: fixture-calendar, label: Work}
+        email: {account: fixture-mail, label: Work, path: [Projects, Inbox]}
+        folder: Projects
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

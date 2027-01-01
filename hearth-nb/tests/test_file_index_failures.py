@@ -25,6 +25,7 @@ class Fake:
 
 @pytest.fixture
 def run(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     monkeypatch.setenv(index.FLAG, "1")

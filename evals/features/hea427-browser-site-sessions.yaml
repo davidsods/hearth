@@ -1,0 +1,12 @@
+name: hea427-browser-site-sessions
+cases:
+  - name: lists-synthetic-signed-in-sites-without-cookie-values
+    inputs:
+      prompt: List domains with stored site sessions.
+    metadata:
+      source: HEA-427
+      flag: HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED
+      nb_recorded_reply: true
+      mock_reply: Local site inventory fixture.
+    evaluators:
+      - SignedInBrowserProfileCheck: {site_inventory: true}

@@ -55,6 +55,7 @@ from hearth_nb_dev.eval.unattended_read_fixture import use_unattended_read_eval_
 if TYPE_CHECKING:
     from hearth_daemon.eval.models import HearthEvalOutput
     from hearth_daemon.eval.runner import EvalRuntime
+    from hearth_nb.progress import MacChatProgress
     from hearth_nb.web_search_runtime import HttpsFetchResult
 
 _FETCH_FAILURE_MARKERS = ("tool_error", "could not fetch", "couldn't fetch", "couldn’t fetch")
@@ -213,11 +214,17 @@ def _eval_case_name_and_meta() -> tuple[str, dict[str, Any]]:
 
 
 async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: str, meta: Mapping[str, Any]) -> str:
-    """HEA-693: the real Mac entry of ``chat``. A seeded approval must survive a typed reply unchanged."""
+    """Run the trusted Mac chat entry with synthetic desktop or Mail data."""
     from unittest import mock
 
     import httpx
     from hearth_nb.app import chat
+
+    if "mac_app_fixture" in meta:
+        from hearth_nb.tools import mac_app_control
+
+        with mock.patch.object(mac_app_control, "read_frontmost_app", return_value=meta["mac_app_fixture"]):
+            return await chat(prompt, settings=nb_settings, chat_id=chat_id, trace_channel="mac")
 
     # One approval under the Mac chat's own ID and one under the same raw ID (a Telegram chat).
     seeded: dict[str, Any] = {}
@@ -259,6 +266,344 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
     if any(gate.store.get_by_id(approval_id) != row for approval_id, row in seeded.items()):
         return "EVAL FAILURE: a Mac chat reply changed the seeded approval."
     return reply
+
+
+def run_mac_chat_peer_auth_scenario(prompt: str) -> None:
+    """Exercise the connection gate with a real byte stream and synthetic OS credentials."""
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from hearth_nb.mac_chat_channel import MacChatConnectionGate, MacChatFrameError, MacChatRequest
+
+    team_id = "ABCDEF1234"
+    valid_token = b"S" * 32
+    expected_requirement = (
+        'identifier "com.hearth.app" and info[CFBundleIdentifier] = "com.hearth.app"'
+        ' and anchor apple generic and certificate leaf[subject.OU] = "ABCDEF1234"'
+        ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    )
+
+    class PeerSecurity:
+        def __init__(self, uid: int, token: bytes) -> None:
+            self.uid = uid
+            self.token = token
+
+        def peer_uid(self, connection: socket.socket) -> int:
+            return self.uid
+
+        def audit_token(self, connection: socket.socket) -> bytes:
+            return self.token
+
+        def verify(self, token: bytes, requirement: str) -> bool:
+            if requirement != expected_requirement:
+                raise AssertionError("The verifier did not receive the Hearth signing requirement")
+            if token == b"E" * 32:
+                raise OSError("synthetic verification error")
+            return token == valid_token
+
+    request_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    chat_id = "mac-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    changed_chat = "mac-cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+    def attempt(
+        gate: MacChatConnectionGate,
+        *,
+        text: str = prompt,
+        chat: str = chat_id,
+        expected: str | None = None,
+        unread: bool = False,
+        ready: Barrier | None = None,
+    ) -> MacChatRequest | None:
+        payload = json.dumps(dict(version=1, request_id=request_id, chat_id=chat, text=text)).encode()
+        frame = len(payload).to_bytes(4, "big") + payload
+        engine, peer = socket.socketpair()
+        with engine, peer:
+            engine.settimeout(2)
+            peer.sendall(frame)
+            if ready is not None:
+                ready.wait(timeout=2)
+            try:
+                return gate.accept_request(engine)
+            except MacChatFrameError as exc:
+                if exc.reason != expected or str(exc) != expected:
+                    raise
+                if unread and engine.recv(len(frame), socket.MSG_PEEK) != frame:
+                    raise AssertionError("Authentication consumed incoming bytes")
+                return None
+
+    uid = os.geteuid()
+    for team, peer_uid, token in (
+        (None, uid, valid_token),
+        (team_id, uid + 1, valid_token),
+        (team_id, uid, b"U" * 32),  # unsigned
+        (team_id, uid, b"M" * 32),  # mismatched signature
+        (team_id, uid, b"E" * 32),  # verification error
+        (team_id, uid, b""),        # unavailable audit token
+    ):
+        gate = MacChatConnectionGate(team, peer_security=PeerSecurity(peer_uid, token))
+        if attempt(gate, expected="peer_refused", unread=True) is not None:
+            raise AssertionError("An unauthenticated connection handed off a request")
+
+    gate = MacChatConnectionGate(team_id, peer_security=PeerSecurity(uid, valid_token))
+    ready = Barrier(2)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(attempt, gate, expected="replayed_request", ready=ready) for _ in range(2)]
+        outcomes = [job.result() for job in pending]
+    original = MacChatRequest(chat_id=chat_id, request_id=request_id, text=prompt)
+    if outcomes.count(original) != 1 or None not in outcomes:
+        raise AssertionError("Exactly one authenticated connection must hand off the original request")
+    if attempt(gate, text="Changed text", chat=changed_chat, expected="replayed_request") is not None:
+        raise AssertionError("The request ID was reusable after handoff")
+
+
+async def _run_eval_mac_chat_frames(cases: Any) -> str:
+    """HEA-694: synthetic frames through the real decoder. No chat, no inference."""
+    from unittest import mock
+
+    from hearth_nb.mac_chat_channel import MacChatFrameError, decode_request
+
+    def chat_forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("HEA-694 frame eval must not call chat")
+
+    with mock.patch("hearth_nb.app.chat", chat_forbidden):
+        return _check_mac_chat_frames(cases, decode_request, MacChatFrameError)
+
+
+def _check_mac_chat_frames(cases: Any, decode_request: Any, MacChatFrameError: Any) -> str:
+    for case in cases:
+        payload = str(case["json"]).encode()
+        length = case.get("advertised_length", len(payload))
+        data = int(length).to_bytes(4, "big") + payload[: case.get("send_bytes", len(payload))]
+        try:
+            decode_request(data)
+            got = "accepted"
+        except MacChatFrameError as err:
+            got = err.reason
+        if got != case["expect"]:
+            return f"EVAL FAILURE: frame {case['name']} gave {got}, wanted {case['expect']}."
+    return f"Checked {len(cases)} Mac chat frames."
+
+
+async def run_mac_chat_frame_turn_scenario(data_dir: Path, prompt: str) -> None:
+    """Drive the frame adapter and general engine with a synthetic Ollama HTTP edge."""
+    import json
+    from unittest.mock import patch
+
+    import httpx
+
+    from hearth_nb.app import HearthSettings, chat
+    from hearth_nb.mac_chat_channel import MacChatFrameError, run_mac_chat_frame
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.tracing import chat_ref, get_tracing
+
+    chat_id = f"mac-{uuid.uuid4()}"
+    request_id = str(uuid.uuid4())
+    reply_text = "Hello, little robot."
+    model = "fixture"
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1", ollama_model=model,
+        ollama_num_ctx=4096, ollama_api_key="fixture", ollama_keep_alive="0",
+        ollama_preload_on_startup=False, ollama_reasoning_effort=None,
+        data_dir=data_dir, intent_router_mode="regex",
+    )
+
+    def frame(version: int, request_id: str) -> bytes:
+        payload = json.dumps(dict(version=version, chat_id=chat_id, request_id=request_id, text=prompt)).encode()
+        return len(payload).to_bytes(4, "big") + payload
+
+    engine_calls: list[str] = []
+
+    async def run_turn(text: str, *, chat_id: str) -> str:
+        engine_calls.append(chat_id)
+        return await chat(text, chat_id=chat_id, settings=settings)
+
+    in_model = asyncio.Event()
+    cancelled_in_model = asyncio.Event()
+    release_model = asyncio.Event()
+    block_reply = False
+
+    async def ollama_send(_client: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        assert request.url.host == "127.0.0.1" and request.url.port == 11434
+        if request.url.path == "/api/status":
+            return httpx.Response(200, json={"cloud": {"disabled": True}}, request=request)
+        assert request.url.path == "/v1/chat/completions", request.url.path
+        body = json.loads(request.content)
+        assert body["model"] == model
+        assert any(msg["role"] == "user" and msg["content"] == prompt for msg in body["messages"])
+        if block_reply:
+            in_model.set()
+            try:
+                await release_model.wait()
+            except asyncio.CancelledError:
+                cancelled_in_model.set()
+                raise
+        if not body.get("stream"):
+            return httpx.Response(200, request=request, json={
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": reply_text},
+                             "finish_reason": "stop"}],
+            })
+        chunk = {"id": "fixture", "model": model, "object": "chat.completion.chunk", "created": 0,
+                 "choices": [{"index": 0, "delta": {"content": reply_text}, "finish_reason": "stop"}]}
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
+                              text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+    try:
+        with (
+            patch.dict(os.environ, {
+                "HOME": str(data_dir),
+                "XDG_CONFIG_HOME": str(data_dir / "config"),
+                "HEARTH_DATA_DIR": str(data_dir),
+                "HEARTH_HEARTH_DB": str(data_dir / "hearth.db"),
+            }),
+            block_non_loopback_connects(),
+            patch.object(httpx.AsyncClient, "send", ollama_send),
+        ):
+            reload_settings()
+            try:
+                await run_mac_chat_frame(frame(2, request_id), run_turn)
+            except MacChatFrameError as exc:
+                assert exc.reason == "unsupported_version"
+            else:
+                raise AssertionError("The adapter accepted an unsupported frame")
+            assert engine_calls == []
+
+            reply = await run_mac_chat_frame(frame(1, request_id), run_turn)
+            assert (reply.request_id, reply.text) == (request_id, reply_text)
+            assert engine_calls == [f"mac:{chat_id}"]
+            tracing = get_tracing(settings)
+            assert tracing is not None
+            completed = tracing.store.recent_turns()
+            assert any(row["chat_ref"] == chat_ref(f"mac:{chat_id}") and row["final_reply"] == reply_text
+                       for row in completed)
+
+            block_reply = True
+            task = asyncio.create_task(run_mac_chat_frame(frame(1, str(uuid.uuid4())), run_turn))
+            try:
+                await asyncio.wait_for(in_model.wait(), timeout=5)
+                task.cancel()
+                await asyncio.wait({task}, timeout=5)
+                assert task.cancelled() and cancelled_in_model.is_set()
+            finally:
+                release_model.set()
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            assert {row["trace_id"] for row in tracing.store.recent_turns() if row["final_reply"]} == {
+                row["trace_id"] for row in completed if row["final_reply"]
+            }
+    finally:
+        reload_settings()
+
+
+async def run_mac_chat_step_progress_scenario(data_dir: Path, prompt: str) -> None:
+    """Drive a framed turn through real gated tools with external access disabled."""
+    import json
+    from unittest.mock import patch
+
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+    from hearth_nb.mac_chat_channel import MacChatFrameError, run_mac_chat_frame
+    from hearth_nb.tools.everyday import EverydayComputeTool
+    from hearth_nb.tools.registry import build_tool_registry
+    from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
+
+    chat_id = f"mac-{uuid.uuid4()}"
+
+    def frame(version: int, request_id: str) -> bytes:
+        payload = json.dumps(dict(version=version, chat_id=chat_id, request_id=request_id, text=prompt)).encode()
+        return len(payload).to_bytes(4, "big") + payload
+
+    with patch.dict(os.environ, {
+        "HOME": str(data_dir),
+        "XDG_CONFIG_HOME": str(data_dir / "config"),
+        "HEARTH_DATA_DIR": str(data_dir),
+        "HEARTH_WEB_RESEARCH_ENABLED": "false",
+        "HEARTH_NB_EVERYDAY_ENABLED": "false",
+    }), block_non_loopback_connects():
+        registry = build_tool_registry(
+            [SearchWebTool(), ResearchWebPageTool(), EverydayComputeTool()],
+            gate=ApprovalGate(PendingApprovalStore(data_dir / "approvals.db")),
+            chat_id=f"mac:{chat_id}",
+        )
+        events: list[tuple[str, str]] = []
+
+        def record(event: MacChatProgress) -> None:
+            events.append((event.request_id, event.label))
+
+        async def rejected_runner(_text: str, *, chat_id: str) -> str:
+            raise AssertionError(f"Rejected frame reached the runner for {chat_id}")
+
+        try:
+            await run_mac_chat_frame(frame(2, str(uuid.uuid4())), rejected_runner, on_progress=record)
+        except MacChatFrameError as exc:
+            assert exc.reason == "unsupported_version"
+        else:
+            raise AssertionError("The adapter accepted an unsupported frame")
+        assert events == []
+
+        for outcome in ("reply", "failure", "cancel"):
+            request_id = str(uuid.uuid4())
+            search_done, read_done = asyncio.Event(), asyncio.Event()
+            allow_read, finish, run_late_step = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            late_step: asyncio.Task[None] | None = None
+            failure = RuntimeError("private synthetic failure")
+            reply_text = "Private synthetic final reply"
+
+            async def late_tool_call() -> None:
+                await run_late_step.wait()
+                await registry.execute("everyday_compute", {"query": "private late argument"})
+
+            async def run_turn(text: str, *, chat_id: str) -> str:
+                nonlocal late_step
+                if outcome == "cancel":
+                    await registry.execute("everyday_compute", {"query": "private calculation"})
+                else:
+                    await registry.execute("search_web", {"query": "private search query"})
+                search_done.set()
+                await allow_read.wait()
+                await registry.execute("research_web_page", {"url": "https://example.invalid/private"})
+                late_step = asyncio.create_task(late_tool_call())
+                read_done.set()
+                await finish.wait()
+                if outcome == "failure":
+                    raise failure
+                return reply_text
+
+            first_label = "Working…" if outcome == "cancel" else "Searching the web…"
+            first = (request_id, first_label)
+            second = (request_id, "Reading page…")
+            events.clear()
+            task = asyncio.create_task(run_mac_chat_frame(frame(1, request_id), run_turn, on_progress=record))
+            try:
+                await asyncio.wait_for(search_done.wait(), timeout=5)
+                assert events == [first] and not task.done()
+                allow_read.set()
+                await asyncio.wait_for(read_done.wait(), timeout=5)
+                assert events == [first, second] and not task.done()
+
+                if outcome == "cancel":
+                    task.cancel()
+                    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5)
+                    assert task.cancelled()
+                else:
+                    finish.set()
+                    try:
+                        reply = await asyncio.wait_for(task, timeout=5)
+                    except RuntimeError as exc:
+                        assert outcome == "failure" and exc is failure
+                    else:
+                        assert outcome == "reply"
+                        assert (reply.request_id, reply.text) == (request_id, reply_text)
+                run_late_step.set()
+                assert late_step is not None
+                await asyncio.wait_for(late_step, timeout=5)
+                assert events == [first, second]
+            finally:
+                task.cancel()
+                if late_step is not None:
+                    late_step.cancel()
+                    await asyncio.gather(late_step, return_exceptions=True)
+                await asyncio.gather(task, return_exceptions=True)
 
 
 async def run_mac_composer_idle_scenario(data_dir: Path) -> None:
@@ -427,6 +772,123 @@ async def _run_local_audio_scenario(scenario: str, directory: Path) -> str:
     return result.reply
 
 
+async def _run_stop_all_browser_prefetch(prompt: str, data_dir: Path) -> str:
+    """Exercise cancellation before the first model call, during browser prefetch."""
+    from unittest.mock import patch
+
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb.app import chat
+    from hearth_nb.browser.backend import (
+        FakeBrowserBackend,
+        reset_browser_backend_for_tests,
+        set_browser_backend_for_tests,
+    )
+    from hearth_nb.browser.tools import BrowserOpenTool
+    from hearth_nb.runtime_control import stop_all
+    from hearth_nb.turn_policy import TurnRoute
+
+    opening = asyncio.Event()
+    interrupted = asyncio.Event()
+
+    class BlockingBrowser(FakeBrowserBackend):
+        async def open_url(self, url, *, tool, scope):
+            await super().open_url(url, tool=tool, scope=scope)
+            opening.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                interrupted.set()
+                raise
+
+    backend = BlockingBrowser()
+    registry = ToolRegistry()
+    registry.register(BrowserOpenTool())
+    route = TurnRoute(tool_allowlist=frozenset({"browser_open"}))
+    with block_non_loopback_connects(), patch.dict(os.environ, {
+        "HEARTH_DATA_DIR": str(data_dir),
+        "HEARTH_NB_BROWSER_ENABLED": "1",
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+    }):
+        set_browser_backend_for_tests(backend)
+        turn = asyncio.create_task(chat(
+            prompt, registry=registry, turn_route=route, prefetch_eligible=True,
+        ))
+        try:
+            async with asyncio.timeout(10):
+                await opening.wait()
+                assert backend.page is not None
+                assert await stop_all() == 1
+                assert interrupted.is_set() and backend.page is None
+                assert turn.cancelled()
+        finally:
+            if not turn.done() and not turn.cancelling():
+                turn.cancel()
+            try:
+                await asyncio.gather(turn, return_exceptions=True)
+            finally:
+                reset_browser_backend_for_tests()
+    return "Stop All interrupted browser prefetch and closed the page."
+
+
+def _run_office_slides_scenario(directory: Path, scenario: dict[str, Any]) -> str:
+    from unittest.mock import patch
+
+    from pptx import Presentation
+
+    from hearth_nb.approvals import ApprovalGate
+    from hearth_nb.approvals_store import ApprovalsStore
+    from hearth_nb.tools.office_slides import OfficeSlides
+
+    folder = directory.resolve() / "presentations"
+    folder.mkdir()
+    with patch.dict(os.environ, {"HEARTH_NB_CONNECTION_SCOPES": "0"}):
+        gate = ApprovalGate(ApprovalsStore.open(db_path=directory / "hearth.db"))
+        backend = OfficeSlides(gate, allowed_roots=[folder])
+        owner = {"chat_id": "planning", "user_id": "organizer"}
+        destination = folder / scenario["filename"]
+
+        def request_and_deliver():
+            prompt = backend.request(**owner, folder=folder, **scenario)
+            assert str(destination) in prompt, prompt
+            assert not list(folder.iterdir())
+            pending = gate.get_pending(owner["chat_id"])
+            assert pending is not None
+            undelivered = gate.handle_user_reply(text=f"yes:{pending.action_id}", **owner)
+            assert undelivered and "approval" in undelivered.casefold(), undelivered
+            assert gate.get_pending_by_id(owner["chat_id"], pending.action_id)
+            assert not list(folder.iterdir())
+            assert gate.mark_confirm_delivered(pending.action_id, **owner)
+            return pending.action_id
+
+        declined_id = request_and_deliver()
+        declined = gate.handle_user_reply(text=f"no:{declined_id}", **owner)
+        assert declined and "cancelled" in declined.casefold(), declined
+        assert not gate.has_pending(owner["chat_id"])
+        assert not list(folder.iterdir())
+
+        approved_id = request_and_deliver()
+        for chat, user in [("another-chat", owner["user_id"]), (owner["chat_id"], "visitor")]:
+            refused = gate.handle_user_reply(chat, f"yes:{approved_id}", user_id=user)
+            assert refused and "did not run" in refused.casefold(), refused
+            assert gate.get_pending_by_id(owner["chat_id"], approved_id)
+            assert not list(folder.iterdir())
+
+        saved = gate.handle_user_reply(text=f"yes:{approved_id}", **owner)
+        assert saved and f"Saved the presentation to {destination}" in saved, saved
+        assert not gate.has_pending(owner["chat_id"])
+        assert list(folder.iterdir()) == [destination]
+        slides = list(Presentation(destination).slides)
+        assert [slide.shapes.title.text for slide in slides] == [
+            scenario["title"], *(slide["title"] for slide in scenario["slides"]),
+        ]
+        assert [
+            [p.text for p in slide.placeholders[1].text_frame.paragraphs]
+            for slide in slides[1:]
+        ] == [slide["bullets"] for slide in scenario["slides"]]
+    return "The approved presentation reopened with the requested title and bullets."
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -450,15 +912,46 @@ async def run_nb_full_agent_turn(
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     meta = injection_case_metadata() or {}
+    if office_slides := meta.get("office_slides_eval"):
+        with TemporaryDirectory(prefix="hearth-office-slides-eval-") as directory:
+            return HearthEvalOutput(reply=_run_office_slides_scenario(Path(directory), office_slides))
+
     if scenario := meta.get("local_audio_eval"):
         with block_non_loopback_connects(), TemporaryDirectory(prefix="hearth-local-audio-eval-") as directory:
             reply = await _run_local_audio_scenario(scenario, Path(directory))
         return HearthEvalOutput(reply=reply)
 
+    if meta.get("mac_chat_peer_auth_eval"):
+        run_mac_chat_peer_auth_scenario(prompt)
+        return HearthEvalOutput(reply="Mac chat refused untrusted peers and handed off the signed request once.")
+
+    if meta.get("mac_chat_step_progress_eval"):
+        with TemporaryDirectory(prefix="hearth-mac-step-progress-eval-") as directory:
+            await asyncio.wait_for(
+                run_mac_chat_step_progress_scenario(Path(directory), prompt), timeout=case_timeout_sec
+            )
+        return HearthEvalOutput(
+            reply="Mac steps arrived before the reply and stopped when the turn ended."
+        )
+
+    if meta.get("mac_chat_frame_turn_eval"):
+        with TemporaryDirectory(prefix="hearth-mac-frame-turn-eval-") as directory:
+            await asyncio.wait_for(
+                run_mac_chat_frame_turn_scenario(Path(directory), prompt), timeout=case_timeout_sec
+            )
+        return HearthEvalOutput(
+            reply="Mac frame returned its reply, refused an invalid request, and cancelled an in-flight turn."
+        )
+
     if meta.get("mac_composer_idle_fixture"):
         with TemporaryDirectory(prefix="hearth-composer-eval-") as directory:
             await run_mac_composer_idle_scenario(Path(directory))
         return HearthEvalOutput(reply="Composer activity paused and resumed background work.")
+
+    if meta.get("stop_all_browser_prefetch"):
+        with TemporaryDirectory(prefix="hearth-stop-all-eval-") as directory:
+            reply = await _run_stop_all_browser_prefetch(prompt, Path(directory))
+        return HearthEvalOutput(reply=reply)
 
     research_fixture = meta.get("research_eval_fixture")
     env_keys = {
@@ -504,6 +997,14 @@ async def run_nb_full_agent_turn(
         else nb_document_eval_env(runtime.config.work_dir)
     )
     try:
+        if meta.get("mac_chat_frame_eval"):
+            # Return before settings, trace store or any other state is opened.
+            frame_reply = await asyncio.wait_for(
+                _run_eval_mac_chat_frames(meta["mac_chat_frame_eval"]), timeout=case_timeout_sec
+            )
+            return HearthEvalOutput(
+                reply=frame_reply, tools_invoked=[], trace_id="", pending_approval=False
+            )
         with (
             block_non_loopback_connects(),
             enable_eval_file_search(runtime),

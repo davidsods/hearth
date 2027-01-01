@@ -1,4 +1,5 @@
 import AppKit
+import Contacts
 import CoreServices
 import EventKit
 import SwiftUI
@@ -19,6 +20,17 @@ enum FirstLaunchConnection: String, CaseIterable, Identifiable {
         return URL(string: "x-apple.systempreferences:" + pane)!
     }
 }
+enum PersonalConnection: Hashable {
+    case contacts, appleNotes
+
+    var title: String {
+        switch self {
+        case .contacts: return "Contacts"
+        case .appleNotes: return "Apple Notes"
+        }
+    }
+}
+
 enum FirstLaunchOutcome: String {
     case pending = "Not connected", connected = "Connected", denied = "Access denied"
     case skipped = "Skipped", failed = "Couldn’t connect"
@@ -183,7 +195,7 @@ final class FirstLaunchFlow {
             if status == .denied || status == .restricted { return .denied }
             guard request else { return .pending }
             return (try? await EKEventStore().requestFullAccessToEvents()).map { $0 ? .connected : .denied } ?? .failed
-        case .email: return await mailPermission(request: request)
+        case .email: return await automationPermission("com.apple.mail", request: request)
         case .files:
             // The legacy status callback cannot verify managed folder identity.
             guard request else { return .pending }
@@ -206,8 +218,25 @@ final class FirstLaunchFlow {
             return (try? await center.requestAuthorization(options: [.alert, .sound])).map { $0 ? .connected : .denied } ?? .failed
         }
     }
-    private static func mailPermission(request: Bool) async -> FirstLaunchOutcome {
-        let bundleID = "com.apple.mail"
+    static func requestPersonalConnection(_ connection: PersonalConnection) async -> FirstLaunchOutcome {
+        switch connection {
+        case .contacts:
+            switch CNContactStore.authorizationStatus(for: .contacts) {
+            case .authorized: return .connected
+            case .denied, .restricted: return .denied
+            default: break
+            }
+            do {
+                return try await CNContactStore().requestAccess(for: .contacts) ? .connected : .denied
+            } catch {
+                return CNContactStore.authorizationStatus(for: .contacts) == .denied ? .denied : .failed
+            }
+        case .appleNotes:
+            return await automationPermission("com.apple.Notes", request: true)
+        }
+    }
+
+    private static func automationPermission(_ bundleID: String, request: Bool) async -> FirstLaunchOutcome {
         if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
             guard request else { return .pending }
             guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),

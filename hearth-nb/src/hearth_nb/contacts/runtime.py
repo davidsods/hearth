@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from hearth_nb import connection_scopes
 from hearth_nb.documents.sanitize import sanitize_document_text
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,7 @@ CONTACT_FIELDS = frozenset({"phone", "email", "birthday", "address"})
 ContactField = Literal["phone", "email", "birthday", "address"]
 PermissionState = Literal["granted", "denied", "not_determined", "unavailable"]
 
+MSG_CONNECT = "Connect Contacts in Connections, then ask again."
 MSG_DENIED = (
     "Contacts access isn't granted yet. Open System Settings → Privacy & Security → "
     "Contacts and allow Hearth, then ask again."
@@ -132,6 +134,9 @@ def nb_contacts_enabled() -> bool:
 
 def read_me_relations():
     """Read only the Me card's relationships. Callers must check authorization first."""
+    if not connection_scopes.has_saved_connection("contacts"):
+        connection_scopes.denied(MSG_CONNECT)
+        return None
     import Contacts
 
     store = Contacts.CNContactStore.alloc().init()
@@ -282,6 +287,8 @@ class CNContactStoreBackend:
     """Darwin + PyObjC only; imported inside methods."""
 
     def find_contacts(self, query: str) -> ContactLookupResult:
+        if not connection_scopes.has_saved_connection("contacts"):
+            return ContactLookupResult((), "denied", connection_scopes.denied(MSG_CONNECT))
         if sys.platform != "darwin":
             return ContactLookupResult((), "unavailable", "Contacts read requires macOS.")
         try:
@@ -315,6 +322,8 @@ class CNContactStoreBackend:
             return ContactLookupResult((), "unavailable", "I couldn't read Contacts just now.")
 
     def list_contacts(self) -> ContactLookupResult:
+        if not connection_scopes.has_saved_connection("contacts"):
+            return ContactLookupResult((), "denied", connection_scopes.denied(MSG_CONNECT))
         if sys.platform != "darwin":
             return ContactLookupResult((), "unavailable", "Contacts read requires macOS.")
         try:

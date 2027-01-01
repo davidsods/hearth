@@ -1,0 +1,13 @@
+name: hea761-starter-check-activation
+cases:
+  - name: hea761-starter-early-meeting-check-is-explicit-and-pausable
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-761
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_checks:
+        starter_activation: true
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

@@ -98,6 +98,7 @@ def test_unreadable_mail_is_never_called_empty():
 
 
 def test_gmail_is_read_by_its_header(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "0")
     monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "1")
     urls = []

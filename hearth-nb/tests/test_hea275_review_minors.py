@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -19,6 +21,13 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 # ---------------------------------------------------------------- /why registration
+
+
+@pytest.fixture
+def isolated_telegram_imports(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Browser tests can load these modules first. Keep the real channel guard active.
+    for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
 
 
 def _why_settings(tmp_path: Path) -> Any:
@@ -43,22 +52,32 @@ def _why_settings(tmp_path: Path) -> Any:
 def _run_why(settings: Any, tmp_path: Path) -> str:
     from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
 
-    return asyncio.run(
-        run_eval_telegram_turn(
-            settings, tmp_path, prompt="/why", inbound_document=None, prior_messages=None
+    # Ignore imports left by earlier tests while still exercising the channel's import guard.
+    with pytest.MonkeyPatch.context() as imports:
+        for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+            imports.delitem(sys.modules, name, raising=False)
+        return asyncio.run(
+            run_eval_telegram_turn(
+                settings, tmp_path, prompt="/why", inbound_document=None, prior_messages=None
+            )
         )
-    )
 
 
+@pytest.mark.parametrize("webui_loaded", [False, True], ids=["normal", "webui-preloaded"])
+@pytest.mark.usefixtures("isolated_telegram_imports")
 def test_why_eval_turn_uses_registered_command_handler(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, webui_loaded: bool
 ) -> None:
     from nanobot.channels.telegram.runtime import TelegramChannel
 
+    if webui_loaded:
+        monkeypatch.setitem(sys.modules, "nanobot.webui", ModuleType("nanobot.webui"))
+    prior_webui = sys.modules.get("nanobot.webui")
     monkeypatch.setenv("HEARTH_NB_WHY_ENABLED", "1")
     parent_start = TelegramChannel.__dict__["_start_app"]
     reply = _run_why(_why_settings(tmp_path), tmp_path)
     assert reply == "No prior reply in this chat yet."
+    assert sys.modules.get("nanobot.webui") is prior_webui
     # The offline startup swap is restored afterwards.
     assert TelegramChannel.__dict__["_start_app"] is parent_start
 
@@ -76,6 +95,7 @@ def test_why_eval_turn_uses_registered_command_handler(
     assert _run_why(_why_settings(tmp_path), tmp_path) == "registered-handler-marker"
 
 
+@pytest.mark.usefixtures("isolated_telegram_imports")
 def test_why_eval_turn_fails_when_registration_is_removed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -96,6 +116,7 @@ def test_why_eval_turn_fails_when_registration_is_removed(
     assert _run_why(_why_settings(tmp_path), tmp_path) == ""
 
 
+@pytest.mark.usefixtures("isolated_telegram_imports")
 def test_why_eval_turn_fails_when_registration_is_miswired(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -111,6 +132,7 @@ def test_why_eval_turn_fails_when_registration_is_miswired(
     assert _run_why(_why_settings(tmp_path), tmp_path) == "miswired"
 
 
+@pytest.mark.usefixtures("isolated_telegram_imports")
 def test_offline_telegram_eval_respects_nanobot_handler_precedence(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -146,6 +168,7 @@ def test_offline_telegram_eval_respects_nanobot_handler_precedence(
     assert not observed[0].updater.running
 
 
+@pytest.mark.usefixtures("isolated_telegram_imports")
 def test_offline_telegram_startup_failure_restores_transport_and_stops_polling(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
