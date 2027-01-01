@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T17:38:44.383868+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T17:39:01.354542+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "d592472411248b1da19cf9638cb42e668757befb",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-842 slice: Evals: replace the exact-sentence model checks in the hea818 and hea746 privacy-view cases with deterministic checks"
+  "why": "HEA-842 slice: Evals: replace the exact-sentence model checks in the hea818 and hea746 privacy-view cases with deterministic checks",
+  "worker": "codex"
 }
