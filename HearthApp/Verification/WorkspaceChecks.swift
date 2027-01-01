@@ -27,6 +27,10 @@ private struct Fixture: Decodable {
             checkSidebarIcon(arguments)
             return
         }
+        if arguments[0] == "model-loading" {
+            try await checkModelLoading(arguments)
+            return
+        }
         if arguments[0] == "recovery" {
             try await checkRecovery(arguments)
             return
@@ -545,6 +549,96 @@ private struct Fixture: Decodable {
         precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
         await browser.refresh()
         precondition(browser.state.status == "Installed")
+    }
+
+    @MainActor private static func checkModelLoading(_ arguments: [String]) async throws {
+        struct Scenario: Decodable {
+            let state, prompt, reply: String
+        }
+        let scenarios = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
+        let support = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let root = URL(fileURLWithPath: arguments[3], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[4])
+        let model = "synthetic-model"
+        let status = "Getting Hearth's AI ready…"
+        UserDefaults.standard.set(model, forKey: FirstLaunch.modelKey)
+        UserDefaults.standard.set(true, forKey: "hearth.macChatPendingMessage.enabled")
+        UserDefaults.standard.set(true, forKey: WorkspaceChats.stopReplyFlag)
+
+        for scenario in scenarios {
+            let profile = support.appendingPathComponent(scenario.state)
+            let cold = scenario.state != "warm"
+            let fails = scenario.state == "load-failure"
+            var running = !cold
+            var checkedBeforeSend = false
+            var enteredChat = false
+            var cancel = false
+            var duringChat: (@MainActor () async -> Void)?
+            let store = WorkspaceChats(support: profile, guardRoot: root, python: python,
+                                       runtime: .init(enabled: { false }), localRequest: { path, payload in
+                switch path {
+                case "show": return Data(#"{"model_info":{}}"#.utf8)
+                case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+                case "ps":
+                    precondition(payload == nil, "Load state must use GET")
+                    if !enteredChat { checkedBeforeSend = true }
+                    let name = running ? model + ":latest" : "other-synthetic-model:latest"
+                    return try JSONEncoder().encode(["models": [["name": name, "model": name]]])
+                case "chat":
+                    precondition(payload?["model"] as? String == model)
+                    enteredChat = true
+                    await duringChat?()
+                    if fails { throw URLError(.badServerResponse) }
+                    return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: scenario.reply)])
+                default: fatalError("Unexpected Ollama request: \(path)")
+                }
+            })
+            let chat = store.create()!, other = store.create()!
+            let draft = "  " + scenario.prompt + "  "
+            duringChat = {
+                precondition(checkedBeforeSend, "The turn reached Ollama without checking the model's load state")
+                precondition(store.chats[0].modelLoadingStatus == (cold ? status : nil),
+                             "The sending chat did not show the expected loading status")
+                precondition(store.chats[1].id == other && store.chats[1].modelLoadingStatus == nil)
+                if cancel {
+                    store.stopText(in: chat, task: store.chats[0].pendingText!)
+                    precondition(store.chats[0].modelLoadingStatus == nil && store.chats[0].draft == draft)
+                } else if cold && !fails {
+                    running = true
+                    let deadline = ContinuousClock.now + .seconds(4)
+                    while store.chats[0].modelLoadingStatus != nil && ContinuousClock.now < deadline {
+                        await Task.yield()
+                    }
+                    precondition(store.chats[0].modelLoadingStatus == nil && store.chats[0].sending,
+                                 "Loading status must clear while the reply is still running")
+                }
+            }
+            if scenario.state == "cold" {
+                cancel = true
+                store.setDraft(draft, in: chat)
+                let sent = await store.send(in: chat)
+                precondition(!sent && store.chats[0].draft == draft && store.chats[0].canSend)
+                let cancelledHistory = try FirstLocalChatHistory.read(from: chat)
+                precondition(cancelledHistory.isEmpty)
+                cancel = false
+                enteredChat = false
+                checkedBeforeSend = false
+            }
+            store.setDraft(draft, in: chat)
+            let sent = await store.send(in: chat)
+            duringChat = nil
+            precondition(sent && enteredChat && store.chats[0].modelLoadingStatus == nil)
+            let saved = try FirstLocalChatHistory.read(from: chat)
+            if fails {
+                precondition(store.chats[0].sendIssue?.rawValue == "Hearth couldn’t finish this turn. Try again.")
+                precondition(store.chats[0].draft == draft && store.chats[0].canSend)
+                precondition(store.chats[0].messages.isEmpty && saved.isEmpty)
+            } else {
+                precondition(store.chats[0].draft.isEmpty && store.chats[0].sendIssue == nil)
+                precondition(store.chats[0].messages.map(\.content) == [scenario.prompt, scenario.reply])
+                precondition(saved.map(\.content) == [scenario.prompt, scenario.reply])
+            }
+        }
     }
 
     @MainActor private static func checkRecovery(_ arguments: [String]) async throws {

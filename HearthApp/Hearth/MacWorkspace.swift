@@ -890,7 +890,7 @@ struct MacWorkspace: View {
                         ForEach(tail) { reply in
                             streamedReplyBubble(reply, stopped: reply.id != preview?.id)
                         }
-                        if preview == nil, chat.pendingMessage != nil {
+                        if preview == nil, chat.pendingMessage != nil, chat.modelLoadingStatus == nil {
                             Text("Replying…").font(.callout)
                         }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
@@ -938,6 +938,16 @@ struct MacWorkspace: View {
             .id(chat.id)
             if let check = store.check(in: chat.id) { checkCard(check, in: chat) }
             if let error = chat.error { Text(error).font(.callout).padding(.bottom, 8) }
+            if let status = chat.modelLoadingStatus {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityHidden(true)
+                    Text(verbatim: status)
+                }
+                .font(.callout)
+                .padding(.bottom, 8)
+            }
             if chat.stopped { Text("Stopped").font(.callout).padding(.bottom, 8) }
             if !chat.sending, let issue = chat.sendIssue {
                 Label(issue.rawValue, systemImage: "info.circle")
