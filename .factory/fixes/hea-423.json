@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T15:57:28.147354+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T15:57:41.687260+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "e8eeb0c3dfd8d40ef2ae49423caebafd99c39042",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-423 slice: General browser: remember where a multi-step task stopped and pick it up later"
+  "why": "HEA-423 slice: General browser: remember where a multi-step task stopped and pick it up later",
+  "worker": "codex"
 }
