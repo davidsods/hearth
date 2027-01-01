@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T14:36:57.882307+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T14:37:28.915322+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "8043afb29225d65f80dc6f71ef32a367870d7ab8",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-843 slice: Follow-up for HEA-823: Follow-up for HEA-769: Mac app: export my Hearth data to a folder I pick"
+  "why": "HEA-843 slice: Follow-up for HEA-823: Follow-up for HEA-769: Mac app: export my Hearth data to a folder I pick",
+  "worker": "codex"
 }
