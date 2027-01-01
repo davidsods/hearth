@@ -1750,6 +1750,10 @@ private struct Fixture: Decodable {
             precondition(!files.fileExists(atPath: home.appendingPathComponent(relative).path),
                          "Confirmed reset left \(relative) behind")
         }
+        for relative in scenario.preserved {
+            let contents = try Data(contentsOf: home.appendingPathComponent(relative))
+            precondition(contents == Data(scenario.reply.utf8), "Confirmed reset changed \(relative)")
+        }
         try HearthUninstallService.resetData(paths: paths, home: home)
 
         let blocked = home.appendingPathComponent("blocked-reset", isDirectory: true)
