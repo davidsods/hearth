@@ -148,3 +148,17 @@ def test_hea797_fresh_connections_and_independent_rollback(tmp_path, connections
         "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
         "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
     })
+
+
+@pytest.mark.timeout(240)
+def test_hea827_composer_and_review_links(tmp_path, connections_binary):
+    dataset = ROOT / "evals/features/hea827-mac-accessibility-labels.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
+        "title": case["inputs"]["prompt"],
+        "reply": case["metadata"]["mock_reply"],
+        "workspaceLabels": True,
+    }), text=True, check=True, timeout=30, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })

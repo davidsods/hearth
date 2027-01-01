@@ -1,0 +1,16 @@
+# The recorded answer seeds the chat shown in ConnectionsAXChecks.
+name: hea827-mac-accessibility-labels
+cases:
+  - name: hea827-composer-and-review-links
+    inputs:
+      prompt: "Which day comes after Monday?"
+    metadata:
+      source: HEA-827
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Tuesday."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Tuesday."
