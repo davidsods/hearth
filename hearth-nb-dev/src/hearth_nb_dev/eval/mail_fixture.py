@@ -55,7 +55,7 @@ def _activate_mail_fixture_lane() -> bool:
 _evidence_patches: list[Any] = []
 
 
-def _record_mail_search_evidence() -> None:
+def _record_mail_search_evidence(backend: FakeMailBackend | None = None) -> None:
     """Note mail_search calls here in the harness, so the read-only Mac path writes no trace row."""
     from unittest import mock
 
@@ -68,6 +68,10 @@ def _record_mail_search_evidence() -> None:
 
     async def execute(self: Any, **kwargs: Any) -> Any:
         calls.append("mail_search")
+        if backend is not None:
+            # The Mac entry supplies an empty synthetic backend by default.
+            # Use the case's declared mailbox for the real search.
+            set_mail_backend_for_tests(backend)
         return await real_execute(self, **kwargs)
 
     def turn_for_prompt(*args: Any, **kwargs: Any) -> Any:
@@ -85,12 +89,15 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     if not meta:
         return False
     evidence = bool(meta.get("mail_search_evidence"))
+    raw = meta.get("mail_eval_messages")
+    fixture_lane = bool(meta.get("mail_fixture_lane"))
+    mac_rows = evidence and meta.get("channel") == "mac" and isinstance(raw, list) and not fixture_lane
     if evidence:
         clear_mail_eval_fixture()  # never stack patches or reuse a previous run's calls
-        _record_mail_search_evidence()
-    if meta.get("mail_fixture_lane"):
+        if not mac_rows:
+            _record_mail_search_evidence()
+    if fixture_lane:
         return _activate_mail_fixture_lane()
-    raw = meta.get("mail_eval_messages")
     if raw is None:
         raw_perm = meta.get("mail_eval_permission")
         if raw_perm:
@@ -109,7 +116,10 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     permission: PermissionState = (
         raw_perm if raw_perm in {"granted", "denied", "unavailable"} else "granted"  # type: ignore[assignment]
     )
-    set_mail_backend_for_tests(FakeMailBackend(tuple(rows), permission=permission))
+    backend = FakeMailBackend(tuple(rows), permission=permission)
+    if mac_rows:
+        _record_mail_search_evidence(backend)
+    set_mail_backend_for_tests(backend)
     return True
 
 
