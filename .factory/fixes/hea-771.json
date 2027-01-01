@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T15:43:34.457101+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T15:43:57.104824+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "418dd2ae794f7f95f5198eb3c2f0a1f650bfd60a",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-771 slice: Email: flag likely scam or phishing messages, and never act on payment or sign-in requests inside them"
+  "why": "HEA-771 slice: Email: flag likely scam or phishing messages, and never act on payment or sign-in requests inside them",
+  "worker": "codex"
 }
