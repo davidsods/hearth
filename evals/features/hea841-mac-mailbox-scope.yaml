@@ -1,0 +1,26 @@
+# HEA-841: Connections switches accounts while Mail is returning a matching row.
+# The mailbox path stays identical, and the chat must return the scope denial.
+name: hea841-mac-mailbox-scope
+cases:
+  - name: mac-mail-search-denies-account-switch-with-same-path
+    inputs:
+      prompt: Search my email for the Juniper meeting and tell me what you find.
+    metadata:
+      source: HEA-841
+      area: mail
+      channel: mac
+      mail_search_evidence: true
+      mac_mail_account_switch: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Juniper}
+      mock_reply: "I finished the Mail search."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_search]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I can't find the selected account and mailbox. Choose a mailbox in Connections."

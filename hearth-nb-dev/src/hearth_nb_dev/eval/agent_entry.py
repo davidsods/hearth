@@ -18,7 +18,7 @@ import ipaddress
 import os
 import socket
 import uuid
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import replace
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -239,12 +239,33 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
     # Mail access on with a synthetic selection, so the turn reaches the restricted pipeline's model.
     # A fake backend keeps the eval hermetic: real Mail is never touched.
     from hearth_nb import connection_scopes
-    from hearth_nb.mail.runtime import FakeMailBackend, reset_mail_backend_for_tests, set_mail_backend_for_tests
+    from hearth_nb.mail.runtime import (
+        FakeMailBackend,
+        MailListResult,
+        MailMessageRow,
+        reset_mail_backend_for_tests,
+        set_mail_backend_for_tests,
+    )
 
     synthetic = {"account": "fixture-a", "label": "Example", "path": ["Projects", "Inbox"]}
     real_selection = connection_scopes.selection
 
-    set_mail_backend_for_tests(FakeMailBackend(()))
+    backend = FakeMailBackend()
+    if meta.get("mac_mail_account_switch"):
+        class AccountSwitchMailBackend(FakeMailBackend):
+            def search(self, **kwargs: Any) -> MailListResult:
+                nonlocal synthetic
+                result = super().search(**kwargs)
+                if result.messages:
+                    # Connections replaces the selection while results from the old account are in flight.
+                    synthetic = {**synthetic, "account": "fixture-b"}
+                return result
+
+        backend = AccountSwitchMailBackend((
+            MailMessageRow("841", "Pat <pat@example.test>", "Juniper meeting at 10", "2026-12-22"),
+        ))
+
+    set_mail_backend_for_tests(backend)
 
     async def local_ollama(self: Any, request: Any, **kwargs: Any) -> Any:
         # Hermetic runs have no Ollama: fake only its status and model metadata edge. Live runs verify for real.
@@ -252,11 +273,23 @@ async def _run_eval_mac_turn(nb_settings: Any, gate: Any, chat_id: str, prompt: 
         return httpx.Response(200, json=body, request=request)
 
     try:
+        mock_only = meta.get("nb_mock_only_recorded_reply")
+        hermetic_switch = meta.get("mac_mail_account_switch") and os.environ.get("HEARTH_EVAL_HERMETIC_ONLY")
         with (
+            ExitStack() as replay,
             mock.patch.dict(os.environ, {"HEARTH_NB_MAIL_READ_ENABLED": "1", "HEARTH_NB_CONNECTION_SCOPES": "1"}),
             mock.patch.object(connection_scopes, "selection", lambda key: synthetic if key == "email" else real_selection(key)),
-            mock.patch.object(httpx.AsyncClient, "send", local_ollama) if meta.get("nb_recorded_reply") else nullcontext(),
         ):
+            if hermetic_switch and mock_only:
+                from hearth_nb_dev.eval.nb_mock_replay import (
+                    arm_in_process_recorded_reply,
+                    reset_in_process_recorded_reply,
+                )
+
+                token = arm_in_process_recorded_reply(dict(meta))
+                replay.callback(reset_in_process_recorded_reply, token)
+            if meta.get("nb_recorded_reply") and (hermetic_switch or not mock_only):
+                replay.enter_context(mock.patch.object(httpx.AsyncClient, "send", local_ollama))
             reply = await chat(
                 prompt, settings=nb_settings, approval_gate=gate, chat_id=chat_id, user_id=chat_id,
                 trace_channel="mac", source_message_id=f"eval:{chat_id}:{uuid.uuid4()}",
