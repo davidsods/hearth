@@ -19,6 +19,7 @@
     "because": "Parked on the Hearth work list",
     "by": "davidsods <97199732+davidsods@users.noreply.github.com> 1798599364 -0400",
     "pull_request": 884,
+    "restored_at": "2027-01-01T06:50:48.071830+00:00",
     "status": "fixing"
   },
   "fix_kind": "mechanical",
@@ -174,7 +175,7 @@
   },
   "reviewer": "codex",
   "round": 1,
-  "status": "dropped",
+  "status": "fixing",
   "steps": [
     {
       "at": "2026-12-29T13:45:52.677687+00:00",
@@ -192,6 +193,10 @@
     {
       "at": "2026-12-30T02:56:04.901044+00:00",
       "step": "drop"
+    },
+    {
+      "at": "2027-01-01T06:50:48.084997+00:00",
+      "step": "restore"
     }
   ],
   "stuck": {
