@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import os
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -100,7 +103,32 @@ async def _run() -> None:
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
+def _probe_egress(kind, port):
+    socktype = socket.SOCK_DGRAM if kind == "dns" else socket.SOCK_STREAM
+    try:
+        with socket.socket(socket.AF_INET, socktype) as conn:
+            conn.settimeout(2)
+            conn.connect(("127.0.0.1", int(port)))
+            if kind == "dns":
+                conn.send(b"synthetic DNS datagram")
+            elif kind == "proxy":
+                conn.sendall(b"CONNECT synthetic.invalid:443 HTTP/1.1\r\n\r\n")
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            return "blocked"
+        raise
+    return "reached"
+
+
+
 def main() -> None:
+    if marker := os.environ.get("HEARTH_MCP_TEST_START_MARKER"):
+        Path(marker).write_text(str(os.getpid()), encoding="utf-8")
+        for kind, port in zip(("direct", "proxy", "dns"), sys.argv[1:], strict=True):
+            status = _probe_egress(kind, port)
+            if status != "blocked":
+                raise RuntimeError(f"{kind} traffic {status} its listener")
+        sys.argv[1:] = []
     asyncio.run(_run())
 
 

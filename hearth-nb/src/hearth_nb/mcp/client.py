@@ -23,6 +23,7 @@ from nanobot.agent.tools.registry import ToolRegistry
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.egress_policy import tool_call_id_context
 from hearth_nb.mcp.config import HearthMcpConfig, HearthMcpServerConfig, load_mcp_config
+from hearth_nb.os_egress import confined_mcp_stdio_command
 from hearth_nb.tools.registry import wrap_tool
 from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 
@@ -190,8 +191,9 @@ class McpToolSession(AbstractAsyncContextManager["McpToolSession"]):
 async def _discover_tools(
     entry: HearthMcpServerConfig, stack: AsyncExitStack,
 ) -> tuple[ClientSession, list[types.Tool]]:
+    argv, env = confined_mcp_stdio_command([entry.command, *entry.args], entry.env)
     server = StdioServerParameters(
-        command=entry.command, args=list(entry.args), env=entry.env or None, cwd=entry.cwd,
+        command=argv[0], args=argv[1:], env=env or None, cwd=entry.cwd,
     )
     read, write = await stack.enter_async_context(stdio.stdio_client(server))
     # MCP 1.x expects a timedelta, while MCP 2.x takes seconds directly.

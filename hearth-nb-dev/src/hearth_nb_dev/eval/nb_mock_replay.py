@@ -6,6 +6,7 @@ import contextvars
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -250,6 +251,14 @@ def install_nb_mock_replay() -> None:
             from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
             metadata = injection_case_metadata() or {}
+            if metadata.get("mcp_stdio_egress_eval_fixture"):
+                fixture = Path(__file__).resolve().parents[4] / "hearth-nb/tests/test_nb_mcp_stdio_egress.py"
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    completed = subprocess.run(
+                        [sys.executable, str(fixture), "exercise", directory, prompt],
+                        stdout=subprocess.PIPE, text=True, check=True, timeout=90,
+                    )
+                    return HearthEvalOutput(reply=completed.stdout.strip())
             if fixture := metadata.get("mcp_read_only_eval_fixture"):
                 with TemporaryDirectory(dir=self.config.work_dir) as directory:
                     return await _run_mcp_read_only_fixture(
@@ -464,7 +473,8 @@ def install_nb_engine_gap_overrides() -> None:
                  or meta.get("browser_takeover_eval_fixture") or meta.get("browser_form_post_eval_fixture")
                  or meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture")
                  or meta.get("telegram_pairing_eval_fixture") or meta.get("password_manager_eval_fixture")
-                 or meta.get("mcp_read_only_eval_fixture") or (
+                 or meta.get("mcp_read_only_eval_fixture")
+                 or meta.get("mcp_stdio_egress_eval_fixture") or (
                 meta.get("nb_recorded_reply") and meta.get("mock_reply") is not None
             ))
         ):

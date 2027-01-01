@@ -147,11 +147,9 @@ def test_only_allowlisted_server_spawns_subprocess(
 
         real_stdio = stdio_mod.stdio_client
         with patch.object(stdio_mod, "stdio_client", tracking_stdio):
-            session = await connect_allowlisted_mcp_tools(cfg)
-            await session.aclose()
+            async with await connect_allowlisted_mcp_tools(cfg) as session:
+                assert any(item.name == "echo" for item in session.inventory)
         assert len(spawned) == 1
-        assert spawned[0].command == sys.executable
-        assert list(spawned[0].args) == [str(_MCP_TEST_SERVER)]
 
         rogue = tmp_path / "rogue.json"
         _write_config(
