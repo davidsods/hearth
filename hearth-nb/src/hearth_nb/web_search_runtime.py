@@ -10,6 +10,7 @@ import asyncio
 import codecs
 import contextvars
 import ipaddress
+import logging
 import random
 import socket
 import threading
@@ -303,6 +304,19 @@ def _ddg_html_fallback(query: str, *, max_results: int, proxy: str | None) -> li
             response = client.get(_DDG_HTML_URL, params={"q": query})
     except Exception:  # noqa: BLE001 - fallback only; the caller reports the failure
         return []
+    if (
+        is_flag_enabled("HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED")
+        and is_flag_enabled("HEARTH_NB_SEARCH_HISTORY_ENABLED")
+    ):
+        try:
+            append_egress_record({
+                "kind": "tool",
+                "phase": "request",
+                "host": normalize_egress_host(response.url.host),
+                "reason": "search_web_duckduckgo_html",
+            })
+        except OSError:
+            logging.getLogger(__name__).warning("Could not write DuckDuckGo search history.")
     if response.status_code != 200:
         return []
     return _ddg_html_result_urls(response.text, max_results)

@@ -87,11 +87,15 @@ def _bare_host(host: str) -> bool:
 
 
 def read_page_fetch_history() -> list[dict[str, str | int]] | None:
-    """Project completed HEA-725 response hops. None means the log is unavailable."""
+    """Project completed web requests for the Mac privacy view."""
     raw = os.environ.get(_ENV, "").strip()
     if not raw:
         return None
     rows: list[dict[str, str | int]] = []
+    reasons = {
+        "fetch_web_page": "Opened a web page",
+        "search_web_duckduckgo_html": "Searched the web",
+    }
     try:
         path = Path(raw).expanduser()
         with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as log:
@@ -102,10 +106,13 @@ def read_page_fetch_history() -> list[dict[str, str | int]] | None:
                     record = json.loads(line.decode("utf-8"))
                 except (ValueError, RecursionError):
                     continue
-                # HEA-725 writes phase=request after the hop returns a response.
+                # This phase is written after the HTTP request returns a response.
                 if not isinstance(record, dict) or (
-                    record.get("kind"), record.get("phase"), record.get("reason")
-                ) != ("tool", "request", "fetch_web_page"):
+                    record.get("kind"), record.get("phase")
+                ) != ("tool", "request"):
+                    continue
+                reason = record.get("reason")
+                if not isinstance(reason, str) or reason not in reasons:
                     continue
                 host, ts = record.get("host"), record.get("ts")
                 if not isinstance(host, str) or not _bare_host(host):
@@ -118,7 +125,7 @@ def read_page_fetch_history() -> list[dict[str, str | int]] | None:
                     instant = datetime.fromisoformat(ts)
                 except ValueError:
                     continue
-                rows.append({"timestamp": int(instant.timestamp()), "host": host, "reason": "Opened a web page"})
+                rows.append({"timestamp": int(instant.timestamp()), "host": host, "reason": reasons[reason]})
     except (OSError, ValueError, RuntimeError):
         return None
     return rows

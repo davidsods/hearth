@@ -200,6 +200,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         description="Record page-fetch request metadata in the configured local egress log.",
     ),
     FlagSpec(
+        "HEARTH_NB_SEARCH_HISTORY_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-810",
+        description="Include DuckDuckGo HTML search metadata when outbound request logging is enabled.",
+    ),
+    FlagSpec(
         "HEARTH_NB_EVERYDAY_ENABLED",
         FlagKind.OPT_IN_STRICT,
         False,
