@@ -1,0 +1,24 @@
+name: hea829-telegram-presentation-approval
+cases:
+  - name: telegram-previews-local-deck-save
+    inputs:
+      prompt: |-
+        Create a presentation: Field Trip
+        Slide: Setup
+        - Reserve the room
+        - Print the map
+        Slide: Supplies
+        - Pack notebooks
+    metadata:
+      source: HEA-829
+      channel: telegram
+      flag: HEARTH_NB_CREATE_PRESENTATION_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Unexpected model fallback."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["yes", /files/111111111/Field-Trip.pptx]
+          forbid_substrings: [Saved the presentation, Unexpected model fallback]

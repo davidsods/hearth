@@ -67,6 +67,11 @@ async def prepare_turn_context(
 
     text_turn = model_user_text is None and inbound_document_view is None and not uploaded_file_context
     write_request = notes_write_request(user_text) if text_turn else None
+    presentation_request = None
+    if trace_channel == "telegram" and text_turn and telegram_message_ids is not None:
+        from hearth_nb.tools.office_slides import presentation_title
+
+        presentation_request = presentation_title(user_text)
     parsed_bound = parse_bound_confirmation(user_text)
     bound_id = parsed_bound and parsed_bound[1]
 
@@ -113,23 +118,38 @@ async def prepare_turn_context(
                 blocked_reply = _shortcut_confirm_reply(pending) if pending is not None else _FORGED_MESSAGE
             elif not caption_turn:
                 blocked_reply = "Approval requires a verified sender. I did not change the approval."
-        if write_request is not None or browser_reply or bound_id is not None or (not user_id and (pending is not None or caller_gate) and parsed_bound is not None):
+        if presentation_request is not None or write_request is not None or browser_reply or bound_id is not None or (not user_id and (pending is not None or caller_gate) and parsed_bound is not None):
             redact_send_history = (
                 pending is not None and pending.action_type == "send_outbound_message"
             )
+            bound_reply = blocked_reply
             if not redact_send_history and not browser_reply and bound_id is not None:
+                from hearth_nb.approvals_store import CREATE_PRESENTATION_ACTION, ApprovalStatus
+
                 bound_row = approval_gate._approval_row_by_id(bound_id)
                 redact_send_history = (
                     bound_row is not None
                     and bound_row.chat_id == chat_id
                     and bound_row.tool == "send_outbound_message"
                 )
-            bound_reply = blocked_reply
-            if write_request is not None:
+                if bound_row is not None and bound_row.tool == CREATE_PRESENTATION_ACTION:
+                    if (bound_row.chat_id, bound_row.user_id) != (chat_id, user_id):
+                        bound_reply = "This approval requires the original sender in the original chat."
+                    elif bound_row.status != ApprovalStatus.PENDING.value:
+                        bound_reply = "This presentation approval has already ended."
+            if presentation_request is not None:
+                from hearth_nb.tools.office_slides import request_telegram_presentation
+
+                bound_reply = request_telegram_presentation(
+                    user_text, title=presentation_request, gate=approval_gate,
+                    chat_id=chat_id, user_id=user_id if can_decide else None,
+                    data_dir=settings.data_dir,
+                )
+            elif write_request is not None:
                 bound_reply = await request_notes_write(
                     write_request, gate=approval_gate, chat_id=chat_id, user_id=user_id, data_dir=settings.data_dir,
                 )
-            elif can_decide:
+            elif can_decide and bound_reply is None:
                 bound_reply = approval_gate.handle_user_reply(
                     chat_id,
                     user_text,
@@ -144,7 +164,7 @@ async def prepare_turn_context(
                     config=config,
                     chat_id=chat_id,
                     trace_channel=trace_channel,
-                    history=history if write_request is None else None,
+                    history=history if write_request is None and presentation_request is None else None,
                     turn_route=turn_route or TurnRoute(),
                     provider=provider,
                     registry=registry or ToolRegistry(),
