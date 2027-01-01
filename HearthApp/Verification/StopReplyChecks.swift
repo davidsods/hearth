@@ -105,7 +105,7 @@ struct StopReplyChecks {
         func check(name: String, stream: Bool?, body: Data, expected: String? = nil, cancel: Bool = false,
                    remote: Bool = false, cloud: Bool = false) async throws {
             var arguments = defaults.volatileDomain(forName: domain)
-            arguments["hearth.macOllamaStreaming.enabled"] = stream.map { $0 as Any }
+            arguments[OllamaService.macOllamaStreamingFlag] = stream.map { $0 as Any }
             arguments[OllamaService.macLocalClockFlag] = true
             defaults.setVolatileDomain(arguments, forName: domain)
             let python = URL(fileURLWithPath: CommandLine.arguments[2])
