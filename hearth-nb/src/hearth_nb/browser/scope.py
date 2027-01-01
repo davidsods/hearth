@@ -223,6 +223,7 @@ class ControlOption(ClickOption):
     """A box or button found on the page. Every label of one DOM control shares its group."""
 
     group: int = -1
+    radio: bool = False
 
 
 _TICK_VERB = re.compile(
@@ -576,7 +577,7 @@ class BrowserHostScope:
         """What the next name matches on this page, one per address, or None when there is nothing to match."""
         if self._click_options is None or not self._on_named_page():
             return None
-        options = [o for o in self._click_options if o.kind == "box"] if self.tick_requested else self._click_options
+        options = [o for o in self._click_options if o.kind == "box" and not getattr(o, "radio", False)] if self.tick_requested else self._click_options
         found = matching_options(self.named_clicks[0], options)  # HEA-690: "tick" only ever means a box.
         return tuple({(option.kind, navigation_url(option.target) if option.kind == "link"
                        else ("group", option.group) if getattr(option, "group", -1) >= 0 else index): option

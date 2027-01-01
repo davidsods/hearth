@@ -483,7 +483,16 @@ _SENSITIVE_BUTTON = (*_SENSITIVE_BOX, (r"\b(?:submit|finali[sz]e|send|save|apply
 _NAMED_CONTROLS = r"""([limit, live]) => {
     const out = [];
     let control = 0;
-    for (const el of document.querySelectorAll('input,button')) {
+    // Open shadow roots count too, so a duplicate inside one is never missed.
+    const found = [];
+    const gather = root => {
+        for (const node of root.querySelectorAll('*')) {
+            if (node.matches('input,button')) found.push(node);
+            if (node.shadowRoot) gather(node.shadowRoot);
+        }
+    };
+    gather(document);
+    for (const el of found) {
         const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
         const button = el.localName === 'button' || ['button', 'submit', 'image', 'reset'].includes(el.type);
         if (!box && !button) continue;
@@ -497,9 +506,11 @@ _NAMED_CONTROLS = r"""([limit, live]) => {
         const disabled = el.matches(':disabled');
         control += 1;  // Every row of one control carries this number.
         for (const text of texts.length ? texts : ['']) {
-            out.push([box ? 'box' : 'button', !disabled && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) ? el.id : '',
+            // An ID inside a shadow root can't be reached as #id from the document.
+            const usable = !disabled && el.getRootNode() === document && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id);
+            out.push([box ? 'box' : 'button', usable ? el.id : '',
                 ((text || '').trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200),
-                disabled, control, ...(live ? [el] : [])]);
+                disabled, control, box && el.type === 'radio', ...(live ? [el] : [])]);
         }
         if (out.length >= limit) break;
     }
@@ -602,12 +613,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
         """HEA-690: the visible boxes and buttons, disabled ones too, each with its own live element."""
         rows = await self._page.evaluate_handle(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, True])
         found = []
-        summary = await rows.evaluate("rows => rows.map(row => row.slice(0, 5))")
+        summary = await rows.evaluate("rows => rows.map(row => row.slice(0, 6))")
         if len(summary) >= _MAX_NAMED_OPTIONS:
             return None  # HEA-690: a cut-off list can't prove a name is unique.
-        for index, (kind, control, label, disabled, group) in enumerate(summary):
-            element = await (await rows.get_property(str(index))).get_property("5")
-            found.append((ControlOption(kind, control, label, group), element.as_element(), disabled))
+        for index, (kind, control, label, disabled, group, radio) in enumerate(summary):
+            element = await (await rows.get_property(str(index))).get_property("6")
+            found.append((ControlOption(kind, control, label, group, radio), element.as_element(), disabled))
         return found
 
     async def perform_nameless_click(self, scope) -> str:
@@ -627,7 +638,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         pairs = await self._live_named_controls()
         if pairs is None:
             return unknown
-        live = [option for option, _, _ in pairs if option.kind == "box" or not scope.tick_requested]  # "Tick" means a box.
+        # "Tick" means a checkbox, never a radio button.
+        live = [option for option, _, _ in pairs if not scope.tick_requested or option.kind == "box" and not option.radio]
         matched = matching_options(click, live)
         # One control can have several matching labels. It is still one control.
         found = list({pair[0].group: pair[0] for pair in pairs if any(pair[0] is option for option in matched)}.values())
@@ -1480,7 +1492,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             rows = await self._page.evaluate(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, False])
             if len(rows) >= _MAX_NAMED_OPTIONS:
                 return None  # HEA-690: a cut-off list can't prove a name is unique.
-            return [ControlOption(kind, control, label, group) for kind, control, label, _, group in rows]
+            return [ControlOption(kind, control, label, group, radio) for kind, control, label, _, group, radio in rows]
         except Exception:  # Browser errors can include private page data.
             return None
 

@@ -54,7 +54,13 @@ _PAGES = {
         <a id="p" href="/submit" popover>Submit</a>""",
     "/box-and-button": """<h1>Cart</h1><label><input type="checkbox" name="x">Reserve Alder Lamp</label>
         <button type="button" popovertarget="q">Alder Lamp</button><div id="q" popover>Lamp facts.</div>""",
-    "/delete-box": """<h1>Cart</h1><label><input type="checkbox" name="delete_account">Alder Lamp</label>""",
+    "/radio-and-box": """<h1>Cart</h1><label><input type="radio" name="size">Alder Lamp</label>
+        <label><input type="checkbox" name="x">Reserve Alder Lamp</label>""",
+    "/shadow-twin": """<h1>Help</h1><button type="button" popovertarget="a">Returns</button>
+        <div id="a" popover>Return unused items within 30 days.</div>
+        <div><template shadowrootmode="open"><button type="button" popovertarget="b">Returns</button>
+        <div id="b" popover>Other.</div></template></div>""",
+    "/delete-box":"""<h1>Cart</h1><label><input type="checkbox" name="delete_account">Alder Lamp</label>""",
     "/signin-panel": """<h1>Help</h1><button type="button" popovertarget="p">Returns</button>
         <div id="p" popover><a href="/x">Sign in</a></div>""",
     "/ticked-id": """<h1>Cart</h1><input type="checkbox" id="pick" checked><label for="pick">Alder Lamp</label>""",
@@ -284,6 +290,22 @@ def test_tick_wording_keeps_each_verb_and_quoted_names():
 def test_tick_never_opens_a_button_with_the_same_name(monkeypatch, shop):
     _, results, dom = _turn(monkeypatch, f"Go to {shop}/box-and-button and tick Alder Lamp", [_click(ALDER), "Done."])
     assert dom["boxes"] == [True] and dom["panels"] == [False]
+    assert _no_writes()
+
+
+def test_tick_checks_the_only_checkbox_even_when_a_radio_has_the_exact_name(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/radio-and-box and tick Alder Lamp", [_click(ALDER), "Done."])
+    assert "has no ID" in results[0]
+    assert "The box is now checked" in results[1]
+    assert dom["boxes"] == [True]
+    assert _no_writes()
+
+
+def test_a_visible_duplicate_in_an_open_shadow_root_leaves_both_buttons_untouched(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/shadow-twin and click Returns", [_click(RETURNS), READ, "Which one?"])
+    assert "2 things on this page match" in results[0]
+    assert LINK_CLICK_MANY in results[1]
+    assert dom["panels"] == [False]
     assert _no_writes()
 
 
