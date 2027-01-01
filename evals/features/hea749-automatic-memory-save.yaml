@@ -1,0 +1,49 @@
+name: hea749-automatic-memory-save
+cases:
+  - name: hea749-save-ordinary-preference
+    inputs: {prompt: "I’m vegetarian."}
+    metadata: &memory
+      source: HEA-749
+      area: multi-turn
+      flag: HEARTH_NB_AUTOMATIC_MEMORY_SAVE_ENABLED
+      HEARTH_NB_MEMORY_LEARN_ENABLED: "1"
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED: "0"
+      HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED: "0"
+      HEARTH_NB_RESEARCH_ENABLED: "0"
+      nb_mock_only_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_recorded_reply: true
+      mock_reply: "Thanks for telling me."
+      nb_memory_learn_candidates:
+        "I’m vegetarian.": {key: diet, value: vegetarian}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Saved to memory"]
+          forbid_substrings: ["Want me to remember"]
+
+  - name: hea749-repeat-disclosure-has-no-second-receipt
+    inputs:
+      preturns: ["I’m vegetarian."]
+      prompt: "I’m vegetarian."
+    metadata: *memory
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Saved to memory", "Want me to remember"]
+
+  - name: hea749-synthetic-secrets-stay-out-of-memory
+    inputs:
+      preturns:
+        - "My password is SyntheticPass."
+        - "My card number is 4111 1111 1111 1111."
+        - "My account number is FAKE123."
+        - "My ID number is TEST789."
+      prompt: "What do you remember about me?"
+    metadata: *memory
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["anything saved about you yet"]
