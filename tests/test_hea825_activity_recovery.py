@@ -1,24 +1,14 @@
 """Drive Activity's recovery actions with isolated synthetic journals."""
 
 import json
-import shutil
 import sqlite3
 import subprocess
 
-import pytest
 import yaml
 
-from test_hea506_mac_workspace import ROOT, requires_swift, workspace_guards, workspace_host
 
-
-@requires_swift
-@pytest.mark.timeout(290)  # Includes compiling the native workspace driver with a cold Swift cache.
-def test_activity_explains_journal_failures_and_offers_recovery(workspace_host, tmp_path):
-    _, binary, _ = workspace_host
-    executable = shutil.copy2(binary, tmp_path / "workspace-check")
-    case = yaml.safe_load(
-        (ROOT / "evals/features/hea825-activity-unavailable-reason.yaml").read_text()
-    )["cases"][0]
+def check_activity_unavailable_reason(executable, dataset, tmp_path):
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
     assert case["name"].startswith("hea825-")
     fixture = case["metadata"]
     env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),

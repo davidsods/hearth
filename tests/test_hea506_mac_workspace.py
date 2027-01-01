@@ -15,6 +15,7 @@ import pytest
 import yaml
 
 from test_hea770_delete_confirmation import check_delete_confirmation
+from test_hea825_activity_recovery import check_activity_unavailable_reason
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "HearthApp"
@@ -1240,6 +1241,15 @@ def test_hea767_activity_opens_and_only_reads_the_local_journal(workspace_host, 
         subprocess.run([str(executable), "activity", str(support), str(scenario),
                         "-AppleLocale", "en_US"], env=env, check=True, timeout=30)
         assert journal.read_bytes() == before, f"Opening {state} Activity changed the database"
+
+
+@requires_swift
+@pytest.mark.timeout(290)  # Includes compiling the native workspace driver with a cold Swift cache.
+def test_hea825_activity_unavailable_reason(workspace_host, tmp_path):
+    _, binary, _ = workspace_host
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea825-activity-unavailable-reason.yaml"
+    check_activity_unavailable_reason(executable, dataset, tmp_path)
 
 
 @requires_swift
