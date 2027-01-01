@@ -24,7 +24,8 @@ _BY_NAME = {c["name"]: c for c in _CASES}
 
 @pytest.fixture(autouse=True)
 def _freeze_receipt_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The fixtures expect "this year" to be 2026 and "last month" to be November.
+    # The synthetic receipts include December dates and expect "this year" to be
+    # 2026 and "last month" to be November.
     monkeypatch.setattr(st, "_today_utc", lambda: date(2026, 12, 15))
 
 

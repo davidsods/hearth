@@ -204,7 +204,12 @@ def guard_diff(args):
 
 
 def is_safety(paths, safety="normal"):
-    return safety == "architecture" or paths_match(paths, "safety_paths")
+    return safety in ("safety", "architecture") or paths_match(paths, "safety_paths")
+
+
+def normalize_safety(safety):
+    """Accept the old spelling from workers launched before a reload."""
+    return "safety" if safety == "architecture" else safety
 
 
 def item_slug(args):
@@ -389,7 +394,7 @@ def main():
         child.add_argument("--item", required=True)
         child.add_argument("--paths", nargs="+", required=True)
         child.add_argument("--operator-paths", nargs="+", default=[], help="explicit operator-approved scope additions")
-        child.add_argument("--safety", choices=["normal", "architecture"], required=True)
+        child.add_argument("--safety", type=normalize_safety, choices=["normal", "safety"], required=True)
         if command != "dispatch":
             child.add_argument("--base", required=True)
             child.add_argument("--head", default="HEAD")
