@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2027-01-01T12:10:59.163748+00:00",
+  "base": "5b5dfdf5867e52fe55fe68e1df02e810a3701aeb",
+  "branch": "fix/hea-835",
+  "done_when": "Behind the existing default-off click-by-name flag, clicking a named control can open an initially closed native popover only for a unique visible native button with no ID on the exact requested URL in the inert browser. Recheck the same live control immediately before acting. Resolve a single panel in the button's own document or open shadow root, confirm it is the browser's native target, and verify that the same panel opened. Before clicking, apply the existing handoff checks to the panel itself and its rendered subtree, including open shadow and slotted content, link destinations, and form actions or overrides. Hand off if inspection is incomplete, the action cannot be verified as native and local, or the panel exposes a sensitive step. Reuse the existing one-attempt authorization and report uncertainty without retrying if verification fails after the attempt. Keep existing flag defaults and stay within 400 non-test changed lines. Extend the Chromium tests with two differently worded synthetic button pages, including a successful open-shadow-root popover, flag-off behavior, no outbound writes, a transparent duplicate that leaves its panel closed, and a visible duplicate introduced between scans. Assert that both panels stay closed for ambiguity and that the challenged panel stays closed for shadowed sign-in or account controls and final-submission links on the panel itself or among its descendants. Add the Returns case in the new HEA-835 file using the HEA-690 browser eval setup. Run the new case and the existing HEA-690 checkbox eval with local qwen4:35b-a3b, five repeats, seed 42, and live search disabled. Pass both focused pytest files and preserve existing eval datasets, expectations, and baselines. Change only: hearth-nb/src/hearth_nb/browser/backend.py, hearth-nb/tests/test_browser_named_element_no_id.py, evals/features/hea835-browser-returns-popover.yaml. Add a NEW eval case at evals/features/hea835-browser-returns-popover.yaml naming HEA-835. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2027-01-01T12:10:59.143597+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-835 slice: Follow-up for HEA-690: Browser: click a named button or box that has no ID"
+}
