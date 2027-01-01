@@ -1,10 +1,10 @@
 """Check the Mac clock request and, separately, replies from a real Hearth chat.
 
-For live acceptance, enable hearth.macLocalClock.enabled in a Mac app built
+For live acceptance, leave hearth.macLocalClock.enabled unset (default on) in a Mac app built
 from this change, set its chat model to qwen4:35b-a3b, and send LIVE_PROMPTS in
 a new chat. Set HEARTH_HEA584_LIVE_CHAT to that chat's local-chat-v3.json and
 HEARTH_HEA584_LOCAL_DATE to the Mac's YYYY-MM-DD when the date turn was sent.
-Run both prompts in one sitting and inspect the displayed replies as well.
+Send all three prompts, in order, in one sitting and inspect the displayed replies as well.
 """
 
 import json
@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 from calendar import day_name, month_name
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIVE_PROMPTS = (
     "What's today's date?",
     "What's the weather in Halifax right now? Answer in one sentence.",
+    "What's tomorrow's date?",
 )
 
 
@@ -88,7 +89,7 @@ def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict) -> None:
 
 @pytest.mark.timeout(240)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
-@pytest.mark.parametrize("dataset", ["hea584-mac-local-clock", "hea584-mac-chat-current-date"])
+@pytest.mark.parametrize("dataset", ["hea584-mac-local-clock", "hea584-mac-chat-current-date", "hea670-mac-date-default-on"])
 def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
     case = yaml.safe_load((ROOT / f"evals/features/{dataset}.yaml").read_text())["cases"][0]
     _run_clock_fixture(clock_binary, tmp_path, case)
@@ -98,7 +99,7 @@ def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
 def live_replies():
     transcript = os.environ.get("HEARTH_HEA584_LIVE_CHAT")
     if transcript is None:
-        pytest.skip("requires a fresh Hearth app chat with qwen4:35b-a3b and the clock flag enabled")
+        pytest.skip("requires a fresh Hearth app chat with qwen4:35b-a3b and hearth.macLocalClock.enabled unset (default on)")
     messages = json.loads(Path(transcript).read_text())
     assert [message["role"] for message in messages] == ["user", "assistant"] * len(LIVE_PROMPTS)
     assert tuple(message["content"] for message in messages[::2]) == LIVE_PROMPTS
@@ -110,7 +111,12 @@ def test_mac_chat_answers_todays_date(live_replies):
     _assert_todays_date(live_replies[0], local_date)
 
 
-def _assert_todays_date(reply: str, local_date: date) -> None:
+def test_mac_chat_answers_tomorrows_date(live_replies):
+    local_date = date.fromisoformat(os.environ["HEARTH_HEA584_LOCAL_DATE"])
+    _assert_todays_date(live_replies[2], local_date + timedelta(days=1), "tomorrow")
+
+
+def _assert_todays_date(reply: str, local_date: date, day: str = "today") -> None:
     weekday = day_name[local_date.weekday()]
     month = month_name[local_date.month]
     date_formats = (
@@ -119,15 +125,30 @@ def _assert_todays_date(reply: str, local_date: date) -> None:
         f"{local_date.day} {month} {local_date.year}",
     )
     expected_dates = "|".join(map(re.escape, date_formats))
+    if day == "tomorrow":
+        # A standalone date passes, but "Today is <tomorrow's date>" cannot.
+        lead = r"(?:(?:Tomorrow|Tomorrow's date|The date tomorrow(?: on your Mac)?) is\s+)?"
+    else:
+        lead = r"(?:(?:Today|Today's date|The (?:current )?date(?: on your Mac)?|It) is\s+|It's\s+)?"
     statement = re.compile(
         r"(?:On your Mac,\s*)?"
-        r"(?:(?:Today|Today's date|The (?:current )?date(?: on your Mac)?|It) is\s+|It's\s+)?"
+        rf"{lead}"
         rf"(?:{re.escape(weekday)},?\s+)?(?:{expected_dates})(?: on your Mac)?",
         re.IGNORECASE,
     )
     # This prompt asks only for today's date. Require every statement to agree.
     statements = [part.strip() for part in re.split(r"[.!?;\n]+", reply) if part.strip()]
     assert statements and all(statement.fullmatch(part) for part in statements), reply
+
+
+def test_relative_date_matcher_checks_requested_day():
+    tomorrow = date(2026, 1, 1)
+    _assert_todays_date("Tomorrow is Thursday, January 1, 2026", tomorrow, "tomorrow")
+    _assert_todays_date("Thursday, January 1, 2026", tomorrow, "tomorrow")
+    with pytest.raises(AssertionError):
+        _assert_todays_date("Today is Thursday, January 1, 2026", tomorrow, "tomorrow")
+    with pytest.raises(AssertionError):
+        _assert_todays_date("Tomorrow is Thursday, January 1, 2026", tomorrow, "today")
 
 
 def test_mac_chat_does_not_invent_weather(live_replies):
