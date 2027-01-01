@@ -21,11 +21,16 @@ _DATASET = Path(__file__).resolve().parents[2] / "evals/features/hea834-post-loa
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Hearth's Playwright backend only runs on macOS")
-def test_post_load_prompt_dismisses_with_null_and_stops_browser_turn(monkeypatch):
+@pytest.mark.parametrize("handoff_enabled", [True, False], ids=["opted-in", "default-off"])
+def test_post_load_prompt_dismisses_with_null_and_stops_browser_turn(monkeypatch, handoff_enabled):
     playwright = pytest.importorskip("playwright.async_api")
     case, = yaml.safe_load(_DATASET.read_text())["cases"]
     new_page = playwright.BrowserContext.new_page
-    monkeypatch.setenv("HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED", "1")
+    flag = "HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED"
+    if handoff_enabled:
+        monkeypatch.setenv(flag, "1")
+    else:
+        monkeypatch.delenv(flag, raising=False)
 
     async def run_case():
         messages = []
@@ -50,11 +55,15 @@ def test_post_load_prompt_dismisses_with_null_and_stops_browser_turn(monkeypatch
             await asyncio.wait_for(result_reported.wait(), timeout=5)
             assert "PROMPT_RESULT:null" in messages
             assert "PROMPT_ACCEPTED" not in messages
-            assert 'untrusted site text was "Enter the intake code"' in reply
-            assert "dismissed a website prompt" in reply
-            assert "How would you like to proceed?" in reply
-            assert "Intake desk" not in reply
-            assert await BrowserReadTool().execute() == reply
+            if handoff_enabled:
+                assert 'untrusted site text was "Enter the intake code"' in reply
+                assert "dismissed a website prompt" in reply
+                assert "How would you like to proceed?" in reply
+                assert "Intake desk" not in reply
+                assert await BrowserReadTool().execute() == reply
+            else:
+                assert "Intake desk" in reply
+                assert "dismissed a website prompt" not in reply
             checks = browser_benchmark_checks()
             assert all(checks.values()), checks
         finally:
