@@ -1,5 +1,6 @@
 # Native pytest exercises the controls using defaultRows in a fresh Mac profile.
-# The chat acknowledgement can run against CI's fake Ollama or a real local model.
+# CI's fake Ollama returns "ok". Post-merge verification uses real local generation,
+# so this case deliberately omits recorded-reply replay metadata.
 name: hea844-connections-rollout-verification
 cases:
   - name: hea844-five-default-connection-controls-and-independent-rollback
