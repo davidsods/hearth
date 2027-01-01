@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2027-01-01T17:00:40.340011+00:00",
+  "base": "b40356eafefdb260051d5dde8b1c98e07bcb6549",
+  "branch": "fix/hea-849",
+  "done_when": "KeychainVault provides a reset-only purge operation for generic-password items in the signed app\u2019s private, non-synchronizing data-protection Keychain. Scope deletion to the two Hearth password services and the exact chat-history key service and account. Treat missing items as success so retries are safe, and surface other deletion errors without exposing credentials. Drive synthetic native checks from the new eval case through the existing fake Security boundary. Verify owned entries are deleted, unrelated entries are preserved, missing items and retries succeed, and unexpected errors propagate. Keep the installed Settings handler unwired and its existing flag default-off. Change only: HearthApp/Hearth/KeychainVault.swift, HearthApp/Verification/KeychainVaultChecks.swift, tests/test_hea728_local_password_store.py, evals/features/hea849-mac-app-keychain-purge.yaml. Add a NEW eval case at evals/features/hea849-mac-app-keychain-purge.yaml naming HEA-849. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2027-01-01T17:00:40.318096+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-849 slice: Follow-up for HEA-822: Follow-up for HEA-770: Mac app: delete all Hearth data after a clear confirmation"
+}
