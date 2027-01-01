@@ -47,7 +47,14 @@ _PAGES = {
         <label><input type="checkbox" name="y">Alder Lamp large</label>""",
     "/disabled-lamp": """<h1>Cart</h1><label><input type="checkbox" name="x">Alder Lamp</label>
         <label><input type="checkbox" name="y" disabled>Alder Lamp</label>""",
-    "/pay": """<h1>Order</h1><button type="button" popovertarget="p">Pay now</button><div id="p" popover>Card form</div>""",
+    "/second-label": """<h1>Cart</h1><label><input type="checkbox" name="x">Alder Lamp</label>
+        <input type="checkbox" id="spare" name="y"><label for="spare" style="display:none">Spare</label>
+        <label for="spare">Alder Lamp</label>""",
+    "/delete-box": """<h1>Cart</h1><label><input type="checkbox" name="delete_account">Alder Lamp</label>""",
+    "/signin-panel": """<h1>Help</h1><button type="button" popovertarget="p">Returns</button>
+        <div id="p" popover><a href="/x">Sign in</a></div>""",
+    "/ticked-id": """<h1>Cart</h1><input type="checkbox" id="pick" checked><label for="pick">Alder Lamp</label>""",
+    "/pay":"""<h1>Order</h1><button type="button" popovertarget="p">Pay now</button><div id="p" popover>Card form</div>""",
     "/account": """<h1>Help</h1><button type="button" popovertarget="p">Update account</button><div id="p" popover>Saved</div>""",
     "/submit": """<h1>Help</h1><button type="button" popovertarget="p">Submit</button><div id="p" popover>Sent</div>""",
     "/step": """<h1>Help</h1><button type="button" popovertarget="p">Continue</button>
@@ -258,8 +265,51 @@ def test_tick_wording_keeps_each_verb_and_quoted_names():
     assert [c.name for c in quoted.named_clicks] == ["tick alder lamp"] and not quoted.tick_requested
     both = BrowserHostScope(user_turn_text="Go to https://shop.example/lamps and tick Alder Lamp and click Returns")
     assert [c.name for c in both.named_clicks] == ["alder lamp", "returns"] and both.tick_requested
-    both.note_nameless_click("done")
+    both.begin_nameless_click()
     assert not both.tick_requested
+    plain = BrowserHostScope(user_turn_text="Go to https://shop.example/lamps and click Tick Alder Lamp.")
+    assert [c.name for c in plain.named_clicks] == ["tick alder lamp"] and not plain.tick_requested
+
+
+def test_a_second_label_that_names_a_box_counts_and_nothing_is_ticked(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/second-label and click Alder Lamp", [_click(ALDER), "Which lamp?"])
+    assert "2 things on this page match" in results[0]
+    assert dom["boxes"] == [False, False]
+    assert _no_writes()
+
+
+@pytest.mark.parametrize("page", ["delete-box", "signin-panel"])
+def test_a_box_named_by_its_identity_or_a_sign_in_panel_goes_to_the_user(monkeypatch, shop, page):
+    name = "Alder Lamp" if page == "delete-box" else "Returns"
+    reply, results, dom = _turn(monkeypatch, f"Go to {shop}/{page} and click {name}", [_click(f"label:{name.lower()}"), "Done."])
+    assert "Manual step" in reply and "now checked" not in "".join(results) and "panel is open" not in "".join(results)
+    assert dom["boxes"] in ([], [False]) and dom["panels"] in ([], [False])
+    assert _no_writes()
+
+
+def test_a_click_that_fails_its_check_is_not_replayed(monkeypatch, shop):
+    from hearth_nb.browser import backend
+
+    real, calls = backend.page_barrier, []
+
+    def flaky(*args):
+        calls.append(1)
+        if len(calls) > 1:  # The check after the box was clicked.
+            raise RuntimeError("page gone")
+        return real(*args)
+
+    monkeypatch.setattr(backend, "page_barrier", flaky)
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/lamps-a and click Alder Lamp", [
+        _click(ALDER), _click(ALDER), "Done."])
+    assert "may have happened" in results[1]
+    assert "The box is now" not in "".join(results[2:])
+    assert dom["boxes"] == [True, False]
+
+
+def test_tick_never_toggles_a_box_that_has_an_id(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/ticked-id and tick Alder Lamp", [_click("#pick"), "Done."])
+    assert dom["boxes"] == [True]
+    assert _no_writes()
 
 
 def test_tick_never_authorizes_opening_a_link():

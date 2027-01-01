@@ -46,7 +46,7 @@ from hearth_nb.browser.evidence import (
 )
 from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
-from hearth_nb.browser.handoff import ACCOUNT_CHANGE, CAPTCHA, SIGN_IN, SUBMIT, _ACCOUNT_CHANGE, control_barrier, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
+from hearth_nb.browser.handoff import ACCOUNT_CHANGE, CAPTCHA, SIGN_IN, SUBMIT, _ACCOUNT_CHANGE, _WALLS, control_barrier, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
 from hearth_nb.browser.named_click import ClickOption, matching_options
 from hearth_nb.browser.page_scripts import SCRIPT_WAIT_SECONDS, is_placeholder
 from hearth_nb.browser.plain_open import (
@@ -486,16 +486,20 @@ _NAMED_CONTROLS = r"""([limit, live]) => {
         const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
         const button = el.localName === 'button' || ['button', 'submit', 'image', 'reset'].includes(el.type);
         if (!box && !button) continue;
-        const label = box ? el.labels?.[0] : null;
-        if (![el, label].some(node => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible')) continue;
+        const seen = node => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible';
+        // Every visible label names the box. Each one is a row, and the live element says they are one control.
+        const labels = box ? [...(el.labels || [])].filter(seen) : [];
+        if (!seen(el) && !labels.length) continue;
         // innerText, so text the page hides doesn't change the name the user sees.
-        const text = (box ? label?.innerText : el.localName === 'button' ? el.innerText : el.value) || '';
+        const texts = box ? labels.map(label => label.innerText) : [el.localName === 'button' ? el.innerText : el.value];
         // A visible disabled control still counts as a match, but it has no usable ID.
         const disabled = el.matches(':disabled');
-        out.push([box ? 'box' : 'button', !disabled && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) ? el.id : '',
-            (text.trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200),
-            disabled, ...(live ? [el] : [])]);
-        if (out.length === limit) break;
+        for (const text of texts.length ? texts : ['']) {
+            out.push([box ? 'box' : 'button', !disabled && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) ? el.id : '',
+                ((text || '').trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200),
+                disabled, ...(live ? [el] : [])]);
+        }
+        if (out.length >= limit) break;
     }
     return out;
 }"""
@@ -621,14 +625,16 @@ class PlaywrightBrowserBackend(BrowserBackend):
         pairs = await self._live_named_controls()
         if pairs is None:
             return unknown
-        found = matching_options(click, [option for option, _, _ in pairs])
+        matched = matching_options(click, [option for option, _, _ in pairs])
+        # One control can have several matching labels. It is still one control.
+        found = list({id(pair[1]): pair[0] for pair in pairs if any(pair[0] is option for option in matched)}.values())
         if len(found) > 1:
             return f"TOOL_ERROR: {LINK_CLICK_MANY}"
         if len(found) != 1 or found[0].target:
             return unknown
         option, element, disabled = next(pair for pair in pairs if pair[0] is found[0])
         facts = await element.evaluate(_CONTROL_FACTS)
-        words = " ".join([option.label, *facts["names"]])
+        words = " ".join([option.label, facts["identity"], *facts["names"]])
         if step := (control_barrier(facts["identity"]) or navigation_barrier(facts["form"], final=False)
                     or navigation_barrier(facts["destination"])
                     or control_barrier(words, _SENSITIVE_BUTTON if option.kind == "button" else _SENSITIVE_BOX)):
@@ -636,14 +642,16 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if disabled or not facts["shown"]:
             return unknown
         self._scope = None  # A local click authorizes no network request.
+        tick = scope.tick_requested
         if option.kind == "box":
             if facts["type"] != "checkbox":
                 return unknown
             before = await element.is_checked()
-            if not (scope.tick_requested and before):  # "Tick" leaves a checked box checked.
+            scope.begin_nameless_click()  # From here a failure may have changed the page, so no retry.
+            if not (tick and before):  # "Tick" leaves a checked box checked.
                 await element.click(timeout=1500)
             now = await element.is_checked()
-            if (not now) if scope.tick_requested else now == before:
+            if (not now) if tick else now == before:
                 return f"TOOL_ERROR: {UNVERIFIED}"
             done, result = "Changed a box locally", f"The box is now {'checked' if now else 'unchecked'}. No form was submitted."
         else:
@@ -660,8 +668,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if not panel:
                 return scope.stop(self.page.url, CONTINUE, origin_only=True)
             # The closed panel is read before it opens, and an account change inside it hands off too.
-            if step := page_barrier(self.page.url, panel[0], panel[1]) or control_barrier(panel[1] + " " + panel[0], _SENSITIVE_BOX):
+            if step := page_barrier(self.page.url, panel[0], panel[1]) or control_barrier(
+                    panel[1] + " " + panel[0], (*_WALLS, *_SENSITIVE_BOX)):
                 return scope.stop(self.page.url, step, origin_only=True)
+            scope.begin_nameless_click()
             await element.click(timeout=1500)
             if not await element.evaluate("el => el.popoverTargetElement?.matches(':popover-open')"):
                 return f"TOOL_ERROR: {UNVERIFIED}"

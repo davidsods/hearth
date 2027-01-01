@@ -284,6 +284,8 @@ class _BrowserActionTool(Tool):
             handoff = scope.stop if scope else manual_handoff
             return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
         attrs = dict(element.attrs) if element else {}
+        if self.kind == "click" and scope and scope.tick_requested and not target.startswith("label:"):
+            return ToolResult.error("TOOL_ERROR: \"Tick\" only covers a box with no ID. This one has an ID, so I won't toggle it.")
         if self.kind == "click" and scope and scope.named_clicks and target.startswith("label:"):
             if len(scope.click_matches() or ()) > 1:
                 return ToolResult.error(f"TOOL_ERROR: {LINK_CLICK_MANY}")
@@ -291,7 +293,7 @@ class _BrowserActionTool(Tool):
                 try:
                     result = await session.perform_nameless_click(scope) if hasattr(session, "perform_nameless_click") else ACTION_REFUSAL
                 except Exception:  # Browser errors can include private page markup.
-                    return ToolResult.error("TOOL_ERROR: I couldn't safely click that. No click was made.")
+                    return ToolResult.error("TOOL_ERROR: I couldn't confirm that click. It may have happened, so check the page before asking again.")
                 return ToolResult.error(result) if scope.handoff or result.startswith("TOOL_ERROR:") else ToolResult(result)
             if not _CLICK_LABEL.fullmatch(target):
                 return ToolResult.error("TOOL_ERROR: That isn't the one the user named.")

@@ -215,19 +215,25 @@ _OPEN_THEN_ACT = re.compile(
 _ACT_ON_ADDRESS = re.compile(rf"{_COMMAND_LEAD}{_PAGE_ACTION}[^!?\n\0]{{1,120}}\b(?:on|at|in)\b[^.!?\n\0]{{0,20}}\0")
 
 
-# HEA-690: "tick Alder Lamp" asks for the same click. Quoted names stay as the user wrote them.
-_TICK_VERB = re.compile(r"""["“][^"”]*["”]|(?<!\w)'[^']*'(?!\w)|\b(click|tick(?= (?:the )?["'“\w]))""", re.I)
+# HEA-690: "tick Alder Lamp" asks for the same click. Only a verb that starts a command counts, so
+# "click Tick Alder Lamp" keeps its name. Quoted names stay as the user wrote them.
+_TICK_VERB = re.compile(
+    r"""(["“][^"”]*["”]|(?<!\w)'[^']*'(?!\w))"""
+    r"""|((?:(?:^|[.,;!\n])\s*|\b(?:and|then)\s+)(?:(?:and|then|please|now|next|finally|first|ok|okay|hearth"""
+    r"""|(?:can|could|would|will) you|i(?:'d like| want| need) you to)[,:]?\s+)*)(click|tick(?= (?:the )?["'“\w]))""",
+    re.I,
+)
 
 
 def _ticks_as_clicks(text: str) -> tuple[str, tuple[bool, ...]]:
-    """The text with each unquoted "tick" turned into "click", and whether each command was a tick."""
+    """The text with each command "tick" turned into "click", and whether each command was a tick."""
     ticks: list[bool] = []
 
     def swap(match: re.Match[str]) -> str:
-        if not match[1]:
+        if not match[3]:
             return match[0]
-        ticks.append(match[1].lower() == "tick")
-        return "click" if ticks[-1] else match[0]
+        ticks.append(match[3].lower() == "tick")
+        return match[2] + "click" if ticks[-1] else match[0]
 
     return _TICK_VERB.sub(swap, text), tuple(ticks)
 
@@ -548,8 +554,11 @@ class BrowserHostScope:
         return f"label:{name}" if one and here and 0 < len(name) <= 120 and "\n" not in name and (
             " ".join(name.casefold().split()) not in {"next", "continue"}) else ""
 
-    def note_nameless_click(self, done: str) -> None:
+    def begin_nameless_click(self) -> None:
+        """Spend the name before the click, so a retry after a failed check can't click it again."""
         self.named_clicks, self._ticks = self.named_clicks[1:], self._ticks[1:]  # One name, one click.
+
+    def note_nameless_click(self, done: str) -> None:
         self.completed_actions.append(done)
 
     def _on_named_page(self) -> bool:
