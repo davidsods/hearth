@@ -129,6 +129,7 @@ def test_routing_flag_gating(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"id": "selected"}, 2, "1", "System Settings"),
         ({"id": "selected"}, 4, "1", "System Settings"),  # Write-only access.
         ({"id": "selected"}, 3, "0", "can't read your calendar"),
+        ({"id": "selected"}, 3, None, "can't read your calendar"),
     ],
 )
 def test_agenda_reads_only_the_saved_calendar(monkeypatch, tmp_path, selection, authorization, read_enabled, expected):
@@ -137,7 +138,10 @@ def test_agenda_reads_only_the_saved_calendar(monkeypatch, tmp_path, selection, 
 
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_USER_TIMEZONE", "UTC")
-    monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", read_enabled)
+    if read_enabled is None:
+        monkeypatch.delenv("HEARTH_NB_CALENDAR_READ_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", read_enabled)
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "0")
@@ -198,7 +202,7 @@ def test_agenda_reads_only_the_saved_calendar(monkeypatch, tmp_path, selection, 
         assert store.mock_calls == [call.calendarWithIdentifier_("stale")]
     else:
         assert store.mock_calls == []
-        if read_enabled == "0" or selection in (None, True):
+        if read_enabled in (None, "0") or selection in (None, True):
             assert event_store.mock_calls == []
 
 
