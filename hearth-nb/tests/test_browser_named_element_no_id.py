@@ -8,7 +8,7 @@ from test_hea416_general_browser import READ, flags, run_turn  # noqa: F401 - au
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.browser.evidence import LINK_CLICK_MANY
 from hearth_nb.browser.named_click import ClickOption
-from hearth_nb.browser.scope import BrowserHostScope
+from hearth_nb.browser.scope import BrowserHostScope, ControlOption
 from hearth_nb_dev.eval.browser_fixture import (
     apply_browser_eval_fixture, browser_benchmark_checks, browser_eval_prompt_base_url, clear_browser_eval_fixture,
 )
@@ -66,6 +66,10 @@ _PAGES = {
         <div id="p" popover>Confirm your booking.</div>""",
     "/account-panel": """<h1>Help</h1><button type="button" popovertarget="p">Returns</button>
         <div id="p" popover><a href="/acct">Update your account</a></div>""",
+    "/submit-panel": """<h1>Help</h1><button type="button" popovertarget="p">Returns</button>
+        <div id="p" popover><a href="/submit">Submit</a></div>""",
+    "/two-labels": """<h1>Cart</h1><input type="checkbox" id="pick" name="pick"><label for="pick">Alder Lamp</label>
+        <label for="pick">Alder Lamp</label>""",
     "/hidden-twin": """<h1>Help</h1><button type="button" popovertarget="a">Returns</button>
         <button type="button" popovertarget="b">Returns<span style="display:none"> archive</span></button>
         <div id="a" popover>Return unused items within 30 days.</div><div id="b" popover>Other.</div>""",
@@ -334,3 +338,38 @@ def test_text_the_page_hides_does_not_make_two_buttons_look_different(monkeypatc
     assert "The panel is open" not in "".join(results)
     assert dom["panels"] == [False, False]
     assert _no_writes()
+
+
+def test_a_panel_with_a_link_to_final_submission_stays_closed(monkeypatch, shop):
+    reply, results, dom = _turn(monkeypatch, f"Go to {shop}/submit-panel and click Returns", [
+        _click(RETURNS), READ, "Opened."])
+    assert "Manual step" in reply and "panel is open" not in "".join(results)
+    assert dom["panels"] == [False]
+    assert _no_writes()
+
+
+def test_one_box_with_two_matching_labels_is_one_control(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/two-labels and click Alder Lamp", [_click("#pick"), "Done."])
+    assert "2 things on this page match" not in "".join(results)
+    assert dom["boxes"] == [True]
+    assert _no_writes()
+
+
+def test_rows_of_one_control_count_once_and_two_controls_count_twice():
+    def matches(*options):
+        scope = BrowserHostScope(user_turn_text="Go to https://shop.example/lamps and click Alder Lamp")
+        scope._page_url = "https://shop.example/lamps"
+        scope._page_links = set()
+        scope.note_click_options("https://shop.example/lamps", [], options)
+        return scope.click_matches()
+
+    assert len(matches(ControlOption("box", "", "Alder Lamp", 1), ControlOption("box", "", "Alder Lamp", 1))) == 1
+    assert len(matches(ControlOption("box", "", "Alder Lamp", 1), ControlOption("box", "", "Alder Lamp", 2))) == 2
+    assert len(matches(ClickOption("box", "", "Alder Lamp"), ClickOption("box", "", "Alder Lamp"))) == 2
+
+
+def test_an_address_the_user_gave_is_not_rewritten_as_a_tick():
+    url = "https://shop.example/help.tick"
+    scope = BrowserHostScope(user_turn_text=f"Go to {url} and click Returns.")
+    assert [c.name for c in scope.named_clicks] == ["returns"] and not scope.tick_requested
+    assert BrowserHostScope(user_turn_text=f"Go to {url} and tick Alder Lamp.").tick_requested

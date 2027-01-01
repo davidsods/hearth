@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import dataclass
 from collections.abc import Iterable, Mapping
 from hashlib import blake2s
 from ipaddress import IPv4Address, IPv6Address
@@ -217,8 +218,15 @@ _ACT_ON_ADDRESS = re.compile(rf"{_COMMAND_LEAD}{_PAGE_ACTION}[^!?\n\0]{{1,120}}\
 
 # HEA-690: "tick Alder Lamp" asks for the same click. Only a verb that starts a command counts, so
 # "click Tick Alder Lamp" keeps its name. Quoted names stay as the user wrote them.
+@dataclass(frozen=True)
+class ControlOption(ClickOption):
+    """A box or button found on the page. Every label of one DOM control shares its group."""
+
+    group: int = -1
+
+
 _TICK_VERB = re.compile(
-    r"""(["“][^"”]*["”]|(?<!\w)'[^']*'(?!\w))"""
+    r"""(["“][^"”]*["”]|(?<!\w)'[^']*'(?!\w)|https?://[^\s<>"']+|(?<![\w.-])(?:[\w-]+\.)+[\w-]+)"""
     r"""|((?:(?:^|[.,;!\n])\s*|\b(?:and|then)\s+)(?:(?:and|then|please|now|next|finally|first|ok|okay|hearth"""
     r"""|(?:can|could|would|will) you|i(?:'d like| want| need) you to)[,:]?\s+)*)(click|tick(?= (?:the )?["'“\w]))""",
     re.I,
@@ -570,7 +578,8 @@ class BrowserHostScope:
             return None
         options = [o for o in self._click_options if o.kind == "box"] if self.tick_requested else self._click_options
         found = matching_options(self.named_clicks[0], options)  # HEA-690: "tick" only ever means a box.
-        return tuple({(option.kind, navigation_url(option.target) if option.kind == "link" else index): option
+        return tuple({(option.kind, navigation_url(option.target) if option.kind == "link"
+                       else ("group", option.group) if getattr(option, "group", -1) >= 0 else index): option
                       for index, option in enumerate(found)}.values())
 
     def is_named_link(self, url: str) -> bool:

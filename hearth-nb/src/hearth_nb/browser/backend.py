@@ -67,7 +67,7 @@ from hearth_nb.browser.route_policy import (
     dispatch_browser_route,
     dispatch_takeover_route,
 )
-from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, navigation_url
+from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, ControlOption, navigation_url
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.flags import (
@@ -482,6 +482,7 @@ _SENSITIVE_BUTTON = (*_SENSITIVE_BOX, (r"\b(?:submit|finali[sz]e|send|save|apply
 # HEA-658: visible names of boxes and buttons, so a name the user gave can be matched to one of them.
 _NAMED_CONTROLS = r"""([limit, live]) => {
     const out = [];
+    let control = 0;
     for (const el of document.querySelectorAll('input,button')) {
         const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
         const button = el.localName === 'button' || ['button', 'submit', 'image', 'reset'].includes(el.type);
@@ -494,10 +495,11 @@ _NAMED_CONTROLS = r"""([limit, live]) => {
         const texts = box ? labels.map(label => label.innerText) : [el.localName === 'button' ? el.innerText : el.value];
         // A visible disabled control still counts as a match, but it has no usable ID.
         const disabled = el.matches(':disabled');
+        control += 1;  // Every row of one control carries this number.
         for (const text of texts.length ? texts : ['']) {
             out.push([box ? 'box' : 'button', !disabled && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id) ? el.id : '',
                 ((text || '').trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200),
-                disabled, ...(live ? [el] : [])]);
+                disabled, control, ...(live ? [el] : [])]);
         }
         if (out.length >= limit) break;
     }
@@ -600,12 +602,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
         """HEA-690: the visible boxes and buttons, disabled ones too, each with its own live element."""
         rows = await self._page.evaluate_handle(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, True])
         found = []
-        summary = await rows.evaluate("rows => rows.map(row => row.slice(0, 4))")
+        summary = await rows.evaluate("rows => rows.map(row => row.slice(0, 5))")
         if len(summary) >= _MAX_NAMED_OPTIONS:
             return None  # HEA-690: a cut-off list can't prove a name is unique.
-        for index, (kind, control, label, disabled) in enumerate(summary):
-            element = await (await rows.get_property(str(index))).get_property("4")
-            found.append((ClickOption(kind, control, label), element.as_element(), disabled))
+        for index, (kind, control, label, disabled, group) in enumerate(summary):
+            element = await (await rows.get_property(str(index))).get_property("5")
+            found.append((ControlOption(kind, control, label, group), element.as_element(), disabled))
         return found
 
     async def perform_nameless_click(self, scope) -> str:
@@ -627,7 +629,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return unknown
         matched = matching_options(click, [option for option, _, _ in pairs])
         # One control can have several matching labels. It is still one control.
-        found = list({id(pair[1]): pair[0] for pair in pairs if any(pair[0] is option for option in matched)}.values())
+        found = list({pair[0].group: pair[0] for pair in pairs if any(pair[0] is option for option in matched)}.values())
         if len(found) > 1:
             return f"TOOL_ERROR: {LINK_CLICK_MANY}"
         if len(found) != 1 or found[0].target:
@@ -663,7 +665,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 const ok = panel?.hasAttribute('popover') && !panel.matches(':popover-open') &&
                     !panel.querySelector('input,select,textarea,button') &&
                     [...document.querySelectorAll('[id]')].filter(node => node.id === panel.id).length === 1;
-                return ok ? [panel.outerHTML, panel.textContent || ''] : null;
+                const ways = ok ? [...panel.querySelectorAll('a[href],area[href],form[action]')] : [];
+                return ok ? [panel.outerHTML, panel.textContent || '',
+                    ways.map(node => [node.href || node.action || '', (node.textContent || node.alt || '').trim()])] : null;
             }""")
             if not panel:
                 return scope.stop(self.page.url, CONTINUE, origin_only=True)
@@ -671,6 +675,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if step := page_barrier(self.page.url, panel[0], panel[1]) or control_barrier(
                     panel[1] + " " + panel[0], (*_WALLS, *_SENSITIVE_BOX)):
                 return scope.stop(self.page.url, step, origin_only=True)
+            # A link or form inside the panel meets the same navigation guard as any other step.
+            for way, label in panel[2]:
+                if step := navigation_barrier(way, label):
+                    return scope.stop(self.page.url, step, origin_only=True)
             scope.begin_nameless_click()
             await element.click(timeout=1500)
             if not await element.evaluate("el => el.popoverTargetElement?.matches(':popover-open')"):
@@ -1470,7 +1478,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             rows = await self._page.evaluate(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, False])
             if len(rows) >= _MAX_NAMED_OPTIONS:
                 return None  # HEA-690: a cut-off list can't prove a name is unique.
-            return [ClickOption(kind, control, label) for kind, control, label, _ in rows]
+            return [ControlOption(kind, control, label, group) for kind, control, label, _, group in rows]
         except Exception:  # Browser errors can include private page data.
             return None
 
