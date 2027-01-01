@@ -557,4 +557,6 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
         user_message="",
     ) as traced:
         traced.tools_invoked = ["mail_search"] if searches else []
+        # Existing redaction: the stored message becomes a fixed marker, never the prompt.
+        traced.browser_fill_private = True
     return redact_reply(block_system_prompt_leak_reply(reply, system_prompt=composed))
