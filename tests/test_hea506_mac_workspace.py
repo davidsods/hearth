@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from test_hea770_delete_confirmation import check_delete_confirmation
+from test_hea825_activity_recovery import check_activity_unavailable_reason
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "HearthApp"
@@ -1337,28 +1338,25 @@ def test_hea767_activity_opens_and_only_reads_the_local_journal(workspace_host, 
     fixture = case["metadata"]
     env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
            "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
-    for state in ("populated", "empty", "unavailable"):
+    for state in ("populated", "empty"):
         support = tmp_path / state
         journal = support / "data/nb/hearth.db"
         journal.parent.mkdir(parents=True)
         with sqlite3.connect(journal) as db:
-            if state != "unavailable":
-                db.execute("""CREATE TABLE action_journal (
-                    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, action_type TEXT NOT NULL,
-                    forward_json TEXT NOT NULL, inverse_json TEXT NOT NULL, created_at TEXT NOT NULL,
-                    undone_at TEXT, source_message_id TEXT, undoable INTEGER NOT NULL DEFAULT 1
-                )""")
-                if state == "populated":
-                    db.executemany(
-                        """INSERT INTO action_journal
-                           (id, chat_id, action_type, forward_json, inverse_json, created_at)
-                           VALUES (?, 'synthetic-chat', ?, ?, ?, ?)""",
-                        [(str(index), row["action"], json.dumps(row["forward"]),
-                          json.dumps(row.get("inverse", {})), row["at"])
-                         for index, row in enumerate(fixture["rows"])],
-                    )
-            else:
-                db.execute("CREATE TABLE unrelated (value TEXT)")
+            db.execute("""CREATE TABLE action_journal (
+                id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, action_type TEXT NOT NULL,
+                forward_json TEXT NOT NULL, inverse_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                undone_at TEXT, source_message_id TEXT, undoable INTEGER NOT NULL DEFAULT 1
+            )""")
+            if state == "populated":
+                db.executemany(
+                    """INSERT INTO action_journal
+                       (id, chat_id, action_type, forward_json, inverse_json, created_at)
+                       VALUES (?, 'synthetic-chat', ?, ?, ?, ?)""",
+                    [(str(index), row["action"], json.dumps(row["forward"]),
+                      json.dumps(row.get("inverse", {})), row["at"])
+                     for index, row in enumerate(fixture["rows"])],
+                )
         db.close()
         before = journal.read_bytes()
         scenario = support / "activity.json"
@@ -1366,6 +1364,15 @@ def test_hea767_activity_opens_and_only_reads_the_local_journal(workspace_host, 
         subprocess.run([str(executable), "activity", str(support), str(scenario),
                         "-AppleLocale", "en_US"], env=env, check=True, timeout=30)
         assert journal.read_bytes() == before, f"Opening {state} Activity changed the database"
+
+
+@requires_swift
+@pytest.mark.timeout(290)  # Includes compiling the native workspace driver with a cold Swift cache.
+def test_hea825_activity_unavailable_reason(workspace_host, tmp_path):
+    _, binary, _ = workspace_host
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea825-activity-unavailable-reason.yaml"
+    check_activity_unavailable_reason(executable, dataset, tmp_path)
 
 
 @requires_swift
