@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T17:31:18.503875+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T17:31:34.374673+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "c6f420061a964d9b544ad691f93b73268c8e2608",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-850 slice: Follow-up for HEA-825: Activity: say why the activity list is unavailable and what to do, instead of a bare \"Activity is unavailable\""
+  "why": "HEA-850 slice: Follow-up for HEA-825: Activity: say why the activity list is unavailable and what to do, instead of a bare \"Activity is unavailable\"",
+  "worker": "codex"
 }
