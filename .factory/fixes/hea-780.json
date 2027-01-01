@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T14:32:43.041017+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T14:33:07.909219+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "751cf0cf11b61511525a0340712b9de7532ac810",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-780 slice: Browser: shopping stops at checkout with a cart summary and hands over to the user"
+  "why": "HEA-780 slice: Browser: shopping stops at checkout with a cart summary and hands over to the user",
+  "worker": "codex"
 }
