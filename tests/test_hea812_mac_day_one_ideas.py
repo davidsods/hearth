@@ -3,19 +3,27 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
 import pytest
 import yaml
 
-from test_hea506_mac_workspace import ROOT, requires_swift, workspace_host  # noqa: F401  # shared Swift fixture
+from test_hea506_mac_workspace import (  # noqa: F401  # shared Mac fixtures
+    ROOT,
+    privacy_history_mac_runner,
+    requires_swift,
+    workspace_host,
+)
 
 
 @requires_swift
 @pytest.mark.timeout(240)
-def test_empty_mac_chat_offers_scoped_drafts_only_with_opt_in(workspace_host, tmp_path):
+def test_empty_mac_chat_offers_scoped_drafts_only_with_opt_in(privacy_history_mac_runner, workspace_host, tmp_path):
     _, binary, guards = workspace_host
+    # Match the workspace checks that launch AppKit without a synthetic app bundle.
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
     case = yaml.safe_load((ROOT / "evals/features/hea812-mac-day-one-ideas-opt-in.yaml").read_text())["cases"][0]
     metadata = case["metadata"]
     mail = metadata["mac_day_one_ideas"]["mail"]
@@ -63,7 +71,7 @@ main()
     python.chmod(0o700)
     os.mkfifo(support / "release")
     subprocess.run([
-        str(binary), "day-one-ideas", str(support), str(guards), sys.executable, metadata["flag"],
+        str(executable), "day-one-ideas", str(support), str(guards), sys.executable, metadata["flag"],
         json.dumps(mail),
     ], check=True, timeout=55, env={
         "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
