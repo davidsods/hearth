@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T13:04:52.090916+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T13:05:03.493048+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "fffb33a13d1079bf29ca0c1a329adad2850c07e9",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-750 slice: Memory: sensitive topics such as health stay out of memory unless the user turns them on"
+  "why": "HEA-750 slice: Memory: sensitive topics such as health stay out of memory unless the user turns them on",
+  "worker": "codex"
 }
