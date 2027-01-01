@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from hearth_nb.documents.draft import source_drafting_enabled
+from hearth_nb.flags import flag_env_value
 from hearth_nb.memory.knowledge_crawl import contacts_memory_access
 
 if TYPE_CHECKING:
@@ -421,12 +422,16 @@ def _run_write(label: str, fn: Any) -> tuple[Any, str | None]:
     return None, last_code
 
 
+CALENDAR_MEMORY_PROVENANCE_FLAG = "HEARTH_NB_CALENDAR_MEMORY_PROVENANCE_ENABLED"
+
+
 def save_note(
     store: NotebookBackend,
     *,
     body: str,
     source_message_id: int | None,
     source_chat_id: str | None,
+    from_calendar: bool = False,
 ) -> tuple[Note | None, str]:
     """Insert a note, or return the existing active row with the same text.
 
@@ -469,6 +474,14 @@ def save_note(
                 """,
                 (_stored_note_body(body, cleaned), cleaned, source_message_id, source_chat_id, now, now),
             )
+            if from_calendar and flag_env_value(CALENDAR_MEMORY_PROVENANCE_FLAG):
+                # A side table keeps legacy Undo snapshots of the notes row valid.
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS calendar_note_sources (
+                        note_id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE
+                    )
+                """)
+                conn.execute("INSERT INTO calendar_note_sources VALUES (?)", (cur.lastrowid,))
             row = conn.execute(
                 "SELECT * FROM notes WHERE id = ?",
                 (int(cur.lastrowid),),
@@ -592,29 +605,34 @@ def _note_snapshot(conn: sqlite3.Connection, note_id: int) -> sqlite3.Row | None
     return conn.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
 
 
+def _mark_note_deleted(conn: sqlite3.Connection, note_id: int, now: str, chat_id: str | None) -> bool:
+    from hearth_nb.undo_writes import record_note
+
+    prior = _note_snapshot(conn, note_id) if chat_id else None
+    cur = conn.execute(
+        """
+        UPDATE notes SET status = 'deleted', updated_at = ?, revision = revision + 1
+        WHERE id = ? AND status = 'active'
+        """,
+        (now, note_id),
+    )
+    if cur.rowcount == 1 and prior is not None:
+        record_note(conn, "note_delete", _note_snapshot(conn, note_id), before=prior, chat_id=chat_id)
+    return cur.rowcount == 1
+
+
 def soft_delete_note(store: NotebookBackend, note_id: int) -> str:
     """Soft-delete one note. Safe to call again (``missing`` if already gone)."""
 
-    from hearth_nb.undo_writes import note_write_chat, record_note
+    from hearth_nb.undo_writes import note_write_chat
 
     chat_id = note_write_chat()
 
     def _write() -> str:
-        now = _utc_now()
         with store._lock, store._conn as conn:  # noqa: SLF001
             if chat_id:
                 conn.execute("BEGIN IMMEDIATE")
-            prior = _note_snapshot(conn, note_id) if chat_id else None
-            cur = conn.execute(
-                """
-                UPDATE notes SET status = 'deleted', updated_at = ?, revision = revision + 1
-                WHERE id = ? AND status = 'active'
-                """,
-                (now, note_id),
-            )
-            if cur.rowcount == 1 and prior is not None:
-                record_note(conn, "note_delete", _note_snapshot(conn, note_id), before=prior, chat_id=chat_id)
-        return "deleted" if cur.rowcount == 1 else "missing"
+            return "deleted" if _mark_note_deleted(conn, note_id, _utc_now(), chat_id) else "missing"
 
     code, err = _run_write("note_delete", _write)
     if err or code is None:
@@ -622,6 +640,33 @@ def soft_delete_note(store: NotebookBackend, note_id: int) -> str:
         return "failed"
     logger.info("note_action action=delete status=%s id=%s", code, note_id)
     return str(code)
+
+
+def forget_calendar_notes(store: NotebookBackend) -> int | None:
+    """Soft-delete active Calendar notes together. Return None on write failure."""
+    from hearth_nb.undo_writes import note_write_chat
+
+    if not flag_env_value(CALENDAR_MEMORY_PROVENANCE_FLAG):
+        return 0
+    chat_id = note_write_chat()
+
+    def _write() -> int:
+        with store._lock, store._conn as conn:  # noqa: SLF001
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calendar_note_sources'"
+            ).fetchone() is None:
+                return 0
+            rows = conn.execute("""
+                SELECT notes.id FROM calendar_note_sources
+                JOIN notes ON notes.id = calendar_note_sources.note_id
+                WHERE notes.status = 'active'
+            """).fetchall()
+            now = _utc_now()
+            return sum(_mark_note_deleted(conn, row[0], now, chat_id) for row in rows)
+
+    count, _ = _run_write("calendar_notes_delete", _write)
+    return count
 
 
 def count_active_notes(store: NotebookBackend) -> int:
