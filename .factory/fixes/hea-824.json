@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T12:19:02.829424+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T12:19:11.539891+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "ca8dcb2492e5bb69147320fbb541a9eb1833f55f",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-824 slice: Connections: never sit on \"still checking your saved access choices\"; say why and offer the next step (HEA-787 remainder)"
+  "why": "HEA-824 slice: Connections: never sit on \"still checking your saved access choices\"; say why and offer the next step (HEA-787 remainder)",
+  "worker": "codex"
 }
