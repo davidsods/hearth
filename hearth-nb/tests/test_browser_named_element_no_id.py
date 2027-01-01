@@ -64,7 +64,15 @@ _PAGES = {
     "/ticked-id": """<h1>Cart</h1><input type="checkbox" id="pick" checked><label for="pick">Alder Lamp</label>""",
     "/two-labels": """<h1>Cart</h1><input type="checkbox" id="pick" name="pick"><label for="pick">Alder Lamp</label>
         <label for="pick">Alder Lamp</label>""",
-    "/sticky": """<h1>Cart</h1><label><input type="checkbox" name="x" onclick="return false">Alder Lamp</label>""",
+    "/submit-form": """<h1>Cart</h1><form method="post" action="/submit"><label><input type="checkbox" name="x">Alder Lamp</label></form>""",
+    "/account-form": """<h1>Cart</h1><form method="post" action="/account/delete">
+        <label><input type="checkbox" name="x">Alder Lamp</label></form>""",
+    "/digit-id": """<h1>Cart</h1><label><input type="checkbox" id="1" name="x">Alder Lamp</label>""",
+    "/shadow-id": """<h1>Cart</h1><div><template shadowrootmode="open">
+        <label><input type="checkbox" id="inner" name="y">Alder Lamp</label></template></div>""",
+    "/transparent-in-label": """<h1>Cart</h1><label><input type="checkbox" name="x">Alder Lamp</label>
+        <label><input type="checkbox" name="y" style="opacity:0">Alder Lamp</label>""",
+    "/returns": """<h1>Help</h1><a href="/returns-info">Returns</a><button disabled>Returns</button>""",
 }
 
 
@@ -162,7 +170,7 @@ def test_two_visible_matches_ask_and_leave_both_unchecked(monkeypatch, shop, pag
     _, results, dom = _turn(monkeypatch, f"Go to {shop}/{page} and tick Alder Lamp", [_click(ALDER), "Which lamp?"])
     assert "2 things on this page match" in results[0]
     assert LINK_CLICK_MANY in results[1]
-    assert dom["boxes"].count(True) == 0
+    assert dom["boxes"] == [False, False]  # Both controls are there, and both are untouched.
     assert _no_writes()
 
 
@@ -208,6 +216,59 @@ def test_tick_checks_the_only_checkbox_even_when_a_radio_has_the_exact_name(monk
     assert _no_writes()
 
 
+@pytest.mark.parametrize("page", ["submit-form", "account-form"])
+def test_a_box_in_a_form_that_submits_or_changes_an_account_is_handed_off(monkeypatch, shop, page):
+    reply, results, dom = _turn(monkeypatch, f"Go to {shop}/{page} and tick Alder Lamp", [_click(ALDER), "Done."])
+    assert "now checked" not in "".join(results)
+    assert dom["boxes"] == [False]
+    assert _no_writes()
+
+
+@pytest.mark.parametrize("page", ["digit-id", "shadow-id"])
+def test_a_box_with_an_id_the_document_cannot_select_is_not_nameless(monkeypatch, shop, page):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/{page} and tick Alder Lamp", [_click(ALDER), "Done."])
+    assert "has no ID" not in results[0] and "The box is now" not in "".join(results)
+    assert dom["boxes"] == [False]
+    assert _no_writes()
+
+
+def test_an_id_given_between_the_scans_is_caught_by_the_live_recheck(monkeypatch, shop):
+    from hearth_nb.browser import backend
+
+    browser = backend._TEST_BACKEND
+    real = browser.perform_nameless_click
+
+    async def give_id(scope):
+        await browser._page.evaluate("() => { document.querySelector('input').id = '1'; }")
+        return await real(scope)
+
+    monkeypatch.setattr(browser, "perform_nameless_click", give_id)
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/lamps-b and tick Alder Lamp", [_click(ALDER), "Done."])
+    assert "has no ID" in results[0] and "The box is now" not in "".join(results)
+    assert dom["boxes"] == [False]
+    assert _no_writes()
+
+
+def test_a_transparent_box_in_a_visible_label_does_not_block_the_visible_box(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/transparent-in-label and tick Alder Lamp", [_click(ALDER), "Done."])
+    assert "has no ID" in results[0] and "The box is now checked" in results[1]
+    assert dom["boxes"] == [True, False]
+    assert _no_writes()
+
+
+def test_a_disabled_button_does_not_make_an_ordinary_click_ambiguous(monkeypatch, shop):
+    _, results, _ = _turn(monkeypatch, f"Go to {shop}/returns and click Returns", [_click("label:returns"), "Done."])
+    assert "2 things on this page match" not in results[0]
+    assert _no_writes()
+
+
+@pytest.mark.parametrize("stop", ["!", "?"])
+def test_a_tick_after_an_address_and_sentence_punctuation_still_ticks(monkeypatch, shop, stop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/lamps-a{stop} Tick Alder Lamp.", [_click(ALDER), "Done."])
+    assert "has no ID" in results[0] and "The box is now checked" in results[1]
+    assert dom["boxes"] == [True, False]
+
+
 @pytest.mark.parametrize("page", ["delete-box", "account-box", "pay-form", "signin"])
 def test_a_sensitive_box_goes_to_the_user(monkeypatch, shop, page):
     reply, results, dom = _turn(monkeypatch, f"Go to {shop}/{page} and tick Alder Lamp", [_click(ALDER), "Done."])
@@ -246,11 +307,42 @@ def test_one_box_with_two_matching_labels_is_one_control(monkeypatch, shop):
     assert _no_writes()
 
 
-def test_a_click_that_does_not_stick_is_reported_and_not_replayed(monkeypatch, shop):
-    _, results, dom = _turn(monkeypatch, f"Go to {shop}/sticky and tick Alder Lamp", [_click(ALDER), _click(ALDER), "Done."])
-    assert "I couldn't verify" in results[1] or "may have happened" in results[1] or "verify" in results[1].lower()
+def test_a_failed_verification_is_reported_and_the_retry_does_not_click_again(monkeypatch, shop):
+    from playwright.async_api import ElementHandle
+
+    real, checks = ElementHandle.is_checked, []
+
+    async def fails_after_the_click(self):
+        checks.append(1)  # The first read is before the click, the second is the verification.
+        return False if len(checks) > 1 else await real(self)
+
+    monkeypatch.setattr(ElementHandle, "is_checked", fails_after_the_click)
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/lamps-a and tick Alder Lamp", [_click(ALDER), _click(ALDER), "Done."])
+    assert "could not verify" in results[1]
     assert "The box is now" not in "".join(results)
-    assert dom["boxes"] == [False]
+    assert len(checks) == 2  # The retry read and clicked nothing.
+    assert dom["boxes"] == [True, False]  # One click happened. A second one would have unchecked it.
+    assert _no_writes()
+
+
+def test_an_unreadable_refresh_after_the_click_is_uncertain_and_not_replayed(monkeypatch, shop):
+    from hearth_nb.browser import backend
+
+    browser = backend._TEST_BACKEND
+    real = browser.perform_nameless_click
+
+    async def unreadable():
+        return None
+
+    async def break_refresh(scope):
+        monkeypatch.setattr(browser, "_capture_links", unreadable)
+        return await real(scope)
+
+    monkeypatch.setattr(browser, "perform_nameless_click", break_refresh)
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/lamps-a and tick Alder Lamp", [_click(ALDER), _click(ALDER), "Done."])
+    assert "may have happened" in results[1]
+    assert "The box is now" not in "".join(results)
+    assert dom["boxes"] == [True, False]
     assert _no_writes()
 
 
@@ -338,3 +430,18 @@ def test_an_address_the_user_gave_is_not_rewritten_as_a_tick():
     assert [c.name for c in scope.named_clicks] == ["returns"] and not scope.tick_requested
     assert BrowserHostScope(user_turn_text=f"Go to {url} and tick Alder Lamp.").tick_requested
     assert BrowserHostScope(user_turn_text=f"Go to {url}. Tick Alder Lamp.").tick_requested
+
+
+@pytest.mark.parametrize("stop", ["!", "?", ".", ""])
+def test_sentence_punctuation_after_an_address_ending_in_tick_keeps_the_tick(stop):
+    scope = BrowserHostScope(user_turn_text=f"Go to https://shop.example/help.tick{stop} Tick Alder Lamp.")
+    assert [c.name for c in scope.named_clicks] == ["alder lamp"] and scope.tick_requested
+    assert scope.named_clicks[0].page == "https://shop.example/help.tick"
+
+
+@pytest.mark.parametrize("quote", ["‘{}’", "'{}'", "“{}”", '"{}"'])
+def test_a_quoted_name_keeps_its_tick_and_its_words(quote):
+    ticked = BrowserHostScope(user_turn_text=f"Go to https://shop.example/lamps and tick {quote.format('Alder Lamp')}.")
+    assert [c.name for c in ticked.named_clicks] == ["alder lamp"] and ticked.tick_requested
+    named = BrowserHostScope(user_turn_text=f"Go to https://shop.example/lamps and click {quote.format('Rock and Tick Alder Lamp')}.")
+    assert [c.name for c in named.named_clicks] == ["rock and tick alder lamp"] and not named.tick_requested

@@ -478,7 +478,7 @@ _LIVE_CONTROL_STATES = r"""() => {
 _SENSITIVE_BOX = ((_ACCOUNT_CHANGE, ACCOUNT_CHANGE),)
 
 # HEA-658: visible names of boxes and buttons, so a name the user gave can be matched to one of them.
-_NAMED_CONTROLS = r"""([limit, live]) => {
+_NAMED_CONTROLS = r"""([limit, tick, live]) => {
     const out = [];
     let control = 0;
     // Open shadow roots count too, so a duplicate inside one is never missed.
@@ -493,24 +493,26 @@ _NAMED_CONTROLS = r"""([limit, live]) => {
     for (const el of found) {
         const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
         const button = el.localName === 'button' || ['button', 'submit', 'image', 'reset'].includes(el.type);
-        if (!box && !button) continue;
+        if (!box && !button || tick && !(box && el.type === 'checkbox')) continue;
+        // Only a tick counts a disabled control. Every other click skips it, as before.
+        const disabled = el.matches(':disabled');
+        if (disabled && !tick) continue;
         // The rule the click itself uses: hidden, transparent and collapsed nodes are not visible.
         const seen = node => node?.getClientRects().length && !node.closest('[hidden],[aria-hidden="true"]') &&
             node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
         // Every visible label names the box. Each one is a row, and the live element says they are one control.
         const labels = box ? [...(el.labels || [])].filter(seen) : [];
-        if (!seen(el) && !labels.length) continue;
+        // A tick needs the box itself visible, the rule the click applies. A visible label can't stand in for it.
+        if (tick ? !seen(el) : !seen(el) && !labels.length) continue;
         // innerText, so text the page hides doesn't change the name the user sees.
         const texts = box ? labels.map(label => label.innerText) : [el.localName === 'button' ? el.innerText : el.value];
-        // A visible disabled control still counts as a match, but it has no usable ID.
-        const disabled = el.matches(':disabled');
         control += 1;  // Every row of one control carries this number.
         for (const text of texts.length ? texts : ['']) {
             // An ID inside a shadow root can't be reached as #id from the document.
             const usable = !disabled && el.getRootNode() === document && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(el.id);
             out.push([box ? 'box' : 'button', usable ? el.id : '',
                 ((text || '').trim() || el.getAttribute('aria-label') || el.getAttribute('alt') || '').slice(0, 200),
-                disabled, control, box && el.type === 'radio', ...(live ? [el] : [])]);
+                disabled, control, box && el.type === 'radio', el.id !== '', ...(live ? [el] : [])]);
         }
         if (out.length >= limit) break;
     }
@@ -611,14 +613,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def _live_named_controls(self):
         """HEA-690: the visible boxes and buttons, disabled ones too, each with its own live element."""
-        rows = await self._page.evaluate_handle(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, True])
+        rows = await self._page.evaluate_handle(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, True, True])
         found = []
-        summary = await rows.evaluate("rows => rows.map(row => row.slice(0, 6))")
+        summary = await rows.evaluate("rows => rows.map(row => row.slice(0, 7))")
         if len(summary) >= _MAX_NAMED_OPTIONS:
             return None  # HEA-690: a cut-off list can't prove a name is unique.
-        for index, (kind, control, label, disabled, group, radio) in enumerate(summary):
-            element = await (await rows.get_property(str(index))).get_property("6")
-            found.append((ControlOption(kind, control, label, group, radio), element.as_element(), disabled))
+        for index, (kind, control, label, disabled, group, radio, has_id) in enumerate(summary):
+            element = await (await rows.get_property(str(index))).get_property("7")
+            found.append((ControlOption(kind, control, label, group, radio, has_id), element.as_element(), disabled))
         return found
 
     async def perform_nameless_click(self, scope) -> str:
@@ -645,16 +647,18 @@ class PlaywrightBrowserBackend(BrowserBackend):
         found = list({pair[0].group: pair[0] for pair in pairs if any(pair[0] is option for option in matched)}.values())
         if len(found) > 1:
             return f"TOOL_ERROR: {LINK_CLICK_MANY}"
-        if len(found) != 1 or found[0].target:
+        if len(found) != 1 or found[0].target or found[0].has_id:
             return unknown
         option, element, disabled = next(pair for pair in pairs if pair[0] is found[0])
         facts = await element.evaluate(_CONTROL_FACTS)
         words = " ".join([option.label, facts["identity"], *facts["names"]])
-        if step := (control_barrier(facts["identity"]) or navigation_barrier(facts["form"], final=False)
-                    or navigation_barrier(facts["destination"])
-                    or control_barrier(words, _SENSITIVE_BOX)):
+        # The form's action and any destination count as final submissions and account changes.
+        if step := (control_barrier(facts["identity"]) or control_barrier(words, _SENSITIVE_BOX)
+                    or navigation_barrier(facts["form"], signed_in_profile=True)
+                    or navigation_barrier(facts["destination"], signed_in_profile=True)):
             return scope.stop(self.page.url, step, origin_only=True)
-        if disabled or not facts["shown"] or facts["type"] != "checkbox":
+        # Whether it has an ID is read again on the live element, whatever the scan said.
+        if disabled or not facts["shown"] or facts["type"] != "checkbox" or await element.evaluate("el => el.id !== ''"):
             return unknown
         self._scope = None  # A local click authorizes no network request.
         before = await element.is_checked()
@@ -668,7 +672,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
         html = await self._page.content()
         if step := page_barrier(self.page.url, html, text):
             return scope.stop(self.page.url, step, origin_only=True)
-        self.page = replace(self.page, text=cap_browser_visible_text(text), html=html, links=await self._capture_links(), full_text="")
+        links = await self._capture_links()
+        if links is None:  # The page can't be read again, so the result is uncertain. The name stays spent.
+            return "TOOL_ERROR: I couldn't confirm that click. It may have happened, so check the page before asking again."
+        self.page = replace(self.page, text=cap_browser_visible_text(text), html=html, links=links, full_text="")
         scope.note_page(self.page.url, (href for href, _ in self.page.links or ()))
         scope.note_nameless_click(done)
         return result
@@ -1455,10 +1462,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if not self._page or self._reader_page or self._primary_page_closed():
             return None
         try:
-            rows = await self._page.evaluate(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, False])
+            tick = bool(self._scope and self._scope.tick_requested)
+            rows = await self._page.evaluate(_NAMED_CONTROLS, [_MAX_NAMED_OPTIONS, tick, False])
             if len(rows) >= _MAX_NAMED_OPTIONS:
                 return None  # HEA-690: a cut-off list can't prove a name is unique.
-            return [ControlOption(kind, control, label, group, radio) for kind, control, label, _, group, radio in rows]
+            return [ControlOption(kind, control, label, group, radio, has_id) for kind, control, label, _, group, radio, has_id in rows]
         except Exception:  # Browser errors can include private page data.
             return None
 

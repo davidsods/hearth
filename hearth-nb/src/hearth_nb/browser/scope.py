@@ -181,7 +181,7 @@ def hosts_named_in_user_turn(text: str) -> frozenset[str]:
 
 def _named_action_urls(text: str) -> Iterable[str]:
     for match in _INTENT_ADDRESS.finditer(text):
-        address = match[0].rstrip(".,);")
+        address = match[0].rstrip(".!?,;:)]}…")  # The same boundary the masking uses.
         if re.match(r"[a-z][a-z0-9+.-]*://", address, re.IGNORECASE):
             if normalized := navigation_url(address):
                 yield normalized
@@ -224,12 +224,13 @@ class ControlOption(ClickOption):
 
     group: int = -1
     radio: bool = False
+    has_id: bool = False  # The page gave the control an ID, whether or not Hearth can use it.
 
 
 _TICK_VERB = re.compile(
-    r"""(["“][^"”]*["”]|(?<!\w)'[^']*'(?!\w)|https?://[^\s<>"']*[^\s<>"'.,;:!?)]|(?<![\w.-])(?:[\w-]+\.)+[\w-]+)"""
-    r"""|((?:(?:^|[.,;!\n])\s*|\b(?:and|then)\s+)(?:(?:and|then|please|now|next|finally|first|ok|okay|hearth"""
-    r"""|(?:can|could|would|will) you|i(?:'d like| want| need) you to)[,:]?\s+)*)(click|tick(?= (?:the )?["'“\w]))""",
+    r"""(["“][^"”]*["”]|(?<!\w)['‘][^'’]*['’](?!\w)|https?://[^\s<>"']*[^\s<>"'.,;:!?)]|(?<![\w.-])(?:[\w-]+\.)+[\w-]+)"""
+    r"""|((?:(?:^|[.,;!?\n])\s*|\b(?:and|then)\s+)(?:(?:and|then|please|now|next|finally|first|ok|okay|hearth"""
+    r"""|(?:can|could|would|will) you|i(?:'d like| want| need) you to)[,:]?\s+)*)(click|tick(?= (?:the )?["'“‘\w]))""",
     re.I,
 )
 
@@ -242,7 +243,8 @@ def _ticks_as_clicks(text: str) -> tuple[str, tuple[bool, ...]]:
         if not match[3]:
             return match[0]
         ticks.append(match[3].lower() == "tick")
-        return match[2] + "click" if ticks[-1] else match[0]
+        # A "?" before the verb ends the sentence like a ".", which the address and command rules understand.
+        return re.sub(r"^\?", ".", match[2]) + "click" if ticks[-1] else match[0]
 
     return _TICK_VERB.sub(swap, text), tuple(ticks)
 
@@ -556,7 +558,7 @@ class BrowserHostScope:
         found = self.click_matches()
         click = self.named_clicks[0] if self.named_clicks else None
         name = click.name if click else ""
-        one = self.tick_requested and found and len(found) == 1 and found[0].kind == "box" and not found[0].target
+        one = self.tick_requested and found and len(found) == 1 and found[0].kind == "box" and not found[0].target and not getattr(found[0], "has_id", False)
         # Only the exact address the user gave, never another page of the same host. Next and Continue
         # keep the form rules.
         here = click and navigation_url(click.page) == navigation_url(self._page_url)
