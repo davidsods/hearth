@@ -234,7 +234,9 @@ extension OllamaService {
         guard !safe.isEmpty else { throw URLError(.cannotDecodeContentData) }
         return FirstLocalChatMessage(role: "assistant", content: safe)
     }
-    static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
+    static func guardText(
+        _ text: String, prompt: String? = nil, redactSendRequest: Bool = true, root: URL?, python: URL
+    ) async throws -> String {
         guard let root else { throw URLError(.cannotDecodeContentData) }
         let defaults = UserDefaults.standard
         let keepContactDetails = defaults.object(forKey: macChatContactDetailsFlag) == nil
@@ -251,9 +253,9 @@ extension OllamaService {
             from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
             text = block_system_prompt_leak_reply(sanitize_assistant_reply(text), system_prompt=prompt)
         safe = redact_credentials(text) if sys.argv[2] == "1" else redact_secrets(text)
-        if prompt is None: [(sys.modules.__setitem__(n, type(sys)(n)), sys.modules[n].__dict__.update(a)) for n, a in (("hearth_nb.approvals", {"ApprovalGate": object, "ImpactTag": object}), ("hearth_nb.contacts.runtime", {"find_contacts": None, "format_contact_lookup_reply": None, "nb_contacts_enabled": lambda: False}), ("hearth_nb.send.delivery", {"recipient_allowed": lambda *a, **k: False}))]; from hearth_nb.send.privacy import SEND_TRACE_USER_MESSAGE, outbound_send_user_storage_redaction_enabled; safe = SEND_TRACE_USER_MESSAGE if outbound_send_user_storage_redaction_enabled(text) else safe
+        if prompt is None and sys.argv[3] == "1": [(sys.modules.__setitem__(n, type(sys)(n)), sys.modules[n].__dict__.update(a)) for n, a in (("hearth_nb.approvals", {"ApprovalGate": object, "ImpactTag": object}), ("hearth_nb.contacts.runtime", {"find_contacts": None, "format_contact_lookup_reply": None, "nb_contacts_enabled": lambda: False}), ("hearth_nb.send.delivery", {"recipient_allowed": lambda *a, **k: False}))]; from hearth_nb.send.privacy import SEND_TRACE_USER_MESSAGE, outbound_send_user_storage_redaction_enabled; safe = SEND_TRACE_USER_MESSAGE if outbound_send_user_storage_redaction_enabled(text) else safe
         sys.stdout.buffer.write(safe.encode("utf-8"))
-        """, root.path, keepContactDetails ? "1" : "0"]
+        """, root.path, keepContactDetails ? "1" : "0", redactSendRequest ? "1" : "0"]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
