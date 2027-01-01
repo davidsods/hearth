@@ -25,6 +25,7 @@ from hearth_nb.browser.backend import (
     visible_text_from_html,
 )
 from hearth_nb.browser.content import (
+    MAX_BROWSER_VISIBLE_TEXT_CHARS,
     browser_display_url,
     _UNTRUSTED_START,
     browser_source_text,
@@ -41,7 +42,7 @@ from hearth_nb.browser.evidence import (
     visible_char_count,
 )
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
-from hearth_nb.browser.handoff import PageControls, navigation_barrier, reading_barrier
+from hearth_nb.browser.handoff import PAYMENT, PageControls, navigation_barrier, reading_barrier
 from hearth_nb.browser.page_scripts import missing_content_note
 from hearth_nb.browser.runtime import (
     browser_host_scope,
@@ -53,7 +54,7 @@ from hearth_nb.browser.scope import PAGE_UNAVAILABLE, BrowserHostScope, navigati
 from hearth_nb.browser.takeover import takeover_turn_active
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
-from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
+from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled, nb_browser_form_controls_enabled
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.watch.privacy import url_has_credentials
@@ -69,6 +70,85 @@ _BROWSER_TOOL_NAMES = frozenset({
 # AgentRunner offloads results above 4,000 chars, showing only a preview to the model.
 _MODEL_RESULT_LIMIT = 4_000
 _LONG_PAGE_LINK_CHARS = 800  # Kept free for links when a long page is cut to fit.
+
+_CART_LABELS = ("Cart item", "Unit price", "Total")
+_CART_PRICE = re.compile(r"[$€£](?:[0-9]{1,7}|[0-9]{1,3}(?:,[0-9]{3}){1,2})\.[0-9]{2}")
+
+
+async def _checkout_summary(
+    browser: PlaywrightBrowserBackend, state: BrowserPageState, scope: BrowserHostScope,
+) -> str:
+    """Read explicit single-item cart lines from Chromium, with no HTML or control-value fallback."""
+    origin = scope._reply_url(state.url, origin_only=True)
+    if not origin.startswith(("https://", "http://")):
+        return ""
+    if (browser.signed_in_profile or browser.manual_control
+            or browser.current_page() is not state or browser._page is None):
+        return ""
+    page = browser._page
+    try:
+        # The unsigned browser can run site scripts. Use the same isolated
+        # browser world as table capture so DOM APIs cannot be replaced by the site.
+        cdp = await page.context.new_cdp_session(page)
+        try:
+            frames = await cdp.send("Page.getFrameTree")
+            world = await cdp.send("Page.createIsolatedWorld", {
+                "frameId": frames["frameTree"]["frame"]["id"],
+            })
+            result = await cdp.send("Runtime.evaluate", {
+                "contextId": world["executionContextId"],
+                "returnByValue": True,
+                "expression": r"""(() => {
+                    const range = document.createRange();
+                    let text = '';
+                    function collect(node) {
+                        if (text.length > LIMIT) return;
+                        if (node.nodeType === Node.TEXT_NODE) {
+                            range.selectNodeContents(node);
+                            if (Array.from(range.getClientRects()).some(rect => rect.width && rect.height))
+                                text += node.data.slice(0, LIMIT + 1 - text.length);
+                        } else if (node.nodeType === Node.ELEMENT_NODE) {
+                            if (node.matches('[hidden], [aria-hidden="true"], script, style, select, textarea, button'))
+                                return;
+                            const style = getComputedStyle(node);
+                            if (style.display === 'none' || style.visibility !== 'visible' ||
+                                style.opacity === '0' || style.contentVisibility === 'hidden' ||
+                                style.clip !== 'auto' || style.clipPath !== 'none') return;
+                            const block = !style.display.startsWith('inline') || node.localName === 'br';
+                            if (block) text += '\n';
+                            for (const child of node.childNodes) collect(child);
+                            if (block) text += '\n';
+                        }
+                    }
+                    if (!document.body || getComputedStyle(document.documentElement).display === 'none' ||
+                        getComputedStyle(document.documentElement).opacity === '0') return null;
+                    collect(document.body);
+                    return text.length <= LIMIT ? {url: location.href, text} : null;
+                })()""".replace("LIMIT", str(MAX_BROWSER_VISIBLE_TEXT_CHARS)),
+            })
+            snapshot = result.get("result", {}).get("value")
+        finally:
+            await cdp.detach()
+    except Exception:  # Browser errors can contain private page data.
+        return ""
+    if (not snapshot or snapshot["url"] != state.url or browser.current_page() is not state
+            or browser._page is not page or browser.manual_control):
+        return ""
+
+    values = {label.casefold(): [] for label in _CART_LABELS}
+    for line in snapshot["text"].splitlines():
+        label, separator, value = line.partition(":")
+        if separator and (key := " ".join(label.split()).casefold()) in values:
+            values[key].append(" ".join(value.split()))
+    if any(len(matches) != 1 for matches in values.values()):
+        return ""
+    item, unit, total = (matches[0] for matches in values.values())
+    if not re.fullmatch(r"[^\W_][\w '\u2019-]{0,99}", item) or not (
+        _CART_PRICE.fullmatch(unit) and _CART_PRICE.fullmatch(total)
+    ):
+        return ""
+    summary = f"Cart item: {item}\nUnit price: {unit}\nTotal: {total}"
+    return summary if summary == sanitize_browser_text(redact_secrets(scope.mask_reply(summary))) else ""
 
 
 def _model_result_limit(scope: BrowserHostScope) -> int:
@@ -267,6 +347,11 @@ async def _execute_page_tool(
         if scope.actions_enabled:
             step, wall_note = reading_barrier(state.url, state.html, state.text, reading=scope.reading)
             if step:
+                if (step == PAYMENT and flag_env_value("HEARTH_NB_BROWSER_CHECKOUT_HANDOFF_ENABLED")
+                        and isinstance(session, PlaywrightBrowserBackend)):
+                    summary = await _checkout_summary(session, state, scope)
+                    if summary and not scope.handoff:
+                        scope.handoff = f"{scope.stop(state.url, step, origin_only=True)}\n\n{summary}"
                 return ToolResult.error(scope.stop(state.url, step))
         queries: set[str] = set()
         if takeover_turn_active():
