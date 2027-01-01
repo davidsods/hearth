@@ -1,0 +1,43 @@
+# The native Settings check seeds these synthetic paths under a temporary home.
+name: hea822-mac-reset-stores
+cases:
+  - name: hea822-confirmed-reset-purges-owned-stores
+    inputs:
+      prompt: "What color are ripe plums?"
+    metadata:
+      source: HEA-822
+      flag: hearth.deleteAllData.settings.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ripe plums can be purple."
+      invalid_confirmations: ["delete", " DELETE", "DELETE "]
+      removed:
+        - Library/Application Support/Hearth/local-chat-v3.json
+        - Library/Application Support/Hearth/local-chat-v2.json
+        - Library/Application Support/Hearth/workspace-chats/chat/session.jsonl
+        - Library/Application Support/Hearth/workspace-drafts.json
+        - Library/Application Support/Hearth/data/nb/hearth.db
+        - Library/Application Support/Hearth/logs/daemon.log
+        - Library/Application Support/Hearth/.env
+        - Library/Application Support/Hearth/secrets/telegram-bot-token
+        - Library/Application Support/Hearth/imessage-inbox.jsonl
+        - .hearth/telegram-bot-token
+        - Library/Preferences/com.hearth.app.plist
+        - Library/Caches/com.hearth.app/cache
+        - Library/Saved Application State/com.hearth.app.savedState/windows.plist
+      preserved:
+        - Applications/Hearth.app/Contents/Info.plist
+        - Library/Application Support/Hearth/bin/hearth-daemon-launch
+        - Library/Application Support/Hearth/venv/bin/python
+        - Library/Application Support/Hearth/venv-nb/bin/python
+        - Library/Application Support/Hearth/install-receipt.json
+        - Library/Application Support/Hearth/unrelated.txt
+        - Library/LaunchAgents/com.hearth.nb.plist
+        - Library/Caches/com.example.other/cache
+        - .hearth/unrelated.txt
+        - .ollama/models/blobs/synthetic-model
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ripe plums can be purple."

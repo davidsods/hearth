@@ -14,8 +14,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from test_hea770_delete_confirmation import check_delete_confirmation
-
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "HearthApp"
 PROJECT = APP / "Hearth.xcodeproj"
@@ -149,12 +147,38 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
 
 @requires_swift
 @pytest.mark.timeout(405)  # Allow the cold Swift build and native confirmation check.
-def test_hea770_delete_all_data_confirmation(tmp_path):
-    """Drive the native Settings confirmation with an isolated reset target."""
-    dataset = ROOT / "evals/features/hea770-mac-delete-all-data.yaml"
+def test_hea822_confirmed_reset_removes_only_owned_stores(tmp_path):
+    """Drive the real Settings confirmation with a disposable Hearth installation."""
+    dataset = ROOT / "evals/features/hea822-mac-reset-stores.yaml"
+    metadata = yaml.safe_load(dataset.read_text())["cases"][0]["metadata"]
+    removed, preserved = metadata["removed"], metadata["preserved"]
+    payload = metadata["mock_reply"].encode()
+    for relative in removed + preserved:
+        store = tmp_path / relative
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_bytes(payload)
+
+    fixture = tmp_path / "confirmation.json"
+    fixture.write_text(json.dumps({
+        "flag": metadata["flag"],
+        "reply": metadata["mock_reply"],
+        "invalidConfirmations": metadata["invalid_confirmations"],
+        "removed": removed,
+        "preserved": preserved,
+    }))
     binary = tmp_path / "delete-confirmation"
     build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules", timeout=360)
-    check_delete_confirmation(binary, dataset, tmp_path)
+    result = subprocess.run(
+        [str(binary), "delete-confirmation", str(fixture), str(tmp_path / removed[0]), str(tmp_path)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=35,
+        env={"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+             "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+    )
+    assert result.returncode == 0, result.stderr
+    remaining = [relative for relative in removed if (tmp_path / relative).exists()]
+    assert not remaining, f"Reset left owned stores behind: {remaining}"
+    for relative in preserved:
+        assert (tmp_path / relative).read_bytes() == payload
 
 
 @requires_swift
