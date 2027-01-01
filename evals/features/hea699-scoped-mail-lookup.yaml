@@ -11,6 +11,7 @@ cases:
       flag: HEARTH_NB_MAIL_READ_ENABLED
       area: mail
       channel: mac
+      mail_search_evidence: true
       nb_recorded_reply: true
       nb_mock_full_turn: true
       mock_call_tools: [mail_search]

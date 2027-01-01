@@ -549,14 +549,4 @@ async def run_read_only_chat(user_text: str, *, chat_id: str, settings, config) 
         reply = f"{listing}\n\nWhich message do you mean?"
     else:
         reply = f"{result.final_content or _NO_REPLY}\n\n{_PREVIEW_ONLY}"
-    # Record only that mail_search ran, so evals can find the turn. The prompt and reply are not stored.
-    from hearth_nb.tracing import turn_trace
-
-    with turn_trace(
-        settings, source="hearth-nb", channel=MAC_READ_ONLY_CHANNEL, chat_id=chat_id,
-        user_message="",
-    ) as traced:
-        traced.tools_invoked = ["mail_search"] if searches else []
-        # Existing redaction: the stored message becomes a fixed marker, never the prompt.
-        traced.browser_fill_private = True
     return redact_reply(block_system_prompt_leak_reply(reply, system_prompt=composed))

@@ -531,21 +531,3 @@ def test_line_break_in_a_subject_fails_closed_instead_of_previewing(mailbox):
     assert mailbox.reads == [META["selection"]]
     assert reply == "I couldn't finish that look-up."
     assert "thanks for the details" not in reply and "Preview only" not in reply
-
-
-def test_trace_records_the_tool_but_never_the_mail_prompt(mailbox, monkeypatch):
-    import hearth_nb.tracing as tracing
-
-    captured = []
-    real = tracing.turn_trace
-
-    def spy(*args, **kwargs):
-        captured.append(kwargs.get("user_message"))
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(tracing, "turn_trace", spy)
-    secret = "Search my email for Marisol Quade chemotherapy results"
-    mailbox.ask(prompt=secret)
-    mailbox.skip_tool = True
-    mailbox.ask(prompt=secret)
-    assert captured and all(m == "" for m in captured)
