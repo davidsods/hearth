@@ -222,7 +222,9 @@ struct ConnectionsAXChecks {
                     .map { "AXButton:Connect " + $0 }
                 let legacyService = "gui/\(getuid())/com.hearth.daemon"
                 let running = "pid = \(getpid())"
-                defaults.set("legacy", forKey: HearthEngineStore.userDefaultsKey)
+                // Keep nb selected and absent while launchd reports the legacy peer running.
+                defaults.set("nb", forKey: HearthEngineStore.userDefaultsKey)
+                fake.responses[service] = ""
                 fake.responses[legacyService] = running
                 try await navigate(connections: true)
                 try await expect([wait.legacy, "AXButton:Open Advanced Settings"], absent: controls, seconds: 2)
@@ -250,7 +252,6 @@ struct ConnectionsAXChecks {
                 precondition(find("Run health check", in: settings) != nil, "Settings did not open to Advanced")
                 settingsWindow.orderOut(nil)
 
-                defaults.set("nb", forKey: HearthEngineStore.userDefaultsKey)
                 fake.responses[legacyService] = nil
                 fake.responses[service] = running
                 let began = ContinuousClock.now
