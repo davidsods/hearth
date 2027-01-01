@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T13:32:44.640785+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T13:32:55.050220+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "b3e2ce0ee4e55c3c077f1019735ee4c00e4832dd",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-840 slice: Follow-up for HEA-683: Turn on reading the user's calendar by default"
+  "why": "HEA-840 slice: Follow-up for HEA-683: Turn on reading the user's calendar by default",
+  "worker": "codex"
 }
