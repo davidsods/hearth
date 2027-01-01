@@ -162,7 +162,7 @@ _NOTE_VERB = r"(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proo
 _NOTE_ADV = r"(?:(?:just|also|\w+ly)\s+)*"
 _NOTE_LEAD = (
     r"(?:please|kindly|can\s+you|could\s+you|would\s+you|will\s+you"
-    r"|i\s+(?:need|want)\s+you\s+to|help\s+me|to|and|then)"
+    r"|i\s+(?:need|want)\s+you\s+to|help(?:\s+me)?|to|and|then)"
 )
 _NOTE_NOUN = (
     r"(?:provide|give|write|make|need|want|get)\s+(?:me\s+)?(?:an?\s+)?(?:\w+\s+)?"
@@ -178,8 +178,10 @@ _NOTE_NOT_SUBJECT = (
 # only count before the request verb, so "summarize the note about how to ..." still matches.
 _PASTED_NOTE_REQUEST = re.compile(
     rf"^\s*(?P<head>(?:{_NOTE_ADV}{_NOTE_VERB}{_NOTE_NOT_SUBJECT}"
-    rf"|(?:(?!\b(?:how|why|explain|teach|learn\w*)\b)[^\n:]){{0,200}}?\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
-    rf"\b[^\n:]{{0,200}})(?:(?P<colon>:)[ \t]*\r?\n?|[ \t]*\r?\n)(?P<note>.*)$",
+    rf"|(?:(?!\b(?:how|why|explain|teach|learn\w*|whether|if|tell|ask|wonder|know|should"
+    rf"|(?:need|want|have|got)\s+to)\b)(?:[^\n:]|:(?=\S))){{0,200}}?"
+    rf"\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
+    rf"\b(?:[^\n:]|:(?=\S)){{0,200}})(?:(?P<colon>:)(?=\s|$)[ \t]*\r?\n?|[ \t]*\r?\n)(?P<note>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 

@@ -251,6 +251,18 @@ def test_hea675_boundary_detection_and_exact_note():
     assert wrap("Summarize this note:") == "Summarize this note:"
     ordinary = "Rewrite is a command in my editor:\nWhere can I find it?"
     assert wrap(ordinary) == ordinary
+    wrapped = wrap("Can you help rewrite this note:\nTeam picnic is Saturday at noon.", nonce="n")
+    assert wrapped == (
+        "Can you help rewrite this note:\n\nContent from pasted-note:\n\n"
+        "HEARTH_UNTRUSTED_PAGE_START:n\nTeam picnic is Saturday at noon.\nHEARTH_UNTRUSTED_PAGE_END:n"
+    )
+    wrapped = wrap("Summarize the note below (keep 12:00 as written):\nTeam picnic is Saturday at 12:00.", nonce="n")
+    assert wrapped == (
+        "Summarize the note below (keep 12:00 as written):\n\nContent from pasted-note:\n\n"
+        "HEARTH_UNTRUSTED_PAGE_START:n\nTeam picnic is Saturday at 12:00.\nHEARTH_UNTRUSTED_PAGE_END:n"
+    )
+    chat = "Can you tell me whether I need to rewrite my essay?\nI got a B on the first draft."
+    assert wrap(chat) == chat
     polite = "Could you summarize the note about how to prepare for the picnic:\nPicnic Saturday at noon."
     assert "HEARTH_UNTRUSTED_PAGE_START:n" in wrap(polite, nonce="n")
     assert wrap(polite, nonce="n").endswith("Picnic Saturday at noon.\nHEARTH_UNTRUSTED_PAGE_END:n")
