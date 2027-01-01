@@ -149,7 +149,7 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
 
 @requires_swift
 @pytest.mark.timeout(240)  # Allow the shared Swift build and the native journey.
-def test_hea695_unsent_preview_stays_in_the_originating_chat(workspace_host, tmp_path):
+def test_hea695_workspace_reply_stays_in_originating_chat(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     case = yaml.safe_load((ROOT / "evals/features/hea695-mac-chat-workspace-wiring.yaml").read_text())["cases"][0]
     fixture = tmp_path / "one-turn.json"
