@@ -1,0 +1,39 @@
+# The writer and native Activity checks consume these synthetic scenarios.
+name: hea814-calendar-create-destination
+cases:
+  - name: hea814-saved-calendar-in-activity
+    inputs:
+      prompt: "Reply with exactly this sentence: Open Activity in Hearth."
+    metadata:
+      source: HEA-814
+      ci_skip_hermetic: true
+      expected_skip_reason: The focused writer and native macOS workspace checks exercise synthetic calendar saves.
+      scenarios:
+        - name: named
+          calendar: Home
+          flag: "1"
+          destination: Home
+          snapshot: true
+          spoken: "Hearth added a calendar event to Home."
+        - name: default
+          flag: "1"
+          destination: Work
+          snapshot: true
+          spoken: "Hearth added a calendar event to Work."
+        - name: missing-snapshot
+          flag: "1"
+          snapshot: false
+          destination: Work
+          spoken: "Hearth added a calendar event to Work."
+        - name: flag-unset
+          snapshot: false
+          spoken: "Hearth added a calendar event."
+          hidden: ["Hearth added a calendar event to"]
+        - name: failed-save
+          flag: "1"
+          fail: true
+          spoken: "Hearth hasn't done anything for you yet."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Open Activity in Hearth."
