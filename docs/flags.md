@@ -140,4 +140,5 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED` | on | HEA-175 | HEA-203 |
 | `HEARTH_NB_WEB_TURN_HINT_ENABLED` | on | HEA-517 | PR #725 (Product: David Sotir) |
 | `HEARTH_NB_WHY_ENABLED` | off | HEA-177 |  |
+| `HEARTH_NB_XLSX_FROM_CHAT_ENABLED` | off | HEA-801 |  |
 | `HEARTH_WEB_RESEARCH_ENABLED` | on | HEA-38 | Legacy Hearth web research default (daemon parity) |

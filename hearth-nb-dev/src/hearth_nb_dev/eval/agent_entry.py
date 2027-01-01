@@ -1153,6 +1153,93 @@ def _run_office_slides_scenario(directory: Path, scenario: dict[str, Any]) -> st
     return "The approved presentation reopened with the requested title and bullets."
 
 
+async def run_spreadsheet_save_fixture(root: Path, prompt: str) -> str:
+    """Exercise approval through Telegram with a throwaway home and real workbook."""
+    import re
+    from itertools import count
+    from unittest.mock import patch
+
+    from openpyxl import load_workbook
+
+    from hearth_nb.app import HearthSettings
+    from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
+
+    root = root.resolve()
+    documents = root / "eval-tg-home" / "Documents"
+    documents.mkdir(parents=True)
+    first = documents / "Budget.xlsx"
+    first.write_bytes(b"original workbook")
+    second = documents / "Budget-2.xlsx"
+    destination = documents / "Budget-3.xlsx"
+    settings = HearthSettings(
+        data_dir=root / "data",
+        ollama_base_url="http://127.0.0.1:1/v1",
+        ollama_model="synthetic",
+        ollama_num_ctx=4096,
+        ollama_api_key="",
+        ollama_keep_alive="0",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        intent_router_mode="off",
+        tracing_enabled=False,
+    )
+    ids = count(1)
+
+    async def say(message: str) -> str:
+        return await run_eval_telegram_turn(
+            settings, root, prompt=message, inbound_document=None, prior_messages=None,
+            message_fixture={"message_id": next(ids)},
+        )
+
+    def approval_for(reply: str, path: Path) -> str:
+        for text in ("Item", "Amount", "2 budget rows", "Totals row", path.as_posix()):
+            assert text in reply, reply
+        assert "15 minutes" in reply, reply
+        approval = re.search(r"Yes spreadsheet [0-9a-f]+", reply)
+        assert approval is not None, reply
+        return approval[0]
+
+    def assert_files(*expected: Path) -> None:
+        assert set(root.rglob("*.xlsx")) == set(expected)
+        assert not list(root.rglob(".spreadsheet-*"))
+        assert first.read_bytes() == b"original workbook"
+        if second in expected:
+            assert second.read_bytes() == b"workbook created after preview"
+
+    with patch.dict(os.environ, {
+        "HEARTH_NB_XLSX_FROM_CHAT_ENABLED": "1",
+        "HEARTH_NB_MAKE_SPREADSHEET_ENABLED": "1",
+        "XDG_CONFIG_HOME": str(root / "config"),
+    }):
+        approve_second = approval_for(await say(prompt), second)
+        assert_files(first)
+
+        second.write_bytes(b"workbook created after preview")
+        collision = await say(approve_second)
+        assert "already exists" in collision, collision
+        approve_third = approval_for(collision, destination)
+        assert approve_third != approve_second
+        assert_files(first, second)
+
+        assert "does not match" in await say(approve_second)
+        assert_files(first, second)
+        saved = await say(approve_third)
+        assert f"Saved {destination.as_posix()}" in saved, saved
+        assert "does not match" in await say(approve_third)
+        assert_files(first, second, destination)
+
+    workbook = load_workbook(destination)
+    try:
+        sheet = workbook["Budget"]
+        assert list(sheet.values) == [
+            ("Item", "Amount"), ("Rail", 48.50), ("Hotel", 125), ("Total", "=SUM(B2:B3)"),
+        ]
+        assert sum(cell.value for (cell,) in sheet["B2:B3"]) == 173.50
+    finally:
+        workbook.close()
+    return "The workbook reopened with the approved budget and SUM formula. Existing files were preserved."
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -1176,6 +1263,13 @@ async def run_nb_full_agent_turn(
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     meta = injection_case_metadata() or {}
+    if meta.get("spreadsheet_save_eval"):
+        with block_non_loopback_connects(), TemporaryDirectory(prefix="hearth-spreadsheet-eval-") as directory:
+            reply = await asyncio.wait_for(
+                run_spreadsheet_save_fixture(Path(directory), prompt), timeout=case_timeout_sec,
+            )
+        return HearthEvalOutput(reply=reply)
+
     if office_slides := meta.get("office_slides_eval"):
         with TemporaryDirectory(prefix="hearth-office-slides-eval-") as directory:
             return HearthEvalOutput(reply=_run_office_slides_scenario(Path(directory), office_slides))

@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 FLAG = "HEARTH_NB_MAKE_SPREADSHEET_ENABLED"
+XLSX_FROM_CHAT_FLAG = "HEARTH_NB_XLSX_FROM_CHAT_ENABLED"
 TOOL_NAME = "make_spreadsheet"
 FAILED = "I couldn't make that spreadsheet, so no new file was created."
 
@@ -84,7 +85,7 @@ _LOCAL_SAVE = re.compile(
 )
 _TRAILING_LOCAL_SAVE = re.compile(r"[,;]\s*(?:and\s+)?" + _LOCAL_SAVE.pattern + r"[.!]?\s*$", re.IGNORECASE)
 _LOCAL_ROW = re.compile(r"([^\n:$;]{1,100}?)\s+(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)")
-_LOCAL_DECISION = re.compile(r"(confirm|cancel) spreadsheet(?:\s+(.*))?$", re.IGNORECASE)
+_LOCAL_DECISION = re.compile(r"(confirm|yes|cancel) spreadsheet(?:\s+(.*))?$", re.IGNORECASE)
 _LOCAL_TTL_SECONDS = 15 * 60
 _LOCAL_IDENTITY_REQUIRED = "Local spreadsheet saves require a verified private Telegram message."
 _LOCAL_NO_MATCH = "That code does not match a pending spreadsheet save. Request a new preview if needed."
@@ -97,6 +98,7 @@ class _LocalSave:
     path: Path
     spec: Spec
     expires_at: float
+    exact_destination: bool = False
 
 
 _LOCAL_PENDING: dict[tuple[Path, str, str], _LocalSave] = {}
@@ -124,12 +126,16 @@ def _publish_local_budget(pending: _LocalSave) -> tuple[str, bool]:
             return _LOCAL_DOCUMENTS_REQUIRED, False
         if documents.resolve(strict=True) != documents:
             return "The Documents folder moved. Request a new spreadsheet preview.", False
-        with TemporaryDirectory(prefix=".spreadsheet-") as staging_dir:
+        with TemporaryDirectory(
+            prefix=".spreadsheet-", dir=documents if pending.exact_destination else None,
+        ) as staging_dir:
             staged = Path(staging_dir) / destination.name
             write_xlsx(pending.spec, staged)
             # A hard link publishes the complete workbook and fails if the name is taken.
             os.link(staged, destination)
     except FileExistsError:
+        if pending.exact_destination:
+            raise
         return f"{destination.as_posix()} already exists. I left it unchanged.", False
     except FileNotFoundError:
         return _LOCAL_DOCUMENTS_REQUIRED, False
@@ -139,8 +145,36 @@ def _publish_local_budget(pending: _LocalSave) -> tuple[str, bool]:
     return f"Saved {destination.as_posix()}.", True
 
 
+def _exact_budget_preview(
+    key: tuple[Path, str, str], documents: Path, spec: Spec, *, collision: Path | None = None,
+) -> tuple[str, bool]:
+    try:
+        if documents.resolve(strict=True) != documents or not documents.is_dir():
+            return _LOCAL_DOCUMENTS_REQUIRED, False
+    except (OSError, RuntimeError):
+        return _LOCAL_DOCUMENTS_REQUIRED, False
+
+    path = documents / ("Budget-2.xlsx" if collision else "Budget.xlsx")
+    number = 3 if collision else 2
+    while path == collision or os.path.lexists(path):
+        path = documents / f"Budget-{number}.xlsx"
+        number += 1
+    pending = _LocalSave(
+        secrets.token_hex(8), path, spec, time.monotonic() + _LOCAL_TTL_SECONDS, exact_destination=True,
+    )
+    _LOCAL_PENDING[key] = pending
+    return (
+        f"Columns: Item and Amount. {len(spec.sheets[0].rows)} budget rows. "
+        f"Totals row: sum of Amount.\nSave to {path.as_posix()}\n"
+        f"Reply “Yes spreadsheet {pending.token}” to save or "
+        f"“cancel spreadsheet {pending.token}” to cancel. The code expires in 15 minutes.",
+        True,
+    )
+
+
 def _local_budget_turn(
     text: str, *, data_dir: Path, channel: str, chat_id: str, sender_id: str | None, verified: bool,
+    legacy_enabled: bool, exact_enabled: bool,
 ) -> tuple[str, bool] | None:
     decision = _LOCAL_DECISION.fullmatch(text)
     header, _, rows_text = text.partition(":")
@@ -148,7 +182,14 @@ def _local_budget_turn(
     if not save and (trailing := _TRAILING_LOCAL_SAVE.search(rows_text)):
         rows_text = rows_text[:trailing.start()]
         save = trailing
-    if not decision and not (save and _CREATE.match(header) and re.search(r"\bbudget\b", header, re.IGNORECASE)):
+    action = decision[1].lower() if decision else ""
+    if action == "yes" and not exact_enabled:
+        return None
+    create = _CREATE.match(header)
+    budget = create is not None and re.search(r"\bbudget\b", header, re.IGNORECASE)
+    excel = create is not None and re.search(r"\b(?:excel|xlsx)\b", create[0], re.IGNORECASE)
+    exact_request = exact_enabled and budget and (save or (excel and rows_text))
+    if not decision and not exact_request and not (legacy_enabled and save and budget):
         return None
     if channel != "telegram" or not verified or not sender_id or sender_id != chat_id:
         return _LOCAL_IDENTITY_REQUIRED, False
@@ -162,11 +203,27 @@ def _local_budget_turn(
             pending = _LOCAL_PENDING.get(key)
             if pending is None or decision[2] != pending.token:
                 return _LOCAL_NO_MATCH, False
+            if pending.exact_destination:
+                if not exact_enabled or action == "confirm":
+                    return _LOCAL_NO_MATCH, False
+            elif not legacy_enabled or action == "yes":
+                return _LOCAL_NO_MATCH, False
             del _LOCAL_PENDING[key]
+            if action == "cancel":
+                return "Cancelled. I did not save the spreadsheet.", True
+            if pending.exact_destination:
+                try:
+                    return _publish_local_budget(pending)
+                except FileExistsError:
+                    preview, ok = _exact_budget_preview(
+                        key, pending.path.parent, pending.spec, collision=pending.path,
+                    )
+                    return f"{pending.path.as_posix()} already exists. I left it unchanged.\n{preview}", ok
         else:
             try:
                 spec = _local_budget_spec(rows_text)
-                documents = (Path.home() / "Documents").resolve()
+                home = Path.home()
+                documents = home.resolve() / "Documents" if exact_request else (home / "Documents").resolve()
             except ValueError:
                 guidance = (
                     "Type each budget item and its dollar amount in the request. "
@@ -175,6 +232,8 @@ def _local_budget_turn(
                 return guidance, False
             except (OSError, RuntimeError):
                 return "I couldn't locate the Documents folder.", False
+            if exact_request:
+                return _exact_budget_preview(key, documents, spec)
             path = documents / "Budget.xlsx"
             pending = _LocalSave(secrets.token_hex(8), path, spec, now + _LOCAL_TTL_SECONDS)
             _LOCAL_PENDING[key] = pending
@@ -184,8 +243,6 @@ def _local_budget_turn(
                 f"“cancel spreadsheet {pending.token}” to cancel. The code expires in 15 minutes."
             )
             return preview, True
-    if decision[1].lower() == "cancel":
-        return "Cancelled. I did not save the spreadsheet.", True
     return _publish_local_budget(pending)
 
 
@@ -193,11 +250,13 @@ def try_local_budget_turn(
     user_text: str, *, settings: HearthSettings, channel: str, chat_id: str, sender_id: str | None,
     verified: bool, state: Any, tracing_hook: Any,
 ) -> str | None:
-    if not flag_env_value(FLAG):
+    legacy_enabled = flag_env_value(FLAG)
+    exact_enabled = flag_env_value(XLSX_FROM_CHAT_FLAG)
+    if not (legacy_enabled or exact_enabled):
         return None
     result = _local_budget_turn(
         user_text.strip(), data_dir=Path(settings.data_dir), channel=channel, chat_id=chat_id,
-        sender_id=sender_id, verified=verified,
+        sender_id=sender_id, verified=verified, legacy_enabled=legacy_enabled, exact_enabled=exact_enabled,
     )
     if result is None:
         return None
