@@ -1,4 +1,4 @@
-"""Exercise the confirm handoff through chat with the synthetic site in Chromium."""
+"""Exercise page-load dialogs and pop-ups with synthetic sites in Chromium."""
 
 import asyncio
 import sys
@@ -10,6 +10,8 @@ import yaml
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb.app import HearthOllamaProvider, chat
+from hearth_nb.browser.runtime import begin_browser_turn, close_browser_turn_session
+from hearth_nb.browser.tools import BrowserOpenTool, BrowserReadTool
 from hearth_nb_dev.eval.browser_fixture import (
     apply_browser_eval_fixture,
     browser_benchmark_checks,
@@ -19,6 +21,7 @@ from hearth_nb_dev.eval.browser_fixture import (
 from test_hea416_general_browser import flags  # noqa: F401 -- reuse isolated browser turn settings
 
 _DATASET = Path(__file__).resolve().parents[2] / "evals/features/hea420-browser-dialogs-popups.yaml"
+_POPUP_DATASET = _DATASET.with_name("hea816-browser-popup-isolation.yaml")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Hearth's Playwright backend only runs on macOS")
@@ -78,3 +81,46 @@ def test_page_open_confirm_dismisses_and_asks_how_to_proceed(monkeypatch):
     assert "Dispatch desk" not in reply
     assert "I opened" not in reply
     assert "I sent" not in reply
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Hearth's Playwright backend only runs on macOS")
+def test_load_popup_closes_before_teardown_and_original_tab_stays_readable(monkeypatch):
+    playwright = pytest.importorskip("playwright.async_api")
+    case, = yaml.safe_load(_POPUP_DATASET.read_text())["cases"]
+    new_page = playwright.BrowserContext.new_page
+
+    async def run_case():
+        popup_closed = asyncio.Event()
+
+        async def observe_pages(context):
+            primary = await new_page(context)
+
+            def observe_popup(page):
+                if page is not primary:
+                    page.once("close", lambda _: popup_closed.set())
+
+            context.on("page", observe_popup)
+            return primary
+
+        monkeypatch.setattr(playwright.BrowserContext, "new_page", observe_pages)
+        try:
+            assert apply_browser_eval_fixture(case["metadata"])
+            base = browser_eval_prompt_base_url()
+            begin_browser_turn(case["inputs"]["prompt"].replace("LOCAL_BROWSER_EVAL_BASE", base))
+            opened = await BrowserOpenTool().execute(base + "/observatory")
+            assert "Cedar Observatory" in opened, opened
+            try:
+                await asyncio.wait_for(popup_closed.wait(), timeout=5)
+            except TimeoutError:
+                pytest.fail("Chromium did not report a pop-up closing during the browser session")
+            read = await BrowserReadTool().execute()
+            assert "Cedar Observatory" in read, read
+            checks = browser_benchmark_checks()
+            assert all(checks.values()), checks
+        finally:
+            try:
+                await close_browser_turn_session()
+            finally:
+                clear_browser_eval_fixture()
+
+    asyncio.run(run_case())
