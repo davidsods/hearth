@@ -26,9 +26,9 @@ def instrument_connections(path, tmp_path, anchors):
     # Add native layout markers to the compiled test copy. Cross-process accessibility
     # queries require macOS services that are unavailable in some local test sandboxes.
     source = path.read_text()
-    for anchor, label in anchors:
+    for anchor, label_expression in anchors:
         assert source.count(anchor) == 1
-        source = source.replace(anchor, f'{anchor}.background(SettingsLayoutMarker(label: {json.dumps(label, ensure_ascii=False)}))')
+        source = source.replace(anchor, f'{anchor}.background(SettingsLayoutMarker(label: {label_expression}))')
     output = tmp_path / path.name
     output.write_text(source)
     return output
@@ -42,13 +42,14 @@ def settings_binary(tmp_path_factory):
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
     binary = tmp_path / "settings-connections"
     workspace = instrument_connections(app / "Hearth/MacWorkspace.swift", tmp_path, [
-        (f'Text("{WAITING_FOR_ACCESS}")', WAITING_FOR_ACCESS),
-        ('Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")', MANAGED_ACCESS),
+        ('Text(engineStatus)', 'engineStatus'),
+        ('Text("macOS grants full Calendar access and control of Mail. Connect each service to save your access choice. Mail handles sync. Sending requires approval.")', f'"{MANAGED_ACCESS}"'),
+        ('Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")', f'"{MANAGED_ACCESS}"'),
         ('Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")',
-         'While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.'),
+         '"While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks."'),
     ])
     telegram = instrument_connections(app / "Hearth/TelegramConnection.swift", tmp_path, [
-        ('Button("Link Telegram") { change { try store.begin(target: account) } }', "Link Telegram"),
+        ('Button("Link Telegram") { change { try store.begin(target: account) } }', '"Link Telegram"'),
     ])
     # Launch the existing Settings journey with typed defaults in its own process.
     driver = tmp_path / "SettingsConnectionsChecks.swift"
@@ -69,12 +70,12 @@ struct SettingsLayoutMarker: NSViewRepresentable {
     let label: String
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        view.identifier = NSUserInterfaceItemIdentifier("settings-test:" + label)
-        return view
+        NSView()
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) {
+        view.identifier = NSUserInterfaceItemIdentifier("settings-test:" + label)
+    }
 
     @MainActor static func content(in view: NSView) -> [String] {
         let prefix = "settings-test:"
