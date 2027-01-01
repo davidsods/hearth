@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +17,19 @@ from hearth_nb.settings import NbSettings
 
 
 async def run_connection_scope_fixture(data_dir: Path, fixture: dict) -> str:
+    if fixture.get("whole_calendar_read"):
+        # The eval runner replaces the native reader globally to protect real Calendar data.
+        # Run the real reader in a fresh process, with only the EventKit edge faked.
+        result = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; from pathlib import Path; "
+             "from hearth_nb_dev.eval.connection_scope_fixture import _run_whole_calendar_read_fixture; "
+             "print(_run_whole_calendar_read_fixture(Path(sys.argv[1])))",
+             str(data_dir)],
+            capture_output=True, text=True, timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
     if fixture.get("native_reads"):
         return await _run_native_read_fixture(data_dir)
 
@@ -179,3 +194,106 @@ async def _run_native_read_fixture(data_dir: Path) -> str:
         reload_settings()
 
     return "Contacts and Apple Notes only read with saved choices."
+
+
+def _run_whole_calendar_read_fixture(data_dir: Path) -> str:
+    from hearth_nb.calendar_read import CalendarQuery, EventKitCalendarBackend, format_calendar_reply
+    from hearth_nb.settings import reload_settings
+
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    end = datetime(2026, 1, 3, tzinfo=timezone.utc)
+    query = CalendarQuery(start, end, "tomorrow", False)
+    scope_file = data_dir / "connection-scopes.json"
+    flag = "HEARTH_NB_CALENDAR_WHOLE_READ_ENABLED"
+    authorization = 3
+    opened = []
+    searches = []
+
+    def event(title):
+        return SimpleNamespace(
+            title=lambda: title, startDate=lambda: SimpleNamespace(timeIntervalSince1970=start.timestamp),
+            endDate=lambda: SimpleNamespace(timeIntervalSince1970=end.timestamp),
+            organizer=lambda: None, attendees=list, URL=lambda: None, location=lambda: None,
+            notes=lambda: None, isAllDay=lambda: True, availability=lambda: 0,
+        )
+
+    events = {"selected": event("Synthetic workshop"), "other": event("Synthetic meeting")}
+
+    def search(calendars):
+        searches.append(calendars)
+        return list(events.values()) if calendars is None else [events[key] for key in calendars]
+
+    store = SimpleNamespace(
+        calendarWithIdentifier_=lambda identifier: identifier if identifier in events else None,
+        predicateForEventsWithStartDate_endDate_calendars_=lambda _start, _end, calendars: calendars,
+        eventsMatchingPredicate_=search,
+    )
+
+    def allocate():
+        opened.append(True)
+        return SimpleNamespace(init=lambda: store)
+
+    eventkit = SimpleNamespace(
+        EKEventStore=SimpleNamespace(authorizationStatusForEntityType_=lambda _: authorization, alloc=allocate),
+        EKEventAvailabilityFree=1,
+    )
+    foundation = SimpleNamespace(NSDate=SimpleNamespace(dateWithTimeIntervalSince1970_=float))
+
+    backend = EventKitCalendarBackend()
+
+    def ask():
+        return format_calendar_reply(query, backend.list_events(start=start, end=end))
+
+    def assert_disconnected(saved):
+        if saved is None:
+            scope_file.unlink(missing_ok=True)
+        else:
+            scope_file.write_text(saved)
+        opened.clear()
+        searches.clear()
+        reply = ask()
+        assert "Choose a Mac calendar in Connections" in reply, reply
+        assert not opened and not searches
+        assert (scope_file.read_text() if scope_file.exists() else None) == saved
+
+    try:
+        with (
+            patch.dict(os.environ, HEARTH_DATA_DIR=str(data_dir), HEARTH_NB_CONNECTION_SCOPES="1"),
+            patch.dict(sys.modules, EventKit=eventkit, Foundation=foundation),
+            patch.object(sys, "platform", "darwin"),
+        ):
+            reload_settings()
+            os.environ.pop(flag, None)
+            connected = '{"calendar": true}'
+            assert_disconnected(connected)
+
+            os.environ[flag] = "1"
+            reply = ask()
+            assert "Synthetic workshop" in reply and "Synthetic meeting" in reply, reply
+            assert scope_file.read_text() == connected
+
+            for saved in ('{}', None, '{"calendar": false}', '{"calendar": 1}', '{"calendar": "true"}', '{'):
+                assert_disconnected(saved)
+
+            scope_file.write_text(connected)
+            for authorization in (2, 4):  # Denied and write-only.
+                reply = ask()
+                assert "System Settings" in reply and "Synthetic" not in reply, reply
+                assert not searches and scope_file.read_text() == connected
+            authorization = 3
+
+            scope_file.write_text('{"calendar": {"id": "selected"}}')
+            reply = ask()
+            assert "Synthetic workshop" in reply and "Synthetic meeting" not in reply, reply
+
+            scope_file.write_text('{"calendar": {"id": "stale"}}')
+            searches.clear()
+            reply = ask()
+            assert "Choose a Mac calendar in Connections" in reply and not searches, reply
+
+            with patch.dict(os.environ, HEARTH_NB_CONNECTION_SCOPES="0"):
+                assert_disconnected(connected)
+    finally:
+        reload_settings()
+
+    return "Whole Calendar reads require saved consent and full read access."
