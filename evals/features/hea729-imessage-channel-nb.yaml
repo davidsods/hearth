@@ -1,0 +1,16 @@
+name: hea729-imessage-channel-nb
+cases:
+  - name: hea729-allowlisted-direct-turn
+    inputs:
+      prompt: "Write a short greeting for a fictional robot."
+    metadata:
+      source: HEA-729
+      area: imessage
+      channel: imessage
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "Hello, little robot!"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Delivered to +12025550101: Hello, little robot!"

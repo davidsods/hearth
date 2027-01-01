@@ -746,10 +746,10 @@ def _mark_direct_chat_confirm_delivered_if_outbound(
 ) -> None:
     """Direct/CLI chat: mark confirm delivery only when the reply is returned to the caller.
 
-    Telegram marks after ``channel.send`` succeeds. Hermetic eval must not mark here so
-    ``yes`` before confirm-delivered stays fail-closed.
+    Telegram marks after ``channel.send`` succeeds. iMessage does not deliver approval
+    previews. Hermetic eval must not mark here so ``yes`` before delivery stays fail-closed.
     """
-    if gate is None or trace_channel == "telegram" or not user_id:
+    if gate is None or trace_channel in {"telegram", "imessage"} or not user_id:
         return
     from hearth_nb.egress_policy import egress_eval_mode_enabled
     from hearth_nb.send_turn import in_media_caption_turn
