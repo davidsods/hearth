@@ -158,3 +158,9 @@ def test_hea797_fresh_connections_and_independent_rollback(tmp_path, connections
         home = tmp_path / dataset.stem
         home.mkdir()
         _run_default_rows_connections_case(home, connections_binary, dataset)
+
+
+@pytest.mark.timeout(240)
+def test_hea844_default_connection_controls_and_independent_rollback(tmp_path, connections_binary):
+    dataset = ROOT / "evals/features/hea844-connections-rollout-verification.yaml"
+    _run_default_rows_connections_case(tmp_path, connections_binary, dataset)

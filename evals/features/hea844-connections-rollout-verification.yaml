@@ -1,0 +1,17 @@
+# Native pytest exercises the controls using defaultRows in a fresh Mac profile.
+# The chat acknowledgement can run against CI's fake Ollama or a real local model.
+name: hea844-connections-rollout-verification
+cases:
+  - name: hea844-five-default-connection-controls-and-independent-rollback
+    inputs:
+      prompt: "Reply with exactly the lowercase word ok, with no punctuation or other text."
+    metadata:
+      source: HEA-844
+      defaultRows:
+        wholeServiceFlag: hearth.macWorkspace.connectFiles.enabled
+        personalSourcesFlag: hearth.macWorkspace.connectContactsAndNotes.enabled
+      mock_reply: "ok"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "ok"
