@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T12:51:44.163448+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T12:51:53.983839+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "f41f76880ec0063fbbe8921271b13582cea29d71",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-695 slice: Mac chat finds email and shows an unsent reply preview"
+  "why": "HEA-695 slice: Mac chat finds email and shows an unsent reply preview",
+  "worker": "codex"
 }
