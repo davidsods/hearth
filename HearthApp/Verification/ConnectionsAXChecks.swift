@@ -194,8 +194,9 @@ struct ConnectionsAXChecks {
                 preconditionFailure("Missing \(description). AX tree: \(accessibilityText(view))")
             }
 
+            let composerContentType = NSTextContentType(rawValue: "hearth.chatMessage")
             func composer(in container: NSView) -> NSTextField? {
-                if let field = container as? NSTextField, field.isEditable { return field }
+                if let field = container as? NSTextField, field.contentType == composerContentType { return field }
                 return container.subviews.lazy.compactMap { composer(in: $0) }.first
             }
 
