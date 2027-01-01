@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T12:23:37.321614+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T12:23:46.660388+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "4163a14da350cc771a824aeb32880f3fe84a41b0",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-749 slice: Memory: save ordinary preferences automatically, with a \"Saved to memory\" note and Undo in the thread"
+  "why": "HEA-749 slice: Memory: save ordinary preferences automatically, with a \"Saved to memory\" note and Undo in the thread",
+  "worker": "codex"
 }
