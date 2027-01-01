@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T14:18:31.378457+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T14:18:50.914522+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "17b54691fd2b0fa6046c495e0ad22e0d168406d5",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-814 slice: Follow-up for HEA-767: Activity log: a Mac app view of what Hearth did and which permissions it used"
+  "why": "HEA-814 slice: Follow-up for HEA-767: Activity log: a Mac app view of what Hearth did and which permissions it used",
+  "worker": "codex"
 }
