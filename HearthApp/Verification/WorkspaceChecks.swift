@@ -1571,7 +1571,7 @@ private struct Fixture: Decodable {
         }
         NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
         let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
-        let support = URL(fileURLWithPath: arguments[2]).deletingLastPathComponent()
+        let support = URL(fileURLWithPath: arguments[2], isDirectory: true)
         let home = URL(fileURLWithPath: arguments[3], isDirectory: true)
         let paths = HearthPaths(support: support, appBundleURL: home.appendingPathComponent("Applications/Hearth.app"))
         let suite = "hearth.delete-fixture.\(UUID())"
