@@ -23,9 +23,13 @@ _BY_NAME = {c["name"]: c for c in _CASES}
 
 
 @pytest.fixture(autouse=True)
-def _spending_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The fixed receipts exercise "this year" in 2026 and "last month" in November.
-    monkeypatch.setattr(st, "_today_utc", lambda: date(2026, 12, 31))
+def _fixture_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The synthetic receipts include December dates and expect November as last month.
+    monkeypatch.setattr(st, "_today_utc", lambda: date(2026, 12, 15))
+
+
+@pytest.fixture(autouse=True)
+def _reset_mail() -> None:
     yield
     reset_mail_backend_for_tests()
     clear_mail_eval_fixture()
