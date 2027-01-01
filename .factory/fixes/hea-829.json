@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2027-01-01T15:20:38.006835+00:00",
+  "base": "be2083f187687e1ef850d23352259f5e00d21473",
+  "branch": "fix/hea-829",
+  "done_when": "With HEARTH_NB_CREATE_PRESENTATION_ENABLED explicitly enabled, a verified sender can use a normal Telegram text turn to supply a deck title, slide titles, and bullets in one message. Route that request to the existing HEA-731 backend and use the existing Telegram approval flow to show the exact local destination under Hearth's per-chat files directory. Only the requesting sender's approval in the same chat after delivery can save the deck. The flag defaults off and is checked again before writing. Decline, undelivered approval, wrong sender or chat, and replay leave the filesystem unchanged. An existing destination is preserved. The new eval checks the preview through the normal Telegram turn with synthetic text. Focused pytest exercises delivery and approval through the Telegram entry point with a synthetic transport and reopens the saved deck to verify the title and bullets. Regenerate docs/flags.md with scripts/gen-flags-table.py. Change only: hearth-nb/src/hearth_nb/flags.py, hearth-nb/src/hearth_nb/turn/prepare.py, hearth-nb/src/hearth_nb/tools/office_slides.py, evals/features/hea829-telegram-presentation-approval.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea829-telegram-presentation-approval.yaml naming HEA-829. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2027-01-01T15:20:37.981655+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-829 slice: Follow-up for HEA-731: Presentations: create formatted slide decks (.pptx) locally using python-pptx (MIT)"
+}
