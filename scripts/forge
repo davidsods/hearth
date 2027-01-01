@@ -17,17 +17,25 @@ from forge.workflows import file_queue
 
 sys.argv = sys.argv[1:]
 flags_doc = "docs/flags.md"
-file_queue._EXCLUDED_FILES.add(flags_doc)
+excluded_files = getattr(file_queue, "_EXCLUDED_FILES", None)
+original_shared_path = getattr(file_queue, "shared_path", None)
+if excluded_files is None or original_shared_path is None:
+    missing = ", ".join(name for name, value in (
+        ("_EXCLUDED_FILES", excluded_files), ("shared_path", original_shared_path),
+    ) if value is None)
+    print(f"Forge warning: file_queue is missing {missing}. {flags_doc} exclusion may be incomplete.",
+          file=sys.stderr)
+if excluded_files is not None:
+    excluded_files.add(flags_doc)
 
 # Forge also compares declared scopes before files have changed.
-original_shared_path = file_queue.shared_path
-
 def shared_path(a, b, **kwargs):
     if flags_doc in (a.replace("\\", "/"), b.replace("\\", "/")):
         return None
     return original_shared_path(a, b, **kwargs)
 
-file_queue.shared_path = shared_path
+if original_shared_path is not None:
+    file_queue.shared_path = shared_path
 
 from forge.cli import main
 
@@ -47,6 +55,8 @@ def main() -> int:
     if not REAL.is_file():
         print(f"Forge is not installed at {REAL}", file=sys.stderr)
         return 127
+    print(f"Forge warning: {VENV_PY} is missing. Using native Forge without the docs/flags.md exclusion.",
+          file=sys.stderr)
     os.execv(str(REAL), [str(REAL), *args])
     return 127
 

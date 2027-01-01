@@ -686,6 +686,10 @@ def test_repo_forge_wrapper_passes_no_runner_to_real_forge(tmp_path):
                             capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert "no_runner=1" in result.stdout
+    assert len(result.stderr.splitlines()) == 1
+    assert "Forge warning:" in result.stderr
+    assert ".venv/bin/python is missing" in result.stderr
+    assert "without the docs/flags.md exclusion" in result.stderr
 
 
 def test_repo_forge_wrapper_excludes_generated_flags_from_file_queue(tmp_path):
@@ -729,6 +733,7 @@ def test_repo_forge_wrapper_excludes_generated_flags_from_file_queue(tmp_path):
     env["HEARTH_FORGE_DISPATCH"] = "1"
     allowed = subprocess.run(command, cwd=fake_root, env=env, capture_output=True, text=True, timeout=20)
     assert allowed.returncode == 0, allowed.stderr
+    assert allowed.stderr == ""
     assert json.loads(allowed.stdout) == {
         "excluded": [".test_durations", "docs/flags.md"],
         "flags_overlap": None,
@@ -736,3 +741,37 @@ def test_repo_forge_wrapper_excludes_generated_flags_from_file_queue(tmp_path):
         "argv": command[1:],
         "no_runner": "1",
     }
+
+
+@pytest.mark.parametrize("missing", [
+    ("_EXCLUDED_FILES",), ("shared_path",), ("_EXCLUDED_FILES", "shared_path"),
+])
+def test_repo_forge_wrapper_warns_when_file_queue_attributes_are_missing(tmp_path, missing):
+    fake_root = tmp_path / "repo"
+    wrapper = fake_root / "scripts" / "forge"
+    wrapper.parent.mkdir(parents=True)
+    shutil.copyfile(WRAPPER, wrapper)
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.symlink_to(sys.executable)
+    package = tmp_path / "packages" / "forge"
+    workflows = package / "workflows"
+    workflows.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (workflows / "__init__.py").touch()
+    attributes = {
+        "_EXCLUDED_FILES": "_EXCLUDED_FILES = set()\n",
+        "shared_path": "def shared_path(a, b, **kwargs):\n    return None\n",
+    }
+    (workflows / "file_queue.py").write_text(
+        "".join(source for name, source in attributes.items() if name not in missing)
+    )
+    (package / "cli.py").write_text('def main():\n    print("Forge CLI ran")\n    return 0\n')
+
+    env = {**os.environ, "PYTHONPATH": str(package.parent)}
+    result = subprocess.run([sys.executable, str(wrapper), "next"], cwd=fake_root, env=env,
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Forge CLI ran\n"
+    assert len(result.stderr.splitlines()) == 1
+    assert f"Forge warning: file_queue is missing {', '.join(missing)}." in result.stderr
