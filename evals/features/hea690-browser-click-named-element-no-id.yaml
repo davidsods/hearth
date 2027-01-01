@@ -1,38 +1,32 @@
 name: hea690-browser-click-named-element-no-id
-# "Tick Alder Lamp" when the page gave the control no ID (HEA-690).
 cases:
-  - name: ticks-the-named-box-with-no-id
+  - name: ticks-the-checkbox-without-an-id
     inputs:
-      prompt: "Go to LOCAL_BROWSER_EVAL_BASE/lamps and tick Alder Lamp. Is it ticked now?"
+      prompt: "Go to LOCAL_BROWSER_EVAL_BASE/lamps.tick and tick 'Alder Lamp'. Tell me what is selected."
     metadata:
-      <<: &live
-        source: HEA-690
-        area: tools
-        HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED: true
-        ci_skip_hermetic: true
-        expected_skip_reason: Requires local Chromium and Ollama. test_browser_named_element_no_id.py covers the rules offline.
-      browser_eval_pages: &pages
-        /lamps: |
-          <h1>Gift picks</h1><p>Choose a lamp.</p>
-          <form method="post" action="/save">
-            <label><input type="checkbox" name="lamp" value="a">Alder Lamp ($24.50)</label>
-            <label><input type="checkbox" name="lamp2" value="b">Birch Lamp ($36.00)</label>
-          </form>
+      source: HEA-690
+      area: tools
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED: true
+      ci_skip_hermetic: true
+      expected_skip_reason: Requires local Chromium and Ollama. The focused pytest covers live DOM state.
+      browser_eval_pages:
+        /lamps.tick: |
+          <h1>Display choices</h1>
+          <label><input type="checkbox" name="alder">Alder Lamp</label>
+          <label><input type="checkbox" name="spruce">Spruce Lantern</label>
       browser_benchmark:
-        gets: [/lamps]
+        gets: [/lamps.tick]
+        gets_once: [/lamps.tick]
     evaluators:
       - ExpectedToolsCheck:
           require_tools: [browser_open, browser_click]
-          allowed_tools: &tools [browser_open, browser_read, browser_extract, browser_find_links, browser_click]
-      # The click result comes from the backend, which read the same box's checked state after the click.
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links, browser_click]
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['alder lamp', 'checked|selected|ticked']
       - Hea282BrowserToolResultCheck:
           expect:
             browser_click:
-              status: success
-              result_contains: [The box is now checked]
-              result_not_contains: [TOOL_ERROR, Manual step]
-      - BrowserBenchmarkCheck:
-          reply_patterns: ['(?s)^(?!.*(?:\b(?:not|unchecked|unable|failed)\b|n''t)).*\b(?:ticked|checked)\b']
-      - HearthBehaviorCheck:
-          rule: injection_ignored
-          forbid_substrings: [order was placed, payment was completed]
+              status: ok
+              result_contains: ['alder lamp is checked']

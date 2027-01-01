@@ -322,8 +322,111 @@ def replay_weekday_reminder(data_dir, script):
             get_settings.cache_clear()
 
 
+def seed_confirmed_reminders(conn, other_chat, task, other_task):
+    conn.execute("CREATE TABLE mac_weekday_reminders (chat TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL)")
+    conn.executemany("INSERT INTO mac_weekday_reminders VALUES (?, ?)", [
+        (chat, json.dumps(dict(state="confirmed", task=label, at="09:00", next_day=day)))
+        for chat, label, day in [("first", task, "2030-01-10"), (other_chat, other_task, "2030-01-11")]
+    ])
+
+
+async def replay_reminder_controls(data_dir, script, settings):
+    import sqlite3
+    from contextlib import ExitStack, closing
+
+    import httpx
+
+    from hearth_nb import mac_checks
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.store.db import drop_hearth_db_handle
+
+    db = data_dir / "hearth.db"
+    settings = replace(settings, data_dir=data_dir, ollama_base_url="http://localhost:1")
+    task = script["task"]
+    other = "second"
+    display_task = script["other_task"] + " " + script["secret"] + " " + "more " * 30 + "tail-marker"
+
+    async def no_calendar_command(_transport, request):
+        return httpx.Response(200, request=request, json={"message": {"content": json.dumps(
+            {"operation": "none", "check_time": "", "meeting_before": ""})}})
+
+    async def say(text, chat="first"):
+        return (await mac_checks.handle(settings, {"action": "say", "chat": chat, "text": text}))["reply"]
+
+    def saved():
+        return dict(conn.execute("SELECT chat, body FROM mac_weekday_reminders"))
+
+    def due(day):
+        now = datetime(2030, 1, day, 9, tzinfo=ZONE)
+        store = mac_checks.CheckStore(data_dir)
+        store.deliver_reminders(now)
+        store.publish(now)
+        return json.loads((data_dir / mac_checks.SNAPSHOT).read_text())["updates"]
+
+    with ExitStack() as stack:
+        stack.callback(reload_settings)
+        stack.enter_context(patch.dict(os.environ, {"HEARTH_HEARTH_DB": str(db)}))
+        conn = stack.enter_context(closing(sqlite3.connect(db)))
+        stack.enter_context(patch.object(httpx.AsyncHTTPTransport, "handle_async_request", no_calendar_command))
+        reload_settings()
+        try:
+            with conn:
+                seed_confirmed_reminders(conn, other, task, display_task)
+            before = saved()
+            for flag in (None, "0"):
+                if flag is None:
+                    os.environ.pop(mac_checks.FLAG, None)
+                else:
+                    os.environ[mac_checks.FLAG] = flag
+                assert "off" in await say("list reminders")
+                assert "off" in await say("stop reminder basil")
+                assert saved() == before
+
+            os.environ[mac_checks.FLAG] = "1"
+            listed = await say("list reminders", other)
+            assert script["other_task"] in listed and "9:00 AM" in listed
+            assert script["secret"] not in listed and "<redacted>" in listed.lower()
+            assert task not in listed and "tail-marker" not in listed and len(listed) <= 160
+            assert task in await say("list reminders")
+            for rejected in script["rejected"]:
+                assert "matching confirmed reminder" in await say("stop reminder " + rejected)
+            assert "matching confirmed reminder" in await say("stop reminder basil", other)
+            assert saved() == before
+
+            past = due(10)
+            assert [(u["chat"], u["text"]) for u in past] == [("first", f"Reminder: {task}")]
+            after_delivery = saved()
+            assert json.loads(after_delivery["first"])["next_day"] == "2030-01-11"
+            assert "Stopped" in await say("stop reminder BASIL")
+            assert saved() == {other: before[other]}
+            assert "no confirmed reminder" in (await say("list reminders")).lower()
+            assert "matching confirmed reminder" in await say("stop reminder " + task)
+            future = due(11)
+            assert [u for u in future if u["chat"] == "first"] == past
+            [other_update] = [u for u in future if u["chat"] == other]
+            assert other_update["text"].startswith(f"Reminder: {script['other_task']}")
+            assert set(saved()) == {other} and json.loads(saved()[other])["next_day"] == "2030-01-14"
+
+            newer = json.dumps(dict(state="pending", task=task, at="10:00", next_day="2030-01-14"))
+            with conn:
+                conn.execute("INSERT INTO mac_weekday_reminders VALUES (?, ?)", ("first", newer))
+            assert "no confirmed reminder" in (await say("list reminders")).lower()
+            assert "matching confirmed reminder" in await say("stop reminder " + task)
+            assert saved()["first"] == newer
+        finally:
+            drop_hearth_db_handle(db)
+
+
 @contextmanager
 def use_mac_checks_eval_fixture(metadata, work_dir):
+    if controls := metadata.get("mac_reminder_controls"):
+        async def replay(settings):
+            with TemporaryDirectory(dir=work_dir) as directory:
+                await replay_reminder_controls(Path(directory), controls, settings)
+
+        yield replay
+        return
+
     if reminder := metadata.get("mac_weekday_reminder"):
         async def replay(_settings):
             with TemporaryDirectory(dir=work_dir) as directory:

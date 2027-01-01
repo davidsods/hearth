@@ -14,7 +14,6 @@ from hearth_nb.browser.content import browser_display_url
 from hearth_nb.browser.handoff import (
     ACTION_LINK, SUBMIT, control_barrier, handoff_url, manual_handoff, navigation_barrier, page_barrier,
 )
-from hearth_nb.browser.evidence import LINK_CLICK_MANY
 from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 
@@ -30,6 +29,7 @@ _TARGET_PATTERN = r"^#[A-Za-z][A-Za-z0-9_-]{0,63}$"
 _TARGET = re.compile(_TARGET_PATTERN)
 _CLICK_LABEL = re.compile(r"^label:(?:[Nn][Ee][Xx][Tt]|[Cc][Oo][Nn][Tt][Ii][Nn][Uu][Ee])$")
 _FILL_LABEL = r"^label:[^\r\n]{1,120}$"
+_NAMED_LABEL = re.compile(_FILL_LABEL)
 _MAX_VALUE = 2048
 _SENSITIVE_LINK = re.compile(
     r"submit|purchas|checkout|pay|buy|order|send|post|reply|share|delet|remov|"
@@ -128,10 +128,12 @@ def _validate_action_args(kind: ActionKind, args: dict[str, Any]) -> None:
         or args.keys() != required
         or not isinstance(target, str)
         or not (_TARGET.fullmatch(target) or (
+            kind == "click" and nb_browser_click_by_name_enabled() and _NAMED_LABEL.fullmatch(target) and _valid_value(target)
+        ) or (
             nb_browser_form_controls_enabled() and (
                 kind == "fill" and re.fullmatch(_FILL_LABEL, target) and _valid_value(target)
                 or kind == "click" and _CLICK_LABEL.fullmatch(target)
-            ) or kind == "click" and nb_browser_click_by_name_enabled() and re.fullmatch(_FILL_LABEL, target)
+            )
         ))
         or (kind == "fill" and not _valid_value(value))
     ):
@@ -214,10 +216,11 @@ class _BrowserActionTool(Tool):
     @property
     def parameters(self) -> dict[str, Any]:
         pattern, max_length = _TARGET_PATTERN, 65
-        by_name = self.kind == "click" and nb_browser_click_by_name_enabled()
-        if (nb_browser_form_controls_enabled() and self.kind != "submit") or by_name:
-            label_pattern = _FILL_LABEL if self.kind == "fill" or by_name else _CLICK_LABEL.pattern
+        if nb_browser_form_controls_enabled() and self.kind != "submit":
+            label_pattern = _FILL_LABEL if self.kind == "fill" else _CLICK_LABEL.pattern
             pattern, max_length = f"(?:{pattern}|{label_pattern})", 126
+        if self.kind == "click" and nb_browser_click_by_name_enabled():
+            pattern, max_length = f"(?:{pattern}|{_NAMED_LABEL.pattern})", 126
         properties: dict[str, Any] = {
             "target": {"type": "string", "pattern": pattern, "maxLength": max_length},
         }
@@ -255,8 +258,12 @@ class _BrowserActionTool(Tool):
         if scope and scope.handoff:
             return ToolResult.error(scope.handoff)
         session = browser_session() if gate is not None else None
+        named_control = self.kind == "click" and scope and (
+            scope.tick_requested or scope.named_control_note or scope.named_control_tried
+        )
         snapshot = None
-        if session is not None and nb_browser_actions_enabled() and isinstance(target, str) and _TARGET.fullmatch(target):
+        if (not named_control and session is not None and nb_browser_actions_enabled()
+                and isinstance(target, str) and _TARGET.fullmatch(target)):
             try:
                 snapshot = await session.action_snapshot(target)
             except Exception:
@@ -270,6 +277,28 @@ class _BrowserActionTool(Tool):
             return ToolResult.error("TOOL_ERROR: Invalid browser action arguments.")
         if classification != "needs_confirm":
             return ToolResult.error("TOOL_ERROR: Browser action execution is not available yet. No action was run.")
+        if scope and named_control:
+            from hearth_nb.browser.evidence import LINK_CLICK_MANY
+            from hearth_nb.browser.scope import NAMED_CONTROL_UNAVAILABLE
+
+            if scope.named_control_tried:
+                return ToolResult.error("TOOL_ERROR: The requested browser action has already been attempted.")
+            if not scope.named_control_target or target.casefold() != scope.named_control_target:
+                reason = LINK_CLICK_MANY if scope.named_control_note == LINK_CLICK_MANY else NAMED_CONTROL_UNAVAILABLE
+                return ToolResult.error(f"TOOL_ERROR: {reason}")
+            result = f"TOOL_ERROR: {NAMED_CONTROL_UNAVAILABLE}"
+            if nb_browser_click_by_name_enabled() and hasattr(session, "perform_named_control"):
+                scope.named_control_tried = True
+                try:
+                    result = await session.perform_named_control(scope)
+                except Exception:  # Browser errors may include private page data.
+                    if scope.failure:
+                        result = f"TOOL_ERROR: {scope.failure}"
+            return ToolResult.error(result) if scope.handoff or result.startswith("TOOL_ERROR:") else ToolResult(result)
+        if self.kind == "click" and _NAMED_LABEL.fullmatch(target) and not (
+            nb_browser_form_controls_enabled() and _CLICK_LABEL.fullmatch(target)
+        ):
+            return ToolResult.error(ACTION_REFUSAL)
         element = snapshot.find(target) if snapshot is not None else None
         page_state = getattr(session, "page", None)
         url = snapshot.url if snapshot else page_state.url if page_state else scope.last_page if scope else ""
@@ -284,19 +313,6 @@ class _BrowserActionTool(Tool):
             handoff = scope.stop if scope else manual_handoff
             return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
         attrs = dict(element.attrs) if element else {}
-        if self.kind == "click" and scope and scope.tick_requested and not target.startswith("label:"):
-            return ToolResult.error("TOOL_ERROR: \"Tick\" only covers a box with no ID. This one has an ID, so I won't toggle it.")
-        if self.kind == "click" and scope and scope.named_clicks and target.startswith("label:"):
-            if len(scope.click_matches() or ()) > 1:
-                return ToolResult.error(f"TOOL_ERROR: {LINK_CLICK_MANY}")
-            if " ".join(target.casefold().split()) == scope.nameless_click_target():  # HEA-690: a named box or button the page gave no ID.
-                try:
-                    result = await session.perform_nameless_click(scope) if hasattr(session, "perform_nameless_click") else ACTION_REFUSAL
-                except Exception:  # Browser errors can include private page markup.
-                    return ToolResult.error("TOOL_ERROR: I couldn't confirm that click. It may have happened, so check the page before asking again.")
-                return ToolResult.error(result) if scope.handoff or result.startswith("TOOL_ERROR:") else ToolResult(result)
-            if not _CLICK_LABEL.fullmatch(target):
-                return ToolResult.error("TOOL_ERROR: That isn't the one the user named.")
         if nb_browser_form_controls_enabled() and session is not None and scope and (
             target.startswith("label:") or element and (
                 self.kind == "fill" and (element.tag == "select" or attrs.get("type", "").lower() in {"date", "radio", "checkbox"})

@@ -137,7 +137,7 @@ def test_hea787_connections_engine_recovery(tmp_path, connections_binary):
 
 @pytest.mark.timeout(240)
 def test_hea797_fresh_connections_and_independent_rollback(tmp_path, connections_binary):
-    dataset = ROOT / "evals/features/hea797-connections-rows-default-on.yaml"
+    dataset = ROOT / "evals/features/hea813-connections-mac-verification.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
     metadata = case["metadata"]
     subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({

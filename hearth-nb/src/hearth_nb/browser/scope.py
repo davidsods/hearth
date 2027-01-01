@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
 from collections.abc import Iterable, Mapping
 from hashlib import blake2s
 from ipaddress import IPv4Address, IPv6Address
@@ -21,7 +20,7 @@ from hearth_nb.browser.evidence import (
     LINK_NOT_SHOWN, LINK_OTHER_SITE, LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
 )
 from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, WALL_REQUEST, handoff_url, manual_handoff
-from hearth_nb.browser.named_click import ClickOption, click_note, matching_options, named_clicks
+from hearth_nb.browser.named_click import _NOT_A_NAME, ClickOption, NamedClick, click_note, matching_options, named_clicks
 from hearth_nb.browser.page_scripts import asks_for_change
 from hearth_nb.browser.private_hosts import host_name_is_public
 from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
@@ -181,7 +180,7 @@ def hosts_named_in_user_turn(text: str) -> frozenset[str]:
 
 def _named_action_urls(text: str) -> Iterable[str]:
     for match in _INTENT_ADDRESS.finditer(text):
-        address = match[0].rstrip(".!?,;:)]}…")  # The same boundary the masking uses.
+        address = match[0].rstrip(".,);")
         if re.match(r"[a-z][a-z0-9+.-]*://", address, re.IGNORECASE):
             if normalized := navigation_url(address):
                 yield normalized
@@ -193,25 +192,6 @@ def _named_action_urls(text: str) -> Iterable[str]:
             suffix = host.rsplit(".", 1)[-1] if host else ""
             if host and "_" not in host and re.fullmatch(r"[a-z]{2,}|xn--[a-z0-9-]+", suffix):
                 yield normalized
-
-
-def _exact_addresses(text: str) -> dict[str, set[str]]:
-    """HEA-690: each address as the user wrote it (quoted punctuation and fragment kept), by its loose form."""
-    found: dict[str, set[str]] = {}
-    for match in _INTENT_ADDRESS.finditer(text):
-        quoted = 0 < match.start() and match.end() < len(text) and text[match.start() - 1] in "\"'“‘" and text[match.end()] in "\"'”’"
-        address = match[0] if quoted else match[0].rstrip(".!?,;:)]}…")
-        loose = next(iter(_named_action_urls(match[0])), "")
-        full = address if "://" in address else f"https://{address}"
-        if loose and (exact := navigation_url(full)):
-            fragment = urlsplit(full).fragment
-            found.setdefault(navigation_url(loose), set()).add(exact + (f"#{fragment}" if fragment else ""))
-    return found
-
-
-def same_exact_page(wanted: str, url: str) -> bool:
-    """The same address, fragment included. A different fragment is a different place for a tick."""
-    return bool(wanted) and navigation_url(wanted) == navigation_url(url) and urlsplit(wanted).fragment == urlsplit(url).fragment
 
 
 def _mask_intent_address(match: re.Match[str]) -> str:
@@ -234,48 +214,51 @@ _OPEN_THEN_ACT = re.compile(
 )
 _ACT_ON_ADDRESS = re.compile(rf"{_COMMAND_LEAD}{_PAGE_ACTION}[^!?\n\0]{{1,120}}\b(?:on|at|in)\b[^.!?\n\0]{{0,20}}\0")
 
-
-# HEA-690: "tick Alder Lamp" asks for the same click. Only a verb that starts a command counts, so
-# "click Tick Alder Lamp" keeps its name. Quoted names stay as the user wrote them.
-@dataclass(frozen=True)
-class ControlOption(ClickOption):
-    """A box or button found on the page. Every label of one DOM control shares its group."""
-
-    group: int = -1
-    radio: bool = False
-    has_id: bool = False  # The page gave the control an ID, whether or not Hearth can use it.
-
-
-_TICK_VERB = re.compile(
-    r"""(["“][^"”]*["”]|(?<!\w)['‘][^'’]*['’](?!\w)|https?://[^\s<>"']*[^\s<>"'.,;:!?)](?:\s+(tick)(?= (?:the )?["'“‘\w]))?|(?<![\w.-])(?:[\w-]+\.)+[\w-]+)"""
-    r"""|((?:(?:^|[.,;!?\n])\s*|\b(?:and|then)\s+)(?:(?:and|then|please|now|next|finally|first|ok|okay|hearth"""
-    r"""|(?:can|could|would|will) you|i(?:'d like| want| need) you to)[,:]?\s+)*)(click|tick(?= (?:the )?["'“‘\w]))""",
-    re.I,
-)
-# A tick that waits on the user or on something else is not a command to tick now.
-_CONDITIONAL = re.compile(
-    r"\b(?:if|unless|until|once|only|when|whenever|after|before|pending|provided|assuming|depending|wait|confirm\w*|approv\w*)\b", re.I)
-_TICK_SKIP = re.compile(r"[\"“][^\"”]*[\"”]|(?<!\w)['‘][^'’]*['’](?!\w)|\S+://\S+|\b(?:[\w-]+\.)+[a-z][\w-]*(?:[/?#]\S*)?", re.I)
+_OPEN_COMMAND = r"(?:open|visit|load|pull up|(?:go|browse|navigate|head) to)"
+_ACTION_SEPARATOR = r"(?:\s+(?:and (?:then )?|then )|[.,!;]\s+(?:(?:and|then) )?)"
+_TICK_COMMAND = re.compile(rf"{_COMMAND_LEAD}(?:{_OPEN_COMMAND} (?:[\"']\0[.!?,;:]*[\"']|\0){_ACTION_SEPARATOR})?tick\b")
+_CONTROL_ADDRESS = r'''(?P<address>"https?://[^"\s<>]+"|'https?://[^'\s<>]+'|https?://[^\s<>"']+?)'''
+_CONTROL_NAME = rf"(?P<verb>tick|click) (?:the )?(?P<name>{_QUOTED_LABEL}|{_TOPIC})(?: (?:check ?box|box|button))?"
+_CONTROL_CONDITION = re.compile(r"\b(?:pending|awaiting|contingent|upon|either)\b")
+_CONTROL_REPORT = r"(?:[.,;!]\s+| and )(?:please )?tell me (?:what is selected|what opened|what it says)"
+_CONTROL_COMMANDS = tuple(re.compile(rf"{_COMMAND_LEAD}{command}(?:{_CONTROL_REPORT})?[.!]?\s*$", re.I) for command in (
+    rf"{_OPEN_COMMAND} {_CONTROL_ADDRESS}{_ACTION_SEPARATOR}{_CONTROL_NAME}",
+    rf"{_CONTROL_NAME} (?:on|at|in) {_CONTROL_ADDRESS}",
+))
+NAMED_CONTROL_UNAVAILABLE = "I couldn't verify a unique supported control on the exact page you named. Nothing was clicked."
 
 
-def _ticks_as_clicks(text: str) -> tuple[str, tuple[bool, ...]]:
-    """The text with each command "tick" turned into "click", and whether each command was a tick."""
-    ticks: list[bool] = []
-
-    def swap(match: re.Match[str]) -> str:
-        if match[2]:  # An address followed by "tick <name>".
-            ticks.append(True)
-            return match[0][:-4] + "click"
-        if not match[4]:
-            return match[0]
-        ticks.append(match[4].lower() == "tick")
-        # A "?" before the verb ends the sentence like a ".", which the address and command rules understand.
-        return re.sub(r"^\?", ".", match[3]) + "click" if ticks[-1] else match[0]
-
-    return _TICK_VERB.sub(swap, text), tuple(ticks)
+def _has_tick_command(text: str) -> bool:
+    body = text.lower().translate(_APOSTROPHE_TRANSLATION).replace('“', '"').replace('”', '"')
+    return bool(_TICK_COMMAND.search(_INTENT_ADDRESS.sub(_mask_intent_address, body)))
 
 
-def requested_page_actions(text: str) -> frozenset[str]:
+def _local_named_click(text: str) -> tuple[NamedClick, bool] | None:
+    original = text.strip()
+    source = original.translate(_APOSTROPHE_TRANSLATION).replace('“', '"').replace('”', '"')
+    if "\0" in original or _NON_PLAIN_TEXT.search(text):
+        return None
+    # Full command grammar: any condition or choice outside the name prevents a grant.
+    for pattern in _CONTROL_COMMANDS:
+        if match := pattern.fullmatch(source):
+            name = match["name"]
+            quoted = name.startswith(("'", '"'))
+            if not quoted and any(pattern.search(name.casefold()) for pattern in (_CONDITIONAL, _PROHIBITION, _CONTROL_CONDITION)):
+                return None
+            if not quoted and _NOT_A_NAME.fullmatch(name.casefold()):
+                return None
+            start, end = match.span("address")
+            address = original[start + 1:end - 1] if source[start] in "'\"" else original[start:end]
+            if page := navigation_url(address):
+                if address.partition("#")[0].endswith("?") and "?" not in page:
+                    page += "?"
+                suffix = "#" + address.partition("#")[2] if "#" in address else ""
+                return (NamedClick(page + suffix, " ".join((name[1:-1] if quoted else name).casefold().split()), quoted),
+                        match["verb"].casefold() == "tick")
+    return None
+
+
+def requested_page_actions(text: str, *, tick: bool = True) -> frozenset[str]:
     """The actions the user commands on a page whose address they gave, or an empty set.
 
     Unlike ``page_actions_requested``, this does not depend on the browser-actions flag.
@@ -287,10 +270,10 @@ def requested_page_actions(text: str) -> frozenset[str]:
     body = text.replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION).lower()
     if "\0" in body or _NON_PLAIN_TEXT.search(body):
         return frozenset()
-    if nb_browser_click_by_name_enabled():
-        body = _ticks_as_clicks(body)[0]
     masked = _INTENT_ADDRESS.sub(_mask_intent_address, body)
     found = {match[1] for match in _ACT_ON_ADDRESS.finditer(masked)}
+    if tick and _has_tick_command(body):
+        found.add("click")
     if opened := _OPEN_THEN_ACT.search(masked):
         found.update(match[1] for match in _ACTION_CLAUSE.finditer(masked, opened.end()))
     return frozenset(found)
@@ -303,7 +286,7 @@ def page_actions_requested(text: str) -> frozenset[str]:
     """
     if not nb_browser_actions_enabled():
         return frozenset()
-    return requested_page_actions(text)
+    return requested_page_actions(text, tick=nb_browser_click_by_name_enabled())
 
 
 def browser_form_request(text: str) -> bool:
@@ -463,19 +446,18 @@ class BrowserHostScope:
         self.stay_on_page = not self._follow_intent and stay_on_page_requested(user_turn_text)
         self._site_navigation = False
         # HEA-658: names still to click, in the user's order. "Click the … link" keeps its own rules.
-        plain, ticks = _ticks_as_clicks(user_turn_text)
-        self.named_clicks = () if self._follow_intent else named_clicks(plain)
-        # One verb per named click, in order. If they don't line up, a tick can't be told from a click.
-        # Each tick carries the exact address the user gave, or "" when that address is unclear.
-        exact = _exact_addresses(user_turn_text)
-        self._ticks = tuple(
-            (pages.pop() if len(pages := exact.get(navigation_url(click.page), set())) == 1 else "") if tick else ""
-            for tick, click in zip(ticks, self.named_clicks)
-        ) if len(ticks) == len(self.named_clicks) else ()
-        # A tick that waits on something ("only after I confirm") is not a request to tick now.
-        if any(ticks) and (not self._ticks or any(t and not p for t, p in zip(ticks, self._ticks))
-                           or _CONDITIONAL.search(_TICK_SKIP.sub(" ", user_turn_text))):
-            self.named_clicks, self._ticks = (), ()
+        enabled = nb_browser_click_by_name_enabled() and not self._follow_intent
+        local = _local_named_click(user_turn_text) if enabled else None
+        self.local_named, self.tick_requested = local or (None, False)
+        self.tick_requested |= enabled and _has_tick_command(user_turn_text)
+        self.named_clicks = () if self._follow_intent or self.tick_requested else named_clicks(user_turn_text)
+        if self.local_named:
+            self._user_urls = {navigation_url(self.local_named.page)}
+            if not self.named_clicks or self.named_clicks[0].page != self.local_named.page:
+                self.named_clicks = (self.local_named,)
+        self.named_control_target = ""
+        self.named_control_note = ""
+        self.named_control_tried = False
         self.click_by_name = bool(self.named_clicks)
         self._click_options: tuple[ClickOption, ...] | None = None
         self._opening_named_link = False
@@ -527,7 +509,7 @@ class BrowserHostScope:
                 if len(set(named)) != len(named) or self._conditional:
                     self._edit_order = []
         # HEA-607: edits need a page that can't change by itself. A read-only request may run the page's scripts.
-        self.edits_requested = bool(self._local_actions or self._fill_requested or self.form_source) or asks_for_change(
+        self.edits_requested = bool(self._local_actions or self._fill_requested or self.form_source or self.local_named) or asks_for_change(
             _NAMED_LINK_FOLLOW.sub(" ", _INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
         self.last_page = ""
         self.completed_actions: list[str] = []
@@ -569,58 +551,61 @@ class BrowserHostScope:
         self._shown_order = ()
         self._pending_listings.clear()
         self._click_options = None
+        self.named_control_note = self.named_control_target = ""
+
+    def on_local_named_page(self, url: str) -> bool:
+        normalized = navigation_url(url)
+        _, marker, fragment = url.partition("#")
+        if normalized and url.partition("#")[0].endswith("?") and "?" not in normalized:
+            normalized += "?"
+        return bool(self.local_named and not self.signed_in_profile and normalized
+                    and url == self._page_url and normalized + marker + fragment == self.local_named.page)
+
+    def match_local_controls(self, rows: list) -> tuple[int, ...]:
+        options = (ClickOption("box", str(index), label)
+                   for index, (kind, _, _, labels) in enumerate(rows)
+                   if not self.tick_requested or kind == "checkbox" for label in labels)
+        return tuple(dict.fromkeys(int(option.target) for option in matching_options(self.local_named, options)))
+
+    def note_local_controls(self, rows: list) -> int | None:
+        self.named_control_note = self.named_control_target = ""
+        if self.failure == LINK_CLICK_MANY:
+            self.named_control_note = LINK_CLICK_MANY
+            return None
+        matches = self.match_local_controls(rows)
+        if not self.tick_requested and not any(rows[index][:2] == ["button", False] for index in matches):
+            return None  # The existing named link and ID paths retain their grants.
+        self.named_control_note = LINK_CLICK_MANY if len(matches) > 1 else NAMED_CONTROL_UNAVAILABLE
+        if len(matches) == 1 and not any(rows[matches[0]][1:3]) and not self.named_control_tried:
+            self.named_control_target = f"label:{self.local_named.name}"
+            self.named_control_note = f"Call browser_click with target {self.named_control_target} for the requested control."
+            return matches[0]
+        return None
 
     def note_click_options(self, page_url: str, links: Iterable[tuple[str, str]], controls: Iterable[ClickOption]) -> str:
         """HEA-658: record what the page offers, and return the note about the name the user gave."""
         if page_url != self._page_url or not self._on_named_page():
             return ""
+        if self.named_control_tried:
+            return ""
+        if self.tick_requested or self.named_control_note:
+            if self.named_control_note == LINK_CLICK_MANY:
+                self.failure = LINK_CLICK_MANY
+            return self.named_control_note or NAMED_CONTROL_UNAVAILABLE
         by_address = {(navigation_url(href), label): ClickOption("link", href, label)
                       for href, label in links if href in self._page_links}
         self._click_options = (*by_address.values(), *controls)
-        if target := self.nameless_click_target():
-            name = self.named_clicks[0].name.replace('"', "'")
-            return f'One {self.click_matches()[0].kind} on this page matches "{name}" and has no ID. To click it, call browser_click with target {target}'
         return click_note(self.named_clicks[0].name, self.click_matches() or ())
-
-    @property
-    def tick_requested(self) -> bool:
-        return bool(self._ticks and self._ticks[0])
-
-    @property
-    def tick_page(self) -> str:
-        """The exact address, fragment included, the tick was asked for."""
-        return self._ticks[0] if self._ticks else ""
-
-    def nameless_click_target(self) -> str:
-        """HEA-690: "label:<the user's name>" when the one match is a checkbox with no ID and the user said tick."""
-        found = self.click_matches()
-        click = self.named_clicks[0] if self.named_clicks else None
-        name = click.name if click else ""
-        one = self.tick_requested and found and len(found) == 1 and found[0].kind == "box" and not found[0].target and not getattr(found[0], "has_id", False)
-        # Only the exact address the user gave, never another page of the same host. Next and Continue
-        # keep the form rules.
-        here = click and same_exact_page(self.tick_page, self._page_url)
-        return f"label:{name}" if one and here and 0 < len(name) <= 120 and "\n" not in name and (
-            " ".join(name.casefold().split()) not in {"next", "continue"}) else ""
-
-    def begin_nameless_click(self) -> None:
-        """Spend the name before the click, so a retry after a failed check can't click it again."""
-        self.named_clicks, self._ticks = self.named_clicks[1:], self._ticks[1:]  # One name, one click.
-
-    def note_nameless_click(self, done: str) -> None:
-        self.completed_actions.append(done)
 
     def _on_named_page(self) -> bool:
         return bool(self.named_clicks) and not self.signed_in_profile and same_site(self.named_clicks[0].page, self._page_url)
 
     def click_matches(self) -> tuple[ClickOption, ...] | None:
         """What the next name matches on this page, one per address, or None when there is nothing to match."""
-        if self._click_options is None or not self._on_named_page():
+        if self._click_options is None or not self._on_named_page() or self.tick_requested or self.named_control_note:
             return None
-        options = [o for o in self._click_options if o.kind == "box" and not getattr(o, "radio", False)] if self.tick_requested else self._click_options
-        found = matching_options(self.named_clicks[0], options)  # HEA-690: "tick" only ever means a box.
-        return tuple({(option.kind, navigation_url(option.target) if option.kind == "link"
-                       else ("group", option.group) if getattr(option, "group", -1) >= 0 else index): option
+        found = matching_options(self.named_clicks[0], self._click_options)
+        return tuple({(option.kind, navigation_url(option.target) if option.kind == "link" else index): option
                       for index, option in enumerate(found)}.values())
 
     def is_named_link(self, url: str) -> bool:
@@ -666,6 +651,8 @@ class BrowserHostScope:
         With no page open, it's opening the page, when the user gave one address."""
         if self.handoff or self.failure or self.edit_refused or self.signed_in_profile:
             return None
+        if self.named_control_target and not self.named_control_tried:
+            return "browser_click", {"target": self.named_control_target}
         if not self._page_url:
             page = self._edit_order[0][0] if self._edit_order and not self._saved_details else ""
             return ("browser_open", {"url": page}) if page and not self.page_acquisitions and self._user_urls == {page} else None
@@ -725,7 +712,7 @@ class BrowserHostScope:
     def note_local_action(self, key: _EditKey) -> None:
         self.edits[key] = True
         if (found := self.click_matches()) and len(found) == 1 and found[0].kind == "box" and key[2] == f"#{found[0].target}":
-            self.named_clicks, self._ticks = self.named_clicks[1:], self._ticks[1:]
+            self.named_clicks = self.named_clicks[1:]
         self.completed_actions.append("Filled a field locally" if key[1] == "fill" else "Changed a selection locally")
 
     def permits_form_edit(self, url: str, *, exclusion: str = "", advancing: bool = False) -> bool:
@@ -875,6 +862,8 @@ class BrowserHostScope:
             return "\n\n".join(filter(None, (self.handoff, self.form_summary())))
         origin_only = (self._fill_requested and not self._fill_values) or self._fill_value_in_reply_urls()
         failure = self._failure_details(origin_only=origin_only)
+        if not failure and self.tick_requested and not self.completed_actions:
+            failure = NAMED_CONTROL_UNAVAILABLE
         if not failure and self.actions_enabled and len(self._local_actions) > sum(self.edits.values()):
             failure = "I did not complete all of the requested browser edits."
         show_progress = failure or (self.form_source and self.completed_actions)
@@ -1081,7 +1070,7 @@ class BrowserHostScope:
         self._nav_url = ""
         self._link_navigation = False
         if success and self._opening_named_link:
-            self.named_clicks, self._ticks = self.named_clicks[1:], self._ticks[1:]  # One name, one click.
+            self.named_clicks = self.named_clicks[1:]  # One name, one click.
         self._opening_named_link = False
         if not success:
             self._document_url = ""
