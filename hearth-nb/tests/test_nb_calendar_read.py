@@ -191,7 +191,7 @@ def test_agenda_reads_only_the_saved_calendar(monkeypatch, tmp_path, selection, 
 
     assert expected in str(reply)
     assert "Unselected meeting" not in str(reply)
-    write_backend.assert_not_called()
+    assert write_backend.mock_calls == []
     if expected == "Selected workshop":
         assert store.mock_calls == [
             call.calendarWithIdentifier_("selected"),
@@ -204,6 +204,8 @@ def test_agenda_reads_only_the_saved_calendar(monkeypatch, tmp_path, selection, 
         assert store.mock_calls == []
         if read_enabled in (None, "0") or selection in (None, True):
             assert event_store.mock_calls == []
+        else:
+            event_store.authorizationStatusForEntityType_.assert_called_once_with(0)
 
 
 def test_tool_no_egress_network(monkeypatch: pytest.MonkeyPatch) -> None:
