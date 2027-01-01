@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer", "privacy-history", "activity", "day-one-ideas", "app-lock-setting", "settings-appearance"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "activity", "day-one-ideas", "app-lock-setting", "settings-appearance", "delete-confirmation"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -23,8 +23,16 @@ private struct Fixture: Decodable {
 
     @MainActor private static func runChecks() async throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments[0] == "delete-confirmation" {
+            try await checkDeleteConfirmation(arguments)
+            return
+        }
         if arguments[0] == "sidebar-icon" {
             checkSidebarIcon(arguments)
+            return
+        }
+        if arguments[0] == "model-loading" {
+            try await checkModelLoading(arguments)
             return
         }
         if arguments[0] == "recovery" {
@@ -654,6 +662,96 @@ private struct Fixture: Decodable {
         precondition(FileManager.default.fileExists(atPath: offlineCheck.path))
         await browser.refresh()
         precondition(browser.state.status == "Installed")
+    }
+
+    @MainActor private static func checkModelLoading(_ arguments: [String]) async throws {
+        struct Scenario: Decodable {
+            let state, prompt, reply: String
+        }
+        let scenarios = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
+        let support = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let root = URL(fileURLWithPath: arguments[3], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[4])
+        let model = "synthetic-model"
+        let status = "Getting Hearth's AI ready…"
+        UserDefaults.standard.set(model, forKey: FirstLaunch.modelKey)
+        UserDefaults.standard.set(true, forKey: "hearth.macChatPendingMessage.enabled")
+        UserDefaults.standard.set(true, forKey: WorkspaceChats.stopReplyFlag)
+
+        for scenario in scenarios {
+            let profile = support.appendingPathComponent(scenario.state)
+            let cold = scenario.state != "warm"
+            let fails = scenario.state == "load-failure"
+            var running = !cold
+            var checkedBeforeSend = false
+            var enteredChat = false
+            var cancel = false
+            var duringChat: (@MainActor () async -> Void)?
+            let store = WorkspaceChats(support: profile, guardRoot: root, python: python,
+                                       runtime: .init(enabled: { false }), localRequest: { path, payload in
+                switch path {
+                case "show": return Data(#"{"model_info":{}}"#.utf8)
+                case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+                case "ps":
+                    precondition(payload == nil, "Load state must use GET")
+                    if !enteredChat { checkedBeforeSend = true }
+                    let name = running ? model + ":latest" : "other-synthetic-model:latest"
+                    return try JSONEncoder().encode(["models": [["name": name, "model": name]]])
+                case "chat":
+                    precondition(payload?["model"] as? String == model)
+                    enteredChat = true
+                    await duringChat?()
+                    if fails { throw URLError(.badServerResponse) }
+                    return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: scenario.reply)])
+                default: fatalError("Unexpected Ollama request: \(path)")
+                }
+            })
+            let chat = store.create()!, other = store.create()!
+            let draft = "  " + scenario.prompt + "  "
+            duringChat = {
+                precondition(checkedBeforeSend, "The turn reached Ollama without checking the model's load state")
+                precondition(store.chats[0].modelLoadingStatus == (cold ? status : nil),
+                             "The sending chat did not show the expected loading status")
+                precondition(store.chats[1].id == other && store.chats[1].modelLoadingStatus == nil)
+                if cancel {
+                    store.stopText(in: chat, task: store.chats[0].pendingText!)
+                    precondition(store.chats[0].modelLoadingStatus == nil && store.chats[0].draft == draft)
+                } else if cold && !fails {
+                    running = true
+                    let deadline = ContinuousClock.now + .seconds(4)
+                    while store.chats[0].modelLoadingStatus != nil && ContinuousClock.now < deadline {
+                        await Task.yield()
+                    }
+                    precondition(store.chats[0].modelLoadingStatus == nil && store.chats[0].sending,
+                                 "Loading status must clear while the reply is still running")
+                }
+            }
+            if scenario.state == "cold" {
+                cancel = true
+                store.setDraft(draft, in: chat)
+                let sent = await store.send(in: chat)
+                precondition(!sent && store.chats[0].draft == draft && store.chats[0].canSend)
+                let cancelledHistory = try FirstLocalChatHistory.read(from: chat)
+                precondition(cancelledHistory.isEmpty)
+                cancel = false
+                enteredChat = false
+                checkedBeforeSend = false
+            }
+            store.setDraft(draft, in: chat)
+            let sent = await store.send(in: chat)
+            duringChat = nil
+            precondition(sent && enteredChat && store.chats[0].modelLoadingStatus == nil)
+            let saved = try FirstLocalChatHistory.read(from: chat)
+            if fails {
+                precondition(store.chats[0].sendIssue?.rawValue == "Hearth couldn’t finish this turn. Try again.")
+                precondition(store.chats[0].draft == draft && store.chats[0].canSend)
+                precondition(store.chats[0].messages.isEmpty && saved.isEmpty)
+            } else {
+                precondition(store.chats[0].draft.isEmpty && store.chats[0].sendIssue == nil)
+                precondition(store.chats[0].messages.map(\.content) == [scenario.prompt, scenario.reply])
+                precondition(saved.map(\.content) == [scenario.prompt, scenario.reply])
+            }
+        }
     }
 
     @MainActor private static func checkRecovery(_ arguments: [String]) async throws {
@@ -1516,6 +1614,181 @@ private struct Fixture: Decodable {
             precondition(chat.messages.map(\.role) == ["user", "assistant"])
             precondition(chat.draft.isEmpty && chat.error == nil)
         }
+    }
+
+    @MainActor private static func checkDeleteConfirmation(_ arguments: [String]) async throws {
+        struct Scenario: Decodable {
+            let flag: String
+            let reply: String
+            let invalidConfirmations: [String]
+        }
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
+        let data = URL(fileURLWithPath: arguments[2])
+        let suite = "hearth.delete-fixture.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        let settings = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 640, height: 480),
+                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        settings.isReleasedWhenClosed = false
+        defer {
+            settings.close()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let entry = "Delete all Hearth data…"
+        let title = "Delete all Hearth data?"
+        let confirmation = "Delete all Hearth data"
+        var resetCount = 0
+        var authentication: CheckedContinuation<AppLock.Outcome, Never>?
+        let reset: @MainActor () -> Void = {
+            resetCount += 1
+            try! FileManager.default.removeItem(at: data)
+        }
+        func show(reset: (@MainActor () -> Void)?) {
+            settings.contentView = NSHostingView(rootView: SettingsContent(
+                available: true, onboarding: false, openConnections: {}, perform: { _ in },
+                reset: reset, authenticateReset: {
+                    await withCheckedContinuation { authentication = $0 }
+                }
+            ).defaultAppStorage(defaults))
+            settings.makeKeyAndOrderFront(nil)
+        }
+        func wait(_ reason: String, until condition: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(3)
+            repeat {
+                if condition() { return }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError(reason)
+        }
+        func expectIntact() throws {
+            precondition(resetCount == 0 && authentication == nil)
+            let contents = try String(contentsOf: data, encoding: .utf8)
+            precondition(contents == scenario.reply, "Confirmation changed the synthetic chat")
+        }
+        func nodes() -> [NSObject] {
+            guard let view = settings.contentView else { return [] }
+            view.layoutSubtreeIfNeeded()
+            return descendants(view)
+        }
+        func names(_ node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                attribute(node, $0) as? String
+            }
+        }
+        func labels() -> Set<String> { Set(nodes().flatMap(names)) }
+        func button(_ name: String) -> NSObject? {
+            nodes().first { attribute($0, "accessibilityRole") as? String == "AXButton" && names($0).contains(name) }
+        }
+        func press(_ name: String) {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            guard let node = button(name), node.responds(to: action) else {
+                preconditionFailure("Missing action: \(name); visible content: \(labels())")
+            }
+            _ = node.perform(action)
+        }
+        func confirmationEnabled() -> Bool? {
+            let selector = NSSelectorFromString("isAccessibilityEnabled")
+            guard let node = button(confirmation), node.responds(to: selector) else { return nil }
+            // SwiftUI's node exposes this selector without conforming to NSAccessibilityProtocol.
+            let isEnabled = unsafeBitCast(node.method(for: selector), to: (@convention(c) (AnyObject, Selector) -> Bool).self)
+            return isEnabled(node, selector)
+        }
+        func typeConfirmation(_ text: String) {
+            func fields(in view: NSView) -> [NSTextField] {
+                (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(fields)
+            }
+            guard let view = settings.contentView,
+                  let field = fields(in: view).first(where: { $0.isEditable }) else {
+                preconditionFailure("Missing confirmation field")
+            }
+            field.selectText(nil)
+            guard let editor = field.currentEditor() as? NSTextView else {
+                preconditionFailure("Confirmation field did not open its text editor")
+            }
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            precondition(editor.string == text, "Confirmation field did not receive the typed text")
+        }
+
+        show(reset: reset)
+        await wait("Settings did not appear") { labels().contains("Hearth settings") }
+        let initial = labels()
+        precondition(!initial.contains(entry), "Reset was visible by default")
+
+        defaults.set(true, forKey: scenario.flag)
+        show(reset: nil)
+        await wait("Settings did not appear without a handler") { labels().contains("Hearth settings") }
+        let withoutHandler = labels()
+        precondition(!withoutHandler.contains(entry), "Reset appeared without a handler")
+
+        show(reset: reset)
+        await wait("Reset was missing with flag and handler") { labels().contains(entry) }
+        func open() async {
+            press(entry)
+            await wait("Confirmation did not open") { labels().contains(title) }
+        }
+        func authenticate() async {
+            typeConfirmation("DELETE")
+            await wait("Exact DELETE did not enable confirmation") { confirmationEnabled() == true }
+            press(confirmation)
+            await wait("Confirmation did not request Mac authentication") { authentication != nil }
+        }
+        func finishAuthentication(_ outcome: AppLock.Outcome) {
+            let pending = authentication!
+            authentication = nil
+            pending.resume(returning: outcome)
+        }
+
+        await open()
+        let warning = labels()
+        precondition(warning.contains { $0.contains("local chats, memory, checks, logs, settings and stored credentials") })
+        precondition(warning.contains("Connected services themselves are unaffected."))
+        for invalid in [""] + scenario.invalidConfirmations {
+            typeConfirmation(invalid)
+            let enabled = confirmationEnabled()
+            precondition(enabled == false, "Invalid confirmation enabled deletion: \(invalid.debugDescription)")
+        }
+        press("Cancel")
+        await wait("Cancel did not close confirmation") { !labels().contains(title) }
+        try expectIntact()
+
+        await open()
+        await authenticate()
+        press("Cancel")
+        await wait("Cancel did not close confirmation during authentication") { !labels().contains(title) }
+        finishAuthentication(.unlocked)
+        await open()
+        try expectIntact()
+
+        await authenticate()
+        settings.close()
+        settings.contentView = nil
+        await wait("Dismissal did not close confirmation") { !labels().contains(title) }
+        finishAuthentication(.unlocked)
+        show(reset: reset)
+        await open()
+        let reopenedEnabled = confirmationEnabled()
+        precondition(reopenedEnabled == false, "Reopening kept the previous confirmation")
+        try expectIntact()
+
+        for (outcome, notice): (AppLock.Outcome, String) in [
+            (.failed, "Mac authentication failed. Try again."),
+            (.cancelled, "Mac authentication was cancelled."),
+            (.unavailable, "Mac authentication is unavailable. Try again."),
+        ] {
+            await authenticate()
+            finishAuthentication(outcome)
+            await wait("Missing authentication refusal") { labels().contains(notice) }
+            try expectIntact()
+        }
+        await authenticate()
+        finishAuthentication(.unlocked)
+        await wait("Successful confirmation did not return to Settings and reset once") {
+            let visible = labels()
+            return resetCount == 1 && visible.contains(entry) && !visible.contains(title)
+        }
+        precondition(!FileManager.default.fileExists(atPath: data.path))
     }
 
     @MainActor private static func checkSettingsAppearance(_ store: WorkspaceChats) async {

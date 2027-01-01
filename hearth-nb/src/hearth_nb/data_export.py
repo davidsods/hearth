@@ -10,11 +10,13 @@ stays behind, with the reason, so a new table fails a test until someone decides
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import os
 import re
 import sqlite3
+import stat
 import zipfile
 from contextlib import closing
 from dataclasses import dataclass
@@ -347,6 +349,20 @@ def _check(data: bytes, counts: dict[str, int]) -> None:
             for value in (part for record in records for item in record.values() for part in (item if isinstance(item, list) else [item])):
                 if _clean(value, secrets) != value or (isinstance(value, str) and key != "packages" and contains_secret(value)):
                     raise ValueError("a secret was left in")
+
+
+def save_export_to_folder(
+    data_dir: Path, *, chat_id: str, user_id: str, library: str, destination: Path | None = None,
+) -> Path | None:
+    """Save a private export in an existing chosen folder, or return None on cancellation."""
+    if destination is None:
+        return None
+    if not stat.S_ISDIR(destination.stat().st_mode):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), destination)
+
+    found, masked = collect(data_dir, chat_id=chat_id, user_id=user_id, library=library)
+    now = datetime.now().astimezone()
+    return _write_new(destination, f"hearth-export-{now:%Y-%m-%d}.zip", build(found, masked, now))
 
 
 # ---------------------------------------------------------------- the turn and the yes

@@ -36,6 +36,8 @@ final class WorkspaceChats {
         fileprivate(set) var stoppedReplies: [Int: [StreamedReply]] = [:]
         var sending = false
         fileprivate(set) var stopped = false
+        fileprivate var modelLoading = false
+        var modelLoadingStatus: String? { modelLoading ? "Getting Hearth's AI ready…" : nil }
         fileprivate var activeReply: (task: Task<FirstLocalChatMessage, Error>, draft: String)?
         fileprivate var allowsStop = false
         var pendingText: Task<FirstLocalChatMessage, Error>? { allowsStop ? activeReply?.task : nil }
@@ -43,10 +45,37 @@ final class WorkspaceChats {
         var sendIssue: SendIssue?
         var readable = true
         var archived = false
+        var customTitle: String?
+
+        init(
+            id: URL, messages: [FirstLocalChatMessage] = [], draft: String = "",
+            error: String? = nil, readable: Bool = true, archived: Bool = false, customTitle: String? = nil
+        ) {
+            self.id = id
+            self.messages = messages
+            self.draft = draft
+            self.error = error
+            self.readable = readable
+            self.archived = archived
+            self.customTitle = customTitle
+        }
 
         var title: String {
+            if let customTitle { return customTitle }
             if let content = messages.first(where: { $0.role == "user" })?.content {
-                return String(content.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(48))
+                let words = content.split(whereSeparator: \.isWhitespace)
+                let normalized = words.joined(separator: " ")
+                guard WorkspaceChats.readableTitlesEnabled else { return String(normalized.prefix(48)) }
+                if !normalized.isEmpty {
+                    guard normalized.count > 48 else { return normalized }
+                    var title = ""
+                    for word in words {
+                        let candidate = title.isEmpty ? String(word) : "\(title) \(word)"
+                        guard candidate.count < 48 else { break }
+                        title = candidate
+                    }
+                    return title + "…"
+                }
             }
             return "Untitled Chat"
         }
@@ -68,8 +97,9 @@ final class WorkspaceChats {
     typealias DisplayChunk = @MainActor (String) -> Void
     typealias SyntheticReply = @MainActor ([FirstLocalChatMessage], @escaping DisplayChunk) async throws -> Void
     let support: URL
-    private let reply: Reply
+    private let reply: Reply?
     private let syntheticReply: SyntheticReply?
+    private let localRequest: OllamaService.LocalRequest
     private let guardRoot: URL?
     private let python: URL
     private let runtime: MacChecks.Runtime
@@ -87,14 +117,18 @@ final class WorkspaceChats {
         || UserDefaults.standard.bool(forKey: stopReplyFlag)
     static let attachmentsFlag = "hearth.macChatAttachments.enabled"
     let attachmentsEnabled = UserDefaults.standard.bool(forKey: attachmentsFlag)
+    nonisolated static var readableTitlesEnabled: Bool {
+        UserDefaults.standard.bool(forKey: "hearth.macChatReadableTitles.enabled")
+    }
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
     private var migrationError: String?
     private var creationError: String?
     private var archiveError: String?
+    private var renameError: String?
     var error: String? {
-        let errors = [archiveError, creationError, listError, migrationError].compactMap { $0 }
+        let errors = [renameError, archiveError, creationError, listError, migrationError].compactMap { $0 }
         return errors.isEmpty ? nil : errors.joined(separator: "\n")
     }
     private(set) var checks: [String: MacChecks.Check] = [:]
@@ -106,18 +140,20 @@ final class WorkspaceChats {
 
     init(
         support: URL = HearthPaths.shared.appSupportDirectory,
-        reply: @escaping Reply = WorkspaceChats.localReply,
+        reply: Reply? = nil,
         syntheticReply: SyntheticReply? = nil,
         guardRoot: URL? = OllamaService.chatGuardRoot,
         python: URL = OllamaService.chatGuardPython,
         runtime: MacChecks.Runtime = .init(),
-        vault: KeychainVault = .init()
+        vault: KeychainVault = .init(),
+        localRequest: @escaping OllamaService.LocalRequest = OllamaService.localRequest
     ) {
         self.support = support
         self.runtime = runtime
         self.vault = vault
         self.reply = reply
         self.syntheticReply = syntheticReply
+        self.localRequest = localRequest
         self.guardRoot = guardRoot
         self.python = python
     }
@@ -165,6 +201,32 @@ final class WorkspaceChats {
     func setDraft(_ draft: String, in id: URL) {
         guard let index = chats.firstIndex(where: { $0.id == id }) else { return }
         chats[index].draft = draft
+    }
+
+    func rename(_ name: String, in id: URL) async {
+        guard Self.readableTitlesEnabled,
+              let index = chats.firstIndex(where: { $0.id == id && $0.readable }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            renameError = "Enter a name for this chat."
+            return
+        }
+        let safe: String
+        do {
+            safe = try await OllamaService.guardText(trimmed, redactSendRequest: false, root: guardRoot, python: python)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !safe.isEmpty else { throw URLError(.cannotDecodeContentData) }
+        } catch {
+            renameError = "Hearth couldn’t check the chat name for credentials. Try again."
+            return
+        }
+        do {
+            try JSONEncoder().encode(safe).write(to: titleFile(in: id), options: .atomic)
+            chats[index].customTitle = safe
+            renameError = nil
+        } catch {
+            renameError = "Hearth couldn’t save the chat name. Try again."
+        }
     }
 
     func setAttachment(_ file: URL?, in id: URL) {
@@ -239,6 +301,7 @@ final class WorkspaceChats {
         }
         chats[index].streamedReply = nil
         chats[index].pendingMessage = nil
+        chats[index].modelLoading = false
         if chats[index].draft.isEmpty { chats[index].draft = pending.draft }
         chats[index].sending = false
         chats[index].sendIssue = nil
@@ -326,7 +389,17 @@ final class WorkspaceChats {
                 let names = need.sources.map(\.title).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
                 let purpose = need.weekly ? "what needs your attention this week" : "this request"
                 return FirstLocalChatMessage(role: "assistant", content: "Connect \(names) so I can help with \(purpose).")
-            } else if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
+            }
+            let model = Self.configuredModel()
+            let stream = attachment == nil && !checksEnabledAtSend ? syntheticReply : nil
+            chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
+            if reply == nil, stream == nil {
+                let loaded = await OllamaService.isModelLoaded(model, request: localRequest)
+                try Task.checkCancellation()
+                chats[index].modelLoading = loaded == false
+            }
+            async let _: Void = watchModelLoading(model, at: index)
+            if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
                 try Task.checkCancellation()
                 await refreshChecks()
                 return FirstLocalChatMessage(role: "assistant", content: answer)
@@ -350,12 +423,14 @@ final class WorkspaceChats {
                     messages.append(.init(role: "user", content: content))
                 }
                 try Task.checkCancellation()
-                chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
                 let result: FirstLocalChatMessage
-                if attachment == nil, !checksEnabledAtSend, let syntheticReply {
-                    result = try await receiveSyntheticReply(syntheticReply, messages: messages, at: index)
-                } else {
+                if let stream {
+                    result = try await receiveSyntheticReply(stream, messages: messages, at: index)
+                } else if let reply {
                     result = try await reply(messages)
+                } else {
+                    result = try await OllamaService.localReply(model: model, messages: messages, request: localRequest,
+                                                                guardRoot: guardRoot, python: python)
                 }
                 try Task.checkCancellation()
                 // A local reply supersedes setup advice, never another chat’s pending draft.
@@ -371,6 +446,7 @@ final class WorkspaceChats {
         // A cancelled task can finish after quit or after the user starts a new turn.
         guard chats[index].activeReply?.task == task else { return false }
         chats[index].allowsStop = false
+        chats[index].modelLoading = false
         do {
             let result = try outcome.get()
             let savedReply = attachment == nil ? result : FirstLocalChatMessage(
@@ -403,6 +479,18 @@ final class WorkspaceChats {
         chats[index].streamedReply = nil
         chats[index].sending = false
         return true
+    }
+
+    private func watchModelLoading(_ model: String, at index: Int) async {
+        while !Task.isCancelled, chats[index].modelLoading {
+            do { try await Task.sleep(for: .milliseconds(500)) }
+            catch { return }
+            let loaded = await OllamaService.isModelLoaded(model, request: localRequest)
+            if loaded == true, !Task.isCancelled {
+                chats[index].modelLoading = false
+                return
+            }
+        }
     }
 
     // Only synthetic fixtures provide display-ready chunks. Production uses the guarded complete reply above.
@@ -567,6 +655,7 @@ final class WorkspaceChats {
 
     // Keep the history path and chat key stable for background checks and their notifications.
     private func archiveMarker(in id: URL) -> URL { id.appendingPathComponent("workspace-archived") }
+    private func titleFile(in id: URL) -> URL { id.appendingPathComponent("workspace-title.json") }
 
     private func read(_ id: URL, draft: String) -> Chat {
         let archived = FileManager.default.fileExists(atPath: archiveMarker(in: id).path)
@@ -575,7 +664,10 @@ final class WorkspaceChats {
             if history.migrationFailed {
                 migrationError = "Hearth couldn’t encrypt some saved chats. Their originals are still available. Reopen Hearth to try again."
             }
-            return Chat(id: id, messages: history.messages, draft: draft, archived: archived)
+            let customTitle = Self.readableTitlesEnabled
+                ? try? JSONDecoder().decode(String.self, from: Data(contentsOf: titleFile(in: id)))
+                : nil
+            return Chat(id: id, messages: history.messages, draft: draft, archived: archived, customTitle: customTitle)
         }
         catch { return Chat(id: id, draft: draft, error: "Hearth couldn’t read this chat.", readable: false, archived: archived) }
     }
@@ -631,10 +723,9 @@ final class WorkspaceChats {
         return screened
     }
 
-    nonisolated static func localReply(_ messages: [FirstLocalChatMessage]) async throws -> FirstLocalChatMessage {
-        let model = UserDefaults.standard.string(forKey: FirstLaunch.modelKey)
+    private static func configuredModel() -> String {
+        UserDefaults.standard.string(forKey: FirstLaunch.modelKey)
             ?? EnvConfigStore.configuredModel(at: .shared, environment: ProcessInfo.processInfo.environment)
             ?? MacPreflightService.recommendedModel()
-        return try await OllamaService.localReply(model: model, messages: messages)
     }
 }

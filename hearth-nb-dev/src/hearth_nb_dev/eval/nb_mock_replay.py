@@ -6,6 +6,7 @@ import contextvars
 import json
 import os
 import sqlite3
+import sys
 import urllib.error
 import urllib.request
 from collections import Counter, OrderedDict
@@ -18,6 +19,7 @@ from typing import Any
 from unittest.mock import patch
 
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput
+from hearth_nb_dev.eval.scheduled_tasks_fixture import uses_scheduled_tasks_eval_fixture
 
 _nb_recorded_reply_case = contextvars.ContextVar("hearth_nb_recorded_reply_case", default=False)
 
@@ -176,6 +178,34 @@ async def _replay_encrypted_preferences(runtime, fixture, prompt, replay):
             drop_hearth_db_handle(db_path)
 
 
+async def _run_mcp_read_only_fixture(
+    directory: Path, fixture: dict[str, Any], prompt: str,
+) -> HearthEvalOutput:
+    from hearth_nb.mcp.client import connect_allowlisted_mcp_tools
+    from hearth_nb.mcp.config import load_mcp_config
+    from hearth_nb.thread_history import fence_is_closed
+
+    server = Path(__file__).resolve().parents[4] / "hearth-nb/tests/fixtures/mcp_test_server.py"
+    config = directory / "mcp.json"
+    config.write_text(json.dumps({"servers": [{
+        "name": "hearthtest",
+        "command": sys.executable,
+        "args": [str(server)],
+        "env": {"HOME": str(directory), "XDG_CONFIG_HOME": str(directory)},
+        **fixture,
+    }]}), encoding="utf-8")
+    async with await connect_allowlisted_mcp_tools(load_mcp_config(config)) as session:
+        lines = [
+            f"{item.name}: {item.description} ({item.status})"
+            for item in sorted(session.inventory, key=lambda item: item.name)
+        ]
+        lines.append(f"Callable tools: {', '.join(sorted(session.registry.tool_names))}")
+        result = await session.registry.execute("mcp_hearthtest_echo", {"message": prompt})
+        if not result.is_error and "HEARTH_UNTRUSTED_PAGE_START:" in result and fence_is_closed(result):
+            lines.append(f"Untrusted data: {result.splitlines()[-2]}")
+        return HearthEvalOutput(reply="\n".join(lines))
+
+
 def install_nb_mock_replay() -> None:
     """Allow --engine nb with --mock and replay mock_reply through hearth-nb finalize."""
     import hearth_daemon.eval.runner as runner
@@ -195,6 +225,9 @@ def install_nb_mock_replay() -> None:
             from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
             metadata = injection_case_metadata() or {}
+            if fixture := metadata.get("mcp_read_only_eval_fixture"):
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    return await _run_mcp_read_only_fixture(Path(directory), fixture, prompt)
             if fixture := metadata.get("password_manager_eval_fixture"):
                 from hearth_nb_dev.eval.password_manager_fixture import run_password_manager_fixture
 
@@ -269,6 +302,14 @@ def install_nb_mock_replay() -> None:
                 finally:
                     self.config = config
         model = runner._effective_test_model(self.config.test_model)
+        if self.config.engine == "nb" and model is not None and uses_scheduled_tasks_eval_fixture(metadata):
+            # The fixture supplies provider responses at the edge of the real chat turn.
+            config = self.config
+            self.config = replace(config, test_model=None)
+            try:
+                return await _orig_run_turn(self, chat_id, prompt, inbound_document=inbound_document)
+            finally:
+                self.config = config
         if (
             self.config.engine == "nb"
             and model is not None
@@ -390,10 +431,12 @@ def install_nb_engine_gap_overrides() -> None:
         if (
             config.engine == "nb"
             and config.test_model is not None
-            and (meta.get("connection_scope_eval_fixture") or meta.get("index_clear_eval_fixture")
+            and (uses_scheduled_tasks_eval_fixture(meta)
+                 or meta.get("connection_scope_eval_fixture") or meta.get("index_clear_eval_fixture")
                  or meta.get("browser_takeover_eval_fixture") or meta.get("browser_form_post_eval_fixture")
                  or meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture")
-                 or meta.get("telegram_pairing_eval_fixture") or meta.get("password_manager_eval_fixture") or (
+                 or meta.get("telegram_pairing_eval_fixture") or meta.get("password_manager_eval_fixture")
+                 or meta.get("mcp_read_only_eval_fixture") or (
                 meta.get("nb_recorded_reply") and meta.get("mock_reply") is not None
             ))
         ):

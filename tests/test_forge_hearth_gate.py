@@ -490,12 +490,25 @@ def _write_record(tmp_path, scope):
     record.write_text(json.dumps({"scope": scope}))
 
 
-@pytest.mark.parametrize("safety", ["normal", "architecture"])
-def test_dispatch_safety_path_runs_regular_gates(tmp_path, monkeypatch, capsys, safety):
+@pytest.mark.parametrize(("safety", "canonical"), [
+    ("normal", "normal"), ("safety", "safety"), ("architecture", "safety"),
+])
+def test_dispatch_safety_path_runs_regular_gates(tmp_path, monkeypatch, capsys, safety, canonical):
     gate = _gate()
     reached = _stub_dispatch_gates(gate, monkeypatch)
     _write_record(tmp_path, [SAFETY_FILE])
-    gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], safety))
+    dispatch = gate.dispatch
+
+    def check_safety_and_dispatch(args):
+        assert args.safety == canonical
+        assert gate.is_safety([NORMAL_FILE], safety) is (canonical == "safety")
+        assert gate.is_safety(args.paths, args.safety)
+        dispatch(args)
+
+    monkeypatch.setattr(gate, "dispatch", check_safety_and_dispatch)
+    monkeypatch.setattr(sys, "argv", [str(GATE), "dispatch", "--item", "hea-605", "--paths", SAFETY_FILE,
+                                     "--safety", safety, "--checkout", str(tmp_path), "--check"])
+    assert gate.main() == 0
     assert reached == ["acquire", "preflight"]
     assert "Dispatch gate passed" in capsys.readouterr().out
 
@@ -526,7 +539,7 @@ def _ok_merge_stubs(gate, monkeypatch, tmp_path, files=(NORMAL_FILE,), branch="f
     return calls
 
 
-@pytest.mark.parametrize("safety", ["normal", "architecture"])
+@pytest.mark.parametrize("safety", ["normal", "safety"])
 def test_review_execute_merges_safety_path_with_legacy_marker(tmp_path, monkeypatch, safety):
     gate = _gate()
     head = "a" * 40

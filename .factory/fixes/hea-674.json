@@ -1,0 +1,94 @@
+{
+  "accounting_since": "2026-12-29T21:59:08.960517+00:00",
+  "base": "674f11357f7006eb08259565f1fe2a2df8997878",
+  "branch": "fix/hea-674",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c3d0-bf2e-7b80-a931-a73c9d519f73",
+    "head": null,
+    "start": "b764128393cab1a44733389deabdfae27c1c531c"
+  },
+  "done_when": "With a default-off Mac feature flag enabled, the heading and sidebar share the same automatic title. Titles over 48 characters end at the last whole word that fits with an ellipsis, including at the sidebar's normal width. Use an ellipsis alone if the first word cannot fit. Right-click Rename Chat saves a trimmed, non-empty name in an atomic per-chat metadata file after local credential redaction succeeds. Find in Chats shows the saved name and can open the chat from a name-only match. Cancelling, submitting whitespace, or failing to redact or save leaves the previous title unchanged. A fresh process reloads the name and opens existing chats without custom names, including the legacy first chat, with byte-identical histories. Add the hea674-mac-chat-readable-titles case and use its synthetic fixtures in the existing native workspace pytest harness. No model call is needed. Change only: HearthApp/Hearth/WorkspaceChats.swift, HearthApp/Hearth/MacWorkspace.swift, HearthApp/Hearth/OllamaService.swift, tests/test_hea506_mac_workspace.py, evals/features/hea674-mac-chat-readable-titles.yaml. Add a NEW eval case at evals/features/hea674-mac-chat-readable-titles.yaml naming HEA-674 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "HearthApp/Hearth/WorkspaceChats.swift",
+      "file": "HearthApp/Hearth/WorkspaceChats.swift",
+      "gain": 2,
+      "harm": 2,
+      "line": 142,
+      "outcome": "lived with",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Rename error message is never cleared after a failed rename",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "b8eeb11aa4e1da92dadf9d4c841a5eea788540847978d91b5d9dbf842d36b575",
+    "changed": "7516ef37bda3666d56a8b4de7c279fcaa9d75ad6158da3a19bb7256477ca3712",
+    "commit": "0284a034dfbd79ac859dfd5b3b5a0fe22682af61",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 2, Work 1, Harm 2\nRaise: HearthApp/Hearth/WorkspaceChats.swift:142. `rename` sets `renameError` on blank input, redaction failure and save failure. It resets the error only after a successful save. `error` always includes `renameError` first. Case: normal use - a user submits whitespace in the Rename Chat alert, then cancels or moves on. 'Enter a name for this chat.' stays in the workspace error area until a later rename succeeds. The title is unchanged, as required, but the stale message is misleading. Clear `renameError` at the start of `rename`, as `setArchived` does with `archiveError`, and clear it on cancel.",
+        "file": "HearthApp/Hearth/WorkspaceChats.swift",
+        "gain": 2,
+        "harm": 2,
+        "line": 142,
+        "priority": "P3",
+        "title": "Rename error message is never cleared after a failed rename",
+        "work": 1
+      }
+    ],
+    "id": "d4bc3788-c442-4344-962c-34bb7de27705",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "5e689b16d520df4cc284e3ae21a6a9a109153a4056019aace185e2368f3fd0af",
+      "product": "f0a3d4074555649319a29ba0fc8c37751535e18bb4b8a0f1229dc34c4703d411",
+      "proof": "61cbbb44246e504c17e6d98456314ec30f131791ec6e5d84c860d25544ba69c6",
+      "requirements": "b265fb4970d62cd999abe126f1db4bb4287fe51dd22fa0f7dab54bc71745698d",
+      "review_level": "P1",
+      "tests_workflows": "7b569204db3a0f247a86edca643490d13d155d204de574daad81c5e90f0da56c"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T21:59:08.944100+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T21:59:25.538652+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T22:15:24.282580+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "d53a60cf86e51a94b8664ddabdde36334f19be10",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-674 slice: Mac chat titles end at whole words and users can rename a chat",
+  "worker": "codex"
+}

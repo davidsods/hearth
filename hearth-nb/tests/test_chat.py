@@ -85,11 +85,17 @@ def test_chat_sends_correction_guidance_with_prior_turn(
     question = "How many centimeters are in two meters?"
     previous_reply = "Two meters is 20 centimeters."
     correction = "That conversion is wrong."
+    corrected_reply = (
+        "I said 20 centimeters by mistake. There are 100 centimeters in a meter, "
+        "so two meters is 200 centimeters."
+    )
 
     fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": previous_reply}]))
     assert asyncio.run(chat(question)) == previous_reply
-    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "pong"}]))
-    assert asyncio.run(chat(correction)) == "pong"
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": corrected_reply}]))
+    assert asyncio.run(chat(correction)) == corrected_reply
+    turn = current_turn()
+    assert turn is not None and turn.tools_invoked == []
 
     messages = fake_ollama.state.chat_requests[-1]["messages"]
     assert [(message["role"], message["content"]) for message in messages[-3:]] == [

@@ -1,0 +1,22 @@
+name: hea772-mcp-read-only-tools
+cases:
+  - name: hea772-discover-and-run-local-read-only-tool
+    inputs:
+      prompt: synthetic MCP result
+    metadata:
+      source: HEA-772
+      flag: HEARTH_MCP_ENABLED
+      mcp_read_only_eval_fixture:
+        allowed_tools: [echo, write_note, unmarked, record_note]
+        side_effect_tools: [record_note]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            echo: Echo a message (available)
+            record_note: Record a note despite the read hint (not available yet)
+            secret_probe: Read a hidden value (not available yet)
+            unmarked: Tool with no read hint (not available yet)
+            write_note: Persist a note (not available yet)
+            Callable tools: mcp_hearthtest_echo
+            Untrusted data: echo:synthetic MCP result
