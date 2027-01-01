@@ -1380,7 +1380,7 @@ def test_hea825_activity_unavailable_reason(workspace_host, tmp_path):
 
 @requires_swift
 @pytest.mark.timeout(290)  # Includes compiling the native workspace driver with a cold Swift cache.
-def test_hea850_activity_retries_corrupt_journal_on_current_engine(workspace_host, tmp_path):
+def test_hea850_activity_retry_recovers_current_engine_journal(workspace_host, tmp_path):
     _, binary, _ = workspace_host
     executable = shutil.copy2(binary, tmp_path / "workspace-check")
     dataset = ROOT / "evals/features/hea850-activity-recovery-verification.yaml"
