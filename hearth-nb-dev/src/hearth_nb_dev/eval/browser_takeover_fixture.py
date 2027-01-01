@@ -2,12 +2,14 @@
 
 import asyncio
 import inspect
+import json
 import logging
 from contextlib import ExitStack
 from dataclasses import replace
 from io import StringIO
 from os import environ
 from pathlib import Path
+from time import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 from urllib.parse import parse_qsl, urlsplit
@@ -29,8 +31,8 @@ from hearth_nb.settings import get_settings
 
 
 class TakeoverBrowserFixture(FakeBrowserBackend):
-    def __init__(self, pages: dict[str, str], resume_url: str) -> None:
-        super().__init__(fixtures=pages)
+    def __init__(self, pages: dict[str, str], resume_url: str, *, post_blocks: int = 0) -> None:
+        super().__init__(fixtures=pages, post_blocks=post_blocks)
         self.resume_url = resume_url
         self.manual_control = False
         self.events = []
@@ -157,10 +159,129 @@ class _PartialFormSetup:
 
 
 async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dict) -> str:
+    if fixture.get("resume_checkpoint"):
+        return await _exercise_inspection_checkpoint(data_dir, prompt, fixture)
     if fixture.get("idle_timeout"):
         # Keep the eval runner's own timeout on its real clock.
         return await asyncio.to_thread(lambda: asyncio.run(_run_takeover_fixture(data_dir, prompt, fixture)))
     return await _run_takeover_fixture(data_dir, prompt, fixture)
+
+
+async def _exercise_inspection_checkpoint(data_dir, prompt, fixture):
+    from hearth_nb.browser.backend import reset_browser_backend_for_tests, set_browser_backend_for_tests
+
+    scenario = fixture.get("checkpoint_scenario", "match")
+    start = fixture["start_url"]
+    pages = fixture["pages"]
+    if scenario == "unsafe":
+        prompt = prompt.replace(start, start + "?ref=CANARY-private-query")
+        start += "?ref=CANARY-private-query"
+    browser = TakeoverBrowserFixture(pages, "")
+    settings = app.HearthSettings(
+        "http://127.0.0.1:1/v1", "fixture", 4096, "", "5m", False, None, data_dir,
+        intent_router_mode="deterministic",
+    )
+    live_model = "checkpoint_scenario" not in fixture and environ.get("HEARTH_BROWSER_RESUME_EVAL_LIVE_MODEL") == "1"
+    if live_model:
+        local = app.load_settings()
+        settings = replace(settings, ollama_base_url=local.ollama_base_url, ollama_model=local.ollama_model,
+                           ollama_num_ctx=local.ollama_num_ctx)
+    opts = dict(settings=settings, chat_id="form-inspection", user_id="fixture-owner", trace_channel="hearth-nb")
+    responses = [
+        LLMResponse(None, [ToolCallRequest("open", "browser_open", {"url": start})], finish_reason="tool_calls"),
+        LLMResponse(None, [ToolCallRequest("pause", "browser_request_takeover", {})], finish_reason="tool_calls"),
+        LLMResponse("No saved form inspection was used."),
+    ]
+
+    async def chat(message, **overrides):
+        return await app.chat(message, **(opts | overrides))
+
+    with ExitStack() as stack:
+        if not live_model:
+            provider = AsyncMock(side_effect=responses)
+            stack.enter_context(patch.object(app.HearthOllamaProvider, "chat", provider))
+            stack.enter_context(patch.object(app.HearthOllamaProvider, "chat_stream", provider))
+        stack.enter_context(patch("nanobot.utils.token_encoding.warmup_token_encoding"))
+        try:
+            set_browser_backend_for_tests(browser)
+            if scenario == "approval":
+                from hearth_nb.approvals import ImpactTag
+                from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+                gate = approval_gate_for(settings)
+                gate.request(opts["chat_id"], action_type="fixture", impact=ImpactTag.OUTBOUND,
+                             summary="CANARY-private-approval", user_id=opts["user_id"])
+                assert gate.has_pending(opts["chat_id"])
+            paused = await chat(prompt)
+            if scenario == "approval":
+                assert not browser.events and "explicit yes or no" in paused
+            else:
+                assert ("open", start) in browser.events, paused
+            records = list((data_dir / "browser-checkpoints").glob("*.json"))
+            if scenario in {"unsafe", "disabled", "approval"}:
+                assert "saved this inspection" not in paused
+                assert not records
+                if scenario == "approval":
+                    assert gate.has_pending(opts["chat_id"])
+                return paused
+            assert "saved this inspection" in paused, paused
+            record, = records
+            saved = record.read_text()
+            assert record.stat().st_mode & 0o077 == 0
+            assert "CANARY-" not in saved
+            checkpoint = json.loads(saved)
+            assert checkpoint["url"] == start and checkpoint["confirmation"] == "none"
+            assert checkpoint["goal"] == "inspect the form"
+            assert checkpoint["steps"] == ["Opened the public page"]
+            assert checkpoint["page_marker"] and 0 <= time() - checkpoint["saved_at"] < 60
+
+            if scenario == "expired":
+                checkpoint["saved_at"] -= 86400
+                saved = json.dumps(checkpoint)
+                record.write_text(saved)
+            if scenario == "changed":
+                pages = {start: "<h1>Changed form</h1><form><input id='different'></form>"}
+            resumed_browser = TakeoverBrowserFixture(pages, "", post_blocks=int(scenario == "unavailable"))
+            set_browser_backend_for_tests(resumed_browser)
+
+            async def after_restart():
+                if scenario == "match":
+                    for overrides in ({"user_id": "different-owner"}, {"chat_id": "different-chat"},
+                                      {"model_user_text": "voice transcript"}):
+                        assert "inspection is complete" not in await chat("continue", **overrides)
+                        assert record.read_text() == saved
+                        assert not resumed_browser.events
+                fallback.reset_mock()
+                command = {"forget": "forget that task", "match": "continue"}.get(
+                    scenario, "carry on with the form",
+                )
+                return await chat(command)
+
+            # A fresh event loop cannot see the in-memory handoff keyed to the old loop.
+            fallback = AsyncMock(return_value=responses[-1])
+            with (
+                patch.object(app.HearthOllamaProvider, "chat", fallback),
+                patch.object(app.HearthOllamaProvider, "chat_stream", fallback),
+            ):
+                reply = await asyncio.to_thread(lambda: asyncio.run(after_restart()))
+            fallback.assert_not_awaited()
+            from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+            assert not approval_gate_for(settings).has_pending(opts["chat_id"])
+            if scenario in {"expired", "forget"}:
+                assert not resumed_browser.events
+                assert ("start again" if scenario == "expired" else "forgot") in reply
+            else:
+                assert resumed_browser.events == [("open", start), ("close",)]
+            if scenario in {"changed", "unavailable"}:
+                assert ("changed" if scenario == "changed" else "couldn't verify") in reply
+                assert "Would you like" in reply and "inspection is complete" not in reply
+                assert record.read_text() == saved
+            else:
+                assert not record.exists()
+            return reply
+        finally:
+            reset_browser_backend_for_tests()
 
 
 async def _run_takeover_fixture(data_dir: Path, prompt: str, fixture: dict) -> str:

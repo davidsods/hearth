@@ -134,6 +134,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-622"),
     FlagSpec("HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-292"),
     FlagSpec("HEARTH_NB_BROWSER_SITE_LINKS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-576"),
+    FlagSpec("HEARTH_NB_BROWSER_RESUME_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-423"),
     FlagSpec("HEARTH_NB_BROWSER_TAKEOVER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-424"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-459"),
     FlagSpec("HEARTH_NB_CALENDAR_FREE_TIME_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-434"),
@@ -611,7 +612,16 @@ def nb_browser_site_links_enabled() -> bool:
 
 
 def nb_browser_takeover_enabled() -> bool:
-    return nb_browser_signed_in_profile_enabled() and flag_env_value("HEARTH_NB_BROWSER_TAKEOVER_ENABLED")
+    return nb_browser_resume_enabled() or (
+        nb_browser_signed_in_profile_enabled() and flag_env_value("HEARTH_NB_BROWSER_TAKEOVER_ENABLED")
+    )
+
+
+def nb_browser_resume_enabled() -> bool:
+    return (
+        nb_browser_actions_enabled() and not nb_browser_signed_in_profile_enabled()
+        and flag_env_value("HEARTH_NB_BROWSER_RESUME_ENABLED")
+    )
 
 
 def nb_scheduled_browser_plain_refusal_enabled() -> bool:
