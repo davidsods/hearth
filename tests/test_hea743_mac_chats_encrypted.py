@@ -14,6 +14,7 @@ import yaml
 from test_hea506_mac_workspace import ROOT, build_workspace, requires_swift, stage_workspace_guards
 
 DATASET = ROOT / "evals/features/hea743-mac-chats-encrypted.yaml"
+PREFLIGHT = ROOT / "evals/features/hea831-release-chat-key-preflight.yaml"
 
 DRIVER = r"""
 import Foundation
@@ -61,12 +62,14 @@ func require(_ condition: Bool, _ message: String) throws {
                       query[kSecAttrService as String] as? String == "com.hearth.app.chat-history",
                       query[kSecAttrSynchronizable as String] as? Bool == false,
                       query[kSecUseDataProtectionKeychain as String] as? Bool == true else { return (errSecParam, nil) }
+                if operation == "preflight-denied" { return (errSecInteractionNotAllowed, nil) }
                 do { return (errSecSuccess, try Data(contentsOf: keyFile)) }
                 catch CocoaError.fileReadNoSuchFile { return (errSecItemNotFound, nil) }
                 catch { return (errSecIO, nil) }
             }
         ))
-        if ["seal", "migrate", "blocked-migration", "missing-key", "wrong-key"].contains(operation) {
+        if ["seal", "migrate", "blocked-migration", "missing-key", "wrong-key",
+            "preflight-save", "preflight-reopen", "preflight-denied"].contains(operation) {
             UserDefaults.standard.set(true, forKey: fixture.flag)
         } else if ["reopen", "explicit-off", "inspect-legacy"].contains(operation) {
             UserDefaults.standard.set(false, forKey: fixture.flag)
@@ -83,14 +86,26 @@ func require(_ condition: Bool, _ message: String) throws {
         store.load()
 
         switch operation {
-        case "seal":
-            let firstRun = try await FirstLocalChatHistory.save(
-                user: fixture.prompt, reply: reply, to: support, root: guards, python: python, vault: vault)
-            try require(firstRun.map(\.content) == expected, "First launch did not save the turn")
+        case "seal", "preflight-save":
+            if operation == "seal" {
+                let firstRun = try await FirstLocalChatHistory.save(
+                    user: fixture.prompt, reply: reply, to: support, root: guards, python: python, vault: vault)
+                try require(firstRun.map(\.content) == expected, "First launch did not save the turn")
+            }
             guard let id = store.create() else { throw CheckFailure("Could not create workspace chat") }
             store.setDraft(fixture.prompt, in: id)
             _ = await store.send(in: id)
             try require(store.chats.first?.messages.map(\.content) == expected, "Workspace did not save the turn")
+
+        case "preflight-reopen":
+            try require(store.chats.count == 1 && store.chats.first?.messages.map(\.content) == expected
+                        && store.chats.first?.readable == true && store.chats.first?.error == nil,
+                        "The relaunched workspace did not display the saved turn")
+
+        case "preflight-denied":
+            try require(store.chats.count == 1 && store.chats.first?.readable == false
+                        && store.chats.first?.error == "Hearth couldn’t read this chat.",
+                        "The workspace did not explain that the saved chat was unreadable")
 
         case "reopen", "inspect-legacy", "migrate":
             try require(store.chats.count == 2 && store.chats.allSatisfy {
@@ -164,12 +179,15 @@ def native_host(tmp_path_factory):
 
 @requires_swift
 @pytest.mark.timeout(240)
-@pytest.mark.parametrize("case_index", [0, 1, 2], ids=[
-    "hea743-seal-and-reopen", "hea743-migrate-archived-chat", "hea743-preserve-original-on-failure",
+@pytest.mark.parametrize(("dataset_path", "case_index"), [
+    pytest.param(DATASET, 0, id="hea743-seal-and-reopen"),
+    pytest.param(DATASET, 1, id="hea743-migrate-archived-chat"),
+    pytest.param(DATASET, 2, id="hea743-preserve-original-on-failure"),
+    pytest.param(PREFLIGHT, 0, id="hea831-release-chat-key-preflight"),
 ])
-def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, case_index):
+def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, dataset_path, case_index):
     binary, guards = native_host
-    dataset = yaml.safe_load(DATASET.read_text())
+    dataset = yaml.safe_load(dataset_path.read_text())
     case = dataset["cases"][case_index]
     prompt, reply = case["inputs"]["prompt"], case["metadata"]["mock_reply"]
     fixture = tmp_path / "fixture.json"
@@ -197,7 +215,16 @@ def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, case_index
         assert json.loads(saved)["version"] == 1
         return saved
 
-    if case_index == 0:
+    if dataset_path == PREFLIGHT:
+        run("preflight-save")
+        (workspace,) = (profile / "workspace-chats").glob("*/local-chat-v3.json")
+        sealed = assert_sealed(workspace)
+        run("preflight-reopen")
+        assert workspace.read_bytes() == sealed
+        run("preflight-denied")
+        assert workspace.read_bytes() == sealed
+        run("preflight-reopen")  # Restored key access must still open the same chat.
+    elif case_index == 0:
         run("explicit-off")
         assert [row["content"] for row in json.loads(first.read_bytes())] == [prompt, reply]
         assert not key.exists()

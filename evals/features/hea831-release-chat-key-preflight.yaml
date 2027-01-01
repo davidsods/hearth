@@ -1,0 +1,17 @@
+# The native workspace pytest checks the transcript and uses a fake Keychain.
+# The reply replay alone cannot establish Release signing or Keychain behavior.
+name: hea831-release-chat-key-preflight
+cases:
+  - name: hea831-release-chat-key-preflight
+    inputs:
+      prompt: "Reply with exactly HEA-831-SYNTHETIC-KEY-CHECK."
+    metadata:
+      source: HEA-831
+      flag: hearth.macChatEncryption.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "HEA-831-SYNTHETIC-KEY-CHECK"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "HEA-831-SYNTHETIC-KEY-CHECK"
