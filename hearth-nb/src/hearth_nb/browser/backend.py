@@ -12,6 +12,7 @@ import os
 import re
 import sys
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from contextvars import Context
 from dataclasses import dataclass, replace
@@ -28,8 +29,9 @@ logger = logging.getLogger(__name__)
 
 # HEA-331: close() waits at most this long for a Playwright startup cancelled mid-start.
 _PLAYWRIGHT_START_CLOSE_TIMEOUT_S = 30.0
+_SCRIPT_REDIRECT = object()  # Unlike HTTP redirects, this hop has no goto response key.
 from hearth_nb.browser.content import MAX_BROWSER_VISIBLE_TEXT_CHARS, browser_source_text, cap_browser_visible_text
-from hearth_nb.browser.content import browser_display_url, sanitize_browser_text, wrap_browser_page_for_tool
+from hearth_nb.browser.content import browser_display_url, safe_browser_url, sanitize_browser_text, wrap_browser_page_for_tool
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
     LINK_CLICK_MANY,
@@ -74,6 +76,7 @@ from hearth_nb.browser.scope import (
     MAX_REDIRECT_HOPS, NAMED_CONTROL_UNAVAILABLE, READ_ONLY_NAVIGATION_REFUSAL,
     BrowserHostScope, navigation_url,
 )
+from hearth_nb.browser.site_links import same_site
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.flags import (
@@ -793,6 +796,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._scope: BrowserHostScope | None = None
         self._navigation_frame: Any = None
         self._pending_redirects: dict[Any, str] = {}
+        self._script_navigation: Callable[[str], str] | None = None
         self._route_policy_installed = False
         self._popup_handler_installed = False
         self._primary_adopt_next_page = False
@@ -1080,6 +1084,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 primary_frame=getattr(self._page, "main_frame", None),
                 signed_in_profile=self.signed_in_profile,
                 block_scripts=self.takeover,  # Also cover frames in separate renderers.
+                script_navigation=self._script_navigation,
             )
 
         async def _block_web_socket(route: Any) -> None:
@@ -1165,14 +1170,59 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if self._primary_page_closed():
                 await self._new_primary_page()
             assert self._page is not None
-            self._navigation_frame = self._page.main_frame
+            cdp = None
+            frame_id = None
+            loaded = False
+            requested = ""
+            redirects = self._pending_redirects
+
+            def committed(event: dict[str, Any]) -> None:
+                nonlocal frame_id
+                frame = event["frame"]
+                if "parentId" not in frame and navigation_url(frame["url"]) == navigation_url(url):
+                    frame_id = frame["id"]
+
+            def document_ready(_event: dict[str, Any]) -> None:
+                nonlocal loaded
+                if frame_id is not None:
+                    loaded = True
+
+            def navigation_requested(event: dict[str, Any]) -> None:
+                nonlocal requested
+                if event["frameId"] == frame_id:
+                    requested = ""
+                    if not loaded and event["reason"] == "scriptInitiated" and event["disposition"] == "currentTab":
+                        requested = event["url"]
+
+            def intercept(destination: str) -> str:
+                nonlocal requested
+                # Match the routed GET against Chromium's navigation intent. The
+                # route always aborts; only the outer redirect loop can fetch it.
+                if requested and destination == navigation_url(requested) and _SCRIPT_REDIRECT not in redirects:
+                    redirects[_SCRIPT_REDIRECT] = requested
+                    requested = ""
+                    return "blockedbyclient"
+                return "aborted" if loaded else "blockedbyclient"
+
             try:
+                if not (self._inert or self.takeover or self.render) and flag_env_value(
+                    "HEARTH_NB_BROWSER_SCRIPT_REDIRECT_ENABLED"
+                ):
+                    cdp = await self._context.new_cdp_session(self._page)
+                    cdp.on("Page.frameNavigated", committed)
+                    cdp.on("Page.domContentEventFired", document_ready)
+                    cdp.on("Page.frameRequestedNavigation", navigation_requested)
+                    await cdp.send("Page.enable")
+                    self._script_navigation = intercept
+                self._navigation_frame = self._page.main_frame
                 return await self._page.goto(
                     url,
                     wait_until="domcontentloaded",
                     timeout=timeout,
                 )
             except Exception as exc:  # noqa: BLE001
+                if _SCRIPT_REDIRECT in redirects:
+                    return None
                 last_exc = exc
                 if self._scope and self._scope.handoff and self._confirm_handoff_enabled():
                     raise
@@ -1183,6 +1233,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
                     raise
             finally:
                 self._navigation_frame = None
+                self._script_navigation = None
+                if cdp is not None:
+                    with suppress(Exception):  # Chromium may have closed the page.
+                        await cdp.detach()
         assert last_exc is not None
         raise last_exc
 
@@ -1245,32 +1299,39 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 response = await self._goto_with_recovery(current)
                 if scope.handoff:
                     return scope.handoff
-                if response is None:
+                script_target = self._pending_redirects.get(_SCRIPT_REDIRECT)
+                if script_target is not None and not same_site(current, script_target):
+                    destination = safe_browser_url(scope.mask_filled(script_target))
+                    scope.open_failure = f"The page tried to open a different site, {destination}, so I stopped."
+                    return page_fetch_failed_tool_message(url)
+                if response is None and script_target is None:
                     if (
                         hop == 0 and self.page is not None and self._page is previous_page
                         and scope.is_fragment_navigation(previous_url, self._page.url)
                     ):
                         break
                     return page_fetch_failed_tool_message(url)
-                if scope.actions_enabled and response.status in {401, 407}:
-                    return scope.stop(current, SIGN_IN)
-                if scope.actions_enabled and response.status in {403, 429}:
-                    if step := page_barrier(current, await self._page.content(), await self._page.inner_text("body")):
-                        return scope.stop(current, step)
-                if not scope.note_redirect_chain(_redirect_chain_urls(response)):
-                    return page_fetch_failed_tool_message(url)
-                if response.status >= 400:
-                    if response.status in {403, 429, 503} and is_bot_check(
-                        await self._page.inner_text("body"), await self._page.content(),
-                    ):
-                        if scope.actions_enabled:
-                            return scope.stop(current, CAPTCHA)
-                        scope.open_failure = PAGE_BOT_CHECK
-                    else:
-                        scope.open_failure = page_failure(response.status)
-                    return page_fetch_failed_tool_message(url)
-                # A retry may have replaced the request initially sent by goto.
-                target = self._pending_redirects.get(response.request)
+                target = script_target
+                if response is not None:
+                    if scope.actions_enabled and response.status in {401, 407}:
+                        return scope.stop(current, SIGN_IN)
+                    if scope.actions_enabled and response.status in {403, 429}:
+                        if step := page_barrier(current, await self._page.content(), await self._page.inner_text("body")):
+                            return scope.stop(current, step)
+                    if not scope.note_redirect_chain(_redirect_chain_urls(response)):
+                        return page_fetch_failed_tool_message(url)
+                    if response.status >= 400:
+                        if response.status in {403, 429, 503} and is_bot_check(
+                            await self._page.inner_text("body"), await self._page.content(),
+                        ):
+                            if scope.actions_enabled:
+                                return scope.stop(current, CAPTCHA)
+                            scope.open_failure = PAGE_BOT_CHECK
+                        else:
+                            scope.open_failure = page_failure(response.status)
+                        return page_fetch_failed_tool_message(url)
+                    # A retry may have replaced the request initially sent by goto.
+                    target = target or self._pending_redirects.get(response.request)
                 if target is None:
                     break
                 if (scope.actions_enabled or self.signed_in_profile) and (step := navigation_barrier(
