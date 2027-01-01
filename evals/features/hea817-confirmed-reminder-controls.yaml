@@ -1,0 +1,16 @@
+name: hea817-confirmed-reminder-controls
+cases:
+  - name: hea817-list-and-stop-confirmed-weekday-reminder
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-817
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_reminder_controls:
+        task: water the basil
+        other_task: stretch wrists
+        secret: tvly-syntheticreminder0000000000
+        rejected: ["", basi, water basil, basil water, stop watering the basil, "do not water the basil", "water the basil tomorrow", "water the basils"]
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

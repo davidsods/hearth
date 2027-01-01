@@ -6,15 +6,13 @@ import sys
 import pytest
 import yaml
 
-from test_hea506_mac_workspace import ROOT, requires_swift, workspace_host
+from test_hea506_mac_workspace import ROOT, requires_swift, workspace_guards, workspace_host
 
 
 @requires_swift
 @pytest.mark.timeout(255)  # The workspace fixture compiles the native harness.
 def test_confirmed_weekday_reminder_posts_once_in_originating_chat(workspace_host, tmp_path, monkeypatch):
     _, binary, guards = workspace_host
-    for source in ("hearth-nb", "hearth-nb-dev"):
-        monkeypatch.syspath_prepend(str(ROOT / source / "src"))
     from hearth_nb_dev.eval.mac_checks_fixture import replay_weekday_reminder
 
     case = yaml.safe_load((ROOT / "evals/features/hea790-mac-reminder-lifecycle.yaml").read_text())["cases"][0]

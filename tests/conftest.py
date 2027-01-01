@@ -14,6 +14,13 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _NB_SRC = _REPO_ROOT / "hearth-nb" / "src"
+_NB_DEV_SRC = _REPO_ROOT / "hearth-nb-dev" / "src"
+
+# Match hearth-nb/tests/conftest.py when workspace tests run on their own.
+# hearth-nb-dev also ships a hearth_nb.eval shim, so the runtime source comes first.
+for _source in (_NB_DEV_SRC, _NB_SRC):
+    if _source.is_dir() and str(_source) not in sys.path:
+        sys.path.insert(0, str(_source))
 
 _REAL_LAUNCHCTL = Path("/bin/launchctl")
 _ORIG_POPEN = subprocess.Popen
