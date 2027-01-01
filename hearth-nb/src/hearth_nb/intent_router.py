@@ -212,7 +212,12 @@ from enum import Enum
 from typing import Any
 
 from hearth_nb.flags import flag_env_value, nb_semantic_preference_routing_enabled
-from hearth_nb.preference_reply import has_memory_cue, maybe_extract_preference, preference_save_request_clauses
+from hearth_nb.preference_reply import (
+    has_memory_cue,
+    has_turn_local_memory_cue,
+    maybe_extract_preference,
+    preference_save_request_clauses,
+)
 from hearth_nb.tool_prepare import (
     FILE_INTENT_TOOLS,
     SPREADSHEET_INTENT_TOOLS,
@@ -782,6 +787,8 @@ async def resolve_turn_route(
                 return build_turn_route(user_text, TurnIntent.PREFERENCE_SAVE)
             if preference_intent == TurnIntent.PREFERENCE_INCOMPLETE:
                 return build_turn_route(user_text, preference_intent)
+        elif preference_intent == TurnIntent.PREFERENCE_INCOMPLETE and has_turn_local_memory_cue(user_text):
+            preference_intent = None
     if urls_from_user_text(stripped) or private_trip_lookup(stripped) or trip_research_requested(stripped):
         route = route_from_intent(user_text, reply_target_text=reply_target_text)
         return await _url_private_source_recheck(user_text, stripped, settings, route)
