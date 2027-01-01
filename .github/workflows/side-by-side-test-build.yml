@@ -60,6 +60,11 @@ jobs:
           test -f "$APP/Contents/Resources/hearth-nb/manifest.json"
           test -x "$APP/Contents/Resources/hearth-daemon/scripts/hearth-daemon-bootstrap-bundled.sh"
           test -x "$APP/Contents/Resources/hearth-nb/scripts/hearth-nb-bootstrap-bundled.sh"
+          fixture="$APP/Contents/Resources/hea795-personal-sources.json"
+          if [ -e "$fixture" ] || [ -L "$fixture" ]; then
+            echo "The side-by-side artifact contains the HEA-795 fixture. The installer must stage it before signing." >&2
+            exit 1
+          fi
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/Hearth-side-by-side.zip"
       - name: Upload side-by-side Hearth.app artifact
         uses: actions/upload-artifact@v4
