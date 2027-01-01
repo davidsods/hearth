@@ -496,7 +496,7 @@ async def run_mac_chat_frame_turn_scenario(data_dir: Path, prompt: str) -> None:
         reload_settings()
 
 
-async def run_mac_chat_engine_route_scenario(data_dir: Path, prompt: str) -> None:
+async def run_mac_chat_engine_route_scenario(data_dir: Path, prompt: str, *, production_listener: bool = False) -> None:
     """Exercise authenticated socket delivery and Stop against the real chat engine."""
     import json
     from unittest.mock import patch
@@ -506,7 +506,6 @@ async def run_mac_chat_engine_route_scenario(data_dir: Path, prompt: str) -> Non
     from hearth_nb.app import HearthSettings, chat
     from hearth_nb.mac_chat_channel import MAX_PAYLOAD_BYTES, MacChatConnectionGate, MacChatFrameError
     from hearth_nb.settings import reload_settings
-    from hearth_nb.tracing import chat_ref, get_tracing
 
     class PeerSecurity:
         trusted = False
@@ -534,6 +533,7 @@ async def run_mac_chat_engine_route_scenario(data_dir: Path, prompt: str) -> Non
     first_text, second_text, stop_text = (f"{prompt} Use the name {name}." for name in ("Ada", "Bo", "Cy"))
     replies = {first_text: "Hello, Ada.", second_text: "Hello, Bo."}
     dispatched: list[str] = []
+    model_prompts: list[str] = []
     in_model = asyncio.Event()
     cancelled_in_model = asyncio.Event()
 
@@ -548,6 +548,7 @@ async def run_mac_chat_engine_route_scenario(data_dir: Path, prompt: str) -> Non
         assert request.url.path == "/v1/chat/completions", request.url.path
         body = json.loads(request.content)
         user_messages = [msg["content"] for msg in body["messages"] if msg["role"] == "user"]
+        model_prompts.append(user_messages[-1])
         if user_messages[-1] == stop_text:
             in_model.set()
             try:
@@ -628,6 +629,14 @@ async def run_mac_chat_engine_route_scenario(data_dir: Path, prompt: str) -> Non
         ):
             reload_settings()
             async with asyncio.timeout(20):
+                if production_listener:
+                    await _check_mac_chat_listener(
+                        credentials, first_chat, second_chat, first_id, second_id, stop_id,
+                        first_text, second_text, stop_text, replies, model_prompts, in_model,
+                        cancelled_in_model,
+                    )
+                    _check_mac_chat_trace_replies(settings, first_chat, second_chat, replies)
+                    return
                 await exchange(first_chat, first_id, first_text, refusal="peer_refused")
                 assert dispatched == []
                 credentials.trusted = True
@@ -636,19 +645,119 @@ async def run_mac_chat_engine_route_scenario(data_dir: Path, prompt: str) -> Non
                 assert dispatched == [f"mac:{first_chat}"]
                 await exchange(second_chat, second_id, second_text)
                 await exchange(first_chat, stop_id, stop_text)
-                tracing = get_tracing(settings)
-                assert tracing is not None
-                assert {(row["chat_ref"], row["final_reply"]) for row in tracing.store.recent_turns()
-                        if row["final_reply"]} == {
-                    (chat_ref(f"mac:{first_chat}"), replies[first_text]),
-                    (chat_ref(f"mac:{second_chat}"), replies[second_text]),
-                }
+                _check_mac_chat_trace_replies(settings, first_chat, second_chat, replies)
                 await exchange(
                     f"mac-{uuid.uuid4()}", str(uuid.uuid4()), first_text,
                     reply="Hearth's reply was too long. Try asking for a shorter answer.",
                 )
     finally:
         reload_settings()
+
+
+def _check_mac_chat_trace_replies(settings, first_chat, second_chat, replies):
+    from hearth_nb.tracing import chat_ref, get_tracing
+
+    tracing = get_tracing(settings)
+    assert tracing is not None
+    assert {(row["chat_ref"], row["final_reply"]) for row in tracing.store.recent_turns()
+            if row["final_reply"]} == set(zip(
+                (chat_ref(f"mac:{first_chat}"), chat_ref(f"mac:{second_chat}")), replies.values(),
+                strict=True,
+            ))
+
+
+async def _check_mac_chat_listener(
+    credentials, first_chat, second_chat, first_id, second_id, stop_id,
+    first_text, second_text, stop_text, replies, model_prompts, in_model, cancelled_in_model,
+):
+    import json
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    from hearth_nb.mac_chat_channel import mac_chat_listener
+
+    def frame(chat_id, request_id, text, *, version=1):
+        payload = json.dumps(dict(version=version, chat_id=chat_id, request_id=request_id, text=text)).encode()
+        return len(payload).to_bytes(4, "big") + payload
+
+    # Darwin's Unix socket paths are short, even when pytest's data directory is deep.
+    with TemporaryDirectory(prefix="h845-", dir="/tmp") as directory:
+        path = Path(directory) / "chat.sock"
+        with patch.dict(os.environ, {
+            "HEARTH_NB_MAC_CHAT_SOCKET_PATH": str(path),
+            "HEARTH_NB_MAC_CHAT_TEAM_ID": "",
+            "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+            "HEARTH_OLLAMA_MODEL": "fixture",
+            "HEARTH_INTENT_ROUTER": "regex",
+        }):
+            for team in ("", "invalid"):
+                os.environ["HEARTH_NB_MAC_CHAT_TEAM_ID"] = team
+                async with mac_chat_listener(peer_security=credentials):
+                    assert not path.exists()
+            os.environ["HEARTH_NB_MAC_CHAT_TEAM_ID"] = "ABCDEF1234"
+            del os.environ["HEARTH_NB_MAC_CHAT_SOCKET_PATH"]
+            async with mac_chat_listener(peer_security=credentials):
+                assert not list(Path(directory).iterdir())
+            os.environ["HEARTH_NB_MAC_CHAT_SOCKET_PATH"] = str(path)
+
+            async def exchange(request=b""):
+                reader, writer = await asyncio.open_unix_connection(path)
+                try:
+                    if request:
+                        writer.write(request)
+                        await writer.drain()
+                    # The untrusted case sends no frame. It must close well before the frame deadline.
+                    return await asyncio.wait_for(reader.read(), timeout=5)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+            async with mac_chat_listener(peer_security=credentials):
+                assert path.stat().st_mode & 0o777 == 0o600
+                assert await exchange() == b""
+                credentials.trusted = True
+                assert await exchange(frame(first_chat, first_id, first_text, version=2)) == b""
+                assert model_prompts == []
+
+                for chat_id, request_id, prompt in (
+                    (first_chat, first_id, first_text), (second_chat, second_id, second_text),
+                ):
+                    wire = await exchange(frame(chat_id, request_id, prompt))
+                    assert 0 < int.from_bytes(wire[:4], "big") == len(wire) - 4
+                    assert json.loads(wire[4:]) == {
+                        "version": 1, "request_id": request_id, "text": replies[prompt],
+                    }
+                assert await exchange(frame(second_chat, first_id, second_text)) == b""
+                assert model_prompts == [first_text, second_text]
+
+                reader, writer = await asyncio.open_unix_connection(path)
+                try:
+                    writer.write(frame(first_chat, stop_id, stop_text))
+                    await writer.drain()
+                    await asyncio.wait_for(in_model.wait(), timeout=5)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+                await asyncio.wait_for(cancelled_in_model.wait(), timeout=5)
+
+                in_model.clear()
+                cancelled_in_model.clear()
+                reader, writer = await asyncio.open_unix_connection(path)
+                try:
+                    writer.write(frame(second_chat, str(uuid.uuid4()), stop_text))
+                    await writer.drain()
+                    await asyncio.wait_for(in_model.wait(), timeout=5)
+                except BaseException:
+                    writer.close()
+                    await writer.wait_closed()
+                    raise
+            try:
+                assert cancelled_in_model.is_set()
+                assert await asyncio.wait_for(reader.read(), timeout=5) == b""
+                assert not path.exists()
+            finally:
+                writer.close()
+                await writer.wait_closed()
 
 
 async def run_mac_chat_step_progress_scenario(data_dir: Path, prompt: str) -> None:
@@ -1087,6 +1196,16 @@ async def run_nb_full_agent_turn(
             )
         return HearthEvalOutput(
             reply="Mac steps arrived before the reply and stopped when the turn ended."
+        )
+
+    if meta.get("mac_chat_listener_eval"):
+        with TemporaryDirectory(prefix="hearth-mac-listener-eval-") as directory:
+            await asyncio.wait_for(
+                run_mac_chat_engine_route_scenario(Path(directory), prompt, production_listener=True),
+                timeout=case_timeout_sec,
+            )
+        return HearthEvalOutput(
+            reply="Mac chat authenticated peers, isolated replies, and closed its socket and turns on shutdown."
         )
 
     if meta.get("mac_chat_engine_route_eval"):
