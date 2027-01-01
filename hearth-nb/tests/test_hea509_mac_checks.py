@@ -107,10 +107,12 @@ def test_typed_answer_to_the_card(mac, answer, state):
     assert [c["state"] for c in mac.shown()["checks"]] == ([state] if state else [])
 
 
-def test_other_messages_stay_ordinary_chat(mac):
+def test_other_messages_stay_ordinary_chat(mac, monkeypatch):
+    monkeypatch.setenv(mc.FLAG, "1")
     mac.at("2030-01-07T10:00")
     assert mac.do("say", text="What's on my calendar?", operation="none") == ""
-    assert mac.do("say", text="yes") == ""  # the model gave no answer and there is no card
+    assert mac.do("say", text="yes", turn_id="first") == ""
+    assert mac.do("say", text="no", turn_id="second", previous_turn_id="ordinary-reply") == ""
     assert not (mac.dir / mc.SNAPSHOT).exists()
 
 

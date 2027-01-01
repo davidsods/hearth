@@ -474,14 +474,12 @@ async def handle(settings: Any, payload: dict) -> dict:
                 return {"reply": "A check or reminder is already waiting or active in this chat."}
             return {"reply": f"I can remind you here on weekdays at {_spoken(at)} to {task}. Say yes to confirm."}
         if words in _YES | _NO:
-            reminders_on = _reminders_enabled()
-            if reminders_on:
-                reminder, body = store.reminder(chat)
-                if reminder and reminder.state == "pending" and previous and reminder.proposal_id == previous:
-                    return {"reply": store.answer_reminder(chat, reminder, body, words in _YES, now)}
+            reminder, body = store.reminder(chat) if _reminders_enabled() else (None, "")
+            if reminder and reminder.state == "pending" and previous and reminder.proposal_id == previous:
+                return {"reply": store.answer_reminder(chat, reminder, body, words in _YES, now)}
             if check is not None and check.state == "proposed" and previous and check.proposal_id == previous:
                 action = "approve" if words in _YES else "decline"
-            elif (check is not None and check.state == "proposed") or (reminders_on and turn_id):
+            elif (check is not None and check.state == "proposed") or (reminder and reminder.state == "pending"):
                 return {"reply": _NO_PROPOSAL}
             else:
                 return {"reply": ""}

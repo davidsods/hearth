@@ -412,7 +412,7 @@ async def replay_typed_reminder(data_dir, script, settings):
             first_proposal = previous[first]
             pending = saved()
             assert pending[first]["state"] == "pending"
-            assert "no current proposal" in (await say("yes", other, preceding=first_proposal)).lower()
+            assert await say("yes", other, preceding=first_proposal) == ""
             assert "no confirmed reminder" in (await say("list reminders")).lower()
             assert "no current proposal" in (await say("yes")).lower()
             assert saved() == pending
@@ -457,9 +457,10 @@ async def replay_typed_reminder(data_dir, script, settings):
             assert "confirmed" in (await say("yes")).lower()
             confirmed = saved()
             assert set(confirmed) == {first} and confirmed[first]["state"] == "confirmed"
-            assert "no current proposal" in (await say("yes", preceding=approved_proposal)).lower()
+            assert await say("yes", preceding=approved_proposal) == ""
+            assert saved() == confirmed
             assert "already has" in await say("Remind me on weekdays at 10 AM to stretch")
-            assert "no current proposal" in (await say("yes")).lower()
+            assert await say("yes") == ""
             assert saved() == confirmed
 
             now = now.replace(hour=9)

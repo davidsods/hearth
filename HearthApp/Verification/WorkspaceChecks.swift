@@ -955,11 +955,12 @@ private struct Fixture: Decodable {
         }
 
         let request = "Remind me on weekdays at 9 AM to water the basil"
+        try await send("no", in: support, expecting: "Ordinary reply")
         try await send(request, in: support, expecting: "Say yes")
         try await send("Check my calendar", in: support, expecting: "Connect Calendar")
         try await send("yes", in: support, expecting: "no current proposal")
         try await send(request, in: support, expecting: "Say yes")
-        try await send("yes", in: other, expecting: "no current proposal")
+        try await send("yes", in: other, expecting: "Ordinary reply")
         workspace = make()
         workspace.load()
         try await send("yes", in: support, expecting: "confirmed")
