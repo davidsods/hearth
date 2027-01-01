@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T12:49:12.797589+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T12:49:23.870948+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "5f6221899504e912955d1b264b2b97cd106dfd80",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-827 slice: Mac app accessibility: label the message box, make Connections' Review links look like links, and tell duplicate \"Untitled Chat\" rows apart"
+  "why": "HEA-827 slice: Mac app accessibility: label the message box, make Connections' Review links look like links, and tell duplicate \"Untitled Chat\" rows apart",
+  "worker": "codex"
 }
