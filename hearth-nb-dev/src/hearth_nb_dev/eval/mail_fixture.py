@@ -84,7 +84,9 @@ def _record_mail_search_evidence() -> None:
 def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     if not meta:
         return False
-    if meta.get("mail_search_evidence"):
+    evidence = bool(meta.get("mail_search_evidence"))
+    if evidence:
+        clear_mail_eval_fixture()  # never stack patches or reuse a previous run's calls
         _record_mail_search_evidence()
     if meta.get("mail_fixture_lane"):
         return _activate_mail_fixture_lane()
@@ -99,9 +101,9 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
             )
             set_mail_backend_for_tests(FakeMailBackend((), permission=permission))  # type: ignore[arg-type]
             return True
-        return False
+        return evidence
     if not isinstance(raw, list):
-        return False
+        return evidence
     rows = [_parse_row(item) for item in raw if isinstance(item, dict)]
     raw_perm = str(meta.get("mail_eval_permission") or "granted")
     permission: PermissionState = (

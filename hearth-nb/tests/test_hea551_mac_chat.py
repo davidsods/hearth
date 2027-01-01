@@ -436,17 +436,21 @@ def test_scopes_turned_off_while_the_forced_lookup_reads_drops_the_rows(mailbox,
     mailbox.skip_tool = True
     # Distinct values per field, so a leak of any one of them is caught.
     mailbox.rows[:] = [{"message_id": "msg-zq-4471", "sender": "Zephyr Quill <zq.sender@leak.test>",
-                        "subject": "Juniper Quartzfall agenda", "date": "2031-07-19"}]
+                        "subject": "Juniper meeting Quartzfall agenda", "date": "2031-07-19"}]
     real = runtime.subprocess.run
+    returned: list = []
 
     def run_then_turn_off(*args, **kwargs):
         result = real(*args, **kwargs)
+        returned.append(json.loads(result.stdout)["messages"])
         monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
         return result
 
     monkeypatch.setattr(runtime, "subprocess", SimpleNamespace(run=run_then_turn_off, TimeoutExpired=subprocess.TimeoutExpired))
     reply = mailbox.ask()
     assert mailbox.reads == [META["selection"]]
+    # The synthetic backend really returned the row that must then be dropped.
+    assert returned and returned[0][0]["message_id"] == "msg-zq-4471"
     assert reply == connection_scopes.MAIL_MISSING and "Juniper" not in reply
     # Every request the model received, not only the last: none may carry the dropped row.
     assert mailbox.seen
