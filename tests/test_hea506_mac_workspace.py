@@ -307,10 +307,10 @@ def test_hea837_native_mac_chat_live(workspace_host, tmp_path):
 @requires_swift
 @pytest.mark.timeout(240)
 def test_hea846_native_mac_chat_replay(workspace_host, tmp_path):
-    original = yaml.safe_load(HEA837_DATASET.read_text())["cases"]
-    replay = yaml.safe_load(HEA846_DATASET.read_text())["cases"]
-    assert [case["inputs"]["prompt"] for case in replay] == [
-        case["inputs"]["prompt"] for case in original
+    cases = yaml.safe_load(HEA846_DATASET.read_text())["cases"]
+    assert [(case["name"], case["inputs"]["prompt"]) for case in cases] == [
+        ("hea846-spreadsheet-app", "Which app should I use to make a simple spreadsheet for tracking book swaps?"),
+        ("hea846-weekday-website-check", "Can you check whether a website has changed every weekday morning and let me know?"),
     ]
     check_mac_chat_context(workspace_host, tmp_path, HEA846_DATASET.stem)
 
