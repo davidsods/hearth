@@ -17,6 +17,11 @@ final class WorkspaceChats {
         let sources: [FirstLaunchConnection]
     }
 
+    struct StreamedReply: Identifiable {
+        let id = UUID()
+        var text = ""
+    }
+
     struct Chat: Identifiable {
         let id: URL
         var messages: [FirstLocalChatMessage] = []
@@ -27,7 +32,10 @@ final class WorkspaceChats {
         fileprivate(set) var attachmentReplies: [Int: String] = [:]
         fileprivate(set) var connectionOffer: ConnectionOffer?
         var pendingMessage: String?
+        fileprivate(set) var streamedReply: StreamedReply?
+        fileprivate(set) var stoppedReplies: [Int: [StreamedReply]] = [:]
         var sending = false
+        fileprivate(set) var stopped = false
         fileprivate var modelLoading = false
         var modelLoadingStatus: String? { modelLoading ? "Getting Hearth's AI ready…" : nil }
         fileprivate var activeReply: (task: Task<FirstLocalChatMessage, Error>, draft: String)?
@@ -59,8 +67,11 @@ final class WorkspaceChats {
 
     struct Target: Equatable { let chat: URL; let update: String }
     typealias Reply = ([FirstLocalChatMessage]) async throws -> FirstLocalChatMessage
+    typealias DisplayChunk = @MainActor (String) -> Void
+    typealias SyntheticReply = @MainActor ([FirstLocalChatMessage], @escaping DisplayChunk) async throws -> Void
     let support: URL
     private let reply: Reply?
+    private let syntheticReply: SyntheticReply?
     private let localRequest: OllamaService.LocalRequest
     private let guardRoot: URL?
     private let python: URL
@@ -71,9 +82,12 @@ final class WorkspaceChats {
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
-    private let pendingMessageEnabled = UserDefaults.standard.bool(forKey: "hearth.macChatPendingMessage.enabled")
+    private static let pendingMessageFlag = "hearth.macChatPendingMessage.enabled"
+    private let pendingMessageEnabled = UserDefaults.standard.object(forKey: pendingMessageFlag) == nil
+        || UserDefaults.standard.bool(forKey: pendingMessageFlag)
     static let stopReplyFlag = "hearth.macChatStopReply.enabled"
-    let stopReplyEnabled = UserDefaults.standard.bool(forKey: stopReplyFlag)
+    let stopReplyEnabled = UserDefaults.standard.object(forKey: stopReplyFlag) == nil
+        || UserDefaults.standard.bool(forKey: stopReplyFlag)
     static let attachmentsFlag = "hearth.macChatAttachments.enabled"
     let attachmentsEnabled = UserDefaults.standard.bool(forKey: attachmentsFlag)
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
@@ -96,6 +110,7 @@ final class WorkspaceChats {
     init(
         support: URL = HearthPaths.shared.appSupportDirectory,
         reply: Reply? = nil,
+        syntheticReply: SyntheticReply? = nil,
         guardRoot: URL? = OllamaService.chatGuardRoot,
         python: URL = OllamaService.chatGuardPython,
         runtime: MacChecks.Runtime = .init(),
@@ -106,6 +121,7 @@ final class WorkspaceChats {
         self.runtime = runtime
         self.vault = vault
         self.reply = reply
+        self.syntheticReply = syntheticReply
         self.localRequest = localRequest
         self.guardRoot = guardRoot
         self.python = python
@@ -214,13 +230,19 @@ final class WorkspaceChats {
     func stopText(in id: URL, task: Task<FirstLocalChatMessage, Error>) {
         guard let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].pendingText == task else { return }
+        let hasVisibleReply = chats[index].streamedReply?.text.isEmpty == false
         cancelReply(at: index)
+        chats[index].stopped = !hasVisibleReply
     }
 
     private func cancelReply(at index: Int) {
         guard let pending = chats[index].activeReply else { return }
         chats[index].activeReply = nil
         chats[index].allowsStop = false
+        if let preview = chats[index].streamedReply, !preview.text.isEmpty {
+            chats[index].stoppedReplies[chats[index].messages.count, default: []].append(preview)
+        }
+        chats[index].streamedReply = nil
         chats[index].pendingMessage = nil
         chats[index].modelLoading = false
         if chats[index].draft.isEmpty { chats[index].draft = pending.draft }
@@ -258,11 +280,19 @@ final class WorkspaceChats {
             let scope = ConnectionScopes.load(in: support)
             return (true, [scope.email == nil ? .email : nil, scope.calendar == nil ? .calendar : nil].compactMap { $0 })
         }
-        // ponytail: recognize explicit read requests only. Broader intent belongs in the chat router.
-        let source = #"(?:my |the )?(?:e-?mails?|mail|calendar|files?)\b"#
-        let prefix = #"^(?:please )?(?:(?:can|could|would) you )?(?:read|check|search(?: through)?|look (?:at|through)|show(?: me)?|review|summarize) "#
-        let separator = #"(?: *, *(?:and )?| and )"#
-        guard let range = text.range(of: prefix + source + "(?:" + separator + source + ")*",
+        // ponytail: match read requests and attention questions with named sources.
+        let source = #"(?:e-?mails?|mail|calendar|files?)\b"#
+        let read = #"^(?:please )?(?:(?:can|could|would) you )?(?:read|check|search(?: through)?|look (?:at|through)|show(?: me)?|review|summarize) "#
+        let attention = #"what needs (?:my )?attention"#
+        let urgency = #"(?:(?:is there )?anything|what(?:'s|’s| is)) (?:urgent|important)"#
+        let timeframe = #"(?: (?:today|tomorrow|this week))?"#
+        let location = #"(?:in|on|from|across) "#
+        let questionPrefix = "^(?:" + attention + "|" + urgency + ")" + timeframe + " " + location + "my "
+        let separator = #"(?: *, *(?:(?:and|or) )?| (?:and|or) )"#
+        let firstSource = "(?:" + read + #"(?:my |the )?|"# + questionPrefix + ")"
+        let sourceList = firstSource + #"(?:personal |local )?"# + source
+            + "(?:" + separator + "(?:" + location + #")?(?:my |the )?(?:personal |local )?"# + source + ")*"
+        guard let range = text.range(of: sourceList,
                                      options: .regularExpression) else { return (false, []) }
         let words = Set(text[range].split(whereSeparator: { !$0.isLetter && $0 != "-" }).map(String.init))
         let scope = ConnectionScopes.load(in: support)
@@ -286,6 +316,7 @@ final class WorkspaceChats {
             ? missingSources(for: question) : (weekly: false, sources: [])
         let showPendingMessage = attachment == nil && pendingMessageEnabled && need.sources.isEmpty
         chats[index].sending = true
+        chats[index].stopped = false
         chats[index].error = nil
         chats[index].attachmentIssue = nil
         chats[index].sendIssue = nil
@@ -303,8 +334,9 @@ final class WorkspaceChats {
                 return FirstLocalChatMessage(role: "assistant", content: "Connect \(names) so I can help with \(purpose).")
             }
             let model = Self.configuredModel()
+            let stream = attachment == nil && !checksEnabledAtSend ? syntheticReply : nil
             chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
-            if reply == nil {
+            if reply == nil, stream == nil {
                 let loaded = await OllamaService.isModelLoaded(model, request: localRequest)
                 try Task.checkCancellation()
                 chats[index].modelLoading = loaded == false
@@ -335,7 +367,9 @@ final class WorkspaceChats {
                 }
                 try Task.checkCancellation()
                 let result: FirstLocalChatMessage
-                if let reply {
+                if let stream {
+                    result = try await receiveSyntheticReply(stream, messages: messages, at: index)
+                } else if let reply {
                     result = try await reply(messages)
                 } else {
                     result = try await OllamaService.localReply(model: model, messages: messages, request: localRequest,
@@ -385,6 +419,7 @@ final class WorkspaceChats {
             chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
         chats[index].activeReply = nil
+        chats[index].streamedReply = nil
         chats[index].sending = false
         return true
     }
@@ -401,6 +436,25 @@ final class WorkspaceChats {
         }
     }
 
+    // Only synthetic fixtures provide display-ready chunks. Production uses the guarded complete reply above.
+    private func receiveSyntheticReply(_ source: SyntheticReply, messages: [FirstLocalChatMessage],
+                                       at index: Int) async throws -> FirstLocalChatMessage {
+        let preview = StreamedReply()
+        chats[index].streamedReply = preview
+        var acceptingChunks = true
+        defer { acceptingChunks = false }
+        try await source(messages) { [weak self] chunk in
+            guard acceptingChunks, let self, self.chats[index].streamedReply?.id == preview.id else { return }
+            self.chats[index].streamedReply?.text += chunk
+        }
+        try Task.checkCancellation()
+        guard let text = chats[index].streamedReply?.text,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return .init(role: "assistant", content: text)
+    }
+
     private func saveTurn(user: String, reply: FirstLocalChatMessage, at index: Int) async throws {
         let safe = try await OllamaService.guardText(user, root: guardRoot, python: python)
         // Check after redaction, then commit on the main actor without yielding to quit.
@@ -410,7 +464,9 @@ final class WorkspaceChats {
             ? FirstLocalChatMessage(role: reply.role, content: "[send approval prompt redacted]") : reply
         let messages = try FirstLocalChatHistory.read(from: id, vault: vault) + [.init(role: "user", content: safe), savedReply]
         try FirstLocalChatHistory.write(messages, to: id, vault: vault)
+        chats[index].stoppedReplies.removeValue(forKey: chats[index].messages.count)
         chats[index].messages = messages
+        chats[index].streamedReply = nil
     }
 
     /// A button on the check card. It names the action itself, so the model never decides an approval.
@@ -418,6 +474,7 @@ final class WorkspaceChats {
         guard !quitting, checksEnabled, let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].readable, !chats[index].sending else { return }
         chats[index].sending = true
+        chats[index].stopped = false
         chats[index].error = nil
         defer { chats[index].sending = false }
 

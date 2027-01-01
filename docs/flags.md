@@ -27,6 +27,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BROWSER_SIGNED_IN_PROFILE_ENABLED` | off | HEA-292 |  |
 | `HEARTH_NB_BROWSER_SITE_LINKS_ENABLED` | off | HEA-576 |  |
 | `HEARTH_NB_BROWSER_TAKEOVER_ENABLED` | off | HEA-424 |  |
+| `HEARTH_NB_BROWSER_TRY_NAMED_PAGE_ENABLED` | off | HEA-655 |  |
 | `HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED` | off | HEA-459 |  |
 | `HEARTH_NB_CALENDAR_FREE_TIME_ENABLED` | off | HEA-434 |  |
 | `HEARTH_NB_CALENDAR_READ_ENABLED` | off | HEA-91 |  |
@@ -36,6 +37,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_CONNECTION_SCOPES` | on | HEA-508 | HEA-714 |
 | `HEARTH_NB_CONTACTS_ENABLED` | off | HEA-92 |  |
 | `HEARTH_NB_CONTACT_MESSAGE_DRAFT_ENABLED` | off | HEA-444 |  |
+| `HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED` | off | HEA-660 |  |
 | `HEARTH_NB_DATA_EXPORT_ENABLED` | off | HEA-543 |  |
 | `HEARTH_NB_DAY_ONE_IDEAS_ENABLED` | off | HEA-500 |  |
 | `HEARTH_NB_DECISION_MATRIX_ENABLED` | off | HEA-547 |  |
@@ -62,7 +64,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_KNOWLEDGE_CRAWL_ENABLED` | off | HEA-502 |  |
 | `HEARTH_NB_LISTS_ENABLED` | on | HEA-220 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_LIST_DEADLINES_ENABLED` | off | HEA-439 |  |
-| `HEARTH_NB_MAC_CHECKS_ENABLED` | off | HEA-509 |  |
+| `HEARTH_NB_MAC_CHECKS_ENABLED` | on | HEA-509 | HEA-775 |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |
 | `HEARTH_NB_MAIL_READ_ENABLED` | off | HEA-58 |  |
 | `HEARTH_NB_MAKE_SPREADSHEET_ENABLED` | off | HEA-113 |  |

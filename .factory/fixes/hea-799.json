@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-31T10:16:12.406574+00:00",
+  "base": "1a856e92b4a0e941769d124833dccdc96d888073",
+  "branch": "fix/hea-799",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2cb99-c3a7-75a0-acb8-084c317b7ae9",
+    "head": null,
+    "start": "08c8262d52dee89f0911ab504a479d884fe1dd57"
+  },
+  "done_when": "Record passing runs of the existing HEA-742 and HEA-743 evals and their focused pytest files on current main before either default flips. Add a synthetic HEA-799 case with a hea799- case ID that uses the existing encrypted-preference replay to verify a confirmed value is sealed on disk and can be recalled. Extend the focused tests to verify that explicit false still reads sealed preferences and chats, and that a wrong Mac chat key produces a plain-language notice and leaves the saved bytes and key untouched. Record the new case passing 5/5 on main containing the slice. Change only: tests/test_hea743_mac_chats_encrypted.py, hearth-nb/tests/test_hea742_memory_encrypted.py, evals/features/hea799-encryption-default-on.yaml. Add a NEW eval case at evals/features/hea799-encryption-default-on.yaml naming HEA-799. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-31T10:16:12.386354+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T10:16:20.322414+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "25bc3dd00547ef9fcd8be99356f6bf36b0e10b30",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-799 slice: Security: turn on encryption of Hearth's memory, preferences and Mac chats by default",
+  "worker": "codex"
+}

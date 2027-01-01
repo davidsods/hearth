@@ -61,8 +61,16 @@ async def _replay_starter_preview(data_dir, script):
     from hearth_nb.mail import runtime as mail
     from hearth_nb.settings import reload_settings
 
+    reads = []
+
+    class Calendar(calendar_read.FakeCalendarBackend):
+        def list_events(self, **kwargs):
+            reads.append("calendar")
+            return super().list_events(**kwargs)
+
     class HeaderMailbox:
         def list_recent(self, *, limit, mailbox, since_hours):
+            reads.append("email")
             assert mailbox == "Projects", mailbox
             return mail.MailListResult(tuple(
                 mail.MailMessageRow(str(i), sender, "Project notes", "", False, "")
@@ -73,7 +81,7 @@ async def _replay_starter_preview(data_dir, script):
     now = datetime.now(ZONE)
     meetings = [calendar_read.CalendarEvent("Weekly planning", now + timedelta(days=d),
                  now + timedelta(days=d, minutes=30)) for d in (1, 8)]
-    calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend(meetings))
+    calendar_read.set_calendar_backend_for_tests(Calendar(meetings))
     mail.set_mail_backend_for_tests(HeaderMailbox())
     try:
         with patch.dict(os.environ, {
@@ -82,6 +90,7 @@ async def _replay_starter_preview(data_dir, script):
             "HEARTH_NB_CONNECTION_SCOPES": "1",
             "HEARTH_USER_TIMEZONE": ZONE.key,
         }):
+            os.environ.pop("HEARTH_NB_MAC_CHECKS_ENABLED", None)
             reload_settings()
 
             async def preview(chat):
@@ -91,6 +100,24 @@ async def _replay_starter_preview(data_dir, script):
             choices = {"calendar": {"id": "synthetic", "label": "Work"},
                        "email": {"account": "Test", "path": ["Projects"]},
                        "starterPreviewChat": CHAT}
+            scopes.write_text(json.dumps({"starterPreviewChat": CHAT}))
+            assert await preview(CHAT) == ""
+            assert not reads
+
+            for omitted, selected in (("calendar", "email"), ("email", "calendar")):
+                reads.clear()
+                scopes.write_text(json.dumps(choices | {omitted: None}))
+                before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
+                reply = await preview(CHAT)
+                expected = "new mail" if selected == "email" else "what's on your calendar"
+                unexpected = "what's on your calendar" if selected == "email" else "new mail"
+                assert expected in reply and unexpected not in reply, reply
+                assert set(reads) == {selected}
+                reads.clear()
+                assert await preview("another-chat") == ""
+                assert not reads
+                assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
+
             scopes.write_text(json.dumps(choices))
             before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
             reply = await preview(CHAT)
@@ -99,11 +126,6 @@ async def _replay_starter_preview(data_dir, script):
             assert await preview("another-chat") == ""
             with patch.dict(os.environ, {"HEARTH_NB_CONNECTION_SCOPES": "0"}):
                 assert await preview(CHAT) == ""
-            assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
-            scopes.write_text(json.dumps(choices | {"email": None}))
-            before = {p.name: p.read_bytes() for p in data_dir.iterdir()}
-            reply = await preview(CHAT)
-            assert "what's on your calendar" in reply and "new mail" not in reply, reply
             assert {p.name: p.read_bytes() for p in data_dir.iterdir()} == before
     finally:
         mail.reset_mail_backend_for_tests()
@@ -121,7 +143,7 @@ async def _replay_starter_activation(data_dir):
         scopes = root / "connection-scopes.json"
         choices = {"starterPreviewChat": CHAT, "calendar": {"id": "synthetic", "label": "Work"}}
         env = {"HEARTH_DATA_DIR": directory, "HEARTH_HEARTH_DB": str(root / "hearth.db"),
-               "HEARTH_NB_CONNECTION_SCOPES": "1", "HEARTH_NB_MAC_CHECKS_ENABLED": "1",
+               "HEARTH_NB_CONNECTION_SCOPES": "1",
                "HEARTH_USER_TIMEZONE": ZONE.key}
 
         async def action(name, chat=CHAT, **fields):
@@ -145,6 +167,7 @@ async def _replay_starter_activation(data_dir):
         calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend([]))
         try:
             with patch.dict(os.environ, env):
+                os.environ.pop("HEARTH_NB_MAC_CHECKS_ENABLED", None)
                 reload_settings()
                 scopes.write_text(json.dumps(choices | {"calendar": None}))
                 assert "starter" not in await action("starter_preview")
@@ -190,8 +213,125 @@ async def _replay_starter_activation(data_dir):
             reload_settings()
 
 
+def replay_weekday_reminder(data_dir, script):
+    """Seed SQLite and return the scheduler's first due snapshot for native refresh."""
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from hearth_nb import calendar_read, mac_checks, mac_debug, status_cli
+    from hearth_nb.store.db import drop_hearth_db_handle
+
+    db = data_dir / "hearth.db"
+    snapshot = data_dir / "mac-checks.json"
+    # The legacy calendar row and the confirmed reminder are both due on Friday.
+    thursday, friday = "2030-01-10", "2030-01-11"
+    task = script["task"] + " " + script["secret"] + " " + "basil " * 30 + "tail-marker"
+    reminder = dict(state="pending", task=task, at="09:00", next_day=thursday)
+    calendar = dict(chat="legacy", state="on", at="09:00", before="09:00",
+                    calendar_id="synthetic", calendar="Synthetic", next_day=friday, done_day="", retry_at=0, note="")
+    start = datetime(2030, 1, 12, 8, 30, tzinfo=ZONE)
+
+    with patch.dict(os.environ, {
+        "HEARTH_HEARTH_DB": str(db), "HEARTH_DATA_DIR": str(data_dir),
+        "HEARTH_NB_CONNECTION_SCOPES": "1",
+    }), closing(sqlite3.connect(db)) as conn:
+        from hearth_nb.settings import get_settings
+
+        get_settings.cache_clear()
+        settings = SimpleNamespace(data_dir=data_dir, ollama_base_url="http://localhost",
+                                   ollama_model="synthetic", ollama_num_ctx=4096)
+        calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend([
+            calendar_read.CalendarEvent("Standup", start, start + timedelta(minutes=30)),
+        ]))
+        try:
+            with conn:
+                conn.execute("CREATE TABLE mac_checks (chat TEXT PRIMARY KEY, body TEXT NOT NULL)")
+                conn.execute("INSERT INTO mac_checks VALUES (?, ?)", ("legacy", json.dumps(calendar)))
+            (data_dir / "connection-scopes.json").write_text(json.dumps({"calendar": {"id": "synthetic"}}))
+
+            def tick(day_time):
+                now = datetime.fromisoformat(day_time).replace(tzinfo=ZONE)
+                with patch.object(mac_checks, "clock", now.timestamp), patch.object(mac_checks, "local_zone", lambda: ZONE):
+                    mac_checks.tick(settings)
+                    mac_checks.tick(settings)
+                return json.loads(snapshot.read_text())
+
+            def saved(chat):
+                return conn.execute("SELECT body FROM mac_weekday_reminders WHERE chat=?", (chat,)).fetchone()[0]
+
+            # Open the real store first so the new table is created by the scheduler.
+            os.environ["HEARTH_NB_MAC_CHECKS_ENABLED"] = "1"
+            tick(thursday + "T08:00")
+            assert conn.execute("SELECT name FROM sqlite_master WHERE name='mac_weekday_reminders'").fetchone(), (
+                "The Mac scheduler must have a store for weekday reminders"
+            )
+            with conn:
+                conn.executemany("INSERT INTO mac_weekday_reminders VALUES (?, ?)", [
+                    ("first", json.dumps(reminder)), ("corrupt", "{unreadable"),
+                ])
+            assert tick(thursday + "T09:00")["updates"] == []
+            assert json.loads(saved("first")) == reminder
+
+            # Model confirmation by seeding the confirmed row. This slice starts at delivery.
+            reminder.update(state="confirmed", next_day=friday)
+            with conn:
+                conn.execute("UPDATE mac_weekday_reminders SET body=? WHERE chat='first'", (json.dumps(reminder),))
+            assert tick(friday + "T08:59:59")["updates"] == []
+            assert json.loads(saved("first")) == reminder
+
+            os.environ.pop("HEARTH_NB_MAC_CHECKS_ENABLED")
+            [legacy] = tick(friday + "T09:00")["updates"]
+            assert legacy["chat"] == "legacy" and "Standup" in legacy["text"]
+            assert json.loads(saved("first")) == reminder
+            os.environ["HEARTH_NB_MAC_CHECKS_ENABLED"] = "0"
+            assert tick(friday + "T09:01")["updates"] == [legacy]
+            assert json.loads(saved("first")) == reminder
+
+            os.environ["HEARTH_NB_MAC_CHECKS_ENABLED"] = "1"
+            for when in ("2030-01-12T09:00", "2030-01-13T09:00", "2030-01-14T08:59:59"):
+                assert tick(when)["updates"] == [legacy]
+                assert json.loads(saved("first")) == reminder
+
+            shown = tick("2030-01-14T09:00")
+            [first] = [u for u in shown["updates"] if u["chat"] == "first"]
+            assert shown["updates"] == [legacy, first]
+            assert first["text"].startswith("Reminder: " + script["task"])
+            assert script["secret"] not in first["text"] and "tail-marker" not in first["text"]
+            assert "<REDACTED>" in first["text"] and len(first["text"].removeprefix("Reminder: ")) <= 120
+            assert json.loads(saved("first"))["next_day"] == "2030-01-15"
+            native_snapshot = snapshot.read_bytes()
+
+            tuesday = tick("2030-01-15T09:00")
+            [second] = [u for u in tuesday["updates"] if u["id"] not in {legacy["id"], first["id"]}]
+            assert second["chat"] == "first" and second["text"] == first["text"]
+            assert tuesday["updates"] == [legacy, first, second]
+            assert json.loads(saved("first"))["next_day"] == "2030-01-16"
+            assert saved("corrupt") == "{unreadable"
+            assert [card["chat"] for card in tuesday["checks"]] == ["legacy"]
+
+            with patch.object(status_cli, "read_launchd_snapshot", status_cli.LaunchdSnapshot):
+                debug = mac_debug.report(settings)
+            assert [card["Check"] for card in debug["checks"]] == ["Early meeting"]
+            assert debug["delivery"]["Backlog"] == "1 not in chat yet"
+            assert script["task"] not in json.dumps(debug)
+            return native_snapshot, first
+        finally:
+            calendar_read.set_calendar_backend_for_tests(None)
+            drop_hearth_db_handle(db)
+            get_settings.cache_clear()
+
+
 @contextmanager
 def use_mac_checks_eval_fixture(metadata, work_dir):
+    if reminder := metadata.get("mac_weekday_reminder"):
+        async def replay(_settings):
+            with TemporaryDirectory(dir=work_dir) as directory:
+                replay_weekday_reminder(Path(directory), reminder)
+
+        yield replay
+        return
+
     if schedule := metadata.get("mac_weekday_schedule"):
         from hearth_nb import mac_checks
 

@@ -26,18 +26,20 @@ struct MacWorkspace: View {
         .flatMap { NSImage(contentsOf: $0) }
 
     static let connectFilesFlag = "hearth.macWorkspace.connectFiles.enabled"
+    static let startConnectionsEngineFlag = "hearth.macWorkspace.startEngineFromConnections.enabled"
     static let connectPersonalSourcesFlag = "hearth.macWorkspace.connectContactsAndNotes.enabled"
     static let connectNotificationsFlag = "hearth.macWorkspace.connectNotifications.enabled"
     static let sleepNoticeFlag = "hearth.macWorkspace.sleepNotice.enabled"
 
-    @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = false
+    @AppStorage("hearth.macWorkspace.whatLeftYourMac.enabled") private var privacyHistoryEnabled = false
+    @AppStorage("hearth.macWorkspace.starterPreview.enabled") private var starterPreviewEnabled = true
     @State private var connectionOrigin: URL?
     @State private var preferredConnection: FirstLaunchConnection?
     @State private var starterPreview: (chat: URL, response: DaemonManager.MacCheckReply)?
     @State private var activatingStarter = false
     @State private var starterError: String?
 
-    private enum Destination: Hashable { case chat(URL), connections, debug }
+    private enum Destination: Hashable { case chat(URL), connections, activity, privacyHistory, debug }
 
     @State private var locked = AppLock.requiredAtLaunch
     @State private var store: WorkspaceChats
@@ -87,15 +89,20 @@ struct MacWorkspace: View {
 
     private let navigation: SettingsNavigation?
     private let authenticate: AppLock.Authenticate
+    private let screenLockCenter: NotificationCenter
 
     init(store: WorkspaceChats, navigation: SettingsNavigation? = nil,
-         authenticate: @escaping AppLock.Authenticate = AppLock.authenticate,
+         authenticate: @escaping AppLock.Authenticate = {
+             await AppLock.authenticate(reason: "Unlock your Hearth workspace")
+         },
+         screenLockCenter: NotificationCenter = DistributedNotificationCenter.default(),
          chooseFolders: @escaping FolderChooser = MacWorkspace.openFolderChooser,
          requestPersonalPermission: @escaping PersonalPermission = FirstLaunchMac.requestPersonalConnection,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
         self.navigation = navigation
         self.authenticate = authenticate
+        self.screenLockCenter = screenLockCenter
         self.connectionStatus = connectionStatus
         self.requestPersonalPermission = requestPersonalPermission
         self.chooseFolders = chooseFolders
@@ -110,10 +117,18 @@ struct MacWorkspace: View {
     }
 
     var body: some View {
-        if locked {
-            WorkspaceUnlockScreen(authenticate: authenticate) { locked = false }
-        } else {
-            workspace
+        Group {
+            if locked {
+                WorkspaceUnlockScreen(authenticate: authenticate) { locked = false }
+            } else {
+                workspace
+            }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            locked = AppLock.requiredAtLaunch
+        }
+        .onReceive(screenLockCenter.publisher(for: .init("com.apple.screenIsLocked"))) { _ in
+            locked = AppLock.requiredAtLaunch
         }
     }
 
@@ -145,6 +160,11 @@ struct MacWorkspace: View {
             if let passage, next != .chat(passage.id.chat) { self.passage = nil }
             if case let .chat(id) = next, store.archivedChats.contains(where: { $0.id == id }) {
                 showArchived = true
+            }
+        }
+        .onChange(of: privacyHistoryEnabled) { _, enabled in
+            if !enabled, destination == .privacyHistory {
+                destination = store.activeChats.last.map { .chat($0.id) }
             }
         }
         .onChange(of: navigation?.request, initial: true) { _, request in
@@ -439,6 +459,10 @@ struct MacWorkspace: View {
             }
             Divider()
             row("Connections", icon: "link", target: .connections)
+            row("Activity", icon: "clock", target: .activity)
+            if privacyHistoryEnabled {
+                row(PrivacyHistory.title, icon: "network", target: .privacyHistory)
+            }
             #if DEBUG
             row("Debug", icon: "ladybug", target: .debug)
             #endif
@@ -503,6 +527,10 @@ struct MacWorkspace: View {
                                  starterPreviewChat: origin.map(starterChatKey)) {
                 if let origin { loadStarterPreview(in: origin) }
             }
+        case .activity:
+            Activity(support: store.support)
+        case .privacyHistory:
+            if privacyHistoryEnabled { PrivacyHistory(support: store.support) }
         case .debug:
             #if DEBUG
             MacDebug(support: store.support, status: connectionStatus)
@@ -515,15 +543,146 @@ struct MacWorkspace: View {
         }
     }
 
+    private struct Activity: View {
+        let support: URL
+        @State private var journal: Result<[HearthActivityEntry], Error>?
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Activity").font(.title2).accessibilityHeading(.h1)
+                switch journal {
+                case nil:
+                    ProgressView("Loading activity…")
+                case .failure:
+                    ContentUnavailableView("Activity is unavailable", systemImage: "exclamationmark.circle")
+                case .success(let entries) where entries.isEmpty:
+                    ContentUnavailableView("Hearth hasn't done anything for you yet.", systemImage: "clock")
+                case .success(let entries):
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(entries) { entry in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: entry.sentence)
+                                    Text(entry.timestamp.formatted(date: .abbreviated, time: .shortened))
+                                    Text(entry.approval)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(24)
+            .task {
+                journal = await Task.detached { Result { try HearthActivityJournal.read(in: support) } }.value
+            }
+        }
+    }
+
+    private struct PrivacyHistory: View {
+        static let title = "What left your Mac"
+        let support: URL
+
+        private enum History {
+            case loading, unavailable, ready([DaemonManager.PageFetchEntry])
+        }
+
+        @State private var history = History.loading
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(Self.title)
+                    .font(.title2)
+                    .accessibilityHeading(.h1)
+                switch history {
+                case .loading:
+                    ProgressView("Loading privacy history…")
+                case .unavailable:
+                    Text("Privacy history is unavailable.")
+                case .ready(let entries) where entries.isEmpty:
+                    Text("Nothing has left your Mac yet.")
+                case .ready(let entries):
+                    let calendar = Calendar.current
+                    let days = Dictionary(grouping: entries) { calendar.startOfDay(for: $0.timestamp) }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(days.keys.sorted(by: >), id: \.self) { day in
+                                Text(day.formatted(date: .abbreviated, time: .omitted))
+                                    .font(.headline)
+                                    .accessibilityHeading(.h2)
+                                let rows = (days[day] ?? []).sorted { $0.timestamp > $1.timestamp }
+                                ForEach(rows.indices, id: \.self) { index in
+                                    let entry = rows[index]
+                                    let time = entry.timestamp.formatted(date: .omitted, time: .shortened)
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(time).monospacedDigit()
+                                        Text(entry.host)
+                                        Text(entry.reason).foregroundStyle(.secondary)
+                                    }
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel(Text(verbatim: "\(time), \(entry.host), \(entry.reason)"))
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(24)
+            .task {
+                let entries = await DaemonManager(paths: HearthPaths(support: support)).pageFetchHistory()
+                guard !Task.isCancelled else { return }
+                history = entries.map(History.ready) ?? .unavailable
+            }
+        }
+    }
+
     // A retained action must still refer to this exact displayed turn when activated.
     static func copyReply(_ message: FirstLocalChatMessage, at offset: Int, in chat: URL,
-                          selected: URL?, chats: [WorkspaceChats.Chat], write: (String) -> Bool) -> Bool {
+                          selected: URL?, chats: [WorkspaceChats.Chat], draft: String? = nil,
+                          write: (String) -> Bool) -> Bool {
         guard selected == chat, let current = chats.first(where: { $0.id == chat }), current.readable,
               current.messages.indices.contains(offset) else { return false }
         let row = current.messages[offset]
         guard message.role == "assistant", row.role == message.role, row.update == message.update,
               row.content.utf8.elementsEqual(message.content.utf8) else { return false }
-        return write(ReplyText(row)?.bodyText.string ?? row.content)
+        return write(draft ?? ReplyText(row)?.bodyText.string ?? row.content)
+    }
+
+    private func copyButton(_ message: FirstLocalChatMessage, at offset: Int, in chat: URL,
+                            draft: String? = nil) -> some View {
+        let id = SearchHit.ID(chat: chat, offset: offset)
+        let failed = failedCopy == id
+        let title = draft == nil ? "Copy reply" : "Copy draft"
+        let item = draft == nil ? "message" : "draft in message"
+        return Button(failed ? "Copy failed · Retry" : title) {
+            guard case let .chat(selected) = destination else { return }
+            let copied = Self.copyReply(message, at: offset, in: chat, selected: selected,
+                                        chats: store.chats, draft: draft, write: writeReply)
+            failedCopy = copied ? nil : id
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .accessibilityLabel(failed ? "Copy failed, retry \(item) \(offset + 1)" : "\(title), message \(offset + 1)")
+    }
+
+    @ViewBuilder
+    private func draftText(_ text: String, literal: Bool = false, matching match: String?) -> some View {
+        if !text.isEmpty {
+            let row = FirstLocalChatMessage(role: "assistant", content: text)
+            let formatted = literal ? nil : ReplyText(row)
+            let visible = formatted?.bodyText.string ?? text
+            if let match, let range = visible.range(of: match) {
+                ReplyText(row, highlighting: NSRange(range, in: visible), literal: literal)
+                    .accessibilityLabel(Text(verbatim: visible))
+            } else if let formatted {
+                formatted.accessibilityLabel(Text(verbatim: formatted.spoken))
+            } else {
+                Text(verbatim: text).textSelection(.enabled)
+            }
+        }
     }
 
     private struct TranscriptResize: ViewModifier {
@@ -571,6 +730,20 @@ struct MacWorkspace: View {
                     position.scrollTo(edge: .bottom)
                 }
         }
+    }
+
+    private func streamedReplyBubble(_ reply: WorkspaceChats.StreamedReply, stopped: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Hearth").font(.callout.weight(.semibold))
+                if stopped { Text("Stopped").font(.callout).foregroundStyle(.secondary) }
+            }
+            Text(verbatim: reply.text).textSelection(.enabled)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(stopped ? Text("Hearth, Stopped, \(reply.text)") : Text("Hearth, \(reply.text)"))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .id(reply.id)
     }
 
     private func conversation(_ chat: WorkspaceChats.Chat) -> some View {
@@ -627,10 +800,32 @@ struct MacWorkspace: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
+                            ForEach(chat.stoppedReplies[offset, default: []]) { reply in
+                                streamedReplyBubble(reply, stopped: true)
+                            }
+                            let draft = chat.attachmentReplies[offset] == nil ? MessageDraft(message) : nil
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(message.role == "user" ? "You" : "Hearth").font(.callout.weight(.semibold))
                                 if let localReply = chat.attachmentReplies[offset] {
                                     Text(verbatim: localReply).textSelection(.enabled)
+                                } else if let draft {
+                                    let match = passage.flatMap { hit -> String? in
+                                        guard hit.id == SearchHit.ID(chat: chat.id, offset: offset),
+                                              hit.isCurrent(in: store.chats) else { return nil }
+                                        let visible = ReplyText(message)?.bodyText.string ?? message.content
+                                        return Range(hit.range, in: visible).map { String(visible[$0]) }
+                                    }
+                                    draftText(draft.before, matching: match)
+                                    GroupBox {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            draftText(draft.text, literal: true, matching: match)
+                                            if chat.readable {
+                                                copyButton(message, at: offset, in: chat.id, draft: draft.text)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    draftText(draft.after, matching: match)
                                 } else if let hit = passage, hit.id == SearchHit.ID(chat: chat.id, offset: offset),
                                    hit.isCurrent(in: store.chats) {
                                     let reply = ReplyText(message, highlighting: hit.range)
@@ -643,23 +838,13 @@ struct MacWorkspace: View {
                                     Text(message.content).textSelection(.enabled)
                                 }
                             }
-                            .accessibilityElement(children: .combine)
+                            .accessibilityElement(children: draft == nil ? .combine : .contain)
                             .accessibilityFocused($focusedHit, equals: SearchHit.ID(chat: chat.id, offset: offset))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .overlay(alignment: .topTrailing) {
-                                if chat.readable, message.role == "assistant", chat.attachmentReplies[offset] == nil {
-                                    let id = SearchHit.ID(chat: chat.id, offset: offset)
-                                    let failed = failedCopy == id
-                                    Button(failed ? "Copy failed · Retry" : "Copy reply") {
-                                        guard case let .chat(selected) = destination else { return }
-                                        let copied = Self.copyReply(message, at: offset, in: chat.id,
-                                                                    selected: selected, chats: store.chats, write: writeReply)
-                                        failedCopy = copied ? nil : id
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .controlSize(.small)
-                                    .accessibilityLabel(failed ? "Copy failed, retry message \(offset + 1)" :
-                                                                "Copy reply, message \(offset + 1)")
+                                if draft == nil, chat.readable, message.role == "assistant",
+                                   chat.attachmentReplies[offset] == nil {
+                                    copyButton(message, at: offset, in: chat.id)
                                 }
                             }
                             .id(message.update ?? "message-\(offset)")
@@ -699,9 +884,14 @@ struct MacWorkspace: View {
                                 Text(verbatim: pending).textSelection(.enabled)
                             }
                             .accessibilityElement(children: .combine)
-                            if chat.modelLoadingStatus == nil {
-                                Text("Replying…").font(.callout)
-                            }
+                        }
+                        let preview = chat.streamedReply.flatMap { $0.text.isEmpty ? nil : $0 }
+                        let tail = chat.stoppedReplies[chat.messages.count, default: []] + [preview].compactMap { $0 }
+                        ForEach(tail) { reply in
+                            streamedReplyBubble(reply, stopped: reply.id != preview?.id)
+                        }
+                        if preview == nil, chat.pendingMessage != nil, chat.modelLoadingStatus == nil {
+                            Text("Replying…").font(.callout)
                         }
                         Color.clear.frame(height: 1).id("latest").accessibilityHidden(true)
                     }
@@ -711,6 +901,9 @@ struct MacWorkspace: View {
                                            count: chat.messages.count, isUpdate: chat.messages.last?.update != nil))
                 .onChange(of: chat.pendingMessage != nil) { _, pending in
                     if pending { reader.scrollTo("latest", anchor: .bottom) }
+                }
+                .onChange(of: chat.streamedReply?.text.isEmpty == false) { _, visible in
+                    if visible, jump == nil, store.target == nil { reader.scrollTo("latest", anchor: .bottom) }
                 }
                 .onChange(of: chat.messages.count, initial: true) { old, new in
                     guard jump == nil, store.target == nil else { return }
@@ -755,6 +948,7 @@ struct MacWorkspace: View {
                 .font(.callout)
                 .padding(.bottom, 8)
             }
+            if chat.stopped { Text("Stopped").font(.callout).padding(.bottom, 8) }
             if !chat.sending, let issue = chat.sendIssue {
                 Label(issue.rawValue, systemImage: "info.circle")
                     .font(.callout)
@@ -827,7 +1021,7 @@ struct MacWorkspace: View {
                     }
                     .onSubmit { send(chat.id) }
                     if let task = chat.pendingText {
-                        Button("Stop waiting") {
+                        Button("Stop") {
                             guard destination == .chat(chat.id) else { return }
                             store.stopText(in: chat.id, task: task)
                             composerFocused = true
@@ -835,8 +1029,12 @@ struct MacWorkspace: View {
                         .keyboardShortcut(".", modifiers: .command)
                         // Rebind the keyboard action when switching between two pending replies.
                         .id(task)
-                        .help("Discard this reply and edit your message. The model may keep running.")
-                        .accessibilityHint("Discards this reply and restores editing. The model may keep running.")
+                        .help(chat.streamedReply?.text.isEmpty == false
+                              ? "Keep the visible reply and edit your message. The model may keep running."
+                              : "Discard this reply and edit your message. The model may keep running.")
+                        .accessibilityHint(chat.streamedReply?.text.isEmpty == false
+                                           ? "Keeps the visible reply and restores editing. The model may keep running."
+                                           : "Discards this reply and restores editing. The model may keep running.")
                     } else {
                         Button(chat.sending && chat.pendingMessage == nil ? "Replying…" : "Send") { send(chat.id) }
                             .buttonStyle(.borderedProminent)
@@ -1035,6 +1233,74 @@ struct MacWorkspace: View {
     }
 }
 
+// A nearby draft introduction scopes the cue to one block. Skip entire code
+// fences so a quoted passage or draft label inside a sample stays literal.
+private struct MessageDraft {
+    let before, text, after: String
+
+    private static let introduction = #/
+        (?:(?:here(?:'s|’s|\ is)|below\ is)\s+)?
+        (?:(?:an?|the|one|my|your)\s+)?
+        (?:
+            (?:email|e-mail|text(?:\ message)?|sms)\s+draft
+          | draft\s+(?:email|e-mail|text(?:\ message)?|sms)
+          | (?:email|e-mail|text(?:\ message)?|sms)\s+you\ (?:can|could)\ send
+        )\b
+        (?:\s+(?:to|for|about|asking|saying)\b[^:]*)?:?
+        /#
+
+    init?(_ message: FirstLocalChatMessage) {
+        guard message.role == "assistant" else { return nil }
+        let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var cursor = 0
+        var context = false
+        while cursor < lines.count {
+            let start = cursor
+            let line = lines[cursor]
+            var draftLines: [Substring] = []
+            if let marker = ["```", "~~~"].first(where: { line.hasPrefix($0) }) {
+                let fence = line.prefix { $0 == marker.first }
+                let tag = line.dropFirst(fence.count).trimmingCharacters(in: .whitespaces).lowercased()
+                cursor += 1
+                let bodyStart = cursor
+                while cursor < lines.count,
+                      lines[cursor].trimmingCharacters(in: .whitespaces) != fence {
+                    cursor += 1
+                }
+                guard cursor < lines.count else { return nil }
+                if ["draft", "email-draft", "text-draft", "sms-draft"].contains(tag) ||
+                    (context && ["", "text", "plaintext", "email", "sms"].contains(tag)) {
+                    draftLines = Array(lines[bodyStart..<cursor])
+                }
+                cursor += 1
+            } else if line.hasPrefix(">") {
+                while cursor < lines.count, lines[cursor].hasPrefix(">") {
+                    let body = lines[cursor].dropFirst()
+                    if context { draftLines.append(body.first == " " ? body.dropFirst() : body) }
+                    cursor += 1
+                }
+            } else {
+                cursor += 1
+                if line.allSatisfy(\.isWhitespace) { continue }
+                let cue = line.trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "*_# "))
+                    .lowercased()
+                context = cue.wholeMatch(of: Self.introduction) != nil
+                continue
+            }
+            let payload = draftLines.joined(separator: "\n")
+            if payload.contains(where: { !$0.isWhitespace }) {
+                before = lines[..<start].joined(separator: "\n").trimmingCharacters(in: .newlines)
+                text = payload
+                after = lines[cursor...].joined(separator: "\n").trimmingCharacters(in: .newlines)
+                return
+            }
+            context = false
+        }
+        return nil
+    }
+}
+
 // Deliberately small display grammar. Build only text, fonts and paragraph
 // attributes, never HTML, attachments, link actions or interpreted destinations.
 struct ReplyText: NSViewRepresentable {
@@ -1042,8 +1308,8 @@ struct ReplyText: NSViewRepresentable {
     let bodyText: NSAttributedString
     let spoken: String
 
-    init(_ message: FirstLocalChatMessage, highlighting range: NSRange) {
-        let formatted = ReplyText(message)
+    init(_ message: FirstLocalChatMessage, highlighting range: NSRange, literal: Bool = false) {
+        let formatted = literal ? nil : ReplyText(message)
         let text = NSMutableAttributedString(attributedString: formatted?.bodyText ??
             NSAttributedString(string: message.content, attributes: [
                 .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
@@ -1057,7 +1323,7 @@ struct ReplyText: NSViewRepresentable {
     init?(_ message: FirstLocalChatMessage) {
         guard message.role == "assistant" else { return nil }
         let headingsEnabled = UserDefaults.standard.object(forKey: Self.headingsFlag) as? Bool ?? true
-        guard message.content.contains(where: { "*_-+.)[`".contains($0) || (headingsEnabled && "#~".contains($0)) })
+        guard message.content.contains(where: { "*_-+.)[`>".contains($0) || (headingsEnabled && "#~".contains($0)) })
         else { return nil }
         let lines = message.content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let body = NSMutableAttributedString()
@@ -1082,7 +1348,11 @@ struct ReplyText: NSViewRepresentable {
             var text = line
             var font = bodyFont
             var marker = ""
-            if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
+            let quoted = !code && text.hasPrefix("> ")
+            if quoted {
+                text = text.dropFirst(2)
+                formatted = true
+            } else if !code, let token = text.firstIndex(where: { $0 == " " || $0 == "\t" }) {
                 let prefix = text[..<token]
                 let digits = prefix.dropLast()
                 if ["*", "-", "+"].contains(String(prefix)) {
@@ -1097,7 +1367,7 @@ struct ReplyText: NSViewRepresentable {
                     formatted = true
                 }
             }
-            if headingsEnabled, !code, marker.isEmpty, text.first == "#" {
+            if headingsEnabled, !code, !quoted, marker.isEmpty, text.first == "#" {
                 let hashes = text.prefix { $0 == "#" }
                 let remainder = text[hashes.endIndex...]
                 let heading = remainder.drop(while: \.isWhitespace)
@@ -1138,9 +1408,18 @@ struct ReplyText: NSViewRepresentable {
                     let bold = text.hasPrefix("**") || text.hasPrefix("__")
                     let delimiter = text.prefix(bold ? 2 : 1)
                     let rest = text.dropFirst(delimiter.count)
-                    guard "`*_".contains(first), let end = rest.range(of: delimiter),
-                          let head = rest.first, !head.isWhitespace, end.lowerBound > rest.startIndex,
-                          rest[..<end.lowerBound].last?.isWhitespace == false,
+                    // A spaced operator between numbers stays literal even if bold follows.
+                    if delimiter == "**", run.last?.isWhitespace == true, rest.first?.isWhitespace == true,
+                       run.last(where: { !$0.isWhitespace })?.isNumber == true,
+                       rest.first(where: { !$0.isWhitespace })?.isNumber == true {
+                        append(delimiter, font)
+                        text = rest
+                        continue
+                    }
+                    let end = "`*_".contains(first) ? rest.range(of: delimiter) : nil
+                    let span = end.map { rest[..<$0.lowerBound] } ?? ""
+                    let value = delimiter == "**" ? Substring(span.trimmingCharacters(in: .whitespaces)) : span
+                    guard let end, value.first?.isWhitespace == false, value.last?.isWhitespace == false,
                           first != "_" || run.last?.isLetter != true else {
                         body.deleteCharacters(in: NSRange(location: contentStart, length: body.length - contentStart))
                         append(plain, font)
@@ -1154,13 +1433,16 @@ struct ReplyText: NSViewRepresentable {
                     } else {
                         face = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
                     }
-                    append(rest[..<end.lowerBound], face)
+                    append(value, face)
                     text = rest[end.upperBound...]
                     formatted = true
                 }
             }
             let paragraph = NSMutableParagraphStyle()
-            if !marker.isEmpty {
+            if quoted {
+                paragraph.firstLineHeadIndent = 16
+                paragraph.headIndent = paragraph.firstLineHeadIndent
+            } else if !marker.isEmpty {
                 let indent = ceil((marker as NSString).size(withAttributes: [.font: font]).width) + 9
                 paragraph.headIndent = indent
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
@@ -1350,9 +1632,20 @@ private struct WorkspaceConnections: View {
     @State private var outcomes: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var catalog = (calendars: [ConnectionScopes.Calendar](), mailboxes: [ConnectionScopes.Mailbox]())
     @State private var error: String?
+    private enum EngineStart {
+        case idle, starting
+        case verifying(until: ContinuousClock.Instant)
+        case failed(String)
+    }
+
     @State private var scopeDatabase: String?
-    @AppStorage(MacWorkspace.connectFilesFlag) private var connectFilesEnabled = false
-    @AppStorage(MacWorkspace.connectPersonalSourcesFlag) private var connectPersonalSourcesEnabled = false
+    @State private var engineReadiness: ConnectionEngineReadiness?
+    @State private var engineStart: EngineStart = .idle
+    @State private var readinessCheck = 0
+    @AppStorage(MacWorkspace.startConnectionsEngineFlag) private var startEngineEnabled = false
+    @AppStorage(MacWorkspace.connectFilesFlag) private var wholeServiceConnectionsEnabled = true
+    @AppStorage(MacWorkspace.connectPersonalSourcesFlag) private var connectPersonalSourcesEnabled = true
+    @State private var serviceConnectionFailures: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var personalOutcomes: [PersonalConnection: FirstLaunchOutcome] = [:]
     @State private var choosingFolders = false
     @State private var connectingFiles = false
@@ -1380,8 +1673,7 @@ private struct WorkspaceConnections: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         browserConnection
-                        Text("Access controls unavailable").font(.headline)
-                        Text("Hearth can’t verify your saved access choices. These Mac checks alone don’t confirm which calendars, mailboxes or folders Hearth can use.")
+                        engineRecovery
                         ForEach(orderedConnections) { connection in
                             let label = fallbackLabel(connection)
                             LabeledContent(connection.title, value: label)
@@ -1390,8 +1682,6 @@ private struct WorkspaceConnections: View {
                                 .accessibilityValue(label)
                                 .accessibilityAddTraits(.isStaticText)
                         }
-                        Text("Hearth checks for access controls automatically. Reopen Connections to check Mac permissions again.")
-                            .foregroundStyle(.secondary)
                         Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
                         Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
                         telegramSetup
@@ -1409,9 +1699,23 @@ private struct WorkspaceConnections: View {
                 if Task.isCancelled { return }
             }
         }
-        .task {
+        .task(id: readinessCheck) {
             while !Task.isCancelled {
-                scopeDatabase = await DaemonManager.shared.connectionScopeDatabase()
+                let readiness = await DaemonManager.shared.connectionEngineReadiness()
+                guard !Task.isCancelled else { return }
+                engineReadiness = readiness
+                if case .starting = engineStart {
+                    scopeDatabase = nil
+                } else if case .ready(let database) = readiness {
+                    scopeDatabase = database
+                    if case .failed = engineStart { engineStart = .idle }
+                    if case .verifying = engineStart { engineStart = .idle }
+                } else {
+                    scopeDatabase = nil
+                    if case .verifying(let deadline) = engineStart, ContinuousClock.now >= deadline {
+                        engineStart = .failed("Hearth ran out of time checking your saved access choices.")
+                    }
+                }
                 try? await Task.sleep(for: .seconds(3))
             }
         }
@@ -1445,6 +1749,59 @@ private struct WorkspaceConnections: View {
             Text("This removes Hearth’s folder index entries and cached file contents on this Mac. Your original files, mail, calendar events, drafts, and connection choices stay in place.")
         }
     }
+    @ViewBuilder
+    private var engineRecovery: some View {
+        switch engineStart {
+        case .starting:
+            Text("Starting Hearth’s engine…")
+        case .verifying:
+            Text("Checking your saved access choices…")
+        case .idle, .failed:
+            if case .failed(let message) = engineStart {
+                Text(message)
+            } else {
+                switch engineReadiness {
+                case .stopped:
+                    Text("Hearth’s engine isn’t running.")
+                case .waitingForAccessChoices:
+                    Text("Hearth’s engine is running and is still checking your saved access choices.")
+                default:
+                    Text("Checking whether Hearth’s engine is running…")
+                }
+            }
+            HStack {
+                if startEngineEnabled, case .stopped = engineReadiness,
+                   DaemonManager.shared.activeEngineConfig().kind == .nb {
+                    Button("Start Hearth", action: startEngine)
+                        .accessibilityLabel("Start Hearth")
+                }
+                Button("Retry") {
+                    engineStart = .idle
+                    readinessCheck += 1
+                }
+                .accessibilityLabel("Retry")
+            }
+        }
+    }
+
+    private func startEngine() {
+        guard startEngineEnabled, case .stopped = engineReadiness else { return }
+        switch engineStart {
+        case .starting, .verifying: return
+        case .idle, .failed: break
+        }
+        engineStart = .starting
+        Task {
+            do {
+                try await DaemonManager.shared.startConnectionsEngine()
+                engineStart = .verifying(until: ContinuousClock.now + .seconds(15))
+            } catch {
+                engineStart = .failed("Hearth couldn’t start its engine.")
+            }
+            readinessCheck += 1
+        }
+    }
+
     private var filesRow: some View {
         let connected = !scopes.folders.isEmpty
         let label = connected ? "Connected" : "Disconnected"
@@ -1469,6 +1826,66 @@ private struct WorkspaceConnections: View {
                 Text("Folder selection was cancelled. Choose Connect Files to try again.")
             }
         }
+    }
+
+    private func serviceRow<Selection>(
+        _ source: FirstLaunchConnection,
+        choice: WritableKeyPath<ConnectionScopes, ConnectionScopes.ServiceChoice<Selection>?>
+    ) -> some View {
+        let connected = scopes[keyPath: choice]?.wholeServiceEnabled == true
+        let label = connected ? "Connected" : "Disconnected"
+        let settingsPane = source == .calendar ? "Calendars" : "Automation"
+        let settingsURL = URL(string: source.settingsURL.absoluteString + "?Privacy_" + settingsPane)!
+        return Group {
+            LabeledContent(source.title, value: label)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(source.title)
+                .accessibilityValue(label)
+                .accessibilityAddTraits(.isStaticText)
+            if connected {
+                Button("Disconnect \(source.title)") { save { $0[keyPath: choice] = nil } }
+            } else {
+                Button("Connect \(source.title)") { connectService(source, choice: choice) }
+                    .disabled(connectingPersonalSource)
+                if let outcome = serviceConnectionFailures[source] {
+                    let reason = outcome == .denied ? "macOS denied \(source.title) access." :
+                        outcome == .skipped ? "\(source.title) connection was cancelled." :
+                        "Hearth couldn’t connect to \(source.title)."
+                    Text("\(reason) Allow Hearth in Privacy & Security → \(settingsPane) in System Settings, then try again.")
+                    Link("Open \(source.title) Access in System Settings", destination: settingsURL)
+                }
+            }
+        }
+    }
+
+    private func connectService<Selection>(
+        _ source: FirstLaunchConnection,
+        choice: WritableKeyPath<ConnectionScopes, ConnectionScopes.ServiceChoice<Selection>?>
+    ) {
+        guard let database = scopeDatabase, !connectingPersonalSource else { return }
+        connectingPersonalSource = true
+        serviceConnectionFailures[source] = nil
+        error = nil
+        Task {
+            defer { connectingPersonalSource = false }
+            guard await verifyServiceConnection(database: database) else { return }
+            let outcome = await status(source, true)
+            guard await verifyServiceConnection(database: database) else { return }
+            if outcome == .connected {
+                save { $0[keyPath: choice] = .wholeService(true) }
+            } else {
+                serviceConnectionFailures[source] = outcome
+            }
+        }
+    }
+
+    private func verifyServiceConnection(database: String) async -> Bool {
+        guard await DaemonManager.shared.connectionScopeDatabase() == database,
+              scopeDatabase == database else {
+            error = "Hearth couldn’t verify access controls. Reopen Connections and try again."
+            return false
+        }
+        return UserDefaults.standard.object(forKey: MacWorkspace.connectFilesFlag) as? Bool ?? true
     }
 
     private func personalSourceRow(_ source: PersonalConnection, choice: WritableKeyPath<ConnectionScopes, Bool?>) -> some View {
@@ -1505,10 +1922,10 @@ private struct WorkspaceConnections: View {
             defer { connectingPersonalSource = false }
             // Check the current service before asking and again before saving the choice.
             guard await DaemonManager.shared.connectionScopeDatabase() == database,
-                  UserDefaults.standard.bool(forKey: MacWorkspace.connectPersonalSourcesFlag) else { return }
+                  UserDefaults.standard.object(forKey: MacWorkspace.connectPersonalSourcesFlag) as? Bool ?? true else { return }
             let outcome = await requestPersonalPermission(source)
             guard await DaemonManager.shared.connectionScopeDatabase() == database,
-                  UserDefaults.standard.bool(forKey: MacWorkspace.connectPersonalSourcesFlag) else { return }
+                  UserDefaults.standard.object(forKey: MacWorkspace.connectPersonalSourcesFlag) as? Bool ?? true else { return }
             if outcome == .connected {
                 save { $0[keyPath: choice] = true }
             } else {
@@ -1578,10 +1995,14 @@ private struct WorkspaceConnections: View {
         browserConnection
         ForEach(orderedConnections.filter { $0 != .notifications }) { connection in
             switch connection {
-            case .calendar: picker(.calendar, \.calendar, catalog.calendars, label: { $0.label })
-            case .email: picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath })
+            case .calendar:
+                if wholeServiceConnectionsEnabled { serviceRow(.calendar, choice: \.calendarChoice) }
+                else { picker(.calendar, \.calendar, catalog.calendars, label: { $0.label }) }
+            case .email:
+                if wholeServiceConnectionsEnabled { serviceRow(.email, choice: \.emailChoice) }
+                else { picker(.email, \.email, catalog.mailboxes, label: { $0.label + " · " + $0.displayPath }) }
             case .files:
-                if connectFilesEnabled { filesRow }
+                if wholeServiceConnectionsEnabled { filesRow }
                 else {
                     LabeledContent("Files", value: scopes.folders.isEmpty ? "Disconnected" : "Selected folders")
                     ForEach(scopes.folders, id: \.self) { LabeledContent($0.path, value: $0.available ? "Available" : "Unavailable") }
@@ -1591,7 +2012,11 @@ private struct WorkspaceConnections: View {
             case .notifications: EmptyView()
             }
         }
-        Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")
+        if wholeServiceConnectionsEnabled {
+            Text("macOS grants full Calendar access and control of Mail. Connect each service to save your access choice. Mail handles sync. Sending requires approval.")
+        } else {
+            Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")
+        }
         if UserDefaults.standard.bool(forKey: MacWorkspace.connectNotificationsFlag) { notificationsRow }
         else {
             Toggle("Mac notifications", isOn: Binding(get: { scopes.notifications }, set: { enabled in
@@ -1724,9 +2149,10 @@ private struct WorkspaceConnections: View {
     }
     private func refresh(_ request: FirstLaunchConnection? = nil) async {
         for connection in FirstLaunchConnection.allCases where connection != .files && enforced {
+            if wholeServiceConnectionsEnabled && connection != .notifications { continue }
             outcomes[connection] = await status(connection, request == connection)
         }
-        guard enforced else { return }
+        guard enforced, !wholeServiceConnectionsEnabled else { return }
         catalog.calendars = outcomes[.calendar] == .connected ? EKEventStore().calendars(for: .event).map { .init(id: $0.calendarIdentifier, label: "\($0.title) · \($0.source.title)") } : []
         catalog.mailboxes = outcomes[.email] == .connected ? await Task.detached { Self.mailCatalog() }.value : []
     }
@@ -1767,16 +2193,65 @@ struct ConnectionScopes: Codable {
         }
         var available: Bool { Self(URL(fileURLWithPath: path)) == self }
     }
-    var calendar: Calendar?
-    var email: Mailbox?
+    enum ServiceChoice<Selection: Codable>: Codable {
+        case selected(Selection)
+        case wholeService(Bool)
+
+        var selection: Selection? {
+            if case .selected(let value) = self { return value }
+            return nil
+        }
+
+        var wholeServiceEnabled: Bool {
+            if case .wholeService(true) = self { return true }
+            return false
+        }
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let enabled = try? value.decode(Bool.self) {
+                self = .wholeService(enabled)
+            } else {
+                self = .selected(try value.decode(Selection.self))
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var value = encoder.singleValueContainer()
+            switch self {
+            case .wholeService(let enabled): try value.encode(enabled)
+            case .selected(let selection): try value.encode(selection)
+            }
+        }
+    }
+
+    var calendarChoice: ServiceChoice<Calendar>?
+    var emailChoice: ServiceChoice<Mailbox>?
+    var calendar: Calendar? {
+        get { calendarChoice?.selection }
+        set { calendarChoice = newValue.map(ServiceChoice.selected) }
+    }
+    var email: Mailbox? {
+        get { emailChoice?.selection }
+        set { emailChoice = newValue.map(ServiceChoice.selected) }
+    }
     var folders: [Folder] = []
     var notifications = false
     var starterPreviewChat: String?
     var contacts: Bool?
     var appleNotes: Bool?
 
+    init(calendar: Calendar? = nil, email: Mailbox? = nil, folders: [Folder] = [], notifications: Bool = false) {
+        self.calendar = calendar
+        self.email = email
+        self.folders = folders
+        self.notifications = notifications
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case calendar, email, folders, notifications, starterPreviewChat, contacts
+        case calendarChoice = "calendar"
+        case emailChoice = "email"
+        case folders, notifications, starterPreviewChat, contacts
         case appleNotes = "apple_notes"
     }
 

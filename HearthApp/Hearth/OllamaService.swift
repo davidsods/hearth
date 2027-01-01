@@ -199,7 +199,7 @@ extension OllamaService {
     static let macLocalClockFlag = "hearth.macLocalClock.enabled"
     private static let macChatContactDetailsFlag = "hearth.macChatContactDetails.enabled"
     private static let localChatBasePrompt =
-        "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action."
+        "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action. As a private assistant running on the user's Mac, lead with Mac apps and other on-Mac options such as TextEdit, Numbers, Reminders, and Calendar before cloud services, and say what you can explain or draft in chat when you cannot take an action."
     private static func localChatSystemPrompt(clock: () -> (Date, TimeZone)) -> String {
         guard UserDefaults.standard.bool(forKey: macLocalClockFlag) else { return localChatBasePrompt }
         let (now, zone) = clock()
@@ -236,7 +236,9 @@ extension OllamaService {
     }
     static func guardText(_ text: String, prompt: String? = nil, root: URL?, python: URL) async throws -> String {
         guard let root else { throw URLError(.cannotDecodeContentData) }
-        let keepContactDetails = UserDefaults.standard.bool(forKey: macChatContactDetailsFlag)
+        let defaults = UserDefaults.standard
+        let keepContactDetails = defaults.object(forKey: macChatContactDetailsFlag) == nil
+            || defaults.bool(forKey: macChatContactDetailsFlag)
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = python
         process.arguments = ["-IB", "-c", """

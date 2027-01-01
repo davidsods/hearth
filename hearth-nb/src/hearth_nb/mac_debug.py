@@ -173,7 +173,8 @@ def report(settings: Any) -> dict:
 
     db, now = resolve_hearth_db_path(settings.data_dir), datetime.fromtimestamp(mac_checks.clock(), mac_checks.local_zone())
     events = _events(db, Path(settings.data_dir))
-    updates = _rows(db, "SELECT chat FROM mac_check_updates")
+    updates = _rows(db, "SELECT chat FROM mac_check_updates WHERE day NOT LIKE ?",
+                    (mac_checks.REMINDER_DAY_PREFIX + "%",))
     checks = [mac_checks.Check(**json.loads(row["body"])) for row in _rows(db, "SELECT body FROM mac_checks ORDER BY chat") or []]
     return {
         "runtime": _runtime(db, events, now), "model": _model(settings), "access": _access(db),

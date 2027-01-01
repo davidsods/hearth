@@ -1,4 +1,4 @@
-"""Exercise the native Stop shortcut with synthetic histories and no installed app."""
+"""Exercise native pending messages, Stop, and streaming with synthetic histories and no installed app."""
 
 import json
 import os
@@ -11,12 +11,15 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+pytestmark = [
+    pytest.mark.timeout(240),
+    pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required"),
+]
 
 
-@pytest.mark.timeout(240)
-@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
-def test_hea559_stop_reply(tmp_path):
-    case = yaml.safe_load((ROOT / "evals/features/hea559-mac-stop-reply.yaml").read_text())["cases"][0]
+@pytest.fixture(scope="module")
+def stop_reply_checks(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("stop-reply-checks")
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
@@ -39,9 +42,30 @@ def test_hea559_stop_reply(tmp_path):
         env[f"SCRIPT_INPUT_FILE_{index}"] = path.replace("$(SRCROOT)", str(app))
     subprocess.run([guard_phase["shellPath"], "-c", guard_phase["shellScript"]], env=env, check=True, timeout=15)
     (guards / "hearth_nb/__init__.py").touch()
-    subprocess.run([str(binary), str(tmp_path), sys.executable], input=json.dumps({
-        "prompt": case["inputs"]["prompt"], "other": case["metadata"]["other"],
-        "reply": case["metadata"]["mock_reply"],
-    }), text=True, check=True, timeout=25, env={
+    return binary, guards
+
+
+def run_workspace_check(stop_reply_checks, tmp_path, fixture, *args):
+    binary, guards = stop_reply_checks
+    subprocess.run([
+        str(binary), str(tmp_path), sys.executable, str(guards), *args,
+    ], input=json.dumps(fixture), text=True, check=True, timeout=25, env={
         "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
     })
+
+
+def test_hea559_stop_reply(stop_reply_checks, tmp_path):
+    case = yaml.safe_load((ROOT / "evals/features/hea788-mac-pending-message-stop-default-on.yaml").read_text())["cases"][0]
+    run_workspace_check(stop_reply_checks, tmp_path, {
+        "prompt": case["inputs"]["prompt"], "other": case["metadata"]["other"],
+        "reply": case["metadata"]["mock_reply"],
+    })
+
+
+def test_hea778_mac_streaming_reply(stop_reply_checks, tmp_path):
+    case = yaml.safe_load((ROOT / "evals/features/hea778-mac-streaming-reply.yaml").read_text())["cases"][0]
+    metadata = case["metadata"]
+    assert "".join(metadata["chunks"]) == metadata["mock_reply"]
+    run_workspace_check(stop_reply_checks, tmp_path, {
+        "prompt": case["inputs"]["prompt"], **metadata,
+    }, "streaming")
