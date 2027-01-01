@@ -1,13 +1,14 @@
+# HEA-842 checks the view name independently of reply wording.
 # The native workspace test consumes the synthetic log and expected spoken rows below.
 name: hea746-what-left-your-mac-view
 cases:
   - name: hea746-local-privacy-history
     inputs:
-      prompt: "Reply with exactly this sentence: Open What left your Mac in Hearth."
+      prompt: "Which view in Hearth shows what left my Mac?"
     metadata:
       source: HEA-746
-      ci_skip_hermetic: true
-      expected_skip_reason: The native macOS workspace test checks the privacy rail and reads synthetic logs.
+      nb_recorded_reply: true
+      mock_reply: "In Hearth, choose What left your Mac to see your privacy history."
       records:
         - {kind: tool, phase: request, reason: fetch_web_page, request_body_bytes: 0, ts: '2026-01-02T07:59:00Z', host: older.example}
         - {kind: tool, phase: request, reason: fetch_web_page, request_body_bytes: 0, ts: '2026-01-02T09:30:00Z', host: latest.example, body: SYNTHETIC_PRIVATE_BODY}
@@ -21,6 +22,7 @@ cases:
       spoken: ["Jan 2, 2026", "1:30 AM, latest.example, Opened a web page", "12:01 AM, middle.example, Opened a web page", "Jan 1, 2026", "11:59 PM, older.example, Opened a web page"]
       hidden: [SYNTHETIC_PRIVATE_BODY, secret.example, SYNTHETIC_TOKEN, invalid-date.example, port.example, other-tool.example, socket.example, SYNTHETIC_BROKEN, fetch_web_page]
     evaluators:
-      - HearthBehaviorCheck:
-          rule: exact
-          exact_text: "Open What left your Mac in Hearth."
+      - Contains:
+          value: "What left your Mac"
+          case_sensitive: false
+          as_strings: true
