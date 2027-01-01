@@ -31,6 +31,14 @@ Draft PRs skip jobs that gate on `draft == false`. **Pull requests** always run 
   passing fix is pushed with a lease pinned to the previous PR head and gets
   fresh review and CI. A failed fix restores the pre-rebase checkpoint and
   backs off.
+- When a Forge PR is behind current `origin/main` and every failed, cancelled,
+  or timed-out check is a pytest check, Forge runs the reported failing tests on
+  main. If every reported test passes there, Forge tries a rebase with the usual
+  local checks and sends the new head through review and CI. Other CI failures
+  continue through the local fix round.
+- The dispatcher and gate use `--safety safety` for safety tickets. The former
+  `--safety architecture` spelling is accepted for in-flight workers and
+  normalized to `safety`.
 - Post-merge verification and re-verification run on the current `origin/main`
   commit once it contains the PR's merge commit. Proof records `verified_sha`
   alongside `merge_sha`. The merge diff still determines ticket-specific
