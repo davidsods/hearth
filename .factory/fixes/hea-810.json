@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T14:12:46.343754+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T14:12:59.654016+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "fb0190c41664c121b37c3854915e68b08eeff496",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-810 slice: Follow-up for HEA-746: Privacy: \"What left your Mac\" view in the Mac app (HEA-725 slice 2)"
+  "why": "HEA-810 slice: Follow-up for HEA-746: Privacy: \"What left your Mac\" view in the Mac app (HEA-725 slice 2)",
+  "worker": "codex"
 }
