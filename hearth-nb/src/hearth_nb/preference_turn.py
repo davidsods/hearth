@@ -17,9 +17,20 @@ from nanobot.agent.tools.registry import ToolRegistry
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
-from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
-from hearth_nb.flags import nb_semantic_preference_routing_enabled
-from hearth_nb.memory_learn import LearnedFact, memory_learn_enabled, resolve_offer, stage_offer, telegram_offer_draft
+from hearth_nb.documents.sanitize import (
+    MAX_PREFERENCE_VALUE_LEN,
+    sanitize_document_text,
+)
+from hearth_nb.flags import flag_env_value, nb_semantic_preference_routing_enabled
+from hearth_nb.memory_learn import (
+    HEALTH_MEMORY_OFF_NOTICE,
+    HEALTH_MEMORY_OPT_IN_FLAG,
+    LearnedFact,
+    memory_learn_enabled,
+    resolve_offer,
+    stage_offer,
+    telegram_offer_draft,
+)
 from hearth_nb.preference_reply import (
     finalize_preference_turn_reply,
     format_preference_recall_reply,
@@ -540,6 +551,8 @@ def complete_memory_offer(
     approved, fact, origin = decision
     if not approved:
         return "Okay, I won’t save that."
+    if fact.requires_health_opt_in and not flag_env_value(HEALTH_MEMORY_OPT_IN_FLAG):
+        return HEALTH_MEMORY_OFF_NOTICE
     if nb_notes_enabled():
         person_reply = save_confirmed_person(
             HearthDbNotebookBackend(store), origin.chat_id, fact.corrected_source or origin.user_turn_text, fact.value,
@@ -620,7 +633,14 @@ async def apply_preference_turn_before_agent(
         setup.model_user_text = preference_list_model_user_text(user_text, store)
     elif learning and allow_offer and (pref is None or pref.consent_fact is not None):
         if channel == "hearth-nb":
-            setup.offer = await stage_offer(settings, store, user_text, extracted=pref and pref.consent_fact)
+            fact = await stage_offer(settings, store, user_text, extracted=pref and pref.consent_fact)
+            if (
+                fact is not None and fact.requires_health_opt_in
+                and not flag_env_value(HEALTH_MEMORY_OPT_IN_FLAG)
+            ):
+                setup.early_reply = HEALTH_MEMORY_OFF_NOTICE
+            else:
+                setup.offer = fact
         elif channel == "telegram" and (draft := telegram_offer_draft.get()) is not None:
             if turn := get_reminder_turn_context():
                 draft.fact = setup.offer = await stage_offer(settings, store, user_text, telegram_chat_id=turn.chat_id)
