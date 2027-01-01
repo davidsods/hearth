@@ -6,10 +6,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REAL = ROOT.parent / ".venv/bin/forge"
+VENV_PY = ROOT.parent / ".venv/bin/python"
 MESSAGE = (
     "Refusing native `forge work` in this repo. "
     "Run `python3 scripts/forge-hearth.py dispatch` so the three-build and shared-core locks are held."
 )
+BOOTSTRAP = r"""
+import sys
+from forge.workflows import file_queue
+
+sys.argv = sys.argv[1:]
+flags_doc = "docs/flags.md"
+file_queue._EXCLUDED_FILES.add(flags_doc)
+
+# Forge also compares declared scopes before files have changed.
+original_shared_path = file_queue.shared_path
+
+def shared_path(a, b, **kwargs):
+    if flags_doc in (a.replace("\\", "/"), b.replace("\\", "/")):
+        return None
+    return original_shared_path(a, b, **kwargs)
+
+file_queue.shared_path = shared_path
+
+from forge.cli import main
+
+sys.exit(main())
+"""
 
 
 def main() -> int:
@@ -19,6 +42,8 @@ def main() -> int:
     if args and args[0] == "work" and os.environ.get("HEARTH_FORGE_DISPATCH") != "1":
         print(MESSAGE, file=sys.stderr)
         return 2
+    if VENV_PY.exists():
+        os.execv(str(VENV_PY), [str(VENV_PY), "-P", "-c", BOOTSTRAP, *sys.argv])
     if not REAL.is_file():
         print(f"Forge is not installed at {REAL}", file=sys.stderr)
         return 127

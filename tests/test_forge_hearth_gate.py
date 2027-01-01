@@ -686,3 +686,53 @@ def test_repo_forge_wrapper_passes_no_runner_to_real_forge(tmp_path):
                             capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert "no_runner=1" in result.stdout
+
+
+def test_repo_forge_wrapper_excludes_generated_flags_from_file_queue(tmp_path):
+    fake_root = tmp_path / "repo"
+    (fake_root / "scripts").mkdir(parents=True)
+    wrapper = fake_root / "scripts" / "forge"
+    shutil.copyfile(WRAPPER, wrapper)
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.symlink_to(sys.executable)
+    package = tmp_path / "packages" / "forge"
+    workflows = package / "workflows"
+    workflows.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (workflows / "__init__.py").touch()
+    (workflows / "file_queue.py").write_text(
+        '_EXCLUDED_FILES = {".test_durations"}\n'
+        'def shared_path(left, right, **kwargs):\n'
+        '    return right if right == left or right.startswith(left + "/") else None\n'
+    )
+    (package / "cli.py").write_text(
+        'import json, os, sys\n'
+        'from forge.workflows import file_queue\n'
+        'def main():\n'
+        '    print(json.dumps({\n'
+        '        "excluded": sorted(file_queue._EXCLUDED_FILES),\n'
+        '        "flags_overlap": file_queue.shared_path("docs", "docs/flags.md"),\n'
+        '        "real_overlap": file_queue.shared_path("src", "src/flags.py", b_actual=True),\n'
+        '        "argv": sys.argv,\n'
+        '        "no_runner": os.environ["FORGE_NO_RUNNER"],\n'
+        '    }))\n'
+        '    return 0\n'
+    )
+    env = {**os.environ, "PYTHONPATH": str(package.parent), "FORGE_NO_RUNNER": "0"}
+    env.pop("HEARTH_FORGE_DISPATCH", None)
+    command = [sys.executable, str(wrapper), "work", "hea-605", "--note=Keep args intact"]
+    refused = subprocess.run(command, cwd=fake_root, env=env, capture_output=True, text=True, timeout=20)
+    assert refused.returncode == 2
+    assert "Refusing native" in refused.stderr
+
+    env["HEARTH_FORGE_DISPATCH"] = "1"
+    allowed = subprocess.run(command, cwd=fake_root, env=env, capture_output=True, text=True, timeout=20)
+    assert allowed.returncode == 0, allowed.stderr
+    assert json.loads(allowed.stdout) == {
+        "excluded": [".test_durations", "docs/flags.md"],
+        "flags_overlap": None,
+        "real_overlap": "src/flags.py",
+        "argv": command[1:],
+        "no_runner": "1",
+    }
