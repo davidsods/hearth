@@ -175,7 +175,9 @@ struct StopReplyChecks {
         let rest = fixture.promptExcerpt.dropFirst(fixture.promptSplit)
         let leak = try frame(String(first)) + frame(String(rest), done: true)
         try await check(name: "prompt-leak", stream: true, body: leak, expected: fixture.blockedPromptReply)
-        try await check(name: "default-off", stream: nil, body: frame("A seed grows."), expected: "A seed grows.")
+        let standardReply = Data(#"{"message":{"role":"assistant","content":"A seed grows."}}"#.utf8)
+        try await check(name: "default-off", stream: nil, body: standardReply, expected: "A seed grows.")
+        try await check(name: "explicit-off", stream: false, body: standardReply, expected: "A seed grows.")
         try await check(name: "remote-model", stream: true, body: complete, remote: true)
         try await check(name: "cloud-enabled", stream: true, body: complete, cloud: true)
         try await check(name: "cancelled", stream: true, body: complete, cancel: true)
@@ -458,12 +460,12 @@ struct StopReplyChecks {
             fatalError("Stop did not leave the composer as first responder")
         }
         precondition(editor.string == prompt)
+        editor.insertText(" people", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        try await settle()
         let corrected = prompt + " people"
         let saved = guarded + " people"
-        editor.insertText(" people", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
-        try await waitUntil { store.chats[0].draft == corrected }
         try await pressReturn(shift: false)
-        try await waitUntil { pending[corrected] != nil }
+        precondition(pending[corrected] != nil)
         store.stopText(in: first, task: stopped)
         precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
         let retry = store.chats[0].pendingText!
