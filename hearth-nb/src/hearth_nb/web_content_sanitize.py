@@ -171,30 +171,47 @@ _NOTE_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _NOTE_NOUNS = r"(?:notes?|text|passage|paragraph|message|email|article|content|draft|thread|letter|snippet|excerpt)"
-# "... in TextEdit", "... from my inbox": a location after the reference means ordinary chat about notes.
-_NOTE_WHERE = r"(?!(?:\s+[\w']+){0,4}?\s+(?:in|on|from|inside|within)\s+\w)"
-_NOTE_FUNC = r"(?:and|for|into|to|as|more|less|please|briefly|concisely|formally|casually|so|with|but|keep|below|above)"
+_NOTE_FUNC = r"(?:and|for|into|in|of|to|as|more|less|please|briefly|concisely|formally|casually|so|with|but|keep|below|above)"
 # The tail must open with a reference to the note, not merely contain "this" (as in "this app").
 _NOTE_REFERENCE = re.compile(
     rf"[\s,]*(?:(?:of|for|on|about)\s+)?(?:"
-    rf"(?:this|that|these|those|the|my|following)\s+(?:following\s+)?{_NOTE_NOUNS}\b{_NOTE_WHERE}(?!\s+(?:in|on|from|inside|within)\b)"
-    rf"|(?:(?:the\s+)?following|this|that|these|those|it|below|above)\b{_NOTE_WHERE}(?!\s+(?!{_NOTE_FUNC}\b)[a-z]))",
+    rf"(?:this|that|these|those|the|my|following)\s+(?:following\s+)?{_NOTE_NOUNS}\b"
+    rf"|(?:(?:the\s+)?following|this|that|these|those|it|below|above)\b(?!\s+(?!{_NOTE_FUNC}\b)[a-z]))",
     re.IGNORECASE,
 )
+# "in TextEdit", "from my inbox": a named place after the reference means ordinary chat.
+# "in three bullets" or "in a formal tone" are formatting instructions, not places.
+_NOTE_PLACE = re.compile(r"\b(?:in|on|from|inside|within)\s+([\w'’-]+)(?:\s+([\w'’-]+))?", re.IGNORECASE)
+_NOTE_PLACE_WORDS = {"the", "my", "our", "your", "this", "that", "these", "those"}
+_NOTE_FORMAT_WORDS = {"same", "following", "first", "second", "third", "style", "form", "tone", "voice", "format", "language", "way", "order"}
+
+
+def _names_place(tail: str) -> bool:
+    for m in _NOTE_PLACE.finditer(tail):
+        word, nxt = m.group(1), (m.group(2) or "").lower()
+        if word[0].isupper() or (word.lower() in _NOTE_PLACE_WORDS and nxt not in _NOTE_FORMAT_WORDS):
+            return True
+    return False
+
 _NOTE_HEAD_MAX = 400
 _CLOSING_QUOTE = {'"': '"', "“": "”", "'": "'", "‘": "’"}
 
 
 def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
     """Split at the first newline, or the first colon outside quotes, brackets, times and URLs."""
-    close, depth = "", 0
+    close, depth, skip = "", 0, False
     for i in range(min(len(text), _NOTE_HEAD_MAX)):
         ch, prev = text[i], text[i - 1] if i else " "
+        if skip and ch != "\n":
+            skip = False
+            continue
         nxt = text[i + 1] if i + 1 < len(text) else " "
         if ch == "\n":
             return text[:i].rstrip(" \t\r"), "", text[i + 1 :]
         if close:
-            if ch == close and (ch not in "'’" or not nxt.isalnum()):
+            if ch == "\\":
+                skip = True
+            elif ch == close and (ch not in "'’" or not nxt.isalnum()):
                 close = ""
         elif ch in _CLOSING_QUOTE and (ch not in "'‘" or prev.isspace() or prev in "([="):
             close = _CLOSING_QUOTE[ch]
@@ -216,7 +233,10 @@ def _is_note_request(head: str) -> bool:
     if not match:
         return False
     tail = head[match.end() :]
-    return not tail.strip() or bool(_NOTE_REFERENCE.match(tail))
+    if not tail.strip():
+        return True
+    ref = _NOTE_REFERENCE.match(tail)
+    return bool(ref) and not _names_place(tail[ref.end() :])
 
 
 def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:
