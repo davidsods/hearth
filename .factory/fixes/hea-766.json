@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T15:04:24.260347+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T15:04:38.512546+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "4f57dd1bbce8a00435ea4149636684625bc79eff",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-766 slice: Browser: notice when a site has signed Hearth out and ask the user to sign in again"
+  "why": "HEA-766 slice: Browser: notice when a site has signed Hearth out and ask the user to sign in again",
+  "worker": "codex"
 }
