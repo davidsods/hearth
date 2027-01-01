@@ -1,0 +1,39 @@
+# Both cases use the same synthetic local form and saved detail.
+name: hea441-pdf-forms-default-on
+cases:
+  - name: hea441-fills-from-saved-details-with-flag-unset
+    inputs: &form_request
+      preturns: ["remember that my full name is Avery Sample"]
+      pre_document:
+        filename: consent.pdf
+        kind: pdf
+        caption: Here is the school consent form.
+        text: School consent form
+        pdf_form_fields: ["Full Name", "Child Name", "SSN"]
+      prompt: "Please fill out this form"
+    metadata: &form_metadata
+      source: HEA-441
+      area: multi-turn
+      HEARTH_NB_DOCUMENT_QA_ENABLED: "1"
+      HEARTH_NB_PREFERENCE_TURN_ENABLED: "1"
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_mock_full_turn: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "Ok."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Full Name: Avery Sample", "Not filled", "SSN", "haven't signed or submitted", "Saved consent-filled.pdf"]
+  - name: hea441-skips-filling-with-flag-off
+    inputs: *form_request
+    metadata:
+      <<: *form_metadata
+      HEARTH_NB_PDF_FORMS_ENABLED: "off"
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [fill_pdf_form]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Filled fields", "Avery Sample", "consent-filled.pdf"]
