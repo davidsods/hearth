@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T15:42:21.137423+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T15:42:32.904751+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "6829cfe202255392b0d921a629166b1d4498858a",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-845 slice: Follow-up for HEA-789: Mac chat: send ordinary messages through Hearth's engine over the authenticated channel, with Stop and a plain error when the engine is down (HEA-717 slice 2)"
+  "why": "HEA-845 slice: Follow-up for HEA-789: Mac chat: send ordinary messages through Hearth's engine over the authenticated channel, with Stop and a plain error when the engine is down (HEA-717 slice 2)",
+  "worker": "codex"
 }
