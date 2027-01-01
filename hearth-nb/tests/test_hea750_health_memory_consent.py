@@ -1,7 +1,9 @@
 """Health memory consent through direct chat with a synthetic disclosure."""
 
 import pytest
-from test_hea430_memory_learn import conversation as memory_conversation
+import test_hea430_memory_learn
+
+memory_conversation = test_hea430_memory_learn.conversation
 
 
 @pytest.mark.parametrize("consent", ["off", "on", "revoked"])
