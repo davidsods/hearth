@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2027-01-01T15:57:28.171968+00:00",
+  "base": "b0114c52b1f04e2ce52450c9c86c6b82dc7b42d8",
+  "branch": "fix/hea-423",
+  "done_when": "Behind a default-off flag, cover one interruption: an anonymous, read-only form inspection reaches Hearth\u2019s existing browser handoff after opening a public HTTPS page the owner named. Save one private local checkpoint for that owner and chat with a fixed inspection goal, verified step names, a vetted URL, a page comparison marker, confirmation status set to none, and a timestamp. Skip checkpointing if an edit occurred, an approval is pending, or the URL cannot safely be stored. After a simulated restart, only the owner\u2019s typed continue or carry on with the form request reopens and rereads the saved page through the existing browser guards. If the page matches, report the completed steps and finish the inspection. If it changed or cannot be verified, explain and ask before proceeding. Forget that task deletes the checkpoint. After 24 hours, offer to start again without opening the page. The synthetic case scans the record for canary secrets and verifies that resume never clicks, fills, submits, or restores an approval. Signed-in sessions and resuming edits are outside this slice. Keep non-test changes within 400 lines. The case passes once on current main with local qwen4:35b-a3b, with one rerun allowed after a failure. Keep the checkpoint code in browser/takeover.py. Change only: hearth-nb/src/hearth_nb/browser/takeover.py, hearth-nb/src/hearth_nb/flags.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_takeover_fixture.py, evals/features/hea423-browser-resume-task.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea423-browser-resume-task.yaml naming HEA-423. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2027-01-01T15:57:28.147354+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-423 slice: General browser: remember where a multi-step task stopped and pick it up later"
+}
