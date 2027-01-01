@@ -82,11 +82,13 @@ from hearth_nb.flags import (
     nb_browser_confirm_handoff_enabled,
     nb_browser_form_controls_enabled,
     nb_browser_signed_in_profile_enabled,
+    nb_browser_signed_out_prompt_enabled,
 )
 from hearth_nb.settings import playwright_debugging_enabled
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
+SIGNED_OUT_STEP = "Sign in again on the website."
 _TAKEOVER_IDLE_SECONDS = 300  # Match the browser-session hold.
 _NAV_TIMEOUT_MS = 25_000
 _NAV_RETRY_TIMEOUT_MS = 15_000
@@ -791,6 +793,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.page: BrowserPageState | None = None
         self._active_tool = "browser_open"
         self._scope: BrowserHostScope | None = None
+        self._successful_origins_scope: BrowserHostScope | None = None
+        self._successful_origins: set[tuple[str, str]] = set()
         self._navigation_frame: Any = None
         self._pending_redirects: dict[Any, str] = {}
         self._route_policy_installed = False
@@ -925,7 +929,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         finally:
             self._manual_entry_url = ""
 
-    async def finish_takeover(self) -> str:
+    async def finish_takeover(self, *, reload: bool = False) -> str:
         """Return a same-origin GET target after revoking manual access."""
         timer = self._manual_idle_timer
         if (not self._manual_origin or self._primary_page_closed()
@@ -935,7 +939,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         location = urlsplit(url := self._page.url)
         path_url = navigation_url(location._replace(query="", fragment="").geturl())
         if (location.scheme != "https" or location.netloc != self._manual_origin or not path_url
-                or browser_display_url(path_url) != path_url or navigation_barrier(url, signed_in_profile=True)):
+                or browser_display_url(path_url) != path_url or navigation_barrier(url, signed_in_profile=True)
+                or (reload and is_sign_in_path(location.path))):
             return ""
         self._manual_origin = ""
         self._cancel_manual_idle_timer()
@@ -946,7 +951,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             with suppress(Exception):
                 await form_post.close()
         await self._set_window_state(self._page_cdp, "minimized")
-        self._handback_url = url
+        self._handback_url = "" if reload else url
         self.manual_control = False
         return url
 
@@ -1197,6 +1202,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
         success = False
         dialog_context = None
         current = url
+        response = None
+        signed_out_prompt = self.takeover and scope.owner_typed_private_turn and nb_browser_signed_out_prompt_enabled()
+        if self._successful_origins_scope is not scope:
+            self._successful_origins_scope = scope
+            self._successful_origins.clear()
 
         async def on_dialog(dialog: Any) -> None:
             # A listener replaces Playwright's defaults for every dialog type.
@@ -1273,9 +1283,20 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 target = self._pending_redirects.get(response.request)
                 if target is None:
                     break
-                if (scope.actions_enabled or self.signed_in_profile) and (step := navigation_barrier(
-                    target, signed_in_profile=self.signed_in_profile, reading=scope.reading,
-                )):
+                step = ""
+                if scope.actions_enabled or self.signed_in_profile:
+                    step = navigation_barrier(target, signed_in_profile=self.signed_in_profile, reading=scope.reading)
+                if signed_out_prompt and step in {"", SIGN_IN}:
+                    entry, destination = urlsplit(navigation_url(url)), urlsplit(target)
+                    if (entry.scheme == "https" and entry[:2] in self._successful_origins
+                            and entry[:2] == urlsplit(current)[:2] == destination[:2]
+                            and not is_sign_in_path(entry.path) and is_sign_in_path(destination.path)):
+                        if hop == MAX_REDIRECT_HOPS or not scope.allow_redirect_hop(current, target, tool=tool):
+                            return page_fetch_failed_tool_message(url)
+                        scope.stop(url, SIGN_IN, origin_only=True)
+                        scope.takeover_step = SIGNED_OUT_STEP
+                        return scope.handoff
+                if step:
                     return scope.stop(target, step)
                 if is_sign_in_path(urlsplit(target).path) and not is_sign_in_path(urlsplit(url).path):
                     scope.open_failure = PAGE_SIGN_IN
@@ -1320,6 +1341,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self.page = BrowserPageState(
                 url=final_url, html=html, text=text, links=links, title=title, full_text=full_text[:MAX_FULL_TEXT_CHARS],
             )
+            if signed_out_prompt and response is not None and 200 <= response.status < 300:
+                loaded = urlsplit(navigation_url(final_url))
+                if loaded.scheme == "https" and not is_sign_in_path(loaded.path):
+                    self._successful_origins.add(loaded[:2])
             success = True
             return self.page
         except Exception as exc:  # noqa: BLE001
