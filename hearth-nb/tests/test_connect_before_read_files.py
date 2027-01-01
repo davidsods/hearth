@@ -1,4 +1,4 @@
-"""Exercise file reads and searches against a saved Connections selection."""
+"""Exercise file reads, searches and comparisons against a saved Connections selection."""
 
 import asyncio
 import json
@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from hearth_nb import connection_scopes
 from hearth_nb.app import load_settings
 from hearth_nb.file_read_turn import try_file_read_turn
 from hearth_nb.settings import reload_settings
@@ -111,3 +112,35 @@ def test_file_search_requires_a_connected_folder(sources):
         saved.write_text(json.dumps(state), encoding="utf-8")
         assert "Connect a folder in Connections" in find()
         assert _snapshot(root) == before
+
+
+def test_file_compare_requires_a_connected_folder(sources, monkeypatch):
+    root, inside, outside, escape, saved, selection = sources
+    revised = inside.with_name("revised.txt")
+    revised.write_text("Spruce marker: revised report.", encoding="utf-8")
+    before = _snapshot(root)
+    monkeypatch.setenv("HEARTH_FILE_COMPARE", "1")
+    reload_settings()
+    settings = load_settings()
+
+    def ask(prompt):
+        return asyncio.run(try_file_read_turn(prompt, settings=settings, chat_id="740"))
+
+    prompt = "Compare report.txt and revised.txt"
+    refused = ask(prompt)
+    assert refused.reply == connection_scopes.NO_CONNECTED_FOLDERS and not refused.searched
+    assert _snapshot(root) == before
+
+    saved.write_text(json.dumps({"folders": [selection]}), encoding="utf-8")
+    compared = ask(prompt)
+    assert compared.searched
+    assert "connected report." in compared.reply and "revised report." in compared.reply
+    for blocked in (outside, escape):
+        assert "outside" in ask(f'Compare report.txt and "{blocked}"').reply
+    assert "couldn't find a file called private.txt" in ask("Compare report.txt and private.txt").reply
+    assert _snapshot(root) == before
+
+    saved.write_text("{}", encoding="utf-8")
+    refused = ask(prompt)
+    assert refused.reply == connection_scopes.NO_CONNECTED_FOLDERS and not refused.searched
+    assert _snapshot(root) == before

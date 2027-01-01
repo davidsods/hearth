@@ -6,12 +6,12 @@ from threading import Event
 import pytest
 
 from document_fixtures import build_text_pdf, write_docx
-from hearth_nb import file_read_turn
+from hearth_nb import connection_scopes, file_read_turn
 from hearth_nb.app import load_settings
 
 
 @pytest.fixture
-def docs(tmp_path, monkeypatch):
+def docs(tmp_path, monkeypatch, save_connected_folder):
     folder = tmp_path.resolve() / "allowed"
     folder.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -20,9 +20,11 @@ def docs(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_COMPARE", "1")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(folder))
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda *_: [])
+    save_connected_folder(folder)
     return folder
 
 
@@ -203,14 +205,14 @@ def test_both_paths_checked_before_reading(docs, monkeypatch, escape):
 
 def test_no_roots(docs, monkeypatch):
     monkeypatch.delenv("HEARTH_FILE_SEARCH_ROOTS")
-    assert turn("Compare a.txt and b.txt").reply == file_read_turn.NO_FOLDERS
+    (load_settings().data_dir / "connection-scopes.json").unlink()
+    assert turn("Compare a.txt and b.txt").reply == connection_scopes.NO_CONNECTED_FOLDERS
 
 
-def test_default_off(docs, monkeypatch, save_connected_folder):
+def test_default_off(docs, monkeypatch):
     monkeypatch.delenv("HEARTH_FILE_COMPARE")
     (docs / "a.txt").write_text("Some text.")
     (docs / "b.txt").write_text("Changed text.")
-    save_connected_folder(docs)
     assert turn("Compare a.txt and b.txt") is None
     assert "opened it" in turn("Open a.txt").reply
 

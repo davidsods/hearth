@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -41,6 +42,7 @@ from hearth_nb.tools.file_search_sanitize import sanitize_search_term
 NO_FOLDERS = "I can't read files yet: no folders are allowed (set HEARTH_FILE_SEARCH_ROOTS)."
 OUTSIDE = "I can't read that: it's outside the folders you allowed."
 _KEY_PREFIX = "localfile-"
+_COMPARE_ROOTS: ContextVar[list[Path] | None] = ContextVar("file_compare_roots", default=None)
 
 _LEAD = r"^\s*(?:(?:please|can you|could you)\s+)?"
 _VERB = r"(?P<verb>find|open|read|summari[sz]e)\s+"
@@ -218,6 +220,8 @@ def _locate(
     """The matching file with its allowed roots, a reply, or None to leave the turn alone."""
     scoped = connection_scopes.enabled()
     if roots is None:
+        roots = _COMPARE_ROOTS.get()
+    if roots is None:
         roots = file_search.expand_search_roots() if scoped or get_settings().file_search_roots.strip() else []
     if not roots:
         if not explicit:
@@ -376,13 +380,20 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
     # HEA-532 opts in separately from existing local-file opens.
     compare_enabled = os.getenv("HEARTH_FILE_COMPARE", "").strip().lower() in {"1", "true", "yes", "on"}
     if compare_enabled and (pair := requested_pair(text)):
+        roots = connection_scopes.folders()
+        if not roots:
+            return FileReadTurn(reply=connection_scopes.denied(connection_scopes.NO_CONNECTED_FOLDERS))
         timeout = settings.document_extract_timeout_sec
         if timeout <= 0:
             timeout = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
+        # to_thread carries the turn's saved roots to both lookups in compare_local_files.
+        token = _COMPARE_ROOTS.set(roots)
         try:
             reply = await asyncio.wait_for(asyncio.to_thread(compare_local_files, pair, settings), timeout)
         except TimeoutError:
             reply = TIMEOUT_REPLY
+        finally:
+            _COMPARE_ROOTS.reset(token)
         return FileReadTurn(reply=reply, searched=any("/" not in name for name in pair))
     if _FOLLOWUP.match(text) or asks_for_next_part(text):
         stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
